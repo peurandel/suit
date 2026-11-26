@@ -69,3 +69,14 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 시간순으로 �
   - 비난독화 전환에 따라 Yarn 매핑 의존성을 제거하고, `implementation` 기반 의존성과 `loom.serverOnlyMinecraftJar()`를 적용한다.
   - Gradle `9.8.2` (Kotlin DSL), Java `25`, Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`)로 초기 개발 환경을 표준화한다.
 
+---
+
+## ADR-007: Flyway 버전 관리형 SQL 마이그레이션 및 HikariCP 커넥션 풀 채택
+
+- **상태**: 채택 (Accepted)
+- **배경**: `SchemaUtils.create`는 누락 테이블 생성용일 뿐 `CHECK` 제약 추가나 스키마 진화·롤백을 관리할 수 없다. 또한 서버 종료 및 격리 테스트 스키마 수명주기를 안전하게 관리할 커넥션 풀이 필요하다.
+- **결정**:
+  - 스키마 관리는 `Flyway` (`11.20.3`, `classpath:db/migration`) 기반 버전 관리형 SQL 마이그레이션으로 일원화한다.
+  - DB 커넥션 풀은 `HikariCP` (`6.2.1`)를 사용하고 `DatabaseHandle` 단위로 수명주기를 관리해 런타임(`DatabaseManager`)과 격리 스키마 통합 테스트(`SUIT_TEST_DB_*`)를 분리한다.
+  - 서버 사이드 UI/커스텀 아이템용 `eu.pb4:polymer-core` (`0.18.7+26.3`) 및 `eu.pb4:sgui` (`2.2.1+26.3`)의 Minecraft 26.3 호환 빌드가 `https://maven.nucleoid.xyz`에 존재함을 사전 확인했다.
+

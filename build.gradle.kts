@@ -30,12 +30,16 @@ dependencies {
     implementation("net.fabricmc.fabric-api:fabric-api:${providers.gradleProperty("fabric_api_version").get()}")
     implementation("net.fabricmc:fabric-language-kotlin:${providers.gradleProperty("fabric_kotlin_version").get()}")
 
-    // PostgreSQL + Exposed ORM
+    // PostgreSQL + Exposed ORM + Flyway + HikariCP
     val exposedVersion = providers.gradleProperty("exposed_version").get()
+    val flywayVersion = providers.gradleProperty("flyway_version").get()
     implementation("org.jetbrains.exposed:exposed-core:$exposedVersion")
     implementation("org.jetbrains.exposed:exposed-jdbc:$exposedVersion")
     implementation("org.jetbrains.exposed:exposed-java-time:$exposedVersion")
     implementation("org.postgresql:postgresql:${providers.gradleProperty("postgresql_version").get()}")
+    implementation("org.flywaydb:flyway-core:$flywayVersion")
+    implementation("org.flywaydb:flyway-database-postgresql:$flywayVersion")
+    implementation("com.zaxxer:HikariCP:${providers.gradleProperty("hikari_version").get()}")
 
     // Unit & Integration Testing (JUnit Platform)
     val junitVersion = providers.gradleProperty("junit_version").get()

@@ -44,31 +44,33 @@
 
 ## Implementation and test traceability
 
+> 2026-11-26 MC 26.3 클린 베이스 기준 현행화 (Phase 0 완료, Phase 1 바자 구현 예정).
+
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|
-| INV-IDN-001 | `BazaarCommand`: `playerOrThrow` | owner UUID predicate | 전용 테스트 없음 | PARTIAL |
-| INV-IDN-002 | `BazaarService`: maker UUID만 사용 | persisted order/settlement | `BazaarPostgresIntegrationTest`: offline SELL maker만 | PARTIAL |
-| INV-IDN-003 | `BazaarOrders` 영속 상태 | 재시작 시 삭제 로직 없음 | 없음 | MISSING |
-| INV-IDN-004 | matching 경로에 player 조회 없음 | persisted UUID | offline SELL maker 일부 | PARTIAL |
-| INV-CONS-001 | trade + settlement 생성 | 단일 Exposed transaction | 일부 통합 시나리오 | PARTIAL |
-| INV-CONS-002 | `createBuyOrder`, `cancelOrder` | user/order row lock | 동시 BUY 차감만 | PARTIAL |
-| INV-CONS-003 | command item 제거 + order 잔량 | order row lock; 별도 escrow 행 없음 | 없음 | PARTIAL |
-| INV-CONS-004 | `updateFilledOrder`, locked balance updates | app guard; DB CHECK 없음 | 단일 fill/동시 BUY 일부 | PARTIAL |
-| INV-CONS-005 | `insertTrade`, maker settlement, taker result | matching transaction | offline SELL maker 일부 | PARTIAL |
-| INV-CONS-006 | `finishItemDelivery` + remainder settlement | token + row lock | 없음 | MISSING |
-| INV-CNC-001 | `lockedActiveOrders`, `cancelOrder` | 동일 order `FOR UPDATE` | match-vs-cancel 없음 | PARTIAL |
-| INV-CNC-002 | `lockedUser` | user `FOR UPDATE` | 동시 다른 품목 BUY | VERIFIED* |
-| INV-CNC-003 | `reserveItemSettlement`, `finishItemDelivery` | status/token 조건 + `FOR UPDATE` | 아이템 동시 claim 없음 | PARTIAL |
-| INV-CNC-004 | cancel/claim owner predicate | UUID/token 조건 | 타인 claim 없음 | PARTIAL |
-| INV-CNC-005 | conditional coin/item claim | row lock/status/token | 동시 coin claim만 | PARTIAL |
-| INV-INST-001 | `BazaarCommand.buyCommand` precheck | DB 호출 전 검사 | DB 무변경 시나리오 없음 | PARTIAL |
-| INV-INST-002 | `buyCommand` full request gate | DB 호출 전 검사 | 없음 | PARTIAL |
-| INV-INST-003 | `InventoryDelivery.capacityFor` | 해당 없음 | `InventoryDeliveryTest` 5개 | VERIFIED |
-| INV-INST-004 | `finishItemDelivery` remainder 생성 | 원본 완료 + remainder insert transaction | 없음 | MISSING |
-| INV-INST-005 | `sellCommand`, `instantSell`, 반환 reservation | DB transaction + delivery token | 없음 | MISSING |
-| INV-THR-001 | `runDatabaseTask`, GUI IO scope | `Suit.ioScope` | 정적 감사만 | PARTIAL |
-| INV-THR-002 | `server.execute`, GUI callback | server executor | 정적 감사만 | PARTIAL |
-| INV-THR-003 | player manager identity check | 세션 객체 동일성 | 없음 | PARTIAL |
+| INV-IDN-001 | `PlayerJoinListener`: `handler.player.uuid` | `users.uuid` PK | 정적 확인 (바자 명령어 미구현) | PARTIAL |
+| INV-IDN-002 | 미구현 (Phase 1 `BazaarService`) | 미구현 | 없음 | MISSING |
+| INV-IDN-003 | 미구현 (Phase 1 `bazaar_orders`) | 미구현 | 없음 | MISSING |
+| INV-IDN-004 | 미구현 (Phase 1 `BazaarService`) | 미구현 | 없음 | MISSING |
+| INV-CONS-001 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-CONS-002 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-CONS-003 | 미구현 (Phase 1 `bazaar_escrow_ledger`) | 미구현 | 없음 | MISSING |
+| INV-CONS-004 | `V1__create_users_table.sql` (`users.balance >= 0`) | PostgreSQL `CHECK (balance >= 0)` | `DatabasePostgresIntegrationTest` (음수 잔고 차단 통과; 주문 수량 범위는 Phase 1 예정) | PARTIAL |
+| INV-CONS-005 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-CONS-006 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-CNC-001 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-CNC-002 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-CNC-003 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-CNC-004 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-CNC-005 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-INST-001 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-INST-002 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-INST-003 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-INST-004 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-INST-005 | 미구현 (Phase 1) | 미구현 | 없음 | MISSING |
+| INV-THR-001 | `Suit.ioScope`, `DatabaseHandle.dbQuery` | `Dispatchers.IO` | `SuitBootstrapTest`, `DatabasePostgresIntegrationTest` | VERIFIED |
+| INV-THR-002 | `PlayerJoinListener`: `server.execute` | server executor | 정적 확인 | PARTIAL |
+| INV-THR-003 | `PlayerJoinListener`: `playerList.getPlayer(uuid) === player` | 세션 객체 동일성 | 정적 확인 | PARTIAL |
 
-`VERIFIED*`는 테스트 코드가 존재한다는 뜻이다. `SUIT_TEST_DB_*`가 없으면 해당 PostgreSQL 테스트가 skip되므로 그 실행에서는 미검증으로 보고한다.
+`SUIT_TEST_DB_*`가 없으면 PostgreSQL 통합 테스트는 skip되며 그 실행에서는 미검증으로 보고한다.
 
