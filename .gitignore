@@ -1,0 +1,25 @@
+# Gradle & Fabric Loom
+.gradle/
+.kotlin/
+build/
+bin/
+logs/
+run/
+out/
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# Secrets & Local Env
+.env
+.env.*
+*.local
+
+# OS
+.DS_Store
+Thumbs.db
+

@@ -1,0 +1,71 @@
+# Architecture Decision Records (ADR)
+
+Suit 프로젝트의 주요 아키텍처 및 운영 결정을 시간순으로 기록합니다. 새로운 중요 결정이 내려지면 번호를 증가시켜 추가합니다.
+
+---
+
+## ADR-001: PostgreSQL을 단일 진실 원천(SSOT) 및 최종 동시성 경계로 채택
+
+- **상태**: 채택 (Accepted)
+- **배경**: 마인크래프트 바자 거래소는 동시 주문, 즉시 매매, 취소, 정산 수령이 경쟁하는 환경이며, 인메모리 락만으로는 재시작·다중 경로·예외 상황에서 경제 보존(`INV-CONS-*`)을 보장하기 어렵다.
+- **결정**:
+  - 잔고(`Users.balance`), 주문(`BazaarOrders`), 체결(`BazaarTrades`), 정산(`BazaarSettlements`)의 단일 진실 원천을 PostgreSQL로 둔다.
+  - 최종 동시성 제어는 PostgreSQL 행 잠금(`SELECT ... FOR UPDATE`)과 조건부 갱신으로 보장한다.
+  - 애플리케이션 레벨 품목 Mutex는 경합 완화용 최적화로만 사용하며 정합성 보장으로 간주하지 않는다.
+- **후속 과제**: DB `CHECK` 제약 및 명시적 SELL escrow ledger 도입을 위한 버전 마이그레이션/롤백 계획 수립 (감사 A-02, A-03).
+
+---
+
+## ADR-002: 서버 스레드와 DB I/O 스레드 경계 분리
+
+- **상태**: 채택 (Accepted)
+- **배경**: Minecraft 서버 틱 스레드에서 DB 쿼리를 실행하면 TPS 저하와 서버 프리즈가 발생하고, 반대로 비동기 I/O 스레드에서 인벤토리/GUI를 조작하면 동시성 버그와 크래시가 발생한다.
+- **결정**:
+  - 모든 PostgreSQL 작업 및 블로킹 I/O는 `Suit.ioScope`(`SupervisorJob + Dispatchers.IO`)에서 실행한다 (`INV-THR-001`).
+  - 인벤토리, 플레이어, 월드, sgui 상태 조회/변경은 반드시 `server.execute`를 통해 서버 스레드에서 실행한다 (`INV-THR-002`).
+  - 비동기 지급 시 대상 플레이어의 동일 세션 접속 여부를 재검증한다 (`INV-THR-003`).
+
+---
+
+## ADR-003: 저장소 루트 `AGENTS.md`를 프로젝트 규칙 SSOT로 일원화
+
+- **상태**: 채택 (Accepted)
+- **배경**: 여러 AI 코딩 도구(`.clinerules`, `.agents/`, IDE 설정 등)에 프로젝트 규칙을 중복 작성하면 규칙 드리프트가 발생한다.
+- **결정**:
+  - 저장소 루트 `AGENTS.md`를 모든 에이전트가 공유하는 유일한 프로젝트 규칙 원본(SSOT)으로 유지한다.
+  - `.agent/`는 세부 아키텍처, 불변조건, 스펙, 계획, 감사 기록을 담고, 도구별 파일(`.agents/skills/`, `.clinerules` 등)은 `AGENTS.md`와 `.agent/` 문서를 참조하는 얇은 라우터/워크플로 역할만 수행한다.
+
+---
+
+## ADR-004: 아이템 정산 3단계 상태 전이 및 오래된 `DELIVERING` 자동 재지급 금지
+
+- **상태**: 채택 (Accepted)
+- **배경**: 인벤토리 삽입 직후 DB 확정 전에 서버가 크래시하면 아이템이 이미 지급되었는지 불명확해진다. 이때 자동 재지급하면 아이템 복사가 발생할 수 있다.
+- **결정**:
+  - 아이템 정산은 `AVAILABLE -> DELIVERING -> DELIVERED` 단일 토큰 기반으로 전이한다 (`INV-CNC-003`).
+  - 0개 지급 실패만 동일 토큰을 해제해 `AVAILABLE`로 되돌릴 수 있다.
+  - 결과가 불명확한 오래된 `DELIVERING` 행은 절대 자동 재지급하지 않고 감사 로그/관리자 수동 처리로 해결한다 (`INV-CNC-005`).
+- **후속 과제**: `reservedAt` 기반 주기 탐지, 관리자 조회/수동 확정 runbook 및 명령어 구현 (감사 A-01).
+
+---
+
+## ADR-005: 통합 테스트 전용 DB 자격 증명(`SUIT_TEST_DB_*`) 격리
+
+- **상태**: 채택 (Accepted)
+- **배경**: 동시성 통합 테스트가 개발/운영 DB에 접속해 테이블을 초기화하면 데이터 손실 위험이 크다.
+- **결정**:
+  - 통합 테스트는 `SUIT_TEST_DB_*` 환경 변수만 허용하며, `SUIT_DB_*` 기본값으로 폴백하지 않는다.
+  - 파괴적 setup/cleanup은 테스트 전용 격리 schema/database 내부에서만 실행한다.
+  - `SUIT_TEST_DB_*` 부재로 skip된 테스트는 통과가 아닌 **미검증**으로 보고한다.
+
+---
+
+## ADR-006: Minecraft 26.3 (비난독화) · Fabric Loom 1.19 · Java 25 · Kotlin DSL 채택
+
+- **상태**: 채택 (Accepted)
+- **배경**: Mojang이 연도 기반 버저닝(`26.x`)과 비난독화(Unobfuscated) 코드베이스로 전환하면서, 기존 1.21.x + Yarn + Java 21 기반 툴체인은 26.3을 지원하지 않는다.
+- **결정**:
+  - Minecraft `26.3` + Fabric Loader `0.20.1` + Fabric API `0.167.0+26.3` + Fabric Loom `1.19.4`를 사용한다.
+  - 비난독화 전환에 따라 Yarn 매핑 의존성을 제거하고, `implementation` 기반 의존성과 `loom.serverOnlyMinecraftJar()`를 적용한다.
+  - Gradle `9.8.2` (Kotlin DSL), Java `25`, Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`)로 초기 개발 환경을 표준화한다.
+
