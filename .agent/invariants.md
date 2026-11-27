@@ -2,7 +2,7 @@
 
 경제·인벤토리·주문·정산 변경은 아래 불변조건을 의무적으로 보존한다. ID는 안정적인 추적 키이며 의미를 다른 규칙으로 재사용하지 않는다. 변경 작업은 관련 ID를 스펙, 구현 주석 또는 테스트 이름, 추적표에 기록한다.
 
-상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-11-27` Phase 2 완료 기준)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`는 초기 감사 기준선과 잔여 `A-05` / `INV-THR-002~003` 항목을 보존한다.
+상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-11-27` Pre-Phase 3 Hardening 완료 기준, 23/23 `VERIFIED`)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`는 초기 감사 기준선과 해결 이력을 보존한다.
 
 ## Identity and availability
 
@@ -44,7 +44,7 @@
 
 ## Implementation and test traceability
 
-> 2026-11-27 MC 26.3 클린 베이스 기준 현행화 (Phase 2 MVP 완료: 바자 코어 + V3 슈트 영속화/3단계 지급/Permadeath + 2% 거래세 분리 + 31/31 테스트 통과).
+> 2026-11-27 MC 26.3 클린 베이스 기준 현행화 (Pre-Phase 3 Hardening 완료: `A-05` 운영 DB 가드 + `ServerSessionGuard` 스레드·세션 검증 + 23/23 `VERIFIED` + 41/41 테스트 통과).
 
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|
@@ -68,9 +68,9 @@
 | INV-INST-003 | `InventoryDelivery.calculateCapacity` | 36칸 부분스택·컴포넌트 일치·maxStackSize | `InventoryDeliveryTest` | VERIFIED |
 | INV-INST-004 | `BazaarCoordinator.deliverOrFallback`, `SuitService.finishSuitDelivery(..., false)` + `/suit claim` | `AVAILABLE` fallback 보존 | `InventoryDeliveryTest`, `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
 | INV-INST-005 | `BazaarCoordinator.instantSell` + `InventoryDelivery.removeExact` + `BazaarService.instantSell` | 실제 체결량 대금 즉시 지급, 미체결분 반환/정산 | `InventoryDeliveryTest` + `BazaarPostgresConcurrencyIntegrationTest` | VERIFIED |
-| INV-THR-001 | `Suit.ioScope`, `DatabaseHandle.dbQuery`, `StaleDeliveryMonitor`, `SuitService` | `Dispatchers.IO` | `SuitBootstrapTest`, `DatabasePostgresIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
-| INV-THR-002 | `PlayerJoinListener`, `BazaarCoordinator`, `SuitCommand`, `SuitDeathListener`, `SuitFlightController`, `MothershipSafezone`, `Bazaar*Gui` | server thread / `server.execute` | 정적 확인 | PARTIAL |
-| INV-THR-003 | `PlayerJoinListener`, `BazaarCoordinator.runOnValidatedPlayer`, `SuitCommand.deliverReservedSuit`: `playerList.getPlayer(uuid) === player` | 세션 객체 동일성 | 정적 확인 | PARTIAL |
+| INV-THR-001 | `Suit.ioScope`, `DatabaseHandle.dbQuery`, `ServerSessionGuard.checkNotOnBoundServerThread`, `StaleDeliveryMonitor`, `SuitService` | 바인딩된 서버 스레드 차단 + `Dispatchers.IO` | `SuitBootstrapTest`, `DatabasePostgresIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest`, `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest` | VERIFIED |
+| INV-THR-002 | `ServerSessionGuard` (`requireServerThread`, `runOnValidatedSession`, `runWithSessionCheck`), `PlayerJoinListener`, `BazaarCoordinator`, `SuitCommand`, `SuitDeathListener`, `SuitFlightController`, `MothershipSafezone`, `Bazaar*Gui` | server thread / `server.execute` | `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest` | VERIFIED |
+| INV-THR-003 | `ServerSessionGuard` (`isSameActiveSession`, `runOnValidatedSession`, `runWithSessionCheck`), `PlayerJoinListener`, `BazaarCoordinator.runOnValidatedPlayer`, `SuitCommand.deliverReservedSuit` | 세션 객체 참조 동일성(`===`) | `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest` | VERIFIED |
 
 `SUIT_TEST_DB_*`가 없으면 PostgreSQL 통합 테스트는 skip되며 그 실행에서는 미검증으로 보고한다.
 

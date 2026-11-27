@@ -1,30 +1,98 @@
 package prd.minecraft.suit.database
 
+enum class SuitEnvironmentMode {
+    DEV,
+    PROD;
+
+    companion object {
+        fun fromEnv(env: Map<String, String> = System.getenv()): SuitEnvironmentMode {
+            val raw = env["SUIT_ENV"]?.takeIf { it.isNotBlank() }
+                ?: env["SUIT_PROFILE"]?.takeIf { it.isNotBlank() }
+                ?: return DEV
+            return when (raw.trim().lowercase()) {
+                "dev", "development" -> DEV
+                "prod", "production" -> PROD
+                else -> throw IllegalArgumentException(
+                    "Unsupported SUIT_ENV/SUIT_PROFILE value '$raw'; expected 'dev' or 'prod'"
+                )
+            }
+        }
+    }
+}
+
 data class DatabaseConfig(
     val jdbcUrl: String,
     val username: String,
     val password: String,
     val schema: String? = null,
-    val maxPoolSize: Int = 10
+    val maxPoolSize: Int = 10,
+    val mode: SuitEnvironmentMode = SuitEnvironmentMode.DEV
 ) {
+    val redactedJdbcUrl: String
+        get() = redactJdbcUrl(jdbcUrl)
+
     companion object {
         const val DEFAULT_DEV_URL: String = "jdbc:postgresql://localhost:5432/suit_dev"
         const val DEFAULT_DEV_USER: String = "suit_dev"
 
+        private val URI_CREDENTIALS_REGEX = Regex("(jdbc:postgresql://)([^/@:]+):([^/@]+)@")
+        private val SENSITIVE_QUERY_PARAM_REGEX = Regex(
+            "([?&](?:password|pass|sslpassword|token|secret|apikey)=)[^&]*",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun redactJdbcUrl(rawUrl: String): String {
+            val maskedUserInfo = URI_CREDENTIALS_REGEX.replace(rawUrl) { match ->
+                "${match.groupValues[1]}${match.groupValues[2]}:***REDACTED***@"
+            }
+            return SENSITIVE_QUERY_PARAM_REGEX.replace(maskedUserInfo) { match ->
+                "${match.groupValues[1]}***REDACTED***"
+            }
+        }
+
         /**
          * Reads runtime database configuration from environment variables.
-         * Returns null when SUIT_DB_PASSWORD is missing so startup can log clearly without crashing.
+         * - DEV (default): returns null when SUIT_DB_PASSWORD is missing so local startup can disable DB cleanly;
+         *   falls back to localhost dev defaults for URL/user when omitted.
+         * - PROD (`SUIT_ENV=prod` or `SUIT_PROFILE=prod`): requires explicit non-blank SUIT_DB_URL,
+         *   SUIT_DB_USER, and SUIT_DB_PASSWORD with zero dev defaults (Audit A-05).
          */
         fun fromEnv(env: Map<String, String> = System.getenv()): DatabaseConfig? {
-            val password = env["SUIT_DB_PASSWORD"]?.takeIf { it.isNotBlank() } ?: return null
-            val url = env["SUIT_DB_URL"]?.takeIf { it.isNotBlank() } ?: DEFAULT_DEV_URL
-            val user = env["SUIT_DB_USER"]?.takeIf { it.isNotBlank() } ?: DEFAULT_DEV_USER
+            val mode = SuitEnvironmentMode.fromEnv(env)
+            val url = env["SUIT_DB_URL"]?.takeIf { it.isNotBlank() }
+            val user = env["SUIT_DB_USER"]?.takeIf { it.isNotBlank() }
+            val password = env["SUIT_DB_PASSWORD"]?.takeIf { it.isNotBlank() }
             val schema = env["SUIT_DB_SCHEMA"]?.takeIf { it.isNotBlank() }
+
+            if (mode == SuitEnvironmentMode.PROD) {
+                val missing = buildList {
+                    if (url == null) add("SUIT_DB_URL")
+                    if (user == null) add("SUIT_DB_USER")
+                    if (password == null) add("SUIT_DB_PASSWORD")
+                }
+                if (missing.isNotEmpty()) {
+                    throw IllegalStateException(
+                        "Production mode (SUIT_ENV=prod) requires explicit non-blank SUIT_DB_URL, SUIT_DB_USER, and SUIT_DB_PASSWORD (missing: ${missing.joinToString(", ")})"
+                    )
+                }
+                return DatabaseConfig(
+                    jdbcUrl = url!!,
+                    username = user!!,
+                    password = password!!,
+                    schema = schema,
+                    mode = SuitEnvironmentMode.PROD
+                )
+            }
+
+            if (password == null) {
+                return null
+            }
             return DatabaseConfig(
-                jdbcUrl = url,
-                username = user,
+                jdbcUrl = url ?: DEFAULT_DEV_URL,
+                username = user ?: DEFAULT_DEV_USER,
                 password = password,
-                schema = schema
+                schema = schema,
+                mode = SuitEnvironmentMode.DEV
             )
         }
 

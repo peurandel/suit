@@ -13,7 +13,7 @@
 - **언어 / 런타임**: Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`) + Coroutines (`SupervisorJob + Dispatchers.IO`)
 - **데이터베이스**: PostgreSQL 16 + Exposed ORM `1.6.1` + Flyway `11.20.3` + HikariCP `6.2.1` (`SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD`)
 - **서버 UI**: Polymer & sgui
-- **패키지 루트**: `prd.minecraft.suit` (`Suit`, `database`, `bazaar`, `exosuit`, `world`, `command`, `gui`, `event`)
+- **패키지 루트**: `prd.minecraft.suit` (`Suit`, `database`, `thread`, `bazaar`, `exosuit`, `world`, `command`, `gui`, `event`)
 
 ---
 
@@ -28,7 +28,7 @@
 2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 작업**:
    - `.agent/invariants.md` (23개 `INV-*` 불변조건 및 추적표)
    - `.agent/testing.md` (DoD 및 필수 동시성 테스트 트리거)
-   - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 감사 기준선 및 잔여 갭 `A-05` / `INV-THR-002~003` 현황)
+   - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 감사 기준선 및 전 항목 해결 이력)
 3. **Git 브랜치·커밋·동기화·릴리스 작업**:
    - `.agent/git/workflow.md`
 

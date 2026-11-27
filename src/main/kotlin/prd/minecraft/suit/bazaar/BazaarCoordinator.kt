@@ -7,6 +7,7 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.item.ItemStack
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
 
 /**
@@ -558,15 +559,20 @@ object BazaarCoordinator {
                 return@launch
             }
 
-            server.execute {
-                val stillSameSession = server.playerList.getPlayer(playerUuid) === player
-                val template = BazaarItemResolver.createTemplateStack(reservation.itemId)
-                val delivered = if (stillSameSession && template != null) {
-                    InventoryDelivery.insertUpTo(player.inventory, template, reservation.itemAmount).inserted
-                } else {
-                    0
-                }
-
+            ServerSessionGuard.runWithSessionCheck(
+                runtime = ServerSessionGuard.minecraftRuntime(server),
+                playerUuid = playerUuid,
+                expectedSession = player,
+                onValidSession = { activePlayer ->
+                    val template = BazaarItemResolver.createTemplateStack(reservation.itemId)
+                    if (template != null) {
+                        InventoryDelivery.insertUpTo(activePlayer.inventory, template, reservation.itemAmount).inserted
+                    } else {
+                        0
+                    }
+                },
+                onInvalidSession = { 0 }
+            ) { _, delivered ->
                 Suit.ioScope.launch {
                     try {
                         service.finishItemDelivery(reservation.settlementId, reservation.deliveryToken, delivered)
@@ -605,15 +611,22 @@ object BazaarCoordinator {
             return
         }
 
-        server.execute {
-            val stillSameSession = server.playerList.getPlayer(playerUuid) === player
-            val template = BazaarItemResolver.createTemplateStack(reservation.itemId)
-            val insertResult = if (stillSameSession && template != null) {
-                InventoryDelivery.insertUpTo(player.inventory, template, reservation.itemAmount)
-            } else {
+        ServerSessionGuard.runWithSessionCheck(
+            runtime = ServerSessionGuard.minecraftRuntime(server),
+            playerUuid = playerUuid,
+            expectedSession = player,
+            onValidSession = { activePlayer ->
+                val template = BazaarItemResolver.createTemplateStack(reservation.itemId)
+                if (template != null) {
+                    InventoryDelivery.insertUpTo(activePlayer.inventory, template, reservation.itemAmount)
+                } else {
+                    DeliveryInsertResult(reservation.itemAmount, 0, reservation.itemAmount)
+                }
+            },
+            onInvalidSession = {
                 DeliveryInsertResult(reservation.itemAmount, 0, reservation.itemAmount)
             }
-
+        ) { _, insertResult ->
             Suit.ioScope.launch {
                 try {
                     val completion = service.finishItemDelivery(
@@ -670,14 +683,17 @@ object BazaarCoordinator {
         tradeId: Long?,
         onValidatedServerResult: (delivered: Int, remainder: Int) -> Unit
     ) {
-        server.execute {
-            val stillSameSession = server.playerList.getPlayer(playerUuid) === player
-            val insertResult = if (stillSameSession) {
-                InventoryDelivery.insertUpTo(player.inventory, template, quantity)
-            } else {
+        ServerSessionGuard.runWithSessionCheck(
+            runtime = ServerSessionGuard.minecraftRuntime(server),
+            playerUuid = playerUuid,
+            expectedSession = player,
+            onValidSession = { activePlayer ->
+                InventoryDelivery.insertUpTo(activePlayer.inventory, template, quantity)
+            },
+            onInvalidSession = {
                 DeliveryInsertResult(requested = quantity, inserted = 0, remainder = quantity)
             }
-
+        ) { stillSameSession, insertResult ->
             if (insertResult.remainder > 0) {
                 Suit.ioScope.launch {
                     try {
@@ -713,11 +729,13 @@ object BazaarCoordinator {
         expectedPlayer: ServerPlayer,
         block: () -> Unit
     ) {
-        server.execute {
-            // INV-THR-002 & INV-THR-003: verify exact active player session on server thread.
-            if (server.playerList.getPlayer(playerUuid) === expectedPlayer) {
-                block()
-            }
+        // INV-THR-002 & INV-THR-003: verify exact active player session on server thread.
+        ServerSessionGuard.runOnValidatedSession(
+            runtime = ServerSessionGuard.minecraftRuntime(server),
+            playerUuid = playerUuid,
+            expectedSession = expectedPlayer
+        ) {
+            block()
         }
     }
 }

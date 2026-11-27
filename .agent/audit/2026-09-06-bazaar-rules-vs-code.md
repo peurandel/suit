@@ -1,9 +1,15 @@
 # Bazaar Rules-to-Code Audit — 2026-09-06
 
 > [!NOTE]
-> **상태 업데이트 (2026-11-27, MC 26.3 클린 베이스 Phase 2 완료 기준)**: 아래 본문은 2026-09-06 시점의 초기 감사 기준선(historical baseline)을 보존한 기록입니다.
-> - **해결 완료**: `A-01` (`StaleDeliveryMonitor` + `/bazaar admin stale` & `/suit admin stale`), `A-02` (Flyway `V1~V3` PostgreSQL `CHECK` 제약), `A-03` (`bazaar_escrow_ledger`), `A-04` (`initial_item_amount` & `parent_settlement_id`), 및 `.agent/testing.md`의 12개 필수 바자 동시성/보존 시나리오 (`BazaarPostgresConcurrencyIntegrationTest` 9/9, `InventoryDeliveryTest` 4/4, `SuitPostgresConcurrencyIntegrationTest` 5/5).
-> - **잔여 항목 (Phase 3 이전 보강 대상)**: `A-05` (`DatabaseConfig.fromEnv` 운영 환경 URL/User 명시 강제) 및 `INV-THR-002` / `INV-THR-003` 자동화 테스트(현재 `.agent/invariants.md` 기준 정적 확인 `PARTIAL`). 최신 추적 판정은 [invariants.md](file:///home/peurandel/suit/.agent/invariants.md)를 참조하세요.
+> **상태 업데이트 (2026-11-27, MC 26.3 클린 베이스 Pre-Phase 3 Hardening 완료 기준)**: 아래 본문은 2026-09-06 시점의 초기 감사 기준선(historical baseline)을 보존한 기록입니다.
+> - **해결 완료 (`A-01 ~ A-05` 전 항목 및 23/23 `INV-*` `VERIFIED`)**:
+>   - `A-01`: `StaleDeliveryMonitor` + `/bazaar admin stale` & `/suit admin stale`
+>   - `A-02`: Flyway `V1~V3` PostgreSQL `CHECK` 제약
+>   - `A-03`: `bazaar_escrow_ledger`
+>   - `A-04`: `initial_item_amount` & `parent_settlement_id`
+>   - `A-05`: `SuitEnvironmentMode.PROD` (`SUIT_ENV=prod` 시 명시적 `SUIT_DB_URL`/`SUIT_DB_USER`/`SUIT_DB_PASSWORD` 필수 검증) + `DatabaseConfig.redactJdbcUrl` 비밀정보 마스킹 로그 (`DatabaseConfigTest` 6/6)
+>   - 12개 필수 바자 동시성/보존 시나리오 (`BazaarPostgresConcurrencyIntegrationTest` 9/9, `InventoryDeliveryTest` 4/4, `SuitPostgresConcurrencyIntegrationTest` 5/5) 및 `INV-THR-001 ~ 003` 자동화 검증 (`ServerSessionGuard`, `ServerSessionGuardTest` 4/4, `ServerThreadSessionPostgresIntegrationTest` 2/2)
+> - 최신 추적 판정은 [invariants.md](file:///home/peurandel/suit/.agent/invariants.md) 및 [pre_phase3_hardening.md](file:///home/peurandel/suit/.agent/specs/pre_phase3_hardening.md)를 참조하세요.
 
 ## 목적과 범위
 

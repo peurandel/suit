@@ -2,7 +2,7 @@
 
 ## 현재 단계 (Phase)
 - **현재 위치**: **Phase 2 (최소 플레이 루프 MVP) 완료 → Phase 3 (콘텐츠 심화 & AI/길드 확장) 준비 완료**
-- **기준 브랜치**: `feature/pre-phase3-hardening` (`develop` `4545917` [Phase 0·Phase 1·Phase 2 병합 완료]에서 분기)
+- **기준 브랜치**: `develop` (`feature/pre-phase3-hardening` 병합 완료, Phase 3 분기 대기 상태)
 
 ## 현재 구현된 상태 (Minecraft 26.3 클린 베이스)
 - **빌드 및 런타임 환경**:
@@ -11,11 +11,12 @@
   - PostgreSQL JDBC `42.7.15`, Exposed ORM `1.6.1`, Flyway `11.20.3`, HikariCP `6.2.1`, JUnit `6.1.3`
   - MC 26.3 서버 사이드 UI/커스텀 아이템: `eu.pb4:polymer-core:0.18.7+26.3`, `eu.pb4:sgui:2.2.1+26.3` (`build.gradle.kts` JiJ 포함)
   - Cloud Shell 영속 사용자 공간 PostgreSQL `16` 클러스터 (`/home/peurandel/.local/share/suit/pg16-dev`, `~/.local/share/suit/env.sh`, `~/.local/share/suit/bin/suit-pg`) 및 격리 테스트 DB (`SUIT_TEST_DB_*`) 구성·검증 완료 (`2026-11-27`, `31/31` 통과, `0` skipped)
-- **진입점 및 이벤트 (`prd.minecraft.suit`, `prd.minecraft.suit.event`)**:
-  - `Suit`: `SuitItems.register()` (레지스트리 동결 전 Polymer 등록), `Suit.ioScope` (`SupervisorJob + Dispatchers.IO`) 비동기 DB 초기화, `PlayerJoinListener`/`SuitDeathListener`/`SuitFlightController`/`MothershipSafezone` 등록, `BalanceCommand`/`BazaarCommand`/`SuitCommand` 등록, `StaleDeliveryMonitor` 기동/종료
-  - `PlayerJoinListener`: 인증 UUID(`INV-IDN-001`) 기반 비동기 `upsertOnJoin` 및 `server.execute` 세션 재검증(`INV-THR-002`, `INV-THR-003`)
+- **진입점, 스레드 경계 및 이벤트 (`prd.minecraft.suit`, `prd.minecraft.suit.thread`, `prd.minecraft.suit.event`)**:
+  - `Suit`: `SuitItems.register()` (레지스트리 동결 전 Polymer 등록), `Suit.ioScope` (`SupervisorJob + Dispatchers.IO`) 비동기 DB 초기화, `ServerSessionGuard.bindServerThread`/`clearServerThread`, `PlayerJoinListener`/`SuitDeathListener`/`SuitFlightController`/`MothershipSafezone` 등록, `BalanceCommand`/`BazaarCommand`/`SuitCommand` 등록, `StaleDeliveryMonitor` 기동/종료
+  - `ServerSessionGuard`: 바인딩된 서버 스레드에서 `DatabaseHandle.dbQuery` 호출 즉시 차단(`INV-THR-001`), 서버 스레드 전용 실행(`INV-THR-002`) 및 동일 세션 참조 동일성(`===`) 재검증(`INV-THR-003`)
+  - `PlayerJoinListener`: 인증 UUID(`INV-IDN-001`) 기반 비동기 `upsertOnJoin` 및 `BazaarCoordinator.runOnValidatedPlayer` 세션 재검증(`INV-THR-002`, `INV-THR-003`)
 - **데이터베이스 (`prd.minecraft.suit.database`, `src/main/resources/db/migration/`)**:
-  - `DatabaseConfig`: `SUIT_DB_*`와 `SUIT_TEST_DB_*` 엄격 분리 (`ADR-005`)
+  - `DatabaseConfig` & `SuitEnvironmentMode`: `SUIT_DB_*`와 `SUIT_TEST_DB_*` 엄격 분리 (`ADR-005`), `SUIT_ENV=prod` 시 URL/User/Password 명시 강제 및 미지원 프로필 즉시 실패, `redactJdbcUrl` 비밀정보 마스킹 (`Audit A-05`, `ADR-009`)
   - `DatabaseHandle` / `DatabaseManager`: HikariCP (`currentSchema` 세션 레벨 스키마 바인딩) + Flyway + Exposed `Database` + `Dispatchers.IO` 트랜잭션 래퍼
   - `V1__create_users_table.sql`: `users` 테이블 및 `CHECK (balance >= 0)`
   - `V2__create_bazaar_tables.sql`: `bazaar_items`, `bazaar_orders`, `bazaar_escrow_ledger`, `bazaar_trades`, `bazaar_settlements` + DB `CHECK` 제약 (Audit `A-02`), SELL 에스크로 원장 (`A-03`), 정산 분할 추적 `initial_item_amount`/`parent_settlement_id` (`A-04`), 분석 복합 인덱스
@@ -38,9 +39,9 @@
   - 슈트 5대 파츠 풀세트 및 특수 무기·가젯, 비정형 경매장(Auction House), 공장 AI 2-Tier (하위 룰 엔진 → 상위 Hermes LLM), 길드 함선 인스턴스·차원추진체 결투·청사진 자동 시공
 
 ## 검증 상태 (2026-11-27)
-- 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`) 환경에서 `./gradlew test build --offline --no-daemon --rerun-tasks` 성공 (**총 31/31 통과, skipped 0건, failures 0건, errors 0건**) 및 `suit-0.1.0-SNAPSHOT.jar` (1.1M) 생성 확인
+- 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`) 환경에서 `./gradlew test build --offline --no-daemon --rerun-tasks` 성공 (**11개 스위트 총 41/41 통과, skipped 0건, failures 0건, errors 0건**) 및 `suit-0.1.0-SNAPSHOT.jar` (1.1M) 생성 확인
   - `SuitBootstrapTest` (1/1 통과)
-  - `DatabaseConfigTest` (2/2 통과 — `ADR-005` 비폴백 검증)
+  - `DatabaseConfigTest` (6/6 통과 — `ADR-005` 비폴백, `A-05` `DEV`/`PROD` 가드·미지원 프로필 거부·URL 마스킹)
   - `DatabasePostgresIntegrationTest` (3/3 통과 — Flyway V1~V3, `upsertOnJoin`, `INV-CONS-004` 음수 잔고 DB `CHECK`, 동시 접속 경합)
   - `LazyStorageFeeCalculatorTest` (2/2 통과 — 지연 보관료 계산 및 100% 상한)
   - `InventoryDeliveryTest` (4/4 통과 — `INV-INST-001 ~ 005`)
@@ -48,9 +49,13 @@
   - `BazaarPostgresConcurrencyIntegrationTest` (9/9 통과 — Phase 1 P0 동시성/복구/보관료 전 시나리오)
   - `ImpulseThrusterPhysicsTest` (4/4 통과 — 고도 대기 밀도/추력/페널티 수식, 2스택 충전·지연 냉각, 과열/연료 부족 거부, `MothershipSafezone` 경계)
   - `SuitPostgresConcurrencyIntegrationTest` (5/5 통과 — `INV-CNC-002`/`INV-CONS-004` 동시 슈트 구매 잔고 초과 방지, `INV-CNC-003`/`INV-CNC-004`/`INV-CNC-005` 25스레드 슈트 지급 단일 토큰·타인 차단·0개 복귀, `INV-CNC-005` stale 슈트 `DELIVERING` 탐지 및 수동 복구, `INV-CONS-001` 20스레드 동시 사망 Permadeath 1회 전이, `INV-CONS-005` 2% 거래세 분리·상한·슈트 구매·지급·사망 소멸 Phase 2 수직 루프)
+  - `ServerSessionGuardTest` (4/4 통과 — `INV-THR-001` 서버 스레드 `dbQuery` 차단, `INV-THR-002` 오프스레드 거부/서버 스레드 실행, `INV-THR-003` 연결 종료·재접속 세션 교체 억제, `runWithSessionCheck`)
+  - `ServerThreadSessionPostgresIntegrationTest` (2/2 통과 — `INV-THR-001 ~ 003` 바자/슈트 비동기 지급 중 재접속 시 `AVAILABLE` 보존 및 서버 스레드 전용 인벤토리 지급)
 - `git diff --check` 통과
+- **불변조건 추적 상태**: `.agent/invariants.md` 기준 **23/23 `VERIFIED`** (`A-01 ~ A-05` 전 항목 해결)
 
 ## 스펙 및 설계 문서 (`.agent/specs/`, `.agent/plans/`)
+- `.agent/specs/pre_phase3_hardening.md`: Pre-Phase 3 Hardening (`A-05` 운영 DB 설정 가드, `ServerSessionGuard` 스레드·세션 검증 및 23/23 `INV-*` 완료) 스펙 및 추적표
 - `.agent/specs/phase2_suit_mvp.md`: Phase 2 최소 플레이 루프 MVP (표준 슈트 Mk.1, V3 지급/영구파괴, Impulse 비행, 모선 안전구역, 2% 거래세) 스펙 및 추적표
 - `.agent/specs/feature_bazaar_consistency.md`: 바자 정합성·즉시 지급·정산함 스펙
 - `.agent/specs/bazaar_storage_fee_and_p0_concurrency.md`: 바자 보관료 지연 정산 및 P0 동시성·DB CHECK·SELL escrow·stale DELIVERING runbook 설계서

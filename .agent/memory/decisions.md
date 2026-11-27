@@ -92,3 +92,13 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 시간순으로 �
   - 런타임 비행 상태(`SuitFlightController`)는 플레이어 UUID가 아닌 `suit_uuid` 단위로 격리하고, `SuitDeathListener`가 `ALLOW_DEATH` 단계에서 흉갑 슬롯을 비운 뒤 즉시 런타임 캐시를 무효화하고 PostgreSQL에서 `ACTIVE -> DESTROYED`를 1회 전이한다.
   - `V3__create_suits_table.sql`에서 `bazaar_trades.trade_tax` 컬럼을 추가해 `storage_fee`와 거래세를 분리 기록하고 `(storage_fee + trade_tax) <= total_price` DB `CHECK` 제약을 강제한다.
 
+---
+
+## ADR-009: 운영 환경 DB 명시 설정 강제(A-05) 및 ServerSessionGuard 기반 스레드·세션 불변조건 런타임 검증
+
+- **상태**: 채택 (Accepted)
+- **배경**: 초기 감사 `A-05`에서 지적된 `DatabaseConfig.fromEnv`의 개발용 URL/User 기본값 폴백은 운영 배포 오설정 위험이 있었으며, `INV-THR-002`/`INV-THR-003`는 정적 감사만 존재하고 자동화 검증이 부재했다.
+- **결정**:
+  - `SuitEnvironmentMode` (`DEV` / `PROD`, `SUIT_ENV` 또는 `SUIT_PROFILE`)를 도입해 `PROD` 모드에서는 `SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD` 모두 명시하지 않으면 즉시 예외로 차단하고 미지원 프로필 문자열도 거부한다. 또한 `DatabaseConfig.redactJdbcUrl`로 시작 로그 내 URI/쿼리 비밀정보를 마스킹한다.
+  - `prd.minecraft.suit.thread.ServerSessionGuard`를 도입해 `SERVER_STARTED`에 서버 스레드를 바인딩하고 `DatabaseHandle.dbQuery` 진입 전 서버 스레드 동기 호출을 즉시 차단(`INV-THR-001`)하며, `BazaarCoordinator`·`PlayerJoinListener`·`SuitCommand`의 비동기 후속 처리를 `runOnValidatedSession`/`runWithSessionCheck`로 통합해 서버 스레드 실행(`INV-THR-002`) 및 동일 세션 참조 동일성(`INV-THR-003`)을 단위·PostgreSQL 통합 테스트로 검증한다.
+

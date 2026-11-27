@@ -4,6 +4,7 @@ import kotlinx.coroutines.launch
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.network.chat.Component
 import prd.minecraft.suit.Suit
+import prd.minecraft.suit.bazaar.BazaarCoordinator
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.database.UserRepository
 
@@ -26,10 +27,7 @@ object PlayerJoinListener {
                 try {
                     val user = UserRepository(handle).upsertOnJoin(playerUuid, username)
                     // INV-THR-002 & INV-THR-003: re-enter server thread and revalidate exact player session.
-                    server.execute {
-                        if (server.playerList.getPlayer(playerUuid) !== player) {
-                            return@execute
-                        }
+                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                         val message = if (user.isFirstJoin) {
                             "[Suit] 환영합니다, ${user.username}! 계정이 등록되었습니다. (잔고: ${user.balance})"
                         } else {

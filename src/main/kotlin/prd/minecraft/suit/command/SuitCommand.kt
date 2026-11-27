@@ -23,6 +23,7 @@ import prd.minecraft.suit.exosuit.SuitDeliveryReservation
 import prd.minecraft.suit.exosuit.SuitFlightController
 import prd.minecraft.suit.exosuit.SuitMk1Spec
 import prd.minecraft.suit.exosuit.SuitService
+import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
 
 /**
@@ -290,15 +291,16 @@ object SuitCommand {
         reservation: SuitDeliveryReservation,
         onValidatedResult: (delivered: Boolean) -> Unit
     ) {
-        server.execute {
-            val stillSameSession = server.playerList.getPlayer(playerUuid) === player
-            val delivered = if (stillSameSession) {
+        ServerSessionGuard.runWithSessionCheck(
+            runtime = ServerSessionGuard.minecraftRuntime(server),
+            playerUuid = playerUuid,
+            expectedSession = player,
+            onValidSession = { activePlayer ->
                 val boundStack = StandardSuitMk1Item.createBoundStack(reservation.suitUuid, reservation.modelId)
-                InventoryDelivery.insertUpTo(player.inventory, boundStack, 1).inserted == 1
-            } else {
-                false
-            }
-
+                InventoryDelivery.insertUpTo(activePlayer.inventory, boundStack, 1).inserted == 1
+            },
+            onInvalidSession = { false }
+        ) { stillSameSession, delivered ->
             Suit.ioScope.launch {
                 try {
                     SuitService(handle).finishSuitDelivery(
