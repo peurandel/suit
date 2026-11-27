@@ -80,3 +80,15 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 시간순으로 �
   - DB 커넥션 풀은 `HikariCP` (`6.2.1`)를 사용하고 `DatabaseHandle` 단위로 수명주기를 관리해 런타임(`DatabaseManager`)과 격리 스키마 통합 테스트(`SUIT_TEST_DB_*`)를 분리한다.
   - 서버 사이드 UI/커스텀 아이템용 `eu.pb4:polymer-core` (`0.18.7+26.3`) 및 `eu.pb4:sgui` (`2.2.1+26.3`)의 Minecraft 26.3 호환 빌드가 `https://maven.nucleoid.xyz`에 존재함을 사전 확인했다.
 
+---
+
+## ADR-008: Polymer 기반 슈트 UUID 영속화, 3단계 지급 보존 및 착용 사망 Permadeath 파이프라인
+
+- **상태**: 채택 (Accepted)
+- **배경**: Phase 2 최소 플레이 루프에서 바닐라 클라이언트 호환성을 유지하면서 슈트 아이템을 지급하고, 구매 직후 세션 이탈·인벤토리 경합으로 슈트가 소실되지 않으며, 사망 시 드롭 없이 영구 파괴되어야 한다. 또한 바자 거래세(2%)는 기존 지연 보관료(`storage_fee`)와 분리해 독립 감사 가능해야 한다.
+- **결정**:
+  - `StandardSuitMk1Item`은 `SimplePolymerItem`으로 구현해 바닐라 `Items.NETHERITE_CHESTPLATE`로 투영하고 `DataComponents.CUSTOM_DATA`에 PostgreSQL `suits.suit_uuid`를 바인딩한다.
+  - 슈트 지급도 바자 정산(`ADR-004`)과 동일하게 `suits.delivery_status`(`AVAILABLE -> DELIVERING -> DELIVERED`) + `delivery_token` 3단계 전이를 적용하여 세션 이탈·인벤토리 부족 시 `AVAILABLE`로 안전 복귀(`/suit claim`)하고, 오래된 `DELIVERING`은 자동 재지급 없이 `StaleDeliveryMonitor` 및 `/suit admin stale`로 수동 처리한다.
+  - 런타임 비행 상태(`SuitFlightController`)는 플레이어 UUID가 아닌 `suit_uuid` 단위로 격리하고, `SuitDeathListener`가 `ALLOW_DEATH` 단계에서 흉갑 슬롯을 비운 뒤 즉시 런타임 캐시를 무효화하고 PostgreSQL에서 `ACTIVE -> DESTROYED`를 1회 전이한다.
+  - `V3__create_suits_table.sql`에서 `bazaar_trades.trade_tax` 컬럼을 추가해 `storage_fee`와 거래세를 분리 기록하고 `(storage_fee + trade_tax) <= total_price` DB `CHECK` 제약을 강제한다.
+

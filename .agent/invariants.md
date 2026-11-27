@@ -44,33 +44,33 @@
 
 ## Implementation and test traceability
 
-> 2026-11-27 MC 26.3 클린 베이스 기준 현행화 (Phase 1 전체 완료: 바자 코어 엔진 + PostgreSQL P0 동시성 테스트 + `InventoryDelivery` · `/balance` · `/bazaar` · `StaleDeliveryMonitor` · `sgui` GUI).
+> 2026-11-27 MC 26.3 클린 베이스 기준 현행화 (Phase 2 MVP 완료: 바자 코어 + V3 슈트 영속화/3단계 지급/Permadeath + 2% 거래세 분리 + 31/31 테스트 통과).
 
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|
-| INV-IDN-001 | `PlayerJoinListener`, `BalanceCommand`, `BazaarCommand`, `BazaarCoordinator` (`playerOrException.uuid`) | `users.uuid` PK, owner UUID predicate | 정적 확인 + 통합 테스트 | VERIFIED |
+| INV-IDN-001 | `PlayerJoinListener`, `BalanceCommand`, `BazaarCommand`, `BazaarCoordinator`, `SuitCommand` (`playerOrException.uuid`) | `users.uuid` PK, owner UUID predicate | 정적 확인 + 통합 테스트 | VERIFIED |
 | INV-IDN-002 | `BazaarService`: maker UUID만 사용 | persisted order/settlement | `BazaarPostgresConcurrencyIntegrationTest` (offline BUY/SELL maker) | VERIFIED |
 | INV-IDN-003 | `bazaar_orders` 영속 상태 | 재시작/재접속 시 활성 주문 유지 | `BazaarPostgresConcurrencyIntegrationTest` (DB 풀 재접속 테스트) | VERIFIED |
 | INV-IDN-004 | `BazaarService` matching 경로에 player 조회 없음 | persisted UUID | `BazaarPostgresConcurrencyIntegrationTest` | VERIFIED |
-| INV-CONS-001 | `BazaarService`: trade + settlement 단일 트랜잭션 | 단일 PostgreSQL transaction + CHECK | `BazaarPostgresConcurrencyIntegrationTest` | VERIFIED |
+| INV-CONS-001 | `BazaarService` (trade+settlement 단일 트랜잭션), `SuitService.destroySuitOnDeath` (`suit_events`) | 단일 PostgreSQL transaction + CHECK | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
 | INV-CONS-002 | `placeBuyOrder`, `cancelOrder` | user/order `FOR UPDATE` | `BazaarPostgresConcurrencyIntegrationTest` (부분 체결 후 취소, 동시 BUY) | VERIFIED |
 | INV-CONS-003 | `placeSellOrder`, `consumeEscrowLedger`, `releaseEscrowLedger` | `bazaar_escrow_ledger` + order `FOR UPDATE` + CHECK | `BazaarPostgresConcurrencyIntegrationTest` (overfill, match-vs-cancel, partial cancel) | VERIFIED |
-| INV-CONS-004 | `V1`/`V2` PostgreSQL `CHECK`, `BazaarService` | `balance >= 0`, `0 <= filled <= initial`, `FOR UPDATE` | `DatabasePostgresIntegrationTest`, `BazaarPostgresConcurrencyIntegrationTest` | VERIFIED |
-| INV-CONS-005 | `insertTrade` + maker settlement + taker result | 단일 matching transaction | `BazaarPostgresConcurrencyIntegrationTest` | VERIFIED |
-| INV-CONS-006 | `finishItemDelivery` + child remainder settlement | `initial_item_amount`, `parent_settlement_id`, token + `FOR UPDATE` | `BazaarPostgresConcurrencyIntegrationTest` (40/64 부분 지급 분할) | VERIFIED |
+| INV-CONS-004 | `V1`/`V2`/`V3` PostgreSQL `CHECK`, `BazaarService`, `SuitService` | `balance >= 0`, `0 <= filled <= initial`, `suits` fuel/heat/delivery CHECK, `FOR UPDATE` | `DatabasePostgresIntegrationTest`, `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
+| INV-CONS-005 | `insertTrade` (`storage_fee` + `trade_tax`) + maker settlement + taker result | 단일 matching transaction, fee cap CHECK | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
+| INV-CONS-006 | `finishItemDelivery` + child remainder settlement, `SuitService.finishSuitDelivery` | `initial_item_amount`, `parent_settlement_id`, token + `FOR UPDATE`, `suit_events` | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
 | INV-CNC-001 | `lockActiveOrders`, `cancelOrder` | 동일 order `FOR UPDATE` + `status = 'ACTIVE'` | `BazaarPostgresConcurrencyIntegrationTest` (BUY/SELL 60회 match-vs-cancel) | VERIFIED |
-| INV-CNC-002 | `lockUserBalance`, `updateUserBalance` | `users` `FOR UPDATE` | `BazaarPostgresConcurrencyIntegrationTest` (동시 10품목 BUY) | VERIFIED |
-| INV-CNC-003 | `reserveItemSettlement`, `finishItemDelivery` | owner+AVAILABLE, token+DELIVERING `FOR UPDATE` | `BazaarPostgresConcurrencyIntegrationTest` (25스레드 동시 item claim) | VERIFIED |
-| INV-CNC-004 | cancel/claim/reserve owner UUID + delivery token | UUID/token SQL predicate | `BazaarPostgresConcurrencyIntegrationTest` (타인 claim/reserve 차단) | VERIFIED |
-| INV-CNC-005 | conditional coin/item claim, `findStaleDeliveries`, `resolveStaleDelivery` | status/token `FOR UPDATE`, 자동 재지급 금지 | `BazaarPostgresConcurrencyIntegrationTest` (25스레드 coin claim, stale DELIVERING) | VERIFIED |
-| INV-INST-001 | `BazaarCoordinator.instantBuy` + `InventoryDelivery.canFitAll` | DB 호출 전 서버 스레드 36칸 검사 | `InventoryDeliveryTest` | VERIFIED |
+| INV-CNC-002 | `BazaarService`, `SuitService.purchaseSuit` | `users` `FOR UPDATE` | `BazaarPostgresConcurrencyIntegrationTest` (동시 10품목 BUY), `SuitPostgresConcurrencyIntegrationTest` (15스레드 동시 슈트 구매) | VERIFIED |
+| INV-CNC-003 | `reserveItemSettlement`, `finishItemDelivery`, `SuitService.reserveSuitDelivery`, `finishSuitDelivery` | owner+AVAILABLE, token+DELIVERING `FOR UPDATE` | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` (25스레드 동시 슈트 예약/복귀) | VERIFIED |
+| INV-CNC-004 | cancel/claim/reserve/suit-reserve owner UUID + delivery token | UUID/token SQL predicate | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` (타인 예약 차단) | VERIFIED |
+| INV-CNC-005 | conditional coin/item/suit claim, `findStaleDeliveries`, `findStaleSuitDeliveries`, `resolveStale*` | status/token `FOR UPDATE`, 자동 재지급 금지 | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` (stale DELIVERING 감시 및 수동 복구) | VERIFIED |
+| INV-INST-001 | `BazaarCoordinator.instantBuy`, `SuitCommand` (`/suit buy`) + `InventoryDelivery.canFitAll` | DB 호출 전 서버 스레드 36칸 검사 | `InventoryDeliveryTest` | VERIFIED |
 | INV-INST-002 | `BazaarCoordinator.instantBuy` + `InventoryDelivery.canFitAll` | 용량 부족 시 DB 변경 전 전체 거부 | `InventoryDeliveryTest` | VERIFIED |
 | INV-INST-003 | `InventoryDelivery.calculateCapacity` | 36칸 부분스택·컴포넌트 일치·maxStackSize | `InventoryDeliveryTest` | VERIFIED |
-| INV-INST-004 | `BazaarCoordinator.deliverOrFallback` + `InventoryDelivery.insertUpTo` + `createFallbackItemSettlement` | `AVAILABLE` fallback settlement | `InventoryDeliveryTest` + `BazaarPostgresConcurrencyIntegrationTest` | VERIFIED |
+| INV-INST-004 | `BazaarCoordinator.deliverOrFallback`, `SuitService.finishSuitDelivery(..., false)` + `/suit claim` | `AVAILABLE` fallback 보존 | `InventoryDeliveryTest`, `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
 | INV-INST-005 | `BazaarCoordinator.instantSell` + `InventoryDelivery.removeExact` + `BazaarService.instantSell` | 실제 체결량 대금 즉시 지급, 미체결분 반환/정산 | `InventoryDeliveryTest` + `BazaarPostgresConcurrencyIntegrationTest` | VERIFIED |
-| INV-THR-001 | `Suit.ioScope`, `DatabaseHandle.dbQuery`, `StaleDeliveryMonitor` | `Dispatchers.IO` | `SuitBootstrapTest`, `DatabasePostgresIntegrationTest` | VERIFIED |
-| INV-THR-002 | `PlayerJoinListener`, `BazaarCoordinator`, `BazaarMarketGui`, `BazaarSettlementGui`: `server.execute` | server executor | 정적 확인 | PARTIAL |
-| INV-THR-003 | `PlayerJoinListener`, `BazaarCoordinator.runOnValidatedPlayer`: `playerList.getPlayer(uuid) === player` | 세션 객체 동일성 | 정적 확인 | PARTIAL |
+| INV-THR-001 | `Suit.ioScope`, `DatabaseHandle.dbQuery`, `StaleDeliveryMonitor`, `SuitService` | `Dispatchers.IO` | `SuitBootstrapTest`, `DatabasePostgresIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
+| INV-THR-002 | `PlayerJoinListener`, `BazaarCoordinator`, `SuitCommand`, `SuitDeathListener`, `SuitFlightController`, `MothershipSafezone`, `Bazaar*Gui` | server thread / `server.execute` | 정적 확인 | PARTIAL |
+| INV-THR-003 | `PlayerJoinListener`, `BazaarCoordinator.runOnValidatedPlayer`, `SuitCommand.deliverReservedSuit`: `playerList.getPlayer(uuid) === player` | 세션 객체 동일성 | 정적 확인 | PARTIAL |
 
 `SUIT_TEST_DB_*`가 없으면 PostgreSQL 통합 테스트는 skip되며 그 실행에서는 미검증으로 보고한다.
 

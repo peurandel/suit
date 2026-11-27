@@ -156,6 +156,10 @@ class BazaarService(
                 filledAt = fillTime,
                 feeRatePerHour = pricingConfig.storageFeeRatePerHour
             )
+            val rawTradeTax = kotlin.math.floor(grossProceeds.toDouble() * pricingConfig.tradeTaxRate).toLong()
+                .coerceIn(0L, grossProceeds)
+            val effectiveTax = rawTradeTax.coerceAtMost(grossProceeds - feeResult.storageFee)
+            val netProceeds = grossProceeds - feeResult.storageFee - effectiveTax
 
             val newFilled = order.filledAmount + fillQty
             val newStatus = if (newFilled == order.initialAmount) OrderStatus.FILLED else OrderStatus.ACTIVE
@@ -173,16 +177,17 @@ class BazaarService(
                 unitPrice = order.unitPrice,
                 totalPrice = grossProceeds,
                 storageFee = feeResult.storageFee,
+                tradeTax = effectiveTax,
                 createdAt = fillTime
             )
             trades += trade
 
-            if (feeResult.netProceeds > 0L) {
+            if (netProceeds > 0L) {
                 insertCoinSettlement(
                     conn = conn,
                     ownerUuid = order.ownerUuid,
                     reason = SettlementReason.MAKER_SELL_PROCEEDS,
-                    coinAmount = feeResult.netProceeds,
+                    coinAmount = netProceeds,
                     orderId = order.id,
                     tradeId = trade.id
                 )
@@ -235,6 +240,9 @@ class BazaarService(
 
             val fillQty = minOf(remainingToSell, orderRemaining)
             val totalPrice = Math.multiplyExact(fillQty.toLong(), order.unitPrice)
+            val tradeTax = kotlin.math.floor(totalPrice.toDouble() * pricingConfig.tradeTaxRate).toLong()
+                .coerceIn(0L, totalPrice)
+            val netEarned = totalPrice - tradeTax
 
             val newFilled = order.filledAmount + fillQty
             val newStatus = if (newFilled == order.initialAmount) OrderStatus.FILLED else OrderStatus.ACTIVE
@@ -251,6 +259,7 @@ class BazaarService(
                 unitPrice = order.unitPrice,
                 totalPrice = totalPrice,
                 storageFee = 0L,
+                tradeTax = tradeTax,
                 createdAt = fillTime
             )
             trades += trade
@@ -266,7 +275,7 @@ class BazaarService(
                 parentSettlementId = null
             )
 
-            totalEarned = Math.addExact(totalEarned, totalPrice)
+            totalEarned = Math.addExact(totalEarned, netEarned)
             totalFilled += fillQty
             remainingToSell -= fillQty
         }
@@ -926,11 +935,12 @@ class BazaarService(
         unitPrice: Long,
         totalPrice: Long,
         storageFee: Long,
+        tradeTax: Long = 0L,
         createdAt: Instant
     ): BazaarTradeRecord {
         val sql = """
-            INSERT INTO bazaar_trades (order_id, item_id, maker_uuid, taker_uuid, maker_side, quantity, unit_price, total_price, storage_fee, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO bazaar_trades (order_id, item_id, maker_uuid, taker_uuid, maker_side, quantity, unit_price, total_price, storage_fee, trade_tax, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING *
         """.trimIndent()
         return conn.prepareStatement(sql).use { stmt ->
@@ -943,7 +953,8 @@ class BazaarService(
             stmt.setLong(7, unitPrice)
             stmt.setLong(8, totalPrice)
             stmt.setLong(9, storageFee)
-            stmt.setTimestamp(10, Timestamp.from(createdAt))
+            stmt.setLong(10, tradeTax)
+            stmt.setTimestamp(11, Timestamp.from(createdAt))
             stmt.executeQuery().use { rs ->
                 check(rs.next()) { "Expected RETURNING row from bazaar_trades insert" }
                 rs.toTradeRecord()
@@ -1037,6 +1048,7 @@ class BazaarService(
         unitPrice = getLong("unit_price"),
         totalPrice = getLong("total_price"),
         storageFee = getLong("storage_fee"),
+        tradeTax = getLong("trade_tax"),
         createdAt = getTimestamp("created_at").toInstant()
     )
 

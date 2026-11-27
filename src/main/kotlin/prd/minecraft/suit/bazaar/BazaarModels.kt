@@ -29,12 +29,24 @@ enum class StaleResolutionAction {
 }
 
 data class BazaarPricingConfig(
-    val storageFeeRatePerHour: Double = 0.0
+    val storageFeeRatePerHour: Double = 0.0,
+    val tradeTaxRate: Double = 0.0
 ) {
     init {
         require(storageFeeRatePerHour >= 0.0 && storageFeeRatePerHour.isFinite()) {
             "storageFeeRatePerHour must be finite and non-negative"
         }
+        require(tradeTaxRate >= 0.0 && tradeTaxRate <= 1.0 && tradeTaxRate.isFinite()) {
+            "tradeTaxRate must be finite and in [0.0, 1.0]"
+        }
+    }
+
+    companion object {
+        /** Phase 2 default: 2% basic trade tax (roadmap_v1_detail.md Phase 2). */
+        val PHASE2_DEFAULT = BazaarPricingConfig(
+            storageFeeRatePerHour = 0.0,
+            tradeTaxRate = 0.02
+        )
     }
 }
 
@@ -90,6 +102,7 @@ data class BazaarTradeRecord(
     val unitPrice: Long,
     val totalPrice: Long,
     val storageFee: Long,
+    val tradeTax: Long = 0L,
     val createdAt: Instant
 )
 

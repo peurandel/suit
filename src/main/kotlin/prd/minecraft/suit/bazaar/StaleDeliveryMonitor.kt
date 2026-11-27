@@ -6,6 +6,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.exosuit.SuitRecord
+import prd.minecraft.suit.exosuit.SuitService
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -53,6 +55,17 @@ object StaleDeliveryMonitor {
                     Suit.logger.warn("  -> {}", formatStaleSummary(record))
                 }
             }
+            val staleSuits = SuitService(handle).findStaleSuitDeliveries(staleThresholdMinutes)
+            if (staleSuits.isNotEmpty()) {
+                Suit.logger.warn(
+                    "Detected {} stale DELIVERING suit(s) older than {} minutes (INV-CNC-005: manual audit required; auto-reissue disabled):",
+                    staleSuits.size,
+                    staleThresholdMinutes
+                )
+                for (suit in staleSuits) {
+                    Suit.logger.warn("  -> {}", formatStaleSuitSummary(suit))
+                }
+            }
             stale
         } catch (ex: Exception) {
             Suit.logger.error("Failed to check stale DELIVERING settlements", ex)
@@ -62,5 +75,8 @@ object StaleDeliveryMonitor {
 
     fun formatStaleSummary(record: BazaarSettlementRecord): String =
         "#${record.id} | owner=${record.ownerUuid} | item=${record.itemId ?: "-"} x${record.itemAmount} | reservedAt=${record.reservedAt} | token=${record.deliveryToken}"
+
+    fun formatStaleSuitSummary(record: SuitRecord): String =
+        "suit=${record.suitUuid} | owner=${record.ownerUuid} | model=${record.modelId} | reservedAt=${record.deliveryReservedAt} | token=${record.deliveryToken}"
 }
 

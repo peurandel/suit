@@ -32,6 +32,8 @@ dependencies {
     implementation("net.fabricmc:fabric-language-kotlin:${providers.gradleProperty("fabric_kotlin_version").get()}")
     implementation("eu.pb4:sgui:${providers.gradleProperty("sgui_version").get()}")
     include("eu.pb4:sgui:${providers.gradleProperty("sgui_version").get()}")
+    implementation("eu.pb4:polymer-core:${providers.gradleProperty("polymer_version").get()}")
+    include("eu.pb4:polymer-core:${providers.gradleProperty("polymer_version").get()}")
 
     // PostgreSQL + Exposed ORM + Flyway + HikariCP
     val exposedVersion = providers.gradleProperty("exposed_version").get()

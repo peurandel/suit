@@ -23,7 +23,7 @@ import java.util.UUID
 object BazaarCoordinator {
     fun serviceOrNull(): BazaarService? {
         val handle = DatabaseManager.handleOrNull() ?: return null
-        return BazaarService(handle)
+        return BazaarService(handle, BazaarPricingConfig.PHASE2_DEFAULT)
     }
 
     /**
