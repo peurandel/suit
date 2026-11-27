@@ -20,10 +20,10 @@
 - [x] 명령어(`/balance`, `/bazaar ...`) 및 오래된 `DELIVERING` 주기 탐지(`StaleDeliveryMonitor`)·관리자 명령어(`/bazaar admin stale list|resolve`) 구현
 - [x] `sgui` (`2.2.1+26.3`) 기반 바자 거래(`BazaarMarketGui`) 및 정산함(`BazaarSettlementGui`) GUI 연동
 
-## Phase 2: 최소 플레이 루프 MVP (예정)
-- [ ] `polymer-core` (`0.18.7+26.3`) 기반 커스텀 아이템/표준 슈트 Mk.1 1종 수직 슬라이스
-- [ ] 슈트 UUID 영속화 및 착용 사망 시 영구 파괴(Permadeath) 파이프라인
-- [ ] 기본 추진체/Impulse 비행 및 모선 안전구역·기본 거래세 루프 검증
+## Phase 2: 최소 플레이 루프 MVP (완료)
+- [x] `polymer-core` (`0.18.7+26.3`) 기반 커스텀 아이템/표준 슈트 Mk.1 1종 수직 슬라이스 (`SuitItems`, `StandardSuitMk1Item`, `/suit buy|claim|info|admin`)
+- [x] 슈트 UUID 영속화(`V3__create_suits_table.sql`, 3단계 `AVAILABLE -> DELIVERING -> DELIVERED` 지급 보존, stale 감시/수동 복구) 및 착용 사망 시 영구 파괴(`SuitDeathListener`, `SuitService.destroySuitOnDeath`) 파이프라인
+- [x] 기본 추진체/Impulse 비행(`ImpulseThrusterPhysics`, `suitUuid`별 `SuitFlightController`) 및 모선 안전구역(`MothershipSafezone`)·기본 거래세 2%(`bazaar_trades.trade_tax`, `BazaarPricingConfig.PHASE2_DEFAULT`) 루프 검증 (`SuitPostgresConcurrencyIntegrationTest` 5/5, `ImpulseThrusterPhysicsTest` 4/4 포함 총 31/31 통과)
 
 ## Phase 3: 콘텐츠 심화 & AI/길드 확장 (예정)
 - [ ] 슈트 5대 파츠 풀세트 및 특수 무기·가젯, 비정형 경매장(Auction House)

@@ -12,8 +12,13 @@ import org.slf4j.LoggerFactory
 import prd.minecraft.suit.bazaar.StaleDeliveryMonitor
 import prd.minecraft.suit.command.BalanceCommand
 import prd.minecraft.suit.command.BazaarCommand
+import prd.minecraft.suit.command.SuitCommand
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.event.PlayerJoinListener
+import prd.minecraft.suit.exosuit.SuitDeathListener
+import prd.minecraft.suit.exosuit.SuitFlightController
+import prd.minecraft.suit.exosuit.SuitItems
+import prd.minecraft.suit.world.MothershipSafezone
 
 object Suit : ModInitializer {
     const val MOD_ID: String = "suit"
@@ -28,16 +33,23 @@ object Suit : ModInitializer {
     override fun onInitialize() {
         logger.info("Initializing Suit server mod (modId={})", MOD_ID)
 
+        // Phase 2: Register server-side Polymer items on mod init before registries freeze.
+        SuitItems.register()
+
         // INV-THR-001: initialize PostgreSQL connection and Flyway migrations asynchronously on ioScope.
         ioScope.launch {
             DatabaseManager.connectFromEnv()
         }
 
         PlayerJoinListener.register()
+        SuitDeathListener.register()
+        SuitFlightController.register()
+        MothershipSafezone.register()
 
         CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
             BalanceCommand.register(dispatcher)
             BazaarCommand.register(dispatcher)
+            SuitCommand.register(dispatcher)
         }
 
         ServerLifecycleEvents.SERVER_STARTED.register {
