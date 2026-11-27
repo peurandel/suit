@@ -9,6 +9,7 @@ import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.slf4j.LoggerFactory
+import prd.minecraft.suit.thread.ServerSessionGuard
 import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -29,10 +30,13 @@ class DatabaseHandle private constructor(
     /**
      * Executes a database transaction on Dispatchers.IO (INV-THR-001).
      */
-    suspend fun <T> dbQuery(block: JdbcTransaction.() -> T): T = withContext(Dispatchers.IO) {
-        check(isOpen) { "DatabaseHandle is closed" }
-        transaction(database) {
-            block()
+    suspend fun <T> dbQuery(block: JdbcTransaction.() -> T): T {
+        ServerSessionGuard.checkNotOnBoundServerThread("DatabaseHandle.dbQuery")
+        return withContext(Dispatchers.IO) {
+            check(isOpen) { "DatabaseHandle is closed" }
+            transaction(database) {
+                block()
+            }
         }
     }
 
@@ -110,12 +114,26 @@ object DatabaseManager {
         val newHandle = DatabaseHandle.connect(config, runMigrations)
         val previous = activeHandle.getAndSet(newHandle)
         previous?.close()
-        logger.info("Suit PostgreSQL database is ready (url={}, schema={})", config.jdbcUrl, config.schema ?: "default")
+        logger.info(
+            "Suit PostgreSQL database is ready (mode={}, url={}, user={}, schema={})",
+            config.mode,
+            config.redactedJdbcUrl,
+            config.username,
+            config.schema ?: "default"
+        )
         return newHandle
     }
 
     fun connectFromEnv(env: Map<String, String> = System.getenv()): Boolean {
-        val config = DatabaseConfig.fromEnv(env)
+        val config = try {
+            DatabaseConfig.fromEnv(env)
+        } catch (ex: IllegalArgumentException) {
+            logger.error("Invalid Suit PostgreSQL configuration: {}", ex.message)
+            return false
+        } catch (ex: IllegalStateException) {
+            logger.error("Invalid Suit PostgreSQL configuration: {}", ex.message)
+            return false
+        }
         if (config == null) {
             logger.warn("SUIT_DB_PASSWORD is not configured; PostgreSQL persistence is disabled until configured.")
             return false

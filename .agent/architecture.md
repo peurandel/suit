@@ -1,7 +1,7 @@
 # Suit Architecture Boundaries
 
 ## Source of truth
-- PostgreSQL is the source of truth for balances, Bazaar orders, trades, escrow, and settlements.
+- PostgreSQL is the source of truth for balances, Bazaar orders, trades, escrow, settlements, and Exosuit ownership/delivery/permadeath records (`suits`, `suit_events`).
 - Minecraft inventory and UI state may only be read or changed on the server thread.
 - Database and other blocking I/O must run on `Suit.ioScope` (`Dispatchers.IO`).
 
@@ -23,8 +23,9 @@
 - Coin delivery is completed atomically in PostgreSQL. Item delivery is reserved in PostgreSQL, performed on the server thread, and then acknowledged.
 - Failed immediate item delivery falls back to an available settlement; it is never silently dropped.
 - A crash after inventory insertion but before database acknowledgement can leave `DELIVERING` with an ambiguous outcome. Such rows are logged/audited for manual resolution and are never automatically reissued.
+- Exosuit item delivery (`suits.delivery_status`: `AVAILABLE -> DELIVERING -> DELIVERED` with a single `delivery_token`) follows the identical reservation, `AVAILABLE` fallback, and non-auto-reissue manual audit contract (`ADR-008`).
 
 ## Schema management
-- `SchemaUtils.create` creates missing tables; it is not a versioned migration system.
-- Destructive or incompatible schema changes require an explicit migration and rollback plan.
+- Flyway (`src/main/resources/db/migration/V*__*.sql`) is the authoritative versioned schema migration system (`ADR-007`). `SchemaUtils.create` is not a versioned migration system and is not used for runtime or test schema evolution.
+- Destructive or incompatible schema changes require a new versioned Flyway migration and an explicit rollback plan.
 

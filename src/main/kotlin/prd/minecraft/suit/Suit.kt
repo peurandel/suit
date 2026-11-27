@@ -18,6 +18,7 @@ import prd.minecraft.suit.event.PlayerJoinListener
 import prd.minecraft.suit.exosuit.SuitDeathListener
 import prd.minecraft.suit.exosuit.SuitFlightController
 import prd.minecraft.suit.exosuit.SuitItems
+import prd.minecraft.suit.thread.ServerSessionGuard
 import prd.minecraft.suit.world.MothershipSafezone
 
 object Suit : ModInitializer {
@@ -53,12 +54,14 @@ object Suit : ModInitializer {
         }
 
         ServerLifecycleEvents.SERVER_STARTED.register {
+            ServerSessionGuard.bindServerThread(Thread.currentThread())
             StaleDeliveryMonitor.start()
         }
 
         ServerLifecycleEvents.SERVER_STOPPING.register {
             logger.info("Server stopping: cancelling Suit IO scope and closing database pool")
             StaleDeliveryMonitor.stop()
+            ServerSessionGuard.clearServerThread()
             ioScope.cancel("Minecraft server stopping")
             DatabaseManager.shutdown()
         }

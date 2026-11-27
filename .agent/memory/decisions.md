@@ -12,7 +12,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 시간순으로 �
   - 잔고(`Users.balance`), 주문(`BazaarOrders`), 체결(`BazaarTrades`), 정산(`BazaarSettlements`)의 단일 진실 원천을 PostgreSQL로 둔다.
   - 최종 동시성 제어는 PostgreSQL 행 잠금(`SELECT ... FOR UPDATE`)과 조건부 갱신으로 보장한다.
   - 애플리케이션 레벨 품목 Mutex는 경합 완화용 최적화로만 사용하며 정합성 보장으로 간주하지 않는다.
-- **후속 과제**: DB `CHECK` 제약 및 명시적 SELL escrow ledger 도입을 위한 버전 마이그레이션/롤백 계획 수립 (감사 A-02, A-03).
+- **이행 상태**: `V2__create_bazaar_tables.sql` 및 `V3__create_suits_table.sql`에서 PostgreSQL `CHECK` 제약과 명시적 `bazaar_escrow_ledger` 도입 완료 (감사 A-02, A-03 해결).
 
 ---
 
@@ -45,7 +45,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 시간순으로 �
   - 아이템 정산은 `AVAILABLE -> DELIVERING -> DELIVERED` 단일 토큰 기반으로 전이한다 (`INV-CNC-003`).
   - 0개 지급 실패만 동일 토큰을 해제해 `AVAILABLE`로 되돌릴 수 있다.
   - 결과가 불명확한 오래된 `DELIVERING` 행은 절대 자동 재지급하지 않고 감사 로그/관리자 수동 처리로 해결한다 (`INV-CNC-005`).
-- **후속 과제**: `reservedAt` 기반 주기 탐지, 관리자 조회/수동 확정 runbook 및 명령어 구현 (감사 A-01).
+- **이행 상태**: `StaleDeliveryMonitor` 주기 탐지 및 `/bazaar admin stale`, `/suit admin stale` 수동 복구 명령어·통합 테스트 구현 완료 (감사 A-01 해결).
 
 ---
 
@@ -91,4 +91,14 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 시간순으로 �
   - 슈트 지급도 바자 정산(`ADR-004`)과 동일하게 `suits.delivery_status`(`AVAILABLE -> DELIVERING -> DELIVERED`) + `delivery_token` 3단계 전이를 적용하여 세션 이탈·인벤토리 부족 시 `AVAILABLE`로 안전 복귀(`/suit claim`)하고, 오래된 `DELIVERING`은 자동 재지급 없이 `StaleDeliveryMonitor` 및 `/suit admin stale`로 수동 처리한다.
   - 런타임 비행 상태(`SuitFlightController`)는 플레이어 UUID가 아닌 `suit_uuid` 단위로 격리하고, `SuitDeathListener`가 `ALLOW_DEATH` 단계에서 흉갑 슬롯을 비운 뒤 즉시 런타임 캐시를 무효화하고 PostgreSQL에서 `ACTIVE -> DESTROYED`를 1회 전이한다.
   - `V3__create_suits_table.sql`에서 `bazaar_trades.trade_tax` 컬럼을 추가해 `storage_fee`와 거래세를 분리 기록하고 `(storage_fee + trade_tax) <= total_price` DB `CHECK` 제약을 강제한다.
+
+---
+
+## ADR-009: 운영 환경 DB 명시 설정 강제(A-05) 및 ServerSessionGuard 기반 스레드·세션 불변조건 런타임 검증
+
+- **상태**: 채택 (Accepted)
+- **배경**: 초기 감사 `A-05`에서 지적된 `DatabaseConfig.fromEnv`의 개발용 URL/User 기본값 폴백은 운영 배포 오설정 위험이 있었으며, `INV-THR-002`/`INV-THR-003`는 정적 감사만 존재하고 자동화 검증이 부재했다.
+- **결정**:
+  - `SuitEnvironmentMode` (`DEV` / `PROD`, `SUIT_ENV` 또는 `SUIT_PROFILE`)를 도입해 `PROD` 모드에서는 `SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD` 모두 명시하지 않으면 즉시 예외로 차단하고 미지원 프로필 문자열도 거부한다. 또한 `DatabaseConfig.redactJdbcUrl`로 시작 로그 내 URI/쿼리 비밀정보를 마스킹한다.
+  - `prd.minecraft.suit.thread.ServerSessionGuard`를 도입해 `SERVER_STARTED`에 서버 스레드를 바인딩하고 `DatabaseHandle.dbQuery` 진입 전 서버 스레드 동기 호출을 즉시 차단(`INV-THR-001`)하며, `BazaarCoordinator`·`PlayerJoinListener`·`SuitCommand`의 비동기 후속 처리를 `runOnValidatedSession`/`runWithSessionCheck`로 통합해 서버 스레드 실행(`INV-THR-002`) 및 동일 세션 참조 동일성(`INV-THR-003`)을 단위·PostgreSQL 통합 테스트로 검증한다.
 
