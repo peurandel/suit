@@ -1,0 +1,66 @@
+package prd.minecraft.suit.bazaar
+
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import prd.minecraft.suit.Suit
+import prd.minecraft.suit.database.DatabaseManager
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Periodically inspects PostgreSQL for stale DELIVERING settlements (Audit A-01).
+ *
+ * Strictly read-only: NEVER auto-reissues or modifies stuck DELIVERING rows (INV-CNC-005).
+ * Operators inspect via `/bazaar admin stale list` and manually resolve via `/bazaar admin stale resolve`.
+ */
+object StaleDeliveryMonitor {
+    const val DEFAULT_STALE_THRESHOLD_MINUTES: Long = 5L
+    const val DEFAULT_CHECK_INTERVAL_MS: Long = 15L * 60L * 1000L
+
+    private val activeJob = AtomicReference<Job?>(null)
+
+    fun start(
+        staleThresholdMinutes: Long = DEFAULT_STALE_THRESHOLD_MINUTES,
+        checkIntervalMs: Long = DEFAULT_CHECK_INTERVAL_MS
+    ) {
+        val job = Suit.ioScope.launch {
+            // Small initial delay so startup DB connection has time to complete.
+            delay(5_000L)
+            while (isActive) {
+                runCheckOnce(staleThresholdMinutes)
+                delay(checkIntervalMs)
+            }
+        }
+        activeJob.getAndSet(job)?.cancel()
+    }
+
+    fun stop() {
+        activeJob.getAndSet(null)?.cancel()
+    }
+
+    suspend fun runCheckOnce(staleThresholdMinutes: Long = DEFAULT_STALE_THRESHOLD_MINUTES): List<BazaarSettlementRecord> {
+        val handle = DatabaseManager.handleOrNull() ?: return emptyList()
+        return try {
+            val stale = BazaarService(handle).findStaleDeliveries(staleThresholdMinutes)
+            if (stale.isNotEmpty()) {
+                Suit.logger.warn(
+                    "Detected {} stale DELIVERING settlement(s) older than {} minutes (INV-CNC-005: manual audit required; auto-reissue disabled):",
+                    stale.size,
+                    staleThresholdMinutes
+                )
+                for (record in stale) {
+                    Suit.logger.warn("  -> {}", formatStaleSummary(record))
+                }
+            }
+            stale
+        } catch (ex: Exception) {
+            Suit.logger.error("Failed to check stale DELIVERING settlements", ex)
+            emptyList()
+        }
+    }
+
+    fun formatStaleSummary(record: BazaarSettlementRecord): String =
+        "#${record.id} | owner=${record.ownerUuid} | item=${record.itemId ?: "-"} x${record.itemAmount} | reservedAt=${record.reservedAt} | token=${record.deliveryToken}"
+}
+

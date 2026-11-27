@@ -6,8 +6,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import net.fabricmc.api.ModInitializer
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import org.slf4j.LoggerFactory
+import prd.minecraft.suit.bazaar.StaleDeliveryMonitor
+import prd.minecraft.suit.command.BalanceCommand
+import prd.minecraft.suit.command.BazaarCommand
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.event.PlayerJoinListener
 
@@ -31,8 +35,18 @@ object Suit : ModInitializer {
 
         PlayerJoinListener.register()
 
+        CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
+            BalanceCommand.register(dispatcher)
+            BazaarCommand.register(dispatcher)
+        }
+
+        ServerLifecycleEvents.SERVER_STARTED.register {
+            StaleDeliveryMonitor.start()
+        }
+
         ServerLifecycleEvents.SERVER_STOPPING.register {
             logger.info("Server stopping: cancelling Suit IO scope and closing database pool")
+            StaleDeliveryMonitor.stop()
             ioScope.cancel("Minecraft server stopping")
             DatabaseManager.shutdown()
         }

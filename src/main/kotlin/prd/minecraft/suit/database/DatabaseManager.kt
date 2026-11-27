@@ -54,7 +54,9 @@ class DatabaseHandle private constructor(
                 poolName = "suit-pg-pool"
                 isAutoCommit = false
                 if (!config.schema.isNullOrBlank()) {
-                    schema = config.schema
+                    // Use PostgreSQL startup-packet currentSchema so search_path is session-scoped
+                    // and cannot be rolled back by isAutoCommit = false transactions.
+                    addDataSourceProperty("currentSchema", config.schema)
                 }
             }
 
