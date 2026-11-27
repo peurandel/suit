@@ -1,8 +1,8 @@
 # Project Context
 
 ## 현재 단계 (Phase)
-- **현재 위치**: **Phase 2 (최소 플레이 루프 MVP) 완료 → Phase 3 (콘텐츠 심화 & AI/길드 확장) 준비 완료**
-- **기준 브랜치**: `develop` (`feature/pre-phase3-hardening` 병합 완료, Phase 3 분기 대기 상태)
+- **현재 위치**: **Pre-Phase 3 하드닝 완료 → Phase 2.5 (데이터 주도 기반 개편: 하드코딩 제거·캐리어 `suit` 모델·암호화 키 기반) 계획 승인 대기**
+- **기준 브랜치**: `feature/phase2-5-data-driven-foundation` (`develop` `fb3bc64`에서 분기, 코드 착수 전 스펙·계획서 개편 완료 상태)
 
 ## 현재 구현된 상태 (Minecraft 26.3 클린 베이스)
 - **빌드 및 런타임 환경**:
@@ -55,6 +55,8 @@
 - **불변조건 추적 상태**: `.agent/invariants.md` 기준 **23/23 `VERIFIED`** (`A-01 ~ A-05` 전 항목 해결)
 
 ## 스펙 및 설계 문서 (`.agent/specs/`, `.agent/plans/`)
+- `.agent/specs/phase2_5_data_driven_and_cipher_spec.md`: Phase 2.5 데이터 주도 기반(캐리어 `suit` 모델, 빈티지 스펙 고정, `suit_blueprints`, `system_parameters`, 물리 암호화 키 아이템) 및 Phase 3 복호화·Rekey 스펙
+- `.agent/plans/phase2_5_dehardcoding_plan.md`: Phase 2.5 구현 체크리스트 (`command/` 패키지 동결 조건 포함)
 - `.agent/specs/pre_phase3_hardening.md`: Pre-Phase 3 Hardening (`A-05` 운영 DB 설정 가드, `ServerSessionGuard` 스레드·세션 검증 및 23/23 `INV-*` 완료) 스펙 및 추적표
 - `.agent/specs/phase2_suit_mvp.md`: Phase 2 최소 플레이 루프 MVP (표준 슈트 Mk.1, V3 지급/영구파괴, Impulse 비행, 모선 안전구역, 2% 거래세) 스펙 및 추적표
 - `.agent/specs/feature_bazaar_consistency.md`: 바자 정합성·즉시 지급·정산함 스펙
