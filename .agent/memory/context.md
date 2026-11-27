@@ -1,7 +1,7 @@
 # Project Context
 
 ## 현재 단계 (Phase)
-- **현재 위치**: **Phase 1-A (경제 원장 & 바자 코어 엔진 + P0 동시성 검증) 완료 → Phase 1-B (`InventoryDelivery` · `/bazaar` 명령어 · `sgui` GUI) 준비 완료**
+- **현재 위치**: **Phase 1 (경제 원장 & 바자 코어 + `InventoryDelivery` · 명령어 · Stale 모니터 · `sgui` GUI) 완료 → Phase 2 (최소 플레이 루프 MVP) 준비 완료**
 - **기준 브랜치**: `feature/phase1-bazaar-core` (`develop`에 `feature/phase0-foundation` 병합 완료)
 
 ## 현재 구현된 상태 (Minecraft 26.3 클린 베이스)
@@ -22,17 +22,23 @@
 - **바자 코어 엔진 (`prd.minecraft.suit.bazaar`)**:
   - `BazaarModels`: 주문/에스크로/체결/정산/Stale 복구 모델 및 `BazaarPricingConfig`
   - `LazyStorageFeeCalculator`: 무잠금 지연 보관료 계산기 (체결 시점 경과 시간 공제, 총 체결 대금 100% 상한으로 잔고 침식 방지)
-  - `BazaarService`: PostgreSQL `FOR UPDATE` 행 잠금 기반 지정가 주문(`placeBuyOrder`, `placeSellOrder`), 즉시 거래(`instantBuy`, `instantSell`), 취소(`cancelOrder`), 코인/아이템 정산 수령(`claimCoinSettlement`, `reserveItemSettlement`, `finishItemDelivery`), 잔여분 fallback 정산(`createFallbackItemSettlement`), 오래된 `DELIVERING` 탐지 및 관리자 수동 복구(`findStaleDeliveries`, `resolveStaleDelivery`)
-- **아직 미구현 (Phase 1-B+ 예정)**:
-  - `InventoryDelivery` (36칸 메인 인벤토리 수용량 사전 검사 및 안전 삽입), `/balance`·`/bazaar`·`/bazaar admin stale` Brigadier 명령어, `sgui` 거래·정산함 GUI
-  - 슈트(Suit) 시스템, 우주 차원, 경매장, 공장 AI
+  - `BazaarService`: PostgreSQL `FOR UPDATE` 행 잠금 기반 지정가 주문(`placeBuyOrder`, `placeSellOrder`), 즉시 거래(`instantBuy`, `instantSell`), 취소(`cancelOrder`), 코인/아이템 정산 수령(`claimCoinSettlement`, `reserveItemSettlement`, `finishItemDelivery`), 잔여분 fallback 정산(`createFallbackItemSettlement`), 오래된 `DELIVERING` 탐지 및 관리자 수동 복구(`findStaleDeliveries`, `resolveStaleDelivery`), 마켓/호가창/활성주문 조회(`listActiveItems`, `getOrderBookSummary`, `listActiveOrdersForOwner`)
+  - `InventoryDelivery` & `BazaarItemResolver`: 36칸 메인 인벤토리 수용량 사전 검사(`canFitAll`, `calculateCapacity`), 부분 스택·컴포넌트 일치·안전 삽입(`insertUpTo`), 원자적 회수(`removeExact`)
+  - `BazaarCoordinator` & `StaleDeliveryMonitor`: 서버 스레드 ↔ `Suit.ioScope` 오케스트레이션(`INV-THR-001 ~ 003`, `INV-INST-001 ~ 005`), 15분 주기 5분 초과 `DELIVERING` 읽기 전용 감시(`INV-CNC-005`)
+- **명령어 및 서버 UI (`prd.minecraft.suit.command`, `prd.minecraft.suit.gui`)**:
+  - `BalanceCommand` (`/balance`), `BazaarCommand` (`/bazaar`, `/bazaar buy|sell`, `/bazaar order buy|sell`, `/bazaar orders`, `/bazaar cancel`, `/bazaar history`, `/bazaar claim [id]`, `/bazaar admin register`, `/bazaar admin stale list|resolve`)
+  - `sgui` (`eu.pb4:sgui:2.2.1+26.3`, JiJ 포함) 기반 `BazaarMarketGui`(마켓 목록·호가창·빠른 즉시 거래) 및 `BazaarSettlementGui`(정산함·거래 내역·단건/일괄 수령)
+- **아직 미구현 (Phase 2+ 예정)**:
+  - 슈트(Suit) 시스템(`polymer-core`), 슈트 UUID 영속화 및 영구 파괴(Permadeath), 우주 차원, 경매장, 공장 AI
 
-## 검증 상태 (2026-11-26)
-- `./gradlew test build` 성공 (`SUIT_TEST_DB_*` 격리 PostgreSQL 16 테스트 DB 실제 실행, 총 **17/17 통과, skip 0건**)
+## 검증 상태 (2026-11-27)
+- `./gradlew test build --rerun-tasks` 성공 (`SUIT_TEST_DB_*` 격리 PostgreSQL 16 테스트 DB 실제 실행, 총 **22/22 통과, skip 0건**)
   - `SuitBootstrapTest` (1/1 통과)
   - `DatabaseConfigTest` (2/2 통과 — `ADR-005` 비폴백 검증)
   - `DatabasePostgresIntegrationTest` (3/3 통과 — Flyway V1, `upsertOnJoin`, `INV-CONS-004` 음수 잔고 DB `CHECK`, 동시 접속 경합)
   - `LazyStorageFeeCalculatorTest` (2/2 통과 — 지연 보관료 계산 및 100% 상한)
+  - `InventoryDeliveryTest` (4/4 통과 — `INV-INST-001 ~ 005` 36칸 용량 거부, 부분스택/컴포넌트/max-1/max-16, capacity-race 잔여 보존, 원자적 제거)
+  - `BazaarQueryIntegrationTest` (1/1 통과 — 활성 품목, 호가창 요약, 본인 활성 주문, 최신순 정산 조회)
   - `BazaarPostgresConcurrencyIntegrationTest` (9/9 통과 — `INV-CONS-004` 동시 초과 체결 방지, `INV-CNC-001` BUY/SELL 60회 match-vs-cancel 경합, `INV-CNC-002` 동시 다품목 BUY 잔고 초과 방지, `INV-CNC-003`/`INV-CONS-006` 25스레드 item claim 단일 토큰·타인 차단·부분 지급 분할 체인, `INV-CNC-005` 25스레드 coin claim 1회 지급, `INV-CONS-002`/`INV-CONS-003` 부분 체결 후 취소, `INV-IDN-002`/`INV-IDN-003` 재접속 영속·오프라인 체결, `INV-CNC-005` stale `DELIVERING` 탐지 및 수동 복구, 지연 보관료 체결 검증)
 - `git diff --check` 통과
 

@@ -38,6 +38,21 @@ data class BazaarPricingConfig(
     }
 }
 
+data class BazaarItemRecord(
+    val itemId: String,
+    val displayName: String,
+    val category: String,
+    val active: Boolean
+)
+
+data class OrderBookSummary(
+    val itemId: String,
+    val bestBuyPrice: Long?,
+    val bestSellPrice: Long?,
+    val totalBuyVolume: Int,
+    val totalSellVolume: Int
+)
+
 data class BazaarOrderRecord(
     val id: Long,
     val ownerUuid: UUID,

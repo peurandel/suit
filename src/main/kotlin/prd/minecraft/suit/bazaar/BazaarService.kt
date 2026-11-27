@@ -648,9 +648,77 @@ class BazaarService(
         }
     }
 
-    suspend fun listSettlementsForOwner(ownerUuid: UUID): List<BazaarSettlementRecord> = db.dbQuery {
+    suspend fun listActiveItems(): List<BazaarItemRecord> = db.dbQuery {
         jdbc().prepareStatement(
-            "SELECT * FROM bazaar_settlements WHERE owner_uuid = ? ORDER BY created_at ASC, id ASC"
+            "SELECT item_id, display_name, category, active FROM bazaar_items WHERE active = TRUE ORDER BY category ASC, display_name ASC, item_id ASC"
+        ).use { stmt ->
+            stmt.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) {
+                        add(
+                            BazaarItemRecord(
+                                itemId = rs.getString("item_id"),
+                                displayName = rs.getString("display_name"),
+                                category = rs.getString("category"),
+                                active = rs.getBoolean("active")
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun getOrderBookSummary(itemId: String): OrderBookSummary = db.dbQuery {
+        val sql = """
+            SELECT
+                MAX(CASE WHEN side = 'BUY' THEN unit_price END) AS best_buy_price,
+                MIN(CASE WHEN side = 'SELL' THEN unit_price END) AS best_sell_price,
+                COALESCE(SUM(CASE WHEN side = 'BUY' THEN (initial_amount - filled_amount) ELSE 0 END), 0) AS total_buy_volume,
+                COALESCE(SUM(CASE WHEN side = 'SELL' THEN (initial_amount - filled_amount) ELSE 0 END), 0) AS total_sell_volume
+            FROM bazaar_orders
+            WHERE item_id = ? AND status = 'ACTIVE'
+        """.trimIndent()
+        jdbc().prepareStatement(sql).use { stmt ->
+            stmt.setString(1, itemId)
+            stmt.executeQuery().use { rs ->
+                if (!rs.next()) {
+                    OrderBookSummary(itemId, null, null, 0, 0)
+                } else {
+                    val bestBuy = rs.getObject("best_buy_price")?.let { (it as Number).toLong() }
+                    val bestSell = rs.getObject("best_sell_price")?.let { (it as Number).toLong() }
+                    OrderBookSummary(
+                        itemId = itemId,
+                        bestBuyPrice = bestBuy,
+                        bestSellPrice = bestSell,
+                        totalBuyVolume = rs.getInt("total_buy_volume"),
+                        totalSellVolume = rs.getInt("total_sell_volume")
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun listActiveOrdersForOwner(ownerUuid: UUID): List<BazaarOrderRecord> = db.dbQuery {
+        jdbc().prepareStatement(
+            "SELECT * FROM bazaar_orders WHERE owner_uuid = ? AND status = 'ACTIVE' ORDER BY created_at DESC, id DESC"
+        ).use { stmt ->
+            stmt.setObject(1, ownerUuid)
+            stmt.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(rs.toOrderRecord())
+                }
+            }
+        }
+    }
+
+    suspend fun listSettlementsForOwner(
+        ownerUuid: UUID,
+        newestFirst: Boolean = false
+    ): List<BazaarSettlementRecord> = db.dbQuery {
+        val direction = if (newestFirst) "DESC" else "ASC"
+        jdbc().prepareStatement(
+            "SELECT * FROM bazaar_settlements WHERE owner_uuid = ? ORDER BY created_at $direction, id $direction"
         ).use { stmt ->
             stmt.setObject(1, ownerUuid)
             stmt.executeQuery().use { rs ->

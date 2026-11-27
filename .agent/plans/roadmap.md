@@ -12,13 +12,13 @@
 - [x] 격리 테스트 DB에서 Flyway·`upsertOnJoin`·음수 잔고 `CHECK`·동시 접속 경합 통합 테스트 실행 및 통과
 - [x] MC 26.3 서버 사이드 라이브러리 호환성 확인 (`polymer-core:0.18.7+26.3`, `sgui:2.2.1+26.3`)
 
-## Phase 1: 경제 원장 & 바자 코어 (진행 중 — 1-A 완료, 1-B 예정)
+## Phase 1: 경제 원장 & 바자 코어 (완료)
 - [x] Flyway V2 마이그레이션: `bazaar_items`, `bazaar_orders`, `bazaar_escrow_ledger`, `bazaar_trades`, `bazaar_settlements` + DB `CHECK` 제약 및 복합 인덱스 적용
 - [x] 바자 체결 엔진(`BazaarService`): PostgreSQL `FOR UPDATE` 행 잠금 기반 즉시 거래, 지정가 주문, 취소, 에스크로 원장, 정산함(`AVAILABLE -> DELIVERING -> DELIVERED`), 무잠금 지연 보관료 정산(Lazy Settlement), stale `DELIVERING` 탐지/수동 복구 API 구현
 - [x] 4대 P0 동시성 통합 테스트 및 필수 시나리오(`SUIT_TEST_DB_*`) 구현·실제 실행 통과 (9개 통합 테스트, 0 skipped)
-- [ ] `InventoryDelivery`: 36칸 메인 인벤토리 수용량 사전 검사 및 안전한 삽입 구현 + 단위 테스트
-- [ ] 명령어(`/balance`, `/bazaar ...`) 및 오래된 `DELIVERING` 주기 탐지·관리자 명령어(`/bazaar admin stale list|resolve`) 구현
-- [ ] `sgui` (`2.2.1+26.3`) 기반 바자 거래 및 정산함 GUI 연동
+- [x] `InventoryDelivery`: 36칸 메인 인벤토리 수용량 사전 검사 및 안전한 삽입 구현 + 단위 테스트 (`InventoryDeliveryTest` 4/4 통과)
+- [x] 명령어(`/balance`, `/bazaar ...`) 및 오래된 `DELIVERING` 주기 탐지(`StaleDeliveryMonitor`)·관리자 명령어(`/bazaar admin stale list|resolve`) 구현
+- [x] `sgui` (`2.2.1+26.3`) 기반 바자 거래(`BazaarMarketGui`) 및 정산함(`BazaarSettlementGui`) GUI 연동
 
 ## Phase 2: 최소 플레이 루프 MVP (예정)
 - [ ] `polymer-core` (`0.18.7+26.3`) 기반 커스텀 아이템/표준 슈트 Mk.1 1종 수직 슬라이스
