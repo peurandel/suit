@@ -23,6 +23,7 @@
 - `BazaarOrders`의 수량·상태 또는 모든 Order 상태 전이
 - `BazaarSettlements` 생성·예약·완료·복구 경로
 - BUY 코인 또는 SELL 아이템 Escrow 예약·소비·환불 경로
+- `Suits` 구매, 3단계 지급 예약·확정·복귀(`AVAILABLE`/`DELIVERING`/`DELIVERED`), 착용 사망 영구 파괴(`DESTROYED`) 경로
 
 변경량이 작음, 단일 함수임, 로컬 Mutex가 있음, 기존 테스트가 비슷함을 이유로 생략할 수 없다. 해당 작업은 최소한 성공 건수, 최종 상태, 보존 총량을 동시에 검증해야 한다. 테스트를 실행할 격리 DB가 없으면 작업을 완료로 표시하지 않고 명시적 후속 태스크를 남긴다.
 

@@ -12,7 +12,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 시간순으로 �
   - 잔고(`Users.balance`), 주문(`BazaarOrders`), 체결(`BazaarTrades`), 정산(`BazaarSettlements`)의 단일 진실 원천을 PostgreSQL로 둔다.
   - 최종 동시성 제어는 PostgreSQL 행 잠금(`SELECT ... FOR UPDATE`)과 조건부 갱신으로 보장한다.
   - 애플리케이션 레벨 품목 Mutex는 경합 완화용 최적화로만 사용하며 정합성 보장으로 간주하지 않는다.
-- **후속 과제**: DB `CHECK` 제약 및 명시적 SELL escrow ledger 도입을 위한 버전 마이그레이션/롤백 계획 수립 (감사 A-02, A-03).
+- **이행 상태**: `V2__create_bazaar_tables.sql` 및 `V3__create_suits_table.sql`에서 PostgreSQL `CHECK` 제약과 명시적 `bazaar_escrow_ledger` 도입 완료 (감사 A-02, A-03 해결).
 
 ---
 
@@ -45,7 +45,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 시간순으로 �
   - 아이템 정산은 `AVAILABLE -> DELIVERING -> DELIVERED` 단일 토큰 기반으로 전이한다 (`INV-CNC-003`).
   - 0개 지급 실패만 동일 토큰을 해제해 `AVAILABLE`로 되돌릴 수 있다.
   - 결과가 불명확한 오래된 `DELIVERING` 행은 절대 자동 재지급하지 않고 감사 로그/관리자 수동 처리로 해결한다 (`INV-CNC-005`).
-- **후속 과제**: `reservedAt` 기반 주기 탐지, 관리자 조회/수동 확정 runbook 및 명령어 구현 (감사 A-01).
+- **이행 상태**: `StaleDeliveryMonitor` 주기 탐지 및 `/bazaar admin stale`, `/suit admin stale` 수동 복구 명령어·통합 테스트 구현 완료 (감사 A-01 해결).
 
 ---
 

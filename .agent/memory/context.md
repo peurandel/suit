@@ -2,7 +2,7 @@
 
 ## 현재 단계 (Phase)
 - **현재 위치**: **Phase 2 (최소 플레이 루프 MVP) 완료 → Phase 3 (콘텐츠 심화 & AI/길드 확장) 준비 완료**
-- **기준 브랜치**: `feature/phase2-suit-mvp` (`develop`에서 분기, Phase 0·Phase 1 병합 완료 상태)
+- **기준 브랜치**: `feature/pre-phase3-hardening` (`develop` `4545917` [Phase 0·Phase 1·Phase 2 병합 완료]에서 분기)
 
 ## 현재 구현된 상태 (Minecraft 26.3 클린 베이스)
 - **빌드 및 런타임 환경**:
@@ -10,7 +10,7 @@
   - Gradle `9.8.2` (Kotlin DSL), Java `25` (`/usr/lib/jvm/java-25-openjdk-amd64`), Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`)
   - PostgreSQL JDBC `42.7.15`, Exposed ORM `1.6.1`, Flyway `11.20.3`, HikariCP `6.2.1`, JUnit `6.1.3`
   - MC 26.3 서버 사이드 UI/커스텀 아이템: `eu.pb4:polymer-core:0.18.7+26.3`, `eu.pb4:sgui:2.2.1+26.3` (`build.gradle.kts` JiJ 포함)
-  - 로컬 PostgreSQL `16` 격리 테스트 클러스터 검증 완료 (`SUIT_TEST_DB_*`)
+  - Cloud Shell 영속 사용자 공간 PostgreSQL `16` 클러스터 (`/home/peurandel/.local/share/suit/pg16-dev`, `~/.local/share/suit/env.sh`, `~/.local/share/suit/bin/suit-pg`) 및 격리 테스트 DB (`SUIT_TEST_DB_*`) 구성·검증 완료 (`2026-11-27`, `31/31` 통과, `0` skipped)
 - **진입점 및 이벤트 (`prd.minecraft.suit`, `prd.minecraft.suit.event`)**:
   - `Suit`: `SuitItems.register()` (레지스트리 동결 전 Polymer 등록), `Suit.ioScope` (`SupervisorJob + Dispatchers.IO`) 비동기 DB 초기화, `PlayerJoinListener`/`SuitDeathListener`/`SuitFlightController`/`MothershipSafezone` 등록, `BalanceCommand`/`BazaarCommand`/`SuitCommand` 등록, `StaleDeliveryMonitor` 기동/종료
   - `PlayerJoinListener`: 인증 UUID(`INV-IDN-001`) 기반 비동기 `upsertOnJoin` 및 `server.execute` 세션 재검증(`INV-THR-002`, `INV-THR-003`)

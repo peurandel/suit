@@ -11,9 +11,9 @@
 
 - **대상 플랫폼**: Minecraft 26.3 (Unobfuscated, Fabric Loader `0.20.1`, Fabric Loom `1.19.4`, Gradle `9.8.2`, Java `25`)
 - **언어 / 런타임**: Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`) + Coroutines (`SupervisorJob + Dispatchers.IO`)
-- **데이터베이스**: PostgreSQL + Exposed ORM `1.6.1` (`SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD`)
+- **데이터베이스**: PostgreSQL 16 + Exposed ORM `1.6.1` + Flyway `11.20.3` + HikariCP `6.2.1` (`SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD`)
 - **서버 UI**: Polymer & sgui
-- **패키지 루트**: `prd.minecraft.suit` (`Suit`, `database`, `bazaar`, `command`, `gui`, `event`)
+- **패키지 루트**: `prd.minecraft.suit` (`Suit`, `database`, `bazaar`, `exosuit`, `world`, `command`, `gui`, `event`)
 
 ---
 
@@ -28,7 +28,7 @@
 2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 작업**:
    - `.agent/invariants.md` (23개 `INV-*` 불변조건 및 추적표)
    - `.agent/testing.md` (DoD 및 필수 동시성 테스트 트리거)
-   - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (현재 감사 판정 및 P0/P1 갭)
+   - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 감사 기준선 및 잔여 갭 `A-05` / `INV-THR-002~003` 현황)
 3. **Git 브랜치·커밋·동기화·릴리스 작업**:
    - `.agent/git/workflow.md`
 
@@ -39,7 +39,7 @@
 세부 정의와 ID별 추적표는 `.agent/architecture.md`와 `.agent/invariants.md`를 따릅니다.
 
 1. **PostgreSQL 단일 진실 원천 (SSOT)**:
-   - 잔고, 주문, 체결, 에스크로, 정산의 최종 진실은 PostgreSQL입니다.
+   - 잔고, 주문, 체결, 에스크로, 정산, 슈트 상태의 최종 진실은 PostgreSQL입니다.
    - 인메모리 Mutex는 최적화 수단일 뿐이며, 최종 동시성 경계는 PostgreSQL 행 잠금(`SELECT ... FOR UPDATE`)과 조건부 갱신입니다.
 2. **스레드 경계 엄수 (`INV-THR-001 ~ 003`)**:
    - PostgreSQL 및 블로킹 I/O는 절대 Minecraft 서버 스레드에서 실행하지 않고 `Suit.ioScope`(`Dispatchers.IO`)에서 실행합니다.
@@ -49,19 +49,19 @@
    - maker의 오프라인 여부나 서버 재시작은 활성 주문 체결·유지에 영향을 주지 않습니다.
 4. **경제 보존 및 정산 안전성 (`INV-CONS-001 ~ 006`, `INV-CNC-001 ~ 005`)**:
    - 코인과 아이템은 영속화된 주문·체결·정산 사유 없이 생성되거나 소멸하지 않습니다.
-   - 아이템 정산은 `AVAILABLE -> DELIVERING -> DELIVERED`로 한 번만 전이하며, 결과가 불명확한 오래된 `DELIVERING` 행은 절대 자동 재지급하지 않습니다.
+   - 바자 아이템 정산과 슈트 지급(`suits.delivery_status`)은 모두 `AVAILABLE -> DELIVERING -> DELIVERED`로 한 번만 전이하며, 결과가 불명확한 오래된 `DELIVERING` 행은 절대 자동 재지급하지 않습니다.
 5. **즉시 거래 규칙 (`INV-INST-001 ~ 005`)**:
    - 즉시 구매는 전체 요청량이 메인 인벤토리 36칸에 수용 가능한지 DB 변경 전에 사전 검사하며, 용량 부족을 이유로 자동 부분 구매로 전환하지 않습니다.
    - 체결 후 레이스로 미지급된 잔여분은 드롭하지 않고 `AVAILABLE` 정산으로 보존합니다.
 6. **스키마 변경 안전성**:
-   - `SchemaUtils.create`는 누락 테이블 생성용이며 버전 마이그레이션 도구가 아닙니다. 기존 제약 변경이나 비호환 스키마 변경은 반드시 명시적 마이그레이션 및 롤백 계획을 먼저 작성합니다.
+   - 스키마 버전 관리는 `Flyway` (`src/main/resources/db/migration/V*__*.sql`)로 일원화합니다 (`ADR-007`). `SchemaUtils.create`는 버전 마이그레이션 도구가 아니므로 사용하지 않으며, 기존 제약 변경이나 비호환 스키마 변경은 반드시 새 버전 마이그레이션과 명시적 롤백 SQL 계획을 먼저 작성합니다.
 
 ---
 
 ## 4. 검증 및 완료 기준 (Definition of Done)
 
 - **요구사항-구현-테스트 추적성**: 모든 스펙과 계획은 `Requirement / INV ID → 구현 함수·SQL 경계 → 테스트` 추적표를 포함합니다.
-- **필수 동시성 테스트 트리거**: `Users.balance`, `BazaarOrders`, `BazaarSettlements`, BUY/SELL Escrow 중 하나라도 변경하면 변경 크기와 무관하게 실제 경쟁 요청 기반 동시성 테스트를 작성·실행합니다.
+- **필수 동시성 테스트 트리거**: `Users.balance`, `BazaarOrders`, `BazaarSettlements`, BUY/SELL Escrow, `Suits` 상태·지급 전이 중 하나라도 변경하면 변경 크기와 무관하게 실제 경쟁 요청 기반 동시성 테스트를 작성·실행합니다.
 - **Skip = 미검증**: 전용 테스트 DB(`SUIT_TEST_DB_*`) 부재로 skip된 통합 테스트는 통과로 간주하지 않으며 반드시 미검증 상태로 보고하고 후속 태스크를 남깁니다.
 - **테스트 DB 격리**: 통합 테스트는 `SUIT_TEST_DB_*`만 사용하며, 개발/운영 DB 기본값(`SUIT_DB_*`)을 절대 사용하지 않습니다.
 - **빌드 및 diff 검사**: 작업 완료 전 `./gradlew test`, `./gradlew build`, `git diff --check`를 확인합니다.
