@@ -13,8 +13,10 @@ import prd.minecraft.suit.bazaar.StaleDeliveryMonitor
 import prd.minecraft.suit.command.BalanceCommand
 import prd.minecraft.suit.command.BazaarCommand
 import prd.minecraft.suit.command.SuitCommand
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.event.PlayerJoinListener
+import prd.minecraft.suit.exosuit.SuitBlueprintRegistry
 import prd.minecraft.suit.exosuit.SuitDeathListener
 import prd.minecraft.suit.exosuit.SuitFlightController
 import prd.minecraft.suit.exosuit.SuitItems
@@ -37,9 +39,18 @@ object Suit : ModInitializer {
         // Phase 2: Register server-side Polymer items on mod init before registries freeze.
         SuitItems.register()
 
-        // INV-THR-001: initialize PostgreSQL connection and Flyway migrations asynchronously on ioScope.
+        // INV-THR-001: initialize PostgreSQL connection, Flyway migrations, and dynamic registries on ioScope.
         ioScope.launch {
-            DatabaseManager.connectFromEnv()
+            if (DatabaseManager.connectFromEnv()) {
+                DatabaseManager.handleOrNull()?.let { handle ->
+                    runCatching {
+                        DynamicParameterRegistry.loadFromDatabase(handle)
+                        SuitBlueprintRegistry.loadFromDatabase(handle)
+                    }.onFailure { ex ->
+                        logger.error("Failed to load initial Phase 2.5 registries from PostgreSQL", ex)
+                    }
+                }
+            }
         }
 
         PlayerJoinListener.register()

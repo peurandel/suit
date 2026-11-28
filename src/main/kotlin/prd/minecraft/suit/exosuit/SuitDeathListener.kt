@@ -30,8 +30,15 @@ object SuitDeathListener {
 
             // Check equipped CHEST slot (primary exosuit mount).
             val chestStack = entity.getItemBySlot(EquipmentSlot.CHEST)
+            var destroyedDisplayName = "외골격 슈트"
             if (StandardSuitMk1Item.isSuitStack(chestStack)) {
-                StandardSuitMk1Item.readSuitUuid(chestStack)?.let { strippedSuitUuids += it }
+                val carrier = SuitCarrierCodec.readFromStack(chestStack)
+                if (carrier != null) {
+                    strippedSuitUuids += carrier.identity.suitUuid
+                    destroyedDisplayName = carrier.identity.displayName
+                } else {
+                    StandardSuitMk1Item.readSuitUuid(chestStack)?.let { strippedSuitUuids += it }
+                }
                 entity.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY)
                 entity.inventory.setChanged()
                 strippedCount++
@@ -44,7 +51,7 @@ object SuitDeathListener {
 
                 entity.sendSystemMessage(
                     Component.literal(
-                        "[Suit] 치명적 손상! 장착 중이던 표준 슈트 Mk.1 (${strippedCount}기)이 영구 파괴되었습니다."
+                        "[Suit] 치명적 손상! 장착 중이던 $destroyedDisplayName (${strippedCount}기)이 영구 파괴되었습니다."
                     ).withStyle(ChatFormatting.RED)
                 )
 

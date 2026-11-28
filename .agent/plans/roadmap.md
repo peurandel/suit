@@ -26,12 +26,12 @@
 - [x] 기본 추진체/Impulse 비행(`ImpulseThrusterPhysics`, `suitUuid`별 `SuitFlightController`) 및 모선 안전구역(`MothershipSafezone`)·기본 거래세 2%(`bazaar_trades.trade_tax`, `BazaarPricingConfig.PHASE2_DEFAULT`) 루프 검증 (`SuitPostgresConcurrencyIntegrationTest` 5/5, `ImpulseThrusterPhysicsTest` 4/4 포함 총 31/31 통과)
 - [x] Pre-Phase 3 하드닝(`feature/pre-phase3-hardening`): 감사 `A-05` 운영 DB 가드(`SuitEnvironmentMode.PROD` + `redactJdbcUrl`) 및 `ServerSessionGuard` 기반 `INV-THR-001 ~ 003` 자동 검증 보강 (`23/23` 불변조건 `VERIFIED`, `41/41` 테스트 통과)
 
-## Phase 2.5: 데이터 주도 기반 개편 & 하드코딩 제거 (예정 — 명령어 제외 코어 우선)
+## Phase 2.5: 데이터 주도 기반 개편 & 하드코딩 제거 (완료 — 명령어 제외 코어 우선)
 > 상세 스펙: [phase2_5_data_driven_and_cipher_spec.md](file:///home/peurandel/suit/.agent/specs/phase2_5_data_driven_and_cipher_spec.md) / 구현 계획: [phase2_5_dehardcoding_plan.md](file:///home/peurandel/suit/.agent/plans/phase2_5_dehardcoding_plan.md)
-- [ ] Flyway `V4`: 영구 슈트 설계도 저장소(`suit_blueprints` + `SBP1:` 인코딩 코덱) 및 무중단 동적 시스템 변수(`system_parameters`, `parameter_audit_log`) 구축
-- [ ] 캐리어(아이템/개체) `CUSTOM_DATA["suit"]` 자기완결 모델 전환(발급 시점 불변 스펙 스냅샷·가동 상태·암호화 슬롯 내장) 및 미착용 슈트 메모리 비적재 원칙 적용 (`SuitFlightController` 개편)
-- [ ] 행성/차원별 대기 상수(`yBase`, `rho0`, `atmosphereHeight`) 분리 및 바자 거래세·보관료·모선 안전구역·물리·모니터 상수의 무중단 동적 변수 전환 (`command/` 패키지 수정 제외)
-- [ ] 물리 '암호화 키 아이템'(`CipherKeyItem`, `encryption_uuid`) 및 암호화(`encryption_strength`)/복호화(`decryption_power`) 코드 데이터 기반 구축
+- [x] Flyway `V4`: 영구 슈트 설계도 저장소(`suit_blueprints` + `SBP1:` 인코딩 코덱) 및 무중단 동적 시스템 변수(`system_parameters`, `parameter_audit_log`) 구축
+- [x] 캐리어(아이템/개체) `CUSTOM_DATA["suit"]` 자기완결 모델 전환(발급 시점 불변 스펙 스냅샷·가동 상태·암호화 슬롯 내장) 및 미착용 슈트 메모리 비적재 원칙 적용 (`SuitFlightController` 개편)
+- [x] 행성/차원별 대기 상수(`yBase`, `rho0`, `atmosphereHeight`, 미등록 차원 진공 기본값) 분리 및 바자 거래세·보관료·모선 안전구역·물리·모니터 상수의 무중단 동적 변수 전환 (`command/` 패키지 수정 제외)
+- [x] 물리 '암호화 키 아이템'(`CipherKeyItem`, `encryption_uuid`) 및 암호화(`encryption_strength`)/복호화(`decryption_power`) 코드 데이터 기반 구축 (`Phase25CarrierAndCipherTest`, `Phase25PostgresIntegrationTest` 포함 48/48 통과)
 
 ## Phase 3: 콘텐츠 심화 & AI/길드 확장 (예정)
 - [ ] 길드 슈트 복호화(진행도 `decryption_progress` 누적 → 해독 완료 시 동일 `encryption_uuid` 물리 키 아이템 발급) 및 유출 대응 슈트 암호 재설정(Rekey) 시스템

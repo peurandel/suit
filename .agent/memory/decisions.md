@@ -102,3 +102,15 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 시간순으로 �
   - `SuitEnvironmentMode` (`DEV` / `PROD`, `SUIT_ENV` 또는 `SUIT_PROFILE`)를 도입해 `PROD` 모드에서는 `SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD` 모두 명시하지 않으면 즉시 예외로 차단하고 미지원 프로필 문자열도 거부한다. 또한 `DatabaseConfig.redactJdbcUrl`로 시작 로그 내 URI/쿼리 비밀정보를 마스킹한다.
   - `prd.minecraft.suit.thread.ServerSessionGuard`를 도입해 `SERVER_STARTED`에 서버 스레드를 바인딩하고 `DatabaseHandle.dbQuery` 진입 전 서버 스레드 동기 호출을 즉시 차단(`INV-THR-001`)하며, `BazaarCoordinator`·`PlayerJoinListener`·`SuitCommand`의 비동기 후속 처리를 `runOnValidatedSession`/`runWithSessionCheck`로 통합해 서버 스레드 실행(`INV-THR-002`) 및 동일 세션 참조 동일성(`INV-THR-003`)을 단위·PostgreSQL 통합 테스트로 검증한다.
 
+---
+
+## ADR-010: 캐리어 `CUSTOM_DATA["suit"]` 자기완결 모델, 설계도 저장소(`SBP1:`), 무잠금 동적 변수 엔진 및 물리 암호화 키 기반 (Phase 2.5)
+
+- **상태**: 채택 (Accepted)
+- **배경**: Phase 2 MVP에서는 `SuitMk1Spec.DEFAULT`, 바자 거래세율(2%)/보관료율(0%), 차원 대기 상수, 모선 안전구역, 모니터 주기가 코드에 고정되어 있었고, 슈트 비행 상태가 미착용 슈트까지 전역 힙 맵(`suitStates`)에 상주하여 장기 운영·길드 커스텀 슈트·거버넌스 세율 조정을 서버 재시작 없이 처리하기 어려웠다.
+- **결정**:
+  - **캐리어 자기완결 `CUSTOM_DATA["suit"]` 및 미착용 메모리 비적재**: 단일 범용 Polymer 캐리어 아이템(`ExosuitCarrierItem`, 기존 `StandardSuitMk1Item`을 호환 서브클래스로 유지하여 동결된 `command/` 무수정)이 발급 시점의 불변 물리/외형 스펙(`baked_spec`), 이산 상태 전이 시점에 갱신되는 가동 상태(`runtime_state`), 및 암호화 슬롯(`cipher`)을 직접 휴대한다(`INV-SPEC-IMMUTABLE`). `SuitFlightController`는 현재 흉갑 슬롯에 착용 중인 세션만 추적하며 0.5초 HUD/조회는 타임스탬프 지연 계산으로 처리해 장비 패킷 깜빡임을 방지한다.
+  - **영구 설계도 도서관 (`suit_blueprints` + `SBP1:`)**: `V4__create_blueprints_and_system_parameters.sql`에서 `suit_blueprints`와 `suits.blueprint_revision`을 도입하고, 4바이트 CRC32 체크섬 포함 휴대용 `SBP1:<Base64Url>` 코덱(`SuitBlueprintCodec`)으로 설계도 등록·개정·단종·이식을 지원한다.
+  - **무잠금 동적 시스템 변수 엔진 (`system_parameters` + `parameter_audit_log`)**: 거시경제(`bazaar.*`), 안전구역(`mothership.safezone.*`), 차원 대기(`atmosphere.*`, 미등록 차원은 진공 `rho0 = 0.0` 기본값), 비행·모니터 상수를 PostgreSQL에서 범위 검증 + 감사 로그와 함께 갱신하고 `AtomicReference<SystemParameterSnapshot>`으로 20 TPS 서버 스레드에 무부하 노출한다(`INV-THR-001`).
+  - **물리 암호화 키 (`CipherKeyItem`)**: 바닐라 `Items.TRIAL_KEY`로 투영되는 비소모성 `suit:cipher_key`를 도입해 메인 36칸 또는 오프핸드 소지 시 동일 `encryption_uuid` 슈트 기동을 허용하고, Rekey 시 활성 키 소지를 강제한다(`INV-CIPHER-KEY`).
+

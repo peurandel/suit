@@ -16,20 +16,20 @@
   - **`src/main/kotlin/prd/minecraft/suit/command/` 하위 파일은 본 Phase 2.5 작업에서 수정하지 않는다.** (기존 `/suit`, `/bazaar` 명령어는 새 코어 기본값/동적 스냅샷을 통해 호환 유지)
 
 ## 3. 단계별 구현 체크리스트
-- [ ] Step 1: Flyway `V4__create_blueprints_and_system_parameters.sql` 및 롤백 SQL 작성 (`suit_blueprints`, `system_parameters`, `parameter_audit_log`, 초기 시드 데이터)
-- [ ] Step 2: `DynamicParameterRegistry` 구현 (`AtomicReference` 스냅샷 + 범위 검증 + 감사 로그) 및 `BazaarCoordinator`, `MothershipSafezone`, `StaleDeliveryMonitor`, `ImpulseThrusterPhysics`의 하드코딩 상수 제거 (차원별 대기 상수 분리 포함)
-- [ ] Step 3: `SuitBlueprintRegistry` + `SBP1:` 인코딩/디코딩 코덱, 캐리어 `CUSTOM_DATA["suit"]` 직렬화 코덱(`SuitCarrierCodec`), 범용 Polymer 슈트 아이템 & `CipherKeyItem` (`encryption_uuid`) 구현
-- [ ] Step 4: `SuitFlightController`를 착용 슬롯 `suit` 데이터 기반·무상주(미착용 메모리 비적재)·키 아이템 소지 검증 구조로 리팩토링 (`command/` 파일 무수정 유지)
-- [ ] Step 5: 단위 및 PostgreSQL 통합 테스트 작성 (`INV-*` 명명 규칙 준수 — 설계도 인코딩/스냅샷 불변성, 동적 세율/안전구역/대기상수 즉시 반영, 암호화 키 일치 검증, 동시 세율 변경 중 바자 체결 정합성)
+- [x] Step 1: Flyway `V4__create_blueprints_and_system_parameters.sql` 및 롤백 SQL 작성 (`suit_blueprints`, `system_parameters`, `parameter_audit_log`, 초기 시드 데이터)
+- [x] Step 2: `DynamicParameterRegistry` 구현 (`AtomicReference` 스냅샷 + 범위 검증 + 감사 로그) 및 `BazaarCoordinator`, `MothershipSafezone`, `StaleDeliveryMonitor`, `ImpulseThrusterPhysics`의 하드코딩 상수 제거 (차원별 대기 상수 분리 및 미등록 차원 진공 기본값 포함)
+- [x] Step 3: `SuitBlueprintRegistry` + `SBP1:` 인코딩/디코딩 코덱, 캐리어 `CUSTOM_DATA["suit"]` 직렬화 코덱(`SuitCarrierCodec`), 범용 Polymer 슈트 아이템(`ExosuitCarrierItem` + `StandardSuitMk1Item` 호환 래퍼) & `CipherKeyItem` (`encryption_uuid`) 구현
+- [x] Step 4: `SuitFlightController`를 착용 슬롯 `suit` 데이터 기반·무상주(미착용 메모리 비적재)·이산 상태 전이 NBT 기록·키 아이템 소지 검증 구조로 리팩토링 (`command/` 파일 무수정 유지)
+- [x] Step 5: 단위 및 PostgreSQL 통합 테스트 작성 (`INV-*` 명명 규칙 준수 — 설계도 인코딩/스냅샷 불변성, 동적 세율/안전구역/대기상수 즉시 반영, 암호화 키 일치 검증, 동시 세율·보관료 변경 중 바자 체결 정합성)
 
 ## 4. 검증 계획 (Definition of Done)
-- [ ] 단위 테스트 실행 (`./gradlew test`)
-- [ ] 전체 빌드 확인 (`./gradlew build`)
-- [ ] 격리 DB(`SUIT_TEST_DB_*`) 동시성 통합 테스트 실행 (`skipped=0` 확인, 미실행 시 **미검증** 명시)
-- [ ] `git diff --check` 통과 및 `command/` 무수정 확인
+- [x] 단위 테스트 실행 (`./gradlew test`)
+- [x] 전체 빌드 확인 (`./gradlew build`)
+- [x] 격리 DB(`SUIT_TEST_DB_*`) 동시성 통합 테스트 실행 (`13개 스위트 48/48 통과`, `skipped=0` 확인)
+- [x] `git diff --check` 통과 및 `command/` 무수정 확인
 
 ## 5. 작업 후 문서 동기화
-- [ ] `.agent/memory/context.md` 갱신
-- [ ] `.agent/plans/roadmap.md` 갱신
-- [ ] `.agent/invariants.md` 추적표 갱신
-- [ ] `.agent/memory/decisions.md` ADR 추가 (캐리어 `suit` 데이터 자기완결성, 빈티지 스펙 고정, 동적 변수 엔진)
+- [x] `.agent/memory/context.md` 갱신
+- [x] `.agent/plans/roadmap.md` 갱신
+- [x] `.agent/invariants.md` 추적표 갱신
+- [x] `.agent/memory/decisions.md` ADR 추가 (`ADR-010`: 캐리어 `suit` 데이터 자기완결성, 빈티지 스펙 고정, 동적 변수 엔진, 암호화 키)

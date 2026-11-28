@@ -1,7 +1,7 @@
 # Feature Spec: Phase 2.5 데이터 주도 기반 개편 및 슈트 암호화·복호화 체계
 
-- **상태**: Approved (Plan Ready — Pre-Implementation)
-- **작성일**: 2026-11-27
+- **상태**: Implemented & Verified (2026-11-28 — 13개 스위트 48/48 통과, `0 skipped`)
+- **작성일**: 2026-11-27 (최종 검증: 2026-11-28)
 - **관련 로드맵 Phase**: Phase 2.5 (코어 기반 구축) & Phase 3 (복호화·재설정·명령어 확장 계획)
 
 ---
@@ -95,23 +95,23 @@
 
 ---
 
-## 5. 영향받는 불변조건 및 추적표 (초안)
+## 5. 영향받는 불변조건 및 추적표
 
-| Requirement / INV ID | 구현 대상 컴포넌트 (예정) | DB / 스레드 / 캐리어 경계 | 검증 계획 (예정) |
+| Requirement / INV ID | 구현 대상 컴포넌트 | DB / 스레드 / 캐리어 경계 | 검증 결과 |
 |---|---|---|---|
-| `INV-THR-001` | `DynamicParameterRegistry`, `SuitBlueprintRegistry` | 서버 스레드 DB 호출 금지, `AtomicReference` O(1) 조회 + `Suit.ioScope` 갱신 | 단위 + PostgreSQL 통합 테스트 |
-| `INV-THR-002`, `INV-THR-003` | `SuitFlightController`, `BazaarCoordinator` | 착용 개체 슬롯 조회·수정은 서버 스레드 전용 | 서버 스레드 가드 테스트 |
-| `INV-CONS-001`, `INV-CONS-005` | `BazaarService` (`BazaarPricingConfig` 동적 스냅샷 연동) | 체결 시점 스냅샷 세율로 `trade_tax`·`storage_fee` 원자 기록 + `CHECK` 보존 | 동시성 통합 테스트 (체결 중 세율 변경 포함) |
-| `INV-SPEC-IMMUTABLE` (신규) | `SuitCarrierCodec`, `SuitBlueprintRegistry` | 설계도 개정 후에도 기존 발급 슈트 `baked_spec` 불변 유지 | 단위 + PostgreSQL 통합 테스트 |
-| `INV-CIPHER-KEY` (신규) | `CipherKeyItem`, `SuitFlightController` | 비암호화(`null`) 허용, 암호화 시 동일 `encryption_uuid` 키 아이템 소지 시에만 기동 | 단위 테스트 |
+| `INV-THR-001` | `DynamicParameterRegistry`, `SuitBlueprintRegistry`, `Suit` | 서버 스레드 DB 호출 금지, `AtomicReference` O(1) 조회 + `Suit.ioScope` 갱신 | `Phase25PostgresIntegrationTest` (`VERIFIED`) |
+| `INV-THR-002`, `INV-THR-003` | `SuitFlightController`, `BazaarCoordinator`, `MothershipSafezone` | 착용 개체 슬롯 조회·수정은 서버 스레드 전용; 미등록 차원 진공(`rho0=0.0`) 기본값 | `Phase25CarrierAndCipherTest`, `ServerThreadSessionPostgresIntegrationTest` (`VERIFIED`) |
+| `INV-CONS-001`, `INV-CONS-005`, `INV-CNC-001` | `BazaarService` (`pricingProvider`), `BazaarCoordinator` | 트랜잭션 시작 시 스냅샷 세율·보관료율 캡처 후 `trade_tax`·`storage_fee` 원자 기록 + `CHECK` 보존 | `Phase25PostgresIntegrationTest` 동시 세율/보관료 변경 경쟁 테스트 (`VERIFIED`) |
+| `INV-SPEC-IMMUTABLE` | `SuitCarrierCodec`, `SuitBlueprintCodec`, `SuitBlueprintRegistry`, `ExosuitCarrierItem`, `SuitService` | 설계도 개정·단종 후에도 기존 발급 슈트 `CUSTOM_DATA["suit"].baked_spec` 영구 불변 (`suits.blueprint_revision`) | `Phase25CarrierAndCipherTest`, `Phase25PostgresIntegrationTest` (`VERIFIED`) |
+| `INV-CIPHER-KEY` | `CipherKeyItem`, `CipherKeyAuthorization`, `SuitCipherSlot`, `SuitFlightController` | 비암호화(`null`) 허용, 암호화 시 메인 36칸/오프핸드 동일 `encryption_uuid` 키 소지 시에만 기동, Rekey 시 기존 키 검증 | `Phase25CarrierAndCipherTest` (`VERIFIED`) |
 
 ---
 
-## 6. 예정 스키마 변경 및 롤백 계획 (Flyway `V4` 초안)
+## 6. 적용 스키마 변경 및 롤백 계획 (Flyway `V4`)
 - `V4__create_blueprints_and_system_parameters.sql`:
-  - `suit_blueprints` (`blueprint_id VARCHAR(64) PK`, `revision INTEGER`, `display_name`, `spec_json JSONB`, `encoded_blueprint TEXT`, `active BOOLEAN`, `created_at`, `updated_at`)
-  - `system_parameters` (`param_key VARCHAR(128) PK`, `category VARCHAR(32)`, `value_type VARCHAR(16)`, `param_value TEXT`, `min_value TEXT NULL`, `max_value TEXT NULL`, `description TEXT`, `updated_by UUID NULL`, `updated_at TIMESTAMPTZ`)
+  - `suit_blueprints` (`blueprint_id VARCHAR(64) PK`, `revision INTEGER`, `display_name`, `purchase_price BIGINT`, `spec_json JSONB`, `encoded_blueprint TEXT`, `active BOOLEAN`, `created_at`, `updated_at`)
+  - `system_parameters` (`param_key VARCHAR(128) PK`, `category VARCHAR(32)`, `access_tier VARCHAR(16)`, `value_type VARCHAR(16)`, `param_value TEXT`, `min_value TEXT NULL`, `max_value TEXT NULL`, `description TEXT`, `updated_by UUID NULL`, `updated_at TIMESTAMPTZ`)
   - `parameter_audit_log` (`id BIGSERIAL PK`, `param_key`, `old_value`, `new_value`, `actor_uuid NULL`, `reason TEXT`, `changed_at TIMESTAMPTZ`)
-  - `suits.blueprint_revision INTEGER NOT NULL DEFAULT 1` (발급 이력 감사 보조 컬럼; 런타임 스펙 원본은 캐리어 `suit` 데이터에 고정)
-  - 초기 시드: 기존 `standard_mk1` 설계도 및 Phase 2 기본값(`bazaar.trade_tax_rate=0.02`, `bazaar.storage_fee_rate_per_hour=0.0`, `mothership.safezone.*`, `atmosphere.minecraft:overworld.*`, `monitor.stale.*`) 마이그레이션.
-- **롤백 SQL**: 신규 테이블(`parameter_audit_log`, `system_parameters`, `suit_blueprints`) `DROP` 및 `suits.blueprint_revision` 컬럼 제거.
+  - `suits.blueprint_revision INTEGER NOT NULL DEFAULT 1` (`chk_suits_blueprint_revision_positive`)
+  - 초기 시드: `standard_mk1` 설계도 및 Phase 2.5 기본값 19종(`bazaar.*`, `mothership.safezone.*`, `atmosphere.default.*` 진공 기본값, `atmosphere.minecraft:overworld.*`, `physics.*`, `monitor.stale.*`) 마이그레이션.
+- **롤백 SQL**: `src/main/resources/db/rollback/V4__rollback_blueprints_and_system_parameters.sql` (`parameter_audit_log`, `system_parameters`, `suit_blueprints` `DROP` 및 `suits.blueprint_revision` 컬럼/제약 제거).
