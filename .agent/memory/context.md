@@ -11,6 +11,8 @@
   - PostgreSQL JDBC `42.7.15`, Exposed ORM `1.6.1`, Flyway `11.20.3`, HikariCP `6.2.1`, JUnit `6.1.3`
   - MC 26.3 서버 사이드 UI/커스텀 아이템: `eu.pb4:polymer-core:0.18.7+26.3`, `eu.pb4:sgui:2.2.1+26.3` (`build.gradle.kts` JiJ 포함)
   - Cloud Shell 영속 사용자 공간 PostgreSQL `16` 클러스터 (`/home/peurandel/.local/share/suit/pg16-dev`, `~/.local/share/suit/env.sh`, `~/.local/share/suit/bin/suit-pg`) 및 격리 테스트 DB (`SUIT_TEST_DB_*`) 구성·검증 완료 (`2026-11-27`, `31/31` 통과, `0` skipped)
+  - `org.gradle.java.home`을 저장소 `gradle.properties`에서 머신 로컬 `~/.gradle/gradle.properties`로 분리하여 다중 OS/환경 빌드 이식성 확보 (`2026-11-28`)
+  - IDE(`fwcd.kotlin` / `kotlin-language-server` `1.3.13`)의 Kotlin `2.1.0` 메타데이터 버전 제한 및 상위 워크스페이스(`.codeoss`/`History`) 스캔으로 인한 오탐 해결을 위해 로컬 Java Agent(`~/.local/share/suit/kls/kls-compat-agent.jar`)와 `.vscode/settings.json` `kotlin.java.opts` 구성 (`2026-11-28`)
 - **진입점, 스레드 경계 및 이벤트 (`prd.minecraft.suit`, `prd.minecraft.suit.thread`, `prd.minecraft.suit.event`)**:
   - `Suit`: `SuitItems.register()` (레지스트리 동결 전 Polymer 등록), `Suit.ioScope` (`SupervisorJob + Dispatchers.IO`) 비동기 DB 초기화, `ServerSessionGuard.bindServerThread`/`clearServerThread`, `PlayerJoinListener`/`SuitDeathListener`/`SuitFlightController`/`MothershipSafezone` 등록, `BalanceCommand`/`BazaarCommand`/`SuitCommand` 등록, `StaleDeliveryMonitor` 기동/종료
   - `ServerSessionGuard`: 바인딩된 서버 스레드에서 `DatabaseHandle.dbQuery` 호출 즉시 차단(`INV-THR-001`), 서버 스레드 전용 실행(`INV-THR-002`) 및 동일 세션 참조 동일성(`===`) 재검증(`INV-THR-003`)
