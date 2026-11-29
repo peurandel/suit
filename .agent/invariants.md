@@ -2,7 +2,7 @@
 
 경제·인벤토리·주문·정산 변경은 아래 불변조건을 의무적으로 보존한다. ID는 안정적인 추적 키이며 의미를 다른 규칙으로 재사용하지 않는다. 변경 작업은 관련 ID를 스펙, 구현 주석 또는 테스트 이름, 추적표에 기록한다.
 
-상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-11-27` Pre-Phase 3 Hardening 완료 기준, 23/23 `VERIFIED`)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`는 초기 감사 기준선과 해결 이력을 보존한다.
+상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-11-28` Phase 2.5 완료 기준, 25/25 `VERIFIED`)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`는 초기 감사 기준선과 해결 이력을 보존한다.
 
 ## Identity and availability
 
@@ -42,9 +42,14 @@
 - **INV-THR-002 — Game state on server thread**: 인벤토리·플레이어·월드·GUI 변경은 IO 스레드에서 실행하지 않는다.
 - **INV-THR-003 — Revalidate session**: 비동기 즉시 지급은 의도한 플레이어의 동일 세션 접속을 다시 확인한다.
 
+## Suit carrier & cipher boundaries (Phase 2.5+)
+
+- **INV-SPEC-IMMUTABLE — Mint-time spec immutability**: 발급 시 `CUSTOM_DATA["suit"].baked_spec`에 박제된 슈트 물리·외형 스펙은 이후 설계도(`suit_blueprints`) 개정이나 단종에 의해 변이되지 않는다.
+- **INV-CIPHER-KEY — Physical cipher key authorization**: 비암호화(`encryption_uuid = null`) 슈트는 자유 기동하며, 암호화된 슈트는 동일 `encryption_uuid`의 물리 `CipherKeyItem`을 소지한 착용자만 기동할 수 있다. Rekey 역시 활성 키 소지 시에만 허용된다.
+
 ## Implementation and test traceability
 
-> 2026-11-27 MC 26.3 클린 베이스 기준 현행화 (Pre-Phase 3 Hardening 완료: `A-05` 운영 DB 가드 + `ServerSessionGuard` 스레드·세션 검증 + 23/23 `VERIFIED` + 41/41 테스트 통과).
+> 2026-11-28 MC 26.3 클린 베이스 기준 현행화 (Phase 2.5 완료: 데이터 주도 기반·캐리어 `suit` 모델·`SBP1:` 설계도·동적 변수 엔진·암호화 키 + 25/25 `VERIFIED` + 48/48 테스트 통과).
 
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|
@@ -52,13 +57,13 @@
 | INV-IDN-002 | `BazaarService`: maker UUID만 사용 | persisted order/settlement | `BazaarPostgresConcurrencyIntegrationTest` (offline BUY/SELL maker) | VERIFIED |
 | INV-IDN-003 | `bazaar_orders` 영속 상태 | 재시작/재접속 시 활성 주문 유지 | `BazaarPostgresConcurrencyIntegrationTest` (DB 풀 재접속 테스트) | VERIFIED |
 | INV-IDN-004 | `BazaarService` matching 경로에 player 조회 없음 | persisted UUID | `BazaarPostgresConcurrencyIntegrationTest` | VERIFIED |
-| INV-CONS-001 | `BazaarService` (trade+settlement 단일 트랜잭션), `SuitService.destroySuitOnDeath` (`suit_events`) | 단일 PostgreSQL transaction + CHECK | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
+| INV-CONS-001 | `BazaarService` (trade+settlement 단일 트랜잭션), `SuitService.destroySuitOnDeath` (`suit_events`) | 단일 PostgreSQL transaction + CHECK | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest`, `Phase25PostgresIntegrationTest` | VERIFIED |
 | INV-CONS-002 | `placeBuyOrder`, `cancelOrder` | user/order `FOR UPDATE` | `BazaarPostgresConcurrencyIntegrationTest` (부분 체결 후 취소, 동시 BUY) | VERIFIED |
 | INV-CONS-003 | `placeSellOrder`, `consumeEscrowLedger`, `releaseEscrowLedger` | `bazaar_escrow_ledger` + order `FOR UPDATE` + CHECK | `BazaarPostgresConcurrencyIntegrationTest` (overfill, match-vs-cancel, partial cancel) | VERIFIED |
-| INV-CONS-004 | `V1`/`V2`/`V3` PostgreSQL `CHECK`, `BazaarService`, `SuitService` | `balance >= 0`, `0 <= filled <= initial`, `suits` fuel/heat/delivery CHECK, `FOR UPDATE` | `DatabasePostgresIntegrationTest`, `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
-| INV-CONS-005 | `insertTrade` (`storage_fee` + `trade_tax`) + maker settlement + taker result | 단일 matching transaction, fee cap CHECK | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
+| INV-CONS-004 | `V1`/`V2`/`V3`/`V4` PostgreSQL `CHECK`, `BazaarService`, `SuitService` | `balance >= 0`, `0 <= filled <= initial`, `suits` fuel/heat/delivery/revision CHECK, `FOR UPDATE` | `DatabasePostgresIntegrationTest`, `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
+| INV-CONS-005 | `insertTrade` (`storage_fee` + `trade_tax` from `pricingProvider`) + maker settlement + taker result | 단일 matching transaction, fee cap CHECK | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest`, `Phase25PostgresIntegrationTest` (동시 세율·보관료 변경 경쟁) | VERIFIED |
 | INV-CONS-006 | `finishItemDelivery` + child remainder settlement, `SuitService.finishSuitDelivery` | `initial_item_amount`, `parent_settlement_id`, token + `FOR UPDATE`, `suit_events` | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
-| INV-CNC-001 | `lockActiveOrders`, `cancelOrder` | 동일 order `FOR UPDATE` + `status = 'ACTIVE'` | `BazaarPostgresConcurrencyIntegrationTest` (BUY/SELL 60회 match-vs-cancel) | VERIFIED |
+| INV-CNC-001 | `lockActiveOrders`, `cancelOrder` | 동일 order `FOR UPDATE` + `status = 'ACTIVE'` | `BazaarPostgresConcurrencyIntegrationTest` (BUY/SELL 60회 match-vs-cancel), `Phase25PostgresIntegrationTest` | VERIFIED |
 | INV-CNC-002 | `BazaarService`, `SuitService.purchaseSuit` | `users` `FOR UPDATE` | `BazaarPostgresConcurrencyIntegrationTest` (동시 10품목 BUY), `SuitPostgresConcurrencyIntegrationTest` (15스레드 동시 슈트 구매) | VERIFIED |
 | INV-CNC-003 | `reserveItemSettlement`, `finishItemDelivery`, `SuitService.reserveSuitDelivery`, `finishSuitDelivery` | owner+AVAILABLE, token+DELIVERING `FOR UPDATE` | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` (25스레드 동시 슈트 예약/복귀) | VERIFIED |
 | INV-CNC-004 | cancel/claim/reserve/suit-reserve owner UUID + delivery token | UUID/token SQL predicate | `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` (타인 예약 차단) | VERIFIED |
@@ -68,9 +73,11 @@
 | INV-INST-003 | `InventoryDelivery.calculateCapacity` | 36칸 부분스택·컴포넌트 일치·maxStackSize | `InventoryDeliveryTest` | VERIFIED |
 | INV-INST-004 | `BazaarCoordinator.deliverOrFallback`, `SuitService.finishSuitDelivery(..., false)` + `/suit claim` | `AVAILABLE` fallback 보존 | `InventoryDeliveryTest`, `BazaarPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
 | INV-INST-005 | `BazaarCoordinator.instantSell` + `InventoryDelivery.removeExact` + `BazaarService.instantSell` | 실제 체결량 대금 즉시 지급, 미체결분 반환/정산 | `InventoryDeliveryTest` + `BazaarPostgresConcurrencyIntegrationTest` | VERIFIED |
-| INV-THR-001 | `Suit.ioScope`, `DatabaseHandle.dbQuery`, `ServerSessionGuard.checkNotOnBoundServerThread`, `StaleDeliveryMonitor`, `SuitService` | 바인딩된 서버 스레드 차단 + `Dispatchers.IO` | `SuitBootstrapTest`, `DatabasePostgresIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest`, `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest` | VERIFIED |
-| INV-THR-002 | `ServerSessionGuard` (`requireServerThread`, `runOnValidatedSession`, `runWithSessionCheck`), `PlayerJoinListener`, `BazaarCoordinator`, `SuitCommand`, `SuitDeathListener`, `SuitFlightController`, `MothershipSafezone`, `Bazaar*Gui` | server thread / `server.execute` | `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest` | VERIFIED |
+| INV-THR-001 | `Suit.ioScope`, `DatabaseHandle.dbQuery`, `ServerSessionGuard.checkNotOnBoundServerThread`, `DynamicParameterRegistry`, `SuitBlueprintRegistry`, `StaleDeliveryMonitor`, `SuitService` | 바인딩된 서버 스레드 차단 + `AtomicReference` 무잠금 스냅샷 + `Dispatchers.IO` | `SuitBootstrapTest`, `DatabasePostgresIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest`, `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest`, `Phase25PostgresIntegrationTest` | VERIFIED |
+| INV-THR-002 | `ServerSessionGuard`, `PlayerJoinListener`, `BazaarCoordinator`, `SuitCommand`, `SuitDeathListener`, `SuitFlightController`, `MothershipSafezone`, `Bazaar*Gui` | server thread / `server.execute` | `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest`, `Phase25CarrierAndCipherTest` | VERIFIED |
 | INV-THR-003 | `ServerSessionGuard` (`isSameActiveSession`, `runOnValidatedSession`, `runWithSessionCheck`), `PlayerJoinListener`, `BazaarCoordinator.runOnValidatedPlayer`, `SuitCommand.deliverReservedSuit` | 세션 객체 참조 동일성(`===`) | `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest` | VERIFIED |
+| INV-SPEC-IMMUTABLE | `SuitCarrierCodec`, `SuitBlueprintCodec`, `SuitBlueprintRegistry`, `ExosuitCarrierItem`, `SuitService` | `CUSTOM_DATA["suit"].baked_spec` 발급 박제, `suit_blueprints` 개정·단종 격리 | `Phase25CarrierAndCipherTest`, `Phase25PostgresIntegrationTest` | VERIFIED |
+| INV-CIPHER-KEY | `CipherKeyItem`, `CipherKeyAuthorization`, `SuitCipherSlot`, `SuitCipherOperations`, `SuitCipherSubcommand`, `SuitFlightController` | 메인 36칸/오프핸드 `encryption_uuid` 일치 검증, 1회 해독 완료 중복 차단, Rekey 소유권·인벤토리 사전 검사 | `Phase25CarrierAndCipherTest`, `SuitCipherOperationsTest` | VERIFIED |
 
 `SUIT_TEST_DB_*`가 없으면 PostgreSQL 통합 테스트는 skip되며 그 실행에서는 미검증으로 보고한다.
 

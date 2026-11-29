@@ -6,6 +6,7 @@ import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.item.ItemStack
 import prd.minecraft.suit.Suit
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
@@ -24,7 +25,7 @@ import java.util.UUID
 object BazaarCoordinator {
     fun serviceOrNull(): BazaarService? {
         val handle = DatabaseManager.handleOrNull() ?: return null
-        return BazaarService(handle, BazaarPricingConfig.PHASE2_DEFAULT)
+        return BazaarService(handle, pricingProvider = { DynamicParameterRegistry.snapshot().bazaarPricing })
     }
 
     /**

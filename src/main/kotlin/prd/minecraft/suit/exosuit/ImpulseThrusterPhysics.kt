@@ -1,5 +1,7 @@
 package prd.minecraft.suit.exosuit
 
+import prd.minecraft.suit.config.AtmosphereProfile
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -7,7 +9,8 @@ import kotlin.math.min
 enum class ImpulseFailureReason {
     OVERHEATED,
     NO_CHARGES,
-    INSUFFICIENT_FUEL
+    INSUFFICIENT_FUEL,
+    CIPHER_LOCKED
 }
 
 data class SuitFlightState(
@@ -18,13 +21,16 @@ data class SuitFlightState(
     val lastChargeRegenMs: Long
 ) {
     companion object {
-        fun initial(spec: SuitMk1Spec, nowMs: Long): SuitFlightState = SuitFlightState(
-            fuel = spec.maxFuel,
+        fun initial(bakedSpec: SuitBakedSpec, nowMs: Long): SuitFlightState = SuitFlightState(
+            fuel = bakedSpec.maxFuel,
             heat = 0.0,
-            charges = spec.maxImpulseCharges,
+            charges = bakedSpec.maxImpulseCharges,
             lastUpdatedMs = nowMs,
             lastChargeRegenMs = nowMs
         )
+
+        fun initial(spec: SuitMk1Spec, nowMs: Long): SuitFlightState =
+            initial(spec.toBakedSpec(), nowMs)
     }
 }
 
@@ -39,55 +45,74 @@ data class ImpulseEvaluation(
 )
 
 /**
- * Pure, allocation-free flight physics & lazy thermal dissipation model for Standard Suit Mk.1
- * (`.agent/specs/suit_and_weapon_design_v1.1.md` §2.3 & §7).
+ * Pure, allocation-free flight physics & lazy thermal dissipation model (Phase 2.5 data-driven).
+ * Atmospheric constants ([AtmosphereProfile]) are decoupled from suit [SuitBakedSpec], and
+ * density thrust cap is supplied via [DynamicParameterRegistry.snapshot].
  */
 object ImpulseThrusterPhysics {
     /**
      * Local atmospheric density: rho(y) = rho_0 * max(0, 1 - max(0, y - Y_base) / H)
      */
-    fun atmosphericDensity(altitudeY: Double, spec: SuitMk1Spec = SuitMk1Spec.DEFAULT): Double {
-        val heightAboveBase = max(0.0, altitudeY - spec.yBase)
-        return spec.rho0 * max(0.0, 1.0 - heightAboveBase / spec.atmosphereHeight)
+    fun atmosphericDensity(altitudeY: Double, atmosphere: AtmosphereProfile): Double {
+        val heightAboveBase = max(0.0, altitudeY - atmosphere.yBase)
+        return atmosphere.rho0 * max(0.0, 1.0 - heightAboveBase / atmosphere.atmosphereHeight)
     }
 
+    fun atmosphericDensity(altitudeY: Double, spec: SuitMk1Spec = SuitMk1Spec.DEFAULT): Double =
+        atmosphericDensity(altitudeY, spec.toAtmosphereProfile())
+
     /**
-     * Effective thrust multiplier: E_thrust(y) = (1 - alpha) + alpha * min(1.5, rho(y))
+     * Effective thrust multiplier: E_thrust(y) = (1 - alpha) + alpha * min(densityCap, rho(y))
      */
-    fun effectiveThrustMultiplier(altitudeY: Double, spec: SuitMk1Spec = SuitMk1Spec.DEFAULT): Double {
-        val rho = atmosphericDensity(altitudeY, spec)
-        return (1.0 - spec.alpha) + spec.alpha * min(1.5, rho)
+    fun effectiveThrustMultiplier(
+        altitudeY: Double,
+        bakedSpec: SuitBakedSpec,
+        atmosphere: AtmosphereProfile,
+        maxThrustDensityCap: Double = DynamicParameterRegistry.snapshot().maxThrustDensityCap
+    ): Double {
+        val rho = atmosphericDensity(altitudeY, atmosphere)
+        return (1.0 - bakedSpec.alpha) + bakedSpec.alpha * min(maxThrustDensityCap, rho)
     }
+
+    fun effectiveThrustMultiplier(altitudeY: Double, spec: SuitMk1Spec = SuitMk1Spec.DEFAULT): Double =
+        effectiveThrustMultiplier(altitudeY, spec.toBakedSpec(), spec.toAtmosphereProfile())
 
     /**
      * Fuel/heat cost multiplier: M_cost(y) = 1 + beta * max(0, 1 - rho(y))
      */
-    fun costMultiplier(altitudeY: Double, spec: SuitMk1Spec = SuitMk1Spec.DEFAULT): Double {
-        val rho = atmosphericDensity(altitudeY, spec)
-        return 1.0 + spec.beta * max(0.0, 1.0 - rho)
+    fun costMultiplier(
+        altitudeY: Double,
+        bakedSpec: SuitBakedSpec,
+        atmosphere: AtmosphereProfile
+    ): Double {
+        val rho = atmosphericDensity(altitudeY, atmosphere)
+        return 1.0 + bakedSpec.beta * max(0.0, 1.0 - rho)
     }
+
+    fun costMultiplier(altitudeY: Double, spec: SuitMk1Spec = SuitMk1Spec.DEFAULT): Double =
+        costMultiplier(altitudeY, spec.toBakedSpec(), spec.toAtmosphereProfile())
 
     /**
      * Advances lazy cooling and Impulse charge regeneration using elapsed timestamps.
      */
-    fun advanceState(state: SuitFlightState, nowMs: Long, spec: SuitMk1Spec = SuitMk1Spec.DEFAULT): SuitFlightState {
+    fun advanceState(state: SuitFlightState, nowMs: Long, bakedSpec: SuitBakedSpec): SuitFlightState {
         val elapsedMs = max(0L, nowMs - state.lastUpdatedMs)
-        val cooledHeat = max(0.0, state.heat - (elapsedMs / 1000.0) * spec.passiveCoolingPerSecond)
+        val cooledHeat = max(0.0, state.heat - (elapsedMs / 1000.0) * bakedSpec.passiveCoolingPerSecond)
 
         var charges = state.charges
         var lastRegen = state.lastChargeRegenMs
-        if (charges < spec.maxImpulseCharges && nowMs > lastRegen) {
+        if (charges < bakedSpec.maxImpulseCharges && nowMs > lastRegen) {
             val regenElapsed = nowMs - lastRegen
-            val gained = (regenElapsed / spec.chargeRegenMs).toInt()
+            val gained = (regenElapsed / bakedSpec.chargeRegenMs).toInt()
             if (gained > 0) {
-                charges = min(spec.maxImpulseCharges, charges + gained)
-                lastRegen = if (charges >= spec.maxImpulseCharges) {
+                charges = min(bakedSpec.maxImpulseCharges, charges + gained)
+                lastRegen = if (charges >= bakedSpec.maxImpulseCharges) {
                     nowMs
                 } else {
-                    lastRegen + gained.toLong() * spec.chargeRegenMs
+                    lastRegen + gained.toLong() * bakedSpec.chargeRegenMs
                 }
             }
-        } else if (charges >= spec.maxImpulseCharges) {
+        } else if (charges >= bakedSpec.maxImpulseCharges) {
             lastRegen = nowMs
         }
 
@@ -99,22 +124,27 @@ object ImpulseThrusterPhysics {
         )
     }
 
+    fun advanceState(state: SuitFlightState, nowMs: Long, spec: SuitMk1Spec = SuitMk1Spec.DEFAULT): SuitFlightState =
+        advanceState(state, nowMs, spec.toBakedSpec())
+
     /**
-     * Evaluates a single Impulse thruster firing attempt.
+     * Evaluates a single Impulse thruster firing attempt with explicit [SuitBakedSpec] and [AtmosphereProfile].
      */
     fun tryImpulse(
         current: SuitFlightState,
         altitudeY: Double,
         nowMs: Long,
-        spec: SuitMk1Spec = SuitMk1Spec.DEFAULT
+        bakedSpec: SuitBakedSpec,
+        atmosphere: AtmosphereProfile,
+        maxThrustDensityCap: Double = DynamicParameterRegistry.snapshot().maxThrustDensityCap
     ): ImpulseEvaluation {
-        val advanced = advanceState(current, nowMs, spec)
-        val thrustMult = effectiveThrustMultiplier(altitudeY, spec)
-        val costMult = costMultiplier(altitudeY, spec)
-        val fuelCost = ceil(spec.impulseFuelCost * costMult).toInt().coerceAtLeast(1)
-        val heatGain = spec.impulseHeatGain * costMult
+        val advanced = advanceState(current, nowMs, bakedSpec)
+        val thrustMult = effectiveThrustMultiplier(altitudeY, bakedSpec, atmosphere, maxThrustDensityCap)
+        val costMult = costMultiplier(altitudeY, bakedSpec, atmosphere)
+        val fuelCost = ceil(bakedSpec.impulseFuelCost * costMult).toInt().coerceAtLeast(1)
+        val heatGain = bakedSpec.impulseHeatGain * costMult
 
-        if (advanced.heat >= spec.maxHeat) {
+        if (advanced.heat >= bakedSpec.maxHeat) {
             return ImpulseEvaluation(
                 succeeded = false,
                 failureReason = ImpulseFailureReason.OVERHEATED,
@@ -150,10 +180,10 @@ object ImpulseThrusterPhysics {
 
         val nextState = advanced.copy(
             fuel = advanced.fuel - fuelCost,
-            heat = (advanced.heat + heatGain).coerceAtMost(spec.maxHeat),
+            heat = (advanced.heat + heatGain).coerceAtMost(bakedSpec.maxHeat),
             charges = advanced.charges - 1,
             lastUpdatedMs = nowMs,
-            lastChargeRegenMs = if (advanced.charges == spec.maxImpulseCharges) nowMs else advanced.lastChargeRegenMs
+            lastChargeRegenMs = if (advanced.charges == bakedSpec.maxImpulseCharges) nowMs else advanced.lastChargeRegenMs
         )
         return ImpulseEvaluation(
             succeeded = true,
@@ -165,4 +195,17 @@ object ImpulseThrusterPhysics {
             heatAdded = heatGain
         )
     }
+
+    fun tryImpulse(
+        current: SuitFlightState,
+        altitudeY: Double,
+        nowMs: Long,
+        spec: SuitMk1Spec = SuitMk1Spec.DEFAULT
+    ): ImpulseEvaluation = tryImpulse(
+        current = current,
+        altitudeY = altitudeY,
+        nowMs = nowMs,
+        bakedSpec = spec.toBakedSpec(),
+        atmosphere = spec.toAtmosphereProfile()
+    )
 }

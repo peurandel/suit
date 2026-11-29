@@ -29,3 +29,9 @@
 - Flyway (`src/main/resources/db/migration/V*__*.sql`) is the authoritative versioned schema migration system (`ADR-007`). `SchemaUtils.create` is not a versioned migration system and is not used for runtime or test schema evolution.
 - Destructive or incompatible schema changes require a new versioned Flyway migration and an explicit rollback plan.
 
+## Suit carrier data and dynamic parameter boundary (Phase 2.5+)
+- Individual suit data (immutable mint-time spec snapshot, fuel/heat/charges runtime state, cipher lock `encryption_uuid`/`encryption_strength`, and `decryption_progress`) lives inside the `suit` custom-data compound directly on the item (`ItemStack` `CUSTOM_DATA["suit"]`) or active wearing entity.
+- The server evaluates suit data **only while an entity/player is actively wearing the suit** and never preloads owned/stored suits into server heap memory.
+- PostgreSQL `suit_blueprints` stores reusable blueprint definitions and portable encoded strings for minting; updating or retiring a blueprint never mutates already-minted suits. PostgreSQL `suits`/`suit_events` tracks only purchase, 3-step delivery preservation, and permadeath audit records.
+- Live economy, world-atmosphere, safezone, and physics/monitor tunables are persisted in PostgreSQL `system_parameters` (with `parameter_audit_log`) and exposed to the 20 TPS server thread via lock-free immutable snapshots (`AtomicReference`), allowing zero-reload updates without violating `INV-THR-001`.
+

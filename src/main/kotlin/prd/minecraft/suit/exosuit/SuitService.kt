@@ -27,9 +27,45 @@ class SuitService(
         spec: SuitMk1Spec = SuitMk1Spec.DEFAULT,
         actorUuid: UUID = ownerUuid,
         detail: String = "Minted ${spec.modelId}"
+    ): SuitRecord {
+        val revision = SuitBlueprintRegistry.resolve(spec.modelId)?.revision ?: 1
+        return mintSuitInternal(
+            ownerUuid = ownerUuid,
+            modelId = spec.modelId,
+            blueprintRevision = revision,
+            maxFuel = spec.maxFuel,
+            maxHeat = spec.maxHeat,
+            actorUuid = actorUuid,
+            detail = detail
+        )
+    }
+
+    suspend fun mintSuitFromBlueprint(
+        ownerUuid: UUID,
+        blueprint: SuitBlueprint,
+        actorUuid: UUID = ownerUuid,
+        detail: String = "Minted ${blueprint.blueprintId}@rev${blueprint.revision}"
+    ): SuitRecord = mintSuitInternal(
+        ownerUuid = ownerUuid,
+        modelId = blueprint.blueprintId,
+        blueprintRevision = blueprint.revision,
+        maxFuel = blueprint.bakedSpec.maxFuel,
+        maxHeat = blueprint.bakedSpec.maxHeat,
+        actorUuid = actorUuid,
+        detail = detail
+    )
+
+    private suspend fun mintSuitInternal(
+        ownerUuid: UUID,
+        modelId: String,
+        blueprintRevision: Int,
+        maxFuel: Int,
+        maxHeat: Double,
+        actorUuid: UUID,
+        detail: String
     ): SuitRecord = db.dbQuery {
         val conn = jdbc()
-        val suit = insertSuitRow(conn, ownerUuid, spec)
+        val suit = insertSuitRow(conn, ownerUuid, modelId, blueprintRevision, maxFuel, maxHeat)
         insertSuitEvent(conn, suit.suitUuid, actorUuid, SuitEventType.MINTED, detail)
         suit
     }
@@ -42,6 +78,38 @@ class SuitService(
         buyerUuid: UUID,
         spec: SuitMk1Spec = SuitMk1Spec.DEFAULT,
         price: Long = spec.purchasePrice
+    ): SuitRecord? {
+        val revision = SuitBlueprintRegistry.resolve(spec.modelId)?.revision ?: 1
+        return purchaseSuitInternal(
+            buyerUuid = buyerUuid,
+            modelId = spec.modelId,
+            blueprintRevision = revision,
+            maxFuel = spec.maxFuel,
+            maxHeat = spec.maxHeat,
+            price = price
+        )
+    }
+
+    suspend fun purchaseSuitFromBlueprint(
+        buyerUuid: UUID,
+        blueprint: SuitBlueprint,
+        price: Long = blueprint.purchasePrice
+    ): SuitRecord? = purchaseSuitInternal(
+        buyerUuid = buyerUuid,
+        modelId = blueprint.blueprintId,
+        blueprintRevision = blueprint.revision,
+        maxFuel = blueprint.bakedSpec.maxFuel,
+        maxHeat = blueprint.bakedSpec.maxHeat,
+        price = price
+    )
+
+    private suspend fun purchaseSuitInternal(
+        buyerUuid: UUID,
+        modelId: String,
+        blueprintRevision: Int,
+        maxFuel: Int,
+        maxHeat: Double,
+        price: Long
     ): SuitRecord? = db.dbQuery {
         require(price > 0L) { "price must be positive" }
         val conn = jdbc()
@@ -51,35 +119,37 @@ class SuitService(
         }
 
         updateUserBalance(conn, buyerUuid, balance - price)
-        val suit = insertSuitRow(conn, buyerUuid, spec)
-        insertSuitEvent(conn, suit.suitUuid, buyerUuid, SuitEventType.PURCHASED, "Purchased ${spec.modelId} for $price coins")
+        val suit = insertSuitRow(conn, buyerUuid, modelId, blueprintRevision, maxFuel, maxHeat)
+        insertSuitEvent(conn, suit.suitUuid, buyerUuid, SuitEventType.PURCHASED, "Purchased $modelId@rev$blueprintRevision for $price coins")
         suit
     }
 
-    suspend fun refuelSuit(
+    /**
+     * Records an immutable REFUELED audit event after the carrier `ItemStack` has been refueled directly.
+     * Runtime fuel state lives solely in `CUSTOM_DATA["suit"].runtime_state`; this method never mirrors
+     * or overrides carrier fuel in PostgreSQL.
+     */
+    suspend fun recordRefuelAuditEvent(
         suitUuid: UUID,
         ownerUuid: UUID,
-        addFuel: Int
-    ): SuitRecord? = db.dbQuery {
-        require(addFuel > 0) { "addFuel must be positive" }
+        previousFuel: Int,
+        newFuel: Int
+    ): Boolean = db.dbQuery {
         val conn = jdbc()
-        val existing = lockSuitForOwner(conn, suitUuid, ownerUuid) ?: return@dbQuery null
-        if (existing.status != SuitStatus.ACTIVE) {
-            return@dbQuery null
-        }
-
-        val nextFuel = (existing.fuel + addFuel).coerceAtMost(existing.maxFuel)
-        val sql = "UPDATE suits SET fuel = ? WHERE suit_uuid = ? AND status = 'ACTIVE' RETURNING *"
-        val updated = conn.prepareStatement(sql).use { stmt ->
-            stmt.setInt(1, nextFuel)
-            stmt.setObject(2, suitUuid)
+        val status = conn.prepareStatement(
+            "SELECT status FROM suits WHERE suit_uuid = ? AND owner_uuid = ?"
+        ).use { stmt ->
+            stmt.setObject(1, suitUuid)
+            stmt.setObject(2, ownerUuid)
             stmt.executeQuery().use { rs ->
-                if (!rs.next()) null else rs.toSuitRecord()
+                if (!rs.next()) null else rs.getString("status")
             }
-        } ?: return@dbQuery null
-
-        insertSuitEvent(conn, suitUuid, ownerUuid, SuitEventType.REFUELED, "Fuel ${existing.fuel} -> $nextFuel")
-        updated
+        }
+        if (status != SuitStatus.ACTIVE.name) {
+            return@dbQuery false
+        }
+        insertSuitEvent(conn, suitUuid, ownerUuid, SuitEventType.REFUELED, "Fuel $previousFuel -> $newFuel")
+        true
     }
 
     /**
@@ -89,16 +159,16 @@ class SuitService(
     suspend fun reserveSuitDelivery(ownerUuid: UUID, suitUuid: UUID): SuitDeliveryReservation? = db.dbQuery {
         val conn = jdbc()
         val selectSql = """
-            SELECT model_id
+            SELECT model_id, blueprint_revision
             FROM suits
             WHERE suit_uuid = ? AND owner_uuid = ? AND status = 'ACTIVE' AND delivery_status = 'AVAILABLE'
             FOR UPDATE
         """.trimIndent()
-        val modelId = conn.prepareStatement(selectSql).use { stmt ->
+        val row = conn.prepareStatement(selectSql).use { stmt ->
             stmt.setObject(1, suitUuid)
             stmt.setObject(2, ownerUuid)
             stmt.executeQuery().use { rs ->
-                if (!rs.next()) null else rs.getString("model_id")
+                if (!rs.next()) null else rs.getString("model_id") to rs.getInt("blueprint_revision")
             }
         } ?: return@dbQuery null
 
@@ -121,7 +191,8 @@ class SuitService(
         SuitDeliveryReservation(
             suitUuid = suitUuid,
             ownerUuid = ownerUuid,
-            modelId = modelId,
+            modelId = row.first,
+            blueprintRevision = row.second,
             deliveryToken = token
         )
     }
@@ -375,32 +446,30 @@ class SuitService(
         }
     }
 
-    private fun lockSuitForOwner(conn: Connection, suitUuid: UUID, ownerUuid: UUID): SuitRecord? {
-        conn.prepareStatement("SELECT * FROM suits WHERE suit_uuid = ? AND owner_uuid = ? FOR UPDATE").use { stmt ->
-            stmt.setObject(1, suitUuid)
-            stmt.setObject(2, ownerUuid)
-            stmt.executeQuery().use { rs ->
-                return if (rs.next()) rs.toSuitRecord() else null
-            }
-        }
-    }
-
-    private fun insertSuitRow(conn: Connection, ownerUuid: UUID, spec: SuitMk1Spec): SuitRecord {
+    private fun insertSuitRow(
+        conn: Connection,
+        ownerUuid: UUID,
+        modelId: String,
+        blueprintRevision: Int,
+        maxFuel: Int,
+        maxHeat: Double
+    ): SuitRecord {
         val suitUuid = UUID.randomUUID()
         val now = Timestamp.from(clock.instant())
         val sql = """
-            INSERT INTO suits (suit_uuid, owner_uuid, model_id, status, delivery_status, fuel, max_fuel, heat, max_heat, created_at)
-            VALUES (?, ?, ?, 'ACTIVE', 'AVAILABLE', ?, ?, 0.0, ?, ?)
+            INSERT INTO suits (suit_uuid, owner_uuid, model_id, blueprint_revision, status, delivery_status, fuel, max_fuel, heat, max_heat, created_at)
+            VALUES (?, ?, ?, ?, 'ACTIVE', 'AVAILABLE', ?, ?, 0.0, ?, ?)
             RETURNING *
         """.trimIndent()
         return conn.prepareStatement(sql).use { stmt ->
             stmt.setObject(1, suitUuid)
             stmt.setObject(2, ownerUuid)
-            stmt.setString(3, spec.modelId)
-            stmt.setInt(4, spec.maxFuel)
-            stmt.setInt(5, spec.maxFuel)
-            stmt.setDouble(6, spec.maxHeat)
-            stmt.setTimestamp(7, now)
+            stmt.setString(3, modelId)
+            stmt.setInt(4, blueprintRevision)
+            stmt.setInt(5, maxFuel)
+            stmt.setInt(6, maxFuel)
+            stmt.setDouble(7, maxHeat)
+            stmt.setTimestamp(8, now)
             stmt.executeQuery().use { rs ->
                 check(rs.next()) { "Expected RETURNING row from suits insert" }
                 rs.toSuitRecord()
@@ -433,6 +502,7 @@ class SuitService(
         suitUuid = getObject("suit_uuid", UUID::class.java),
         ownerUuid = getObject("owner_uuid", UUID::class.java),
         modelId = getString("model_id"),
+        blueprintRevision = getInt("blueprint_revision"),
         status = SuitStatus.valueOf(getString("status")),
         deliveryStatus = SuitDeliveryStatus.valueOf(getString("delivery_status")),
         deliveryToken = getObject("delivery_token")?.let { it as UUID },

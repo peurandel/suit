@@ -26,7 +26,17 @@
 - [x] 기본 추진체/Impulse 비행(`ImpulseThrusterPhysics`, `suitUuid`별 `SuitFlightController`) 및 모선 안전구역(`MothershipSafezone`)·기본 거래세 2%(`bazaar_trades.trade_tax`, `BazaarPricingConfig.PHASE2_DEFAULT`) 루프 검증 (`SuitPostgresConcurrencyIntegrationTest` 5/5, `ImpulseThrusterPhysicsTest` 4/4 포함 총 31/31 통과)
 - [x] Pre-Phase 3 하드닝(`feature/pre-phase3-hardening`): 감사 `A-05` 운영 DB 가드(`SuitEnvironmentMode.PROD` + `redactJdbcUrl`) 및 `ServerSessionGuard` 기반 `INV-THR-001 ~ 003` 자동 검증 보강 (`23/23` 불변조건 `VERIFIED`, `41/41` 테스트 통과)
 
-## Phase 3: 콘텐츠 심화 & AI/길드 확장 (예정)
-- [ ] 슈트 5대 파츠 풀세트 및 특수 무기·가젯, 비정형 경매장(Auction House)
+## Phase 2.5: 데이터 주도 기반 개편 & 하드코딩 제거 (완료 — 명령어 제외 코어 우선)
+> 상세 스펙: [phase2_5_data_driven_and_cipher_spec.md](file:///home/peurandel/suit/.agent/specs/phase2_5_data_driven_and_cipher_spec.md) / 구현 계획: [phase2_5_dehardcoding_plan.md](file:///home/peurandel/suit/.agent/plans/phase2_5_dehardcoding_plan.md)
+- [x] Flyway `V4`: 영구 슈트 설계도 저장소(`suit_blueprints` + `SBP1:` 인코딩 코덱) 및 무중단 동적 시스템 변수(`system_parameters`, `parameter_audit_log`) 구축
+- [x] 캐리어(아이템/개체) `CUSTOM_DATA["suit"]` 자기완결 모델 전환(발급 시점 불변 스펙 스냅샷·가동 상태·암호화 슬롯 내장) 및 미착용 슈트 메모리 비적재 원칙 적용 (`SuitFlightController` 개편)
+- [x] 행성/차원별 대기 상수(`yBase`, `rho0`, `atmosphereHeight`, 미등록 차원 진공 기본값) 분리 및 바자 거래세·보관료·모선 안전구역·물리·모니터 상수의 무중단 동적 변수 전환 (`command/` 패키지 수정 제외)
+- [x] 물리 '암호화 키 아이템'(`CipherKeyItem`, `encryption_uuid`) 및 암호화(`encryption_strength`)/복호화(`decryption_power`) 코드 데이터 기반 구축 (`Phase25CarrierAndCipherTest`, `Phase25PostgresIntegrationTest` 포함 48/48 통과)
+
+## Phase 3: 콘텐츠 심화 & AI/길드 확장 (진행 중)
+- [x] 동적 거버넌스·디버그 변수(`/suit config`) 및 설계도 관리(`/suit blueprint`, `/suit admin mint [blueprintId]`) 인게임 명령어 연결 (조회 전체 유저 / 변경 OP 분리)
+- [x] 길드 슈트 복호화·Rekey 명령어 우선 검증(`/suit cipher info|decrypt|rekey|unlock`, `/suit admin cipher key` — 1회 해독 완료 시 중복 해독 차단, 인벤토리 사전 검증 후 물리 키 자동 지급)
+- [ ] 길드 슈트 복호화/Rekey 전용 GUI 또는 월드 해독 설비 블록 확장
+- [ ] 코어 구매 + 무기고 부품 조합 기반 슈트 발급 루프, 슈트 5대 파츠 풀세트 및 특수 무기·가젯, 비정형 경매장(Auction House)
 - [ ] 공장 AI 2-Tier (하위 룰 엔진 + 가드레일 → 상위 Hermes LLM)
 - [ ] 길드 함선 인스턴스, 차원추진체 결투, 청사진 자동 시공

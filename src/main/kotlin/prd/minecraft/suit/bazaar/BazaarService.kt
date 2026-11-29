@@ -22,7 +22,8 @@ import java.util.UUID
 class BazaarService(
     private val db: DatabaseHandle,
     private val pricingConfig: BazaarPricingConfig = BazaarPricingConfig(),
-    private val clock: Clock = Clock.systemUTC()
+    private val clock: Clock = Clock.systemUTC(),
+    private val pricingProvider: () -> BazaarPricingConfig = { pricingConfig }
 ) {
     suspend fun registerItem(
         itemId: String,
@@ -128,6 +129,7 @@ class BazaarService(
         require(requestedQuantity > 0) { "requestedQuantity must be positive" }
         val conn = jdbc()
         requireActiveItem(conn, itemId)
+        val activePricing = pricingProvider()
 
         var availableBalance = lockUserBalance(conn, takerUuid)
         val orders = lockActiveOrders(conn, itemId, OrderSide.SELL, maxUnitPrice = maxUnitPrice, minUnitPrice = null)
@@ -154,9 +156,9 @@ class BazaarService(
                 grossProceeds = grossProceeds,
                 createdAt = order.createdAt,
                 filledAt = fillTime,
-                feeRatePerHour = pricingConfig.storageFeeRatePerHour
+                feeRatePerHour = activePricing.storageFeeRatePerHour
             )
-            val rawTradeTax = kotlin.math.floor(grossProceeds.toDouble() * pricingConfig.tradeTaxRate).toLong()
+            val rawTradeTax = kotlin.math.floor(grossProceeds.toDouble() * activePricing.tradeTaxRate).toLong()
                 .coerceIn(0L, grossProceeds)
             val effectiveTax = rawTradeTax.coerceAtMost(grossProceeds - feeResult.storageFee)
             val netProceeds = grossProceeds - feeResult.storageFee - effectiveTax
@@ -223,6 +225,7 @@ class BazaarService(
         require(requestedQuantity > 0) { "requestedQuantity must be positive" }
         val conn = jdbc()
         requireActiveItem(conn, itemId)
+        val activePricing = pricingProvider()
 
         val currentTakerBalance = lockUserBalance(conn, takerUuid)
         val orders = lockActiveOrders(conn, itemId, OrderSide.BUY, maxUnitPrice = null, minUnitPrice = minUnitPrice)
@@ -240,7 +243,7 @@ class BazaarService(
 
             val fillQty = minOf(remainingToSell, orderRemaining)
             val totalPrice = Math.multiplyExact(fillQty.toLong(), order.unitPrice)
-            val tradeTax = kotlin.math.floor(totalPrice.toDouble() * pricingConfig.tradeTaxRate).toLong()
+            val tradeTax = kotlin.math.floor(totalPrice.toDouble() * activePricing.tradeTaxRate).toLong()
                 .coerceIn(0L, totalPrice)
             val netEarned = totalPrice - tradeTax
 

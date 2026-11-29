@@ -1,0 +1,275 @@
+package prd.minecraft.suit.exosuit
+
+import net.minecraft.core.component.DataComponents
+import net.minecraft.nbt.CompoundTag
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.component.CustomData
+import java.util.UUID
+
+/**
+ * Self-contained NBT codec for `CUSTOM_DATA["suit"]` on suit carriers (Phase 2.5).
+ *
+ * Structure under root `CUSTOM_DATA`:
+ * ```
+ * suit: {
+ *   identity: { suit_uuid, blueprint_id, blueprint_revision, display_name, projection_item_id, [tint_rgb], [trim_pattern], [trim_material] },
+ *   baked_spec: { max_fuel, impulse_fuel_cost, impulse_heat_gain, max_heat, passive_cooling_per_sec, max_impulse_charges, charge_regen_ms, alpha, beta, base_thrust_speed, vertical_lift },
+ *   runtime_state: { fuel, heat, charges, last_updated_ms, last_charge_regen_ms },
+ *   cipher: { [encryption_uuid], encryption_strength, decryption_progress },
+ *   destroyed: boolean
+ * }
+ * ```
+ */
+object SuitCarrierCodec {
+    const val KEY_SUIT: String = "suit"
+    const val KEY_IDENTITY: String = "identity"
+    const val KEY_BAKED_SPEC: String = "baked_spec"
+    const val KEY_RUNTIME_STATE: String = "runtime_state"
+    const val KEY_CIPHER: String = "cipher"
+    const val KEY_DESTROYED: String = "destroyed"
+
+    fun toSuitCompound(data: SuitCarrierData): CompoundTag {
+        val suitTag = CompoundTag()
+
+        val idTag = CompoundTag().apply {
+            putString("suit_uuid", data.identity.suitUuid.toString())
+            putString("blueprint_id", data.identity.blueprintId)
+            putInt("blueprint_revision", data.identity.blueprintRevision)
+            putString("display_name", data.identity.displayName)
+            putString("projection_item_id", data.identity.projectionItemId)
+            data.identity.tintRgb?.let { putInt("tint_rgb", it) }
+            data.identity.trimPattern?.let { putString("trim_pattern", it) }
+            data.identity.trimMaterial?.let { putString("trim_material", it) }
+        }
+        suitTag.put(KEY_IDENTITY, idTag)
+
+        val bakedTag = CompoundTag().apply {
+            putInt("max_fuel", data.bakedSpec.maxFuel)
+            putInt("impulse_fuel_cost", data.bakedSpec.impulseFuelCost)
+            putDouble("impulse_heat_gain", data.bakedSpec.impulseHeatGain)
+            putDouble("max_heat", data.bakedSpec.maxHeat)
+            putDouble("passive_cooling_per_sec", data.bakedSpec.passiveCoolingPerSecond)
+            putInt("max_impulse_charges", data.bakedSpec.maxImpulseCharges)
+            putLong("charge_regen_ms", data.bakedSpec.chargeRegenMs)
+            putDouble("alpha", data.bakedSpec.alpha)
+            putDouble("beta", data.bakedSpec.beta)
+            putDouble("base_thrust_speed", data.bakedSpec.baseThrustSpeed)
+            putDouble("vertical_lift", data.bakedSpec.verticalLift)
+        }
+        suitTag.put(KEY_BAKED_SPEC, bakedTag)
+
+        suitTag.put(KEY_RUNTIME_STATE, toRuntimeCompound(data.runtimeState))
+        suitTag.put(KEY_CIPHER, toCipherCompound(data.cipher))
+        suitTag.putBoolean(KEY_DESTROYED, data.destroyed)
+        return suitTag
+    }
+
+    fun fromSuitCompound(suitTag: CompoundTag): SuitCarrierData? {
+        val idTag = suitTag.getCompound(KEY_IDENTITY).orElse(null) ?: return null
+        val suitUuid = idTag.getString("suit_uuid").orElse("")
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+            ?: return null
+
+        val blueprintId = idTag.getString("blueprint_id").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val blueprintRevision = idTag.getIntOr("blueprint_revision", 0)
+        if (blueprintRevision < 1) return null
+        val displayName = idTag.getString("display_name").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val projectionItemId = idTag.getString("projection_item_id").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val tintRgb = if (idTag.contains("tint_rgb")) idTag.getIntOr("tint_rgb", 0) else null
+        val trimPattern = idTag.getString("trim_pattern").orElse("").takeIf { it.isNotBlank() }
+        val trimMaterial = idTag.getString("trim_material").orElse("").takeIf { it.isNotBlank() }
+
+        val bakedTag = suitTag.getCompound(KEY_BAKED_SPEC).orElse(null) ?: return null
+        val bakedSpec = runCatching {
+            SuitBakedSpec(
+                maxFuel = bakedTag.getIntOr("max_fuel", 0),
+                impulseFuelCost = bakedTag.getIntOr("impulse_fuel_cost", 0),
+                impulseHeatGain = bakedTag.getDoubleOr("impulse_heat_gain", Double.NaN),
+                maxHeat = bakedTag.getDoubleOr("max_heat", Double.NaN),
+                passiveCoolingPerSecond = bakedTag.getDoubleOr("passive_cooling_per_sec", Double.NaN),
+                maxImpulseCharges = bakedTag.getIntOr("max_impulse_charges", 0),
+                chargeRegenMs = bakedTag.getLongOr("charge_regen_ms", 0L),
+                alpha = bakedTag.getDoubleOr("alpha", Double.NaN),
+                beta = bakedTag.getDoubleOr("beta", Double.NaN),
+                baseThrustSpeed = bakedTag.getDoubleOr("base_thrust_speed", Double.NaN),
+                verticalLift = bakedTag.getDoubleOr("vertical_lift", Double.NaN)
+            )
+        }.getOrNull() ?: return null
+
+        val runtimeTag = suitTag.getCompound(KEY_RUNTIME_STATE).orElse(null) ?: return null
+        if (!runtimeTag.contains("fuel") || !runtimeTag.contains("heat") || !runtimeTag.contains("charges")) {
+            return null
+        }
+        val runtimeState = SuitFlightState(
+            fuel = runtimeTag.getIntOr("fuel", 0).coerceIn(0, bakedSpec.maxFuel),
+            heat = runtimeTag.getDoubleOr("heat", 0.0).coerceIn(0.0, bakedSpec.maxHeat),
+            charges = runtimeTag.getIntOr("charges", 0).coerceIn(0, bakedSpec.maxImpulseCharges),
+            lastUpdatedMs = runtimeTag.getLongOr("last_updated_ms", 0L),
+            lastChargeRegenMs = runtimeTag.getLongOr("last_charge_regen_ms", 0L)
+        )
+
+        val cipherTag = suitTag.getCompound(KEY_CIPHER).orElse(null)
+        val cipher = parseCipherSlot(cipherTag)
+
+        val destroyed = suitTag.getBooleanOr(KEY_DESTROYED, false)
+
+        return SuitCarrierData(
+            identity = SuitCarrierIdentity(
+                suitUuid = suitUuid,
+                blueprintId = blueprintId,
+                blueprintRevision = blueprintRevision,
+                displayName = displayName,
+                projectionItemId = projectionItemId,
+                tintRgb = tintRgb,
+                trimPattern = trimPattern,
+                trimMaterial = trimMaterial
+            ),
+            bakedSpec = bakedSpec,
+            runtimeState = runtimeState,
+            cipher = cipher,
+            destroyed = destroyed
+        )
+    }
+
+    fun writeToRootTag(rootTag: CompoundTag, data: SuitCarrierData) {
+        rootTag.put(KEY_SUIT, toSuitCompound(data))
+    }
+
+    fun readFromCustomData(customData: CustomData): SuitCarrierData? =
+        readFromRootTag(customData.copyTag())
+
+    fun readFromRootTag(rootTag: CompoundTag): SuitCarrierData? {
+        val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return null
+        return fromSuitCompound(suitCompound)
+    }
+
+    fun readActiveFromRootTag(rootTag: CompoundTag): SuitCarrierData? =
+        readFromRootTag(rootTag)?.takeIf { !it.destroyed }
+
+    fun updateRuntimeStateInRootTag(rootTag: CompoundTag, runtimeState: SuitFlightState): Boolean {
+        val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return false
+        if (suitCompound.getBooleanOr(KEY_DESTROYED, false)) return false
+        suitCompound.put(KEY_RUNTIME_STATE, toRuntimeCompound(runtimeState))
+        rootTag.put(KEY_SUIT, suitCompound)
+        return true
+    }
+
+    fun updateCipherInRootTag(rootTag: CompoundTag, cipher: SuitCipherSlot): Boolean {
+        val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return false
+        if (suitCompound.getBooleanOr(KEY_DESTROYED, false)) return false
+        suitCompound.put(KEY_CIPHER, toCipherCompound(cipher))
+        rootTag.put(KEY_SUIT, suitCompound)
+        return true
+    }
+
+    fun refuelInRootTag(
+        rootTag: CompoundTag,
+        addFuel: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): SuitCarrierData? {
+        require(addFuel > 0) { "addFuel must be positive" }
+        val carrier = readActiveFromRootTag(rootTag) ?: return null
+        val advanced = ImpulseThrusterPhysics.advanceState(carrier.runtimeState, nowMs, carrier.bakedSpec)
+        val nextFuel = (advanced.fuel + addFuel).coerceAtMost(carrier.bakedSpec.maxFuel)
+        val updated = carrier.copy(runtimeState = advanced.copy(fuel = nextFuel))
+        writeToRootTag(rootTag, updated)
+        return updated
+    }
+
+    fun markDestroyedInRootTag(rootTag: CompoundTag): Boolean {
+        val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return false
+        suitCompound.putBoolean(KEY_DESTROYED, true)
+        rootTag.put(KEY_SUIT, suitCompound)
+        return true
+    }
+
+    fun writeToStack(stack: ItemStack, data: SuitCarrierData) {
+        CustomData.update(DataComponents.CUSTOM_DATA, stack) { tag ->
+            writeToRootTag(tag, data)
+        }
+    }
+
+    fun readFromStack(stack: ItemStack): SuitCarrierData? {
+        if (stack.isEmpty) return null
+        val customData = stack.get(DataComponents.CUSTOM_DATA) ?: return null
+        return readFromRootTag(customData.copyTag())
+    }
+
+    fun readActiveFromStack(stack: ItemStack): SuitCarrierData? =
+        readFromStack(stack)?.takeIf { !it.destroyed }
+
+    fun readSuitUuid(stack: ItemStack): UUID? =
+        readActiveFromStack(stack)?.identity?.suitUuid
+
+    fun updateRuntimeState(stack: ItemStack, runtimeState: SuitFlightState): Boolean {
+        if (stack.isEmpty) return false
+        var updated = false
+        CustomData.update(DataComponents.CUSTOM_DATA, stack) { tag ->
+            updated = updateRuntimeStateInRootTag(tag, runtimeState)
+        }
+        return updated
+    }
+
+    fun updateCipher(stack: ItemStack, cipher: SuitCipherSlot): Boolean {
+        if (stack.isEmpty) return false
+        var updated = false
+        CustomData.update(DataComponents.CUSTOM_DATA, stack) { tag ->
+            updated = updateCipherInRootTag(tag, cipher)
+        }
+        return updated
+    }
+
+    fun refuelStack(
+        stack: ItemStack,
+        addFuel: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): SuitCarrierData? {
+        require(addFuel > 0) { "addFuel must be positive" }
+        if (stack.isEmpty) return null
+        var updated: SuitCarrierData? = null
+        CustomData.update(DataComponents.CUSTOM_DATA, stack) { tag ->
+            updated = refuelInRootTag(tag, addFuel, nowMs)
+        }
+        return updated
+    }
+
+    fun markDestroyed(stack: ItemStack): Boolean {
+        if (stack.isEmpty) return false
+        var marked = false
+        CustomData.update(DataComponents.CUSTOM_DATA, stack) { tag ->
+            marked = markDestroyedInRootTag(tag)
+        }
+        return marked
+    }
+
+    private fun parseCipherSlot(cipherTag: CompoundTag?): SuitCipherSlot {
+        if (cipherTag == null) return SuitCipherSlot.UNENCRYPTED
+        val encUuidRaw = cipherTag.getString("encryption_uuid").orElse("")
+        if (encUuidRaw.isBlank()) return SuitCipherSlot.UNENCRYPTED
+        val encUuid = runCatching { UUID.fromString(encUuidRaw) }.getOrNull()
+            ?: return SuitCipherSlot.UNENCRYPTED
+        val strength = cipherTag.getLongOr("encryption_strength", 0L)
+        if (strength <= 0L) return SuitCipherSlot.UNENCRYPTED
+        val progress = cipherTag.getLongOr("decryption_progress", 0L).coerceIn(0L, strength)
+        return SuitCipherSlot(
+            encryptionUuid = encUuid,
+            encryptionStrength = strength,
+            decryptionProgress = progress
+        )
+    }
+
+    private fun toRuntimeCompound(runtimeState: SuitFlightState): CompoundTag = CompoundTag().apply {
+        putInt("fuel", runtimeState.fuel)
+        putDouble("heat", runtimeState.heat)
+        putInt("charges", runtimeState.charges)
+        putLong("last_updated_ms", runtimeState.lastUpdatedMs)
+        putLong("last_charge_regen_ms", runtimeState.lastChargeRegenMs)
+    }
+
+    private fun toCipherCompound(cipher: SuitCipherSlot): CompoundTag = CompoundTag().apply {
+        cipher.encryptionUuid?.let { putString("encryption_uuid", it.toString()) }
+        putLong("encryption_strength", cipher.encryptionStrength)
+        putLong("decryption_progress", cipher.decryptionProgress)
+    }
+}
