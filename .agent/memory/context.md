@@ -1,8 +1,11 @@
 # Project Context
 
 ## 현재 단계 (Phase)
-- **현재 위치**: **Phase 2.5 마무리 완료 (동적 설정·설계도·암호 해독/Rekey 인게임 명령어 연결 및 검증 완료) → Phase 3 (해독 설비/UI, 코어+무기고 부품 조립 발급, 5파츠·무기·경매장, AI/길드 확장) 준비 완료**
-- **기준 브랜치**: `feature/phase2-5-data-driven-foundation` (Phase 2.5 코어 + 동적 설정/설계도/암호 명령어 및 단위·통합 검증 완료)
+- **현재 위치**: **Phase 2.5(+ `config`/`blueprint`/`cipher` 명령어) 완료 후 `Phase 3A` 철학 재설계 확정 (`ADR-011`) — 코드 미변경, `Phase 3A-1` 착수 대기**
+  - 기존 `feature/phase3-core-armory-and-parts` 작업 트리에는 미커밋 상태의 **Phase 3A v1 프로토타입**(DB 코어 1개 소비 + GUI 버튼 순환 무료 파츠 선택 + 하드코딩 카탈로그 + 명령어 사격, `60/60` 통과)이 남아 있으나, 원형 프로젝트(`Customizable-IronMan-DataPack`)와의 철학 검증 및 설계 정렬(`/grill-me`)을 통해 **`Phase 3A-1` → `Phase 3A-2` 2단계 전면 재설계**를 확정했다.
+  - **`Phase 3A-1` (다음 구현 대상)**: PostgreSQL `suit_part_definitions` 완전 데이터 주도 부품·코어 레지스트리(`behavior_key` 분리), 거래 가능 물리 코어·부품 빈티지 박제, 4부위 실물 갑옷 + 코어별 `ArmorConstraint` + 가변 슬롯, Polymer 무기고 설비 블록 + 개인별 트랜잭션 `sgui` 워크벤치(탈부착 회수·봉인·튜닝 수수료·프리셋 보유 부품 자동 배치, `/suit armory` OP 전용), `웅크리기+F` 전투 모드 가상 핫바 우클릭, 확정 사망 코어 영구 파괴 + 4부위 갑옷/부품 1회 드롭.
+  - **`Phase 3A-2` (후속 구현 대상)**: 나노 코어 전용 제3 자원 **나노입자**(부위별 내구도↔나노 다이얼, 해제 시 잔여 내구도 환수, 바자 카트리지) 및 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK` 아머스탠드 거치·암호키 노획, `ARMORY_GANTRY` 무기고 전용 착탈, `REMOTE_PARTS_SUMMON` Mk.42 4아머스탠드 파츠 비행 호출).
+- **기준 브랜치**: `feature/phase3-core-armory-and-parts` (`HEAD = 8d2abb3`, `develop` 최신 커밋 기준. Phase 3A v1 프로토타입 코드·`V5` SQL은 미커밋 상태이므로 `Phase 3A-1` 구현 시 마이그레이션 부채 없이 대체 재설계 예정)
 
 ## 현재 구현된 상태 (Minecraft 26.3 클린 베이스)
 - **빌드 및 런타임 환경**:
@@ -25,6 +28,7 @@
   - `V2__create_bazaar_tables.sql`: `bazaar_items`, `bazaar_orders`, `bazaar_escrow_ledger`, `bazaar_trades`, `bazaar_settlements` + DB `CHECK` 제약 (Audit `A-02`), SELL 에스크로 원장 (`A-03`), 정산 분할 추적 `initial_item_amount`/`parent_settlement_id` (`A-04`), 분석 복합 인덱스
   - `V3__create_suits_table.sql`: `suits` (`ACTIVE`/`DESTROYED`, 3단계 지급 보존 `AVAILABLE -> DELIVERING -> DELIVERED` + `delivery_token` 상태 일관성 `CHECK`, 연료·발열 `CHECK`), `suit_events`, `bazaar_trades.trade_tax` 컬럼 및 `(storage_fee + trade_tax) <= total_price` 상한 제약
   - `V4__create_blueprints_and_system_parameters.sql` (+ `V4__rollback_blueprints_and_system_parameters.sql`): `suit_blueprints`, `system_parameters` (19종 시드), `parameter_audit_log`, `suits.blueprint_revision` 컬럼 및 양수 제약
+  - *(미커밋 v1 초안 — `3A-1` 재설계 예정)* `V5__create_suit_cores_and_armory.sql` (+ 롤백): 현 작업 트리의 초기 `suit_cores`/`suits.loadout_json` 초안이며 `ADR-011`에 따라 `suit_part_definitions` 및 거래 가능 물리 코어·스냅샷 구조로 대체 예정
 - **동적 설정 & 바자 코어 엔진 (`prd.minecraft.suit.config`, `prd.minecraft.suit.bazaar`)**:
   - `DynamicParameterRegistry`: `AtomicReference<SystemParameterSnapshot>` 무잠금 O(1) 스냅샷, `updateParameter`/`upsertParameter` 타입·범위 검증 + `FOR UPDATE` + `parameter_audit_log` 기록 (`ADR-010`)
   - `BazaarModels` & `LazyStorageFeeCalculator`: 기본값(`tradeTaxRate = 0.02`, `storageFeeRatePerHour = 0.0`) + 무잠금 지연 보관료 계산 및 총 체결 대금 100% 상한
@@ -40,17 +44,22 @@
   - `SuitDeathListener` & `ServerPlayerDeathMixin`: `ServerPlayer.die` `HEAD` 확정 사망 시점(취소 가능한 `ALLOW_DEATH` 및 토템 보호 통과 이후, 드롭 생성 이전)에만 캐리어 `destroyed = true` 마킹 후 흉갑 슬롯 소거 및 비동기 `DESTROYED` 기록
   - `ImpulseThrusterPhysics` & `SuitFlightController`: 차원별 `AtmosphereProfile` 분리(미등록 차원 진공 `rho0 = 0.0` 기본값), 온라인 착용자 전용 `CustomData` 참조 동일성(`===`) 무복사 캐시, `ActiveSuitOwnershipTracker` 동일 `suit_uuid` 중복 가동 차단(UUID 재발급 금지), 로그아웃·종료 시 `runtime_state` 플러시, 착용 시 비동기 DB `DESTROYED` 대조로 크래시 롤백 좀비 슈트 회수, 암호화 키 검증
   - `MothershipSafezone`: `DynamicParameterRegistry.snapshot().safezone` (`enabled` 토글 포함) 및 `d^2 <= R^2` 제곱거리 기반 안전구역 보호
+  - `SuitItems`: `EXOSUIT_CARRIER` (`suit:exosuit_carrier`), `CIPHER_KEY` (`suit:cipher_key`) 및 *(미커밋 v1 초안)* `SUIT_PART` (`suit:suit_part`) Polymer 서버사이드 아이템 등록
 - **명령어 및 서버 UI (`prd.minecraft.suit.command`, `prd.minecraft.suit.gui`)**:
-  - `BalanceCommand` (`/balance`), `BazaarCommand` (`/bazaar ...`), `SuitCommand` (`/suit buy|claim|impulse|info|config|blueprint|cipher|admin mint [blueprintId]|admin cipher key|admin stale list|resolve`)
+  - `BalanceCommand` (`/balance`), `BazaarCommand` (`/bazaar ...`), `SuitCommand` (`/suit buy|claim|impulse|info|config|blueprint|cipher|admin ...` + 미커밋 v1 초안 서브커맨드)
   - `SuitConfigSubcommand`: 일반 유저 조회(`list`, `get`) / OP 변경(`set`, `audit`, `reload`) 분리 및 `Suit.ioScope` 비동기 DB 갱신
   - `SuitBlueprintSubcommand`: 일반 유저 조회(`list`, `info`) / OP 관리(`import`, `export`, `retire`, `reload`)
   - `SuitCipherSubcommand`: 일반 유저 상태 조회(`info`) / OP 명령어 검증(`decrypt`, `rekey`, `unlock`, `admin cipher key`) — 해독 1회 완료 시 중복 해독 차단 및 Rekey/해독 완료 시 인벤토리 1칸 사전 검증 후 물리 키 자동 지급
-  - `sgui` 기반 `BazaarMarketGui` 및 `BazaarSettlementGui`
-- **아직 미구현 (Phase 3 예정)**:
-  - 길드 슈트 복호화/Rekey 전용 GUI·월드 설비 블록, 코어 구매 + 무기고 부품 조립 기반 슈트 발급 루프, 슈트 5대 파츠 풀세트 및 특수 무기·가젯, 비정형 경매장(Auction House), 공장 AI 2-Tier, 길드 함선 인스턴스·차원추진체 결투·청사진 자동 시공
+  - `sgui` 기반 `BazaarMarketGui`, `BazaarSettlementGui`
+- **Phase 3A v1 미커밋 프로토타입 (작업 트리 존재 — `ADR-011`에 따라 `Phase 3A-1` 착수 시 대체 재설계 예정)**:
+  - `V5__create_suit_cores_and_armory.sql` (v1 초안), `SuitPartCatalog`, `SuitPartItem`, `SuitAssemblyComposer`, `SuitArmoryService`, `SuitArmorySubcommand`, `SuitArmoryGui`, `SuitWeaponController`, `SuitFlightController` 스케일 연동 — 현재는 DB 코어 1개 소비 + 버튼 순환 무료 파츠 선택 + 하드코딩 카탈로그 + `/suit fire|tactical` 명령어 형태로 존재하며, `Phase 3A-1`에서 실물 부품 투입·DB 레지스트리·무기고 설비 블록·전투 모드 핫바·사망 부품 드롭 구조로 개편 예정
+- **아직 미구현 (Phase 3A 재설계 & Phase 3B+ 예정)**:
+  - `Phase 3A-1`: DB `suit_part_definitions`, 거래 가능 물리 코어·부품 빈티지 박제, 4부위 실물 갑옷 + `ArmorConstraint`, Polymer 무기고 설비 블록 + 트랜잭션 워크벤치, `웅크리기+F` 전투 모드 가상 핫바, 사망 시 코어 영구 파괴 + 갑옷/부품 1회 드롭
+  - `Phase 3A-2`: 나노 코어 전용 제3 자원 나노입자(내구도 다이얼·환수·바자 카트리지), 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK`, `ARMORY_GANTRY`, `REMOTE_PARTS_SUMMON`)
+  - `Phase 3B+`: 길드 슈트 복호화/Rekey 전용 GUI·월드 설비 블록, 무법자 누더기 리그 4슬롯 비트마스크, 비정형 경매장(Auction House), 공장 AI 2-Tier, 길드 함선 인스턴스·차원추진체 결투·청사진 자동 시공
 
 ## 검증 상태 (2026-11-29)
-- 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`) 환경에서 `suit-pg gradle test build --offline --no-daemon --rerun-tasks` 성공 (**14개 스위트 총 53/53 통과, skipped 0건, failures 0건, errors 0건**) 및 `suit-0.1.0-SNAPSHOT.jar` 생성 확인 (`suit.mixins.json` + `ServerPlayerDeathMixin.class` 포함)
+- **확정 커밋(`develop` / Phase 2.5 + 명령어)** 및 **미커밋 v1 프로토타입** 기준: 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`) 환경에서 `suit-pg gradle test build --offline --no-daemon --rerun-tasks` 성공 (**16개 스위트 총 60/60 통과, skipped 0건, failures 0건, errors 0건**). *(단, `ADR-011` 재설계 문서는 아직 코드에 반영되지 않았으므로 `Phase 3A-1`/`3A-2` 신규 요구사항은 미구현/미검증 상태)*
   - `SuitBootstrapTest` (1/1 통과)
   - `DatabaseConfigTest` (6/6 통과 — `ADR-005` 비폴백, `A-05` `DEV`/`PROD` 가드·미지원 프로필 거부·URL 마스킹)
   - `DatabasePostgresIntegrationTest` (3/3 통과 — Flyway V1~V4, `upsertOnJoin`, `INV-CONS-004` 음수 잔고 DB `CHECK`, 동시 접속 경합)
@@ -61,14 +70,18 @@
   - `ImpulseThrusterPhysicsTest` (4/4 통과 — 고도 대기 밀도/추력/페널티 수식, 2스택 충전·지연 냉각, 과열/연료 부족 거부, `MothershipSafezone` 경계)
   - `Phase25CarrierAndCipherTest` (5/5 통과 — `INV-SPEC-IMMUTABLE` `SBP1:`/CRC32/캐리어 `suit` 코덱·손상 암호 자가 복구·중복 `suit_uuid` 단일 가동·재접속/재시작 상태 복원, `INV-CIPHER-KEY` 키 검증·복호화·Rekey, `INV-THR-002` 미등록 차원 진공 기본값·안전구역 토글)
   - `SuitCipherOperationsTest` (4/4 통과 — `INV-CIPHER-KEY` 1회 해독 완료 후 중복 해독 차단, 인벤토리 만석 시 NBT 변경 전 거부, Rekey 소유권·진행도 초기화·Unlock, `/suit` 전체 서브커맨드 트리 등록)
+  - `SuitArmoryAndWeaponTest` (4/4 통과 — 5대 파츠 물리 트레이드오프·전술 2슬롯 상한, 캐리어 `loadout` 코덱/JSON 왕복 및 Phase 2.5 하위 호환, 무기/전술 발열·연료·쿨다운 판정, Phase 3A `/suit` 서브커맨드 등록)
+  - `SuitArmoryPostgresConcurrencyIntegrationTest` (3/3 통과 — `V5` 15스레드 동시 코어 구매 잔고 직렬화, 20스레드 동일 코어 동시 조립 경합 1회 성공 `INV-CORE-ONCE`, 타인/불일치 코어 차단 및 조립 슈트 3단계 지급·Permadeath)
   - `Phase25PostgresIntegrationTest` (3/3 통과 — `INV-THR-001` & `INV-SPEC-IMMUTABLE` `V4` 설계도 등록·개정·단종 격리 및 서버 스레드 DB 차단, `system_parameters` 범위 검증·감사 로그·무잠금 스냅샷, `INV-CONS-001`/`INV-CONS-005`/`INV-CNC-001` 동시 바자 세율·보관료율 변경 중 체결 정합성)
   - `SuitPostgresConcurrencyIntegrationTest` (5/5 통과 — 동시 슈트 구매/지급 예약/stale 탐지·복구/Permadeath/2% 거래세 루프)
   - `ServerSessionGuardTest` (4/4 통과 — `INV-THR-001 ~ 003`)
   - `ServerThreadSessionPostgresIntegrationTest` (2/2 통과 — `INV-THR-001 ~ 003` 바자/슈트 비동기 지급 중 재접속 `AVAILABLE` 보존)
 - `git diff --check` 통과
-- **불변조건 추적 상태**: `.agent/invariants.md` 기준 **25/25 `VERIFIED`** (`A-01 ~ A-05` 전 항목 해결)
+- **불변조건 추적 상태**: `.agent/invariants.md` 기준 Phase 0~2.5 **25/25 `VERIFIED`** (`A-01 ~ A-05` 전 항목 해결), Phase 3A 재설계 불변조건 4건(`INV-CORE-ONCE` `PARTIAL`, `INV-PART-CONSERVATION` / `INV-COMBAT-HUD-SAFE` / `INV-DEATH-LOOT-ONCE` `MISSING` — `Phase 3A-1` 구현 시 검증 예정)
 
 ## 스펙 및 설계 문서 (`.agent/specs/`, `.agent/plans/`)
+- `.agent/specs/phase3_core_armory_and_parts_spec.md`: Phase 3A 재설계 통합 스펙 (`3A-1` 물리 코어·부품·4부위 갑옷 무기고 설비·전투 모드·사망 드롭 / `3A-2` 4대 전개 모드·나노입자)
+- `.agent/plans/phase3a_redesign_plan.md`: Phase 3A-1 / 3A-2 단계별 구현 체크리스트 및 검증 계획 (`ADR-011`)
 - `.agent/specs/phase2_5_data_driven_and_cipher_spec.md`: Phase 2.5 데이터 주도 기반(캐리어 `suit` 모델, 빈티지 스펙 고정, `suit_blueprints`, `system_parameters`, 물리 암호화 키 아이템) 및 Phase 3 복호화·Rekey 스펙
 - `.agent/plans/phase2_5_dehardcoding_plan.md`: Phase 2.5 구현 체크리스트 (`command/` 패키지 동결 조건 포함)
 - `.agent/specs/pre_phase3_hardening.md`: Pre-Phase 3 Hardening (`A-05` 운영 DB 설정 가드, `ServerSessionGuard` 스레드·세션 검증 및 23/23 `INV-*` 완료) 스펙 및 추적표

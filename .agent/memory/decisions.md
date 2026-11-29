@@ -114,3 +114,17 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 시간순으로 �
   - **무잠금 동적 시스템 변수 엔진 (`system_parameters` + `parameter_audit_log`)**: 거시경제(`bazaar.*`), 안전구역(`mothership.safezone.*`), 차원 대기(`atmosphere.*`, 미등록 차원은 진공 `rho0 = 0.0` 기본값), 비행·모니터 상수를 PostgreSQL에서 범위 검증 + 감사 로그와 함께 갱신하고 `AtomicReference<SystemParameterSnapshot>`으로 20 TPS 서버 스레드에 무부하 노출한다(`INV-THR-001`).
   - **물리 암호화 키 (`CipherKeyItem`)**: 바닐라 `Items.TRIAL_KEY`로 투영되는 비소모성 `suit:cipher_key`를 도입해 메인 36칸 또는 오프핸드 소지 시 동일 `encryption_uuid` 슈트 기동을 허용하고, Rekey 시 활성 키 소지를 강제한다(`INV-CIPHER-KEY`).
 
+---
+
+## ADR-011: 물리 코어·부품·4부위 갑옷 무기고 워크벤치, 4대 전개 모드, 나노입자, 전투 모드 핫바 및 사망 부품 드롭 체계 (Phase 3A 재설계)
+
+- **상태**: 채택 (Accepted — `2026-11-29`, 코드 구현 전 스펙·계획 확정)
+- **배경**: 미커밋 Phase 3A v1 초안은 DB 장부 코어 1개만 소비하면 GUI 버튼 순환으로 모든 기능 부품·전술 모듈을 무료 선택해 1회성 봉인 슈트를 출하하고, 카탈로그와 무기 수치를 다시 코드에 하드코딩하며, `/suit fire` 명령어로 사격하는 구조였다. 원형 프로젝트(`Customizable-IronMan-DataPack`)와의 철학 검증 및 설계 정렬 인터뷰 결과, 물리 자산 기반 조립·재튜닝·외형 자유도·바자 부품 경제 순환·핫바 조작 손맛을 회복하도록 Phase 3A를 `3A-1`과 `3A-2` 2단계로 전면 재설계하기로 결정했다.
+- **결정**:
+  - **물리 코어·부품·4부위 갑옷 투입 및 탈부착·봉인 유연성**: 코어와 모든 기능 부품(`SuitPartItem`)은 제작·바자·유저 간 거래가 가능한 실물 아이템으로 발급하며, 무료 버튼 생성과 무료 프리셋을 폐지한다(프리셋은 보유 부품 가이드+자동 배치로 전환). 기본 정책은 무기고에서 튜닝 수수료 지불 시 기존 부품·갑옷을 100% 물리 회수하며 교체 가능(`MUTABLE_AT_ARMORY` / `RECOVERABLE`)하되, 코어·부품 데이터 플래그로 영구 봉인(`SEALED_ON_SHIP`)이나 탈착 시 소각(`DESTROY_ON_REMOVE`)을 유연하게 지정한다.
+  - **4부위 실물 갑옷 + 장갑 기능 모듈 분리 & 코어별 갑옷 제약**: 유저가 직접 꾸민 4부위 실물 갑옷 슬롯(외형·기본 방어·인챈트 + 코어별 `ArmorConstraint` 허용 규칙)과 장갑 기능 모듈 슬롯(공간장갑 `Scale 1.35`·ERA·STF 등 물리 트레이드오프)을 분리 장착한다. v1.1 5대 파츠 골격 위에 코어별 전술 슬롯 수(기본 2개, 가변)와 소프트웨어/패시브 칩 슬롯을 데이터로 확장한다.
+  - **완전 데이터 주도 부품 레지스트리 & 부품 단위 빈티지**: `SuitPartCatalog` / `SuitWeaponController`의 하드코딩을 제거해 PostgreSQL `suit_part_definitions` + `behavior_key` 실행기 구조로 전환한다. 물리 부품·코어 발급 시점 스펙을 각 아이템 NBT에 박제하고 출하/튜닝 시 DB 스냅샷(`baked_spec_json`, `loadout_json`, `armor_snapshot_json`)에 완전 영속화해 지연 수령(`/suit claim`) 시 재계산 변질을 차단한다.
+  - **Polymer 무기고 설비 블록 & `웅크리기+F` 전투 모드 가상 핫바**: 일반 유저는 월드 Polymer 무기고 설비 블록을 우클릭해 개인별 트랜잭션 `sgui` 워크벤치(종료 시 미적용 투입 재료 자동 반환)를 이용하며 `/suit armory`는 OP 테스트 전용으로 전환한다. 슈트 착용 중 `웅크리기+F`로 야생 모드 ↔ 전투 모드를 토글하며, 실제 인벤토리를 건드리지 않는 서버사이드 가상 핫바 오버레이(`1=포구, 2..N=전술, 9=해제/도킹`) 우클릭으로 발동한다(`INV-COMBAT-HUD-SAFE`).
+  - **4대 전개 모드 & 나노입자 제3 자원 (`Phase 3A-2`)**: 코어 속성 `SuitDeploymentMode`(`ARMORY_GANTRY`, `ARMOR_STAND_DOCK`, `REMOTE_PARTS_SUMMON`, `NANO_DEPLOY`)를 데이터 주도로 지원하고, 나노 코어 계열에 한해 제3 자원 **나노입자**(부위별 내구도↔나노 다이얼, 해제 시 잔여 내구도 환수, 현장 수복·형태 전환, 바자 카트리지 보급)를 도입한다. `ARMOR_STAND_DOCK` 거치 슈트는 암호키 연동 접근 제어를 적용하며, 안전구역 밖에서 타인이 파괴 시 암호 잠긴 캐리어 아이템으로 드롭해 길드 복호화 컨텐츠와 연결한다.
+  - **확정 사망 처리 정책 (코어 Permadeath + 갑옷/부품 1회 드롭)**: 착용 중 확정 사망(`ServerPlayer.die` `HEAD`) 시 **코어(`suit_uuid`)만 영구 파괴(`ACTIVE -> DESTROYED`)**하고, 장착 중이던 4부위 실물 갑옷과 `RECOVERABLE` 기능 부품은 이중 드롭 없이 사망 지점에 정확히 1회 전리품으로 드롭한다(`INV-DEATH-LOOT-ONCE`).
+

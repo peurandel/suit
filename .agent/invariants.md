@@ -2,7 +2,7 @@
 
 경제·인벤토리·주문·정산 변경은 아래 불변조건을 의무적으로 보존한다. ID는 안정적인 추적 키이며 의미를 다른 규칙으로 재사용하지 않는다. 변경 작업은 관련 ID를 스펙, 구현 주석 또는 테스트 이름, 추적표에 기록한다.
 
-상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-11-28` Phase 2.5 완료 기준, 25/25 `VERIFIED`)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`는 초기 감사 기준선과 해결 이력을 보존한다.
+상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-11-29` Phase 2.5 완료 및 Phase 3A 재설계 기준: Phase 0~2.5 `25/25 VERIFIED`, Phase 3A 재설계 신규/개정 4건 `PARTIAL/MISSING`)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`는 초기 감사 기준선과 해결 이력을 보존한다.
 
 ## Identity and availability
 
@@ -42,14 +42,18 @@
 - **INV-THR-002 — Game state on server thread**: 인벤토리·플레이어·월드·GUI 변경은 IO 스레드에서 실행하지 않는다.
 - **INV-THR-003 — Revalidate session**: 비동기 즉시 지급은 의도한 플레이어의 동일 세션 접속을 다시 확인한다.
 
-## Suit carrier & cipher boundaries (Phase 2.5+)
+## Suit carrier, armory & cipher boundaries (Phase 2.5+)
 
-- **INV-SPEC-IMMUTABLE — Mint-time spec immutability**: 발급 시 `CUSTOM_DATA["suit"].baked_spec`에 박제된 슈트 물리·외형 스펙은 이후 설계도(`suit_blueprints`) 개정이나 단종에 의해 변이되지 않는다.
-- **INV-CIPHER-KEY — Physical cipher key authorization**: 비암호화(`encryption_uuid = null`) 슈트는 자유 기동하며, 암호화된 슈트는 동일 `encryption_uuid`의 물리 `CipherKeyItem`을 소지한 착용자만 기동할 수 있다. Rekey 역시 활성 키 소지 시에만 허용된다.
+- **INV-SPEC-IMMUTABLE — Mint-time spec immutability**: 발급 시 캐리어(`CUSTOM_DATA["suit"].baked_spec`) 및 물리 코어·부품(`CUSTOM_DATA["suit_part"]`)에 박제된 스펙과 출하 시 DB 스냅샷(`suits.baked_spec_json` 등)은 이후 설계도(`suit_blueprints`)나 부품 정의(`suit_part_definitions`) 개정·단종에 의해 변이되지 않는다.
+- **INV-CIPHER-KEY — Physical cipher key authorization**: 비암호화(`encryption_uuid = null`) 슈트는 자유 기동하며, 암호화된 슈트는 동일 `encryption_uuid`의 물리 `CipherKeyItem`을 소지한 착용자만 기동·무장·아머스탠드 재착용할 수 있다. Rekey 역시 활성 키 소지 시에만 허용된다.
+- **INV-CORE-ONCE — Single-use suit core promotion**: 거래 가능한 물리 코어(`suit_cores.core_uuid`)는 `FOR UPDATE` 잠금 및 `suits.core_uuid` 부분 유니크 인덱스 하에 최대 한 기의 슈트로만 승격·조립될 수 있으며, 복제된 코어 아이템으로 두 기 이상의 슈트를 생성·동시 가동할 수 없다.
+- **INV-PART-CONSERVATION — Armory physical part & armor conservation**: 무기고 워크벤치에 투입된 물리 코어·기능 부품·4부위 실물 갑옷은 DB 커밋 없이 소멸하거나 무료 복제되지 않는다. GUI 종료·취소·DB 실패 시 미적용 투입 아이템은 100% 반환되며, `MUTABLE_AT_ARMORY` 슈트의 `RECOVERABLE` 부품은 탈착 시 원형 빈티지 아이템으로 회수되고, `SEALED_ON_SHIP` 슈트는 출하 후 변경이 차단된다.
+- **INV-COMBAT-HUD-SAFE — Zero-inventory-mutation combat mode**: 전투 모드(`웅크리기+F`) 핫바 오버레이는 실제 플레이어 야생 인벤토리(슬롯 0~8)를 변경하지 않는 가상 패킷 투영으로만 동작하며, 해제·인벤토리 오픈·사망·접속 종료·서버 크래시 시에도 야생 아이템의 증발이나 복사가 발생하지 않는다.
+- **INV-DEATH-LOOT-ONCE — Single-shot core permadeath & salvage loot**: 착용 중 확정 사망(`ServerPlayer.die` `HEAD`) 시 코어(`suit_uuid`)만 `ACTIVE -> DESTROYED`로 1회 영구 파괴되며, 장착 중이던 4부위 실물 갑옷과 `RECOVERABLE` 기능 부품은 바닐라 방어구 드롭과 중복되지 않게 정확히 1회만 전리품으로 드롭된다.
 
 ## Implementation and test traceability
 
-> 2026-11-28 MC 26.3 클린 베이스 기준 현행화 (Phase 2.5 완료: 데이터 주도 기반·캐리어 `suit` 모델·`SBP1:` 설계도·동적 변수 엔진·암호화 키 + 25/25 `VERIFIED` + 48/48 테스트 통과).
+> 2026-11-29 MC 26.3 클린 베이스 기준 현행화 (Phase 0~2.5 `25/25 VERIFIED`; Phase 3A는 `ADR-011` 재설계 확정으로 `INV-CORE-ONCE` `PARTIAL` 및 신규 3건 `MISSING`, 미커밋 v1 프로토타입 코드는 `Phase 3A-1` 착수 시 대체 예정).
 
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|
@@ -77,7 +81,11 @@
 | INV-THR-002 | `ServerSessionGuard`, `PlayerJoinListener`, `BazaarCoordinator`, `SuitCommand`, `SuitDeathListener`, `SuitFlightController`, `MothershipSafezone`, `Bazaar*Gui` | server thread / `server.execute` | `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest`, `Phase25CarrierAndCipherTest` | VERIFIED |
 | INV-THR-003 | `ServerSessionGuard` (`isSameActiveSession`, `runOnValidatedSession`, `runWithSessionCheck`), `PlayerJoinListener`, `BazaarCoordinator.runOnValidatedPlayer`, `SuitCommand.deliverReservedSuit` | 세션 객체 참조 동일성(`===`) | `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest` | VERIFIED |
 | INV-SPEC-IMMUTABLE | `SuitCarrierCodec`, `SuitBlueprintCodec`, `SuitBlueprintRegistry`, `ExosuitCarrierItem`, `SuitService` | `CUSTOM_DATA["suit"].baked_spec` 발급 박제, `suit_blueprints` 개정·단종 격리 | `Phase25CarrierAndCipherTest`, `Phase25PostgresIntegrationTest` | VERIFIED |
-| INV-CIPHER-KEY | `CipherKeyItem`, `CipherKeyAuthorization`, `SuitCipherSlot`, `SuitCipherOperations`, `SuitCipherSubcommand`, `SuitFlightController` | 메인 36칸/오프핸드 `encryption_uuid` 일치 검증, 1회 해독 완료 중복 차단, Rekey 소유권·인벤토리 사전 검사 | `Phase25CarrierAndCipherTest`, `SuitCipherOperationsTest` | VERIFIED |
+| INV-CIPHER-KEY | `CipherKeyItem`, `CipherKeyAuthorization`, `SuitCipherSlot`, `SuitCipherOperations`, `SuitCipherSubcommand`, `SuitFlightController`, `SuitWeaponController` | 메인 36칸/오프핸드 `encryption_uuid` 일치 검증, 1회 해독 완료 중복 차단, Rekey 소유권·인벤토리 사전 검사 | `Phase25CarrierAndCipherTest`, `SuitCipherOperationsTest` | VERIFIED |
+| INV-CORE-ONCE | `SuitArmoryService`, `V5` `suit_cores` + `uq_suits_core_uuid` *(미커밋 v1은 계정 귀속 DB 행 기준; `3A-1`에서 거래 가능 물리 코어 기준으로 재설계 예정)* | `suit_cores` `FOR UPDATE` + `suits.core_uuid` 부분 유니크 인덱스 | `SuitArmoryPostgresConcurrencyIntegrationTest` *(v1 기준 통과, `3A-1` 재설계 후 재검증 필요)* | PARTIAL |
+| INV-PART-CONSERVATION | *(Phase 3A-1 예정)* `ArmoryStationBlock`, `SuitArmoryGui`, `SuitArmoryService` | 개인별 트랜잭션 워크벤치 세션, 미적용 부품 반환, `MUTABLE`/`SEALED`·`RECOVERABLE`/`DESTROY_ON_REMOVE` 정책 | *(Phase 3A-1 예정)* `SuitArmoryWorkbenchTest`, `SuitArmoryPostgresConcurrencyIntegrationTest` | MISSING |
+| INV-COMBAT-HUD-SAFE | *(Phase 3A-1 예정)* `SuitCombatModeController`, `SuitWeaponController` | 서버사이드 가상 핫바 패킷 오버레이(실제 인벤토리 무변경), 해제·사망·로그아웃 즉시 재동기화 | *(Phase 3A-1 예정)* `SuitCombatModeAndWeaponTest` | MISSING |
+| INV-DEATH-LOOT-ONCE | *(Phase 3A-1 예정)* `ServerPlayerDeathMixin`, `SuitDeathListener`, `SuitService.destroySuitOnDeath` | `ServerPlayer.die` `HEAD` 1회 전이: 코어 `DESTROYED` + 4부위 갑옷/`RECOVERABLE` 부품 1회 드롭(이중 드롭 차단) | *(Phase 3A-1 예정)* `SuitDeathLootAndPermadeathTest`, `SuitPostgresConcurrencyIntegrationTest` | MISSING |
 
 `SUIT_TEST_DB_*`가 없으면 PostgreSQL 통합 테스트는 skip되며 그 실행에서는 미검증으로 보고한다.
 
