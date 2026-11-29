@@ -16,9 +16,14 @@ import prd.minecraft.suit.bazaar.BazaarCoordinator
 import prd.minecraft.suit.bazaar.InventoryDelivery
 import prd.minecraft.suit.bazaar.StaleDeliveryMonitor
 import prd.minecraft.suit.bazaar.StaleResolutionAction
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.exosuit.ExosuitCarrierItem
 import prd.minecraft.suit.exosuit.StandardSuitMk1Item
+import prd.minecraft.suit.exosuit.SuitBlueprint
+import prd.minecraft.suit.exosuit.SuitBlueprintRegistry
+import prd.minecraft.suit.exosuit.SuitCarrierCodec
 import prd.minecraft.suit.exosuit.SuitDeliveryReservation
 import prd.minecraft.suit.exosuit.SuitFlightController
 import prd.minecraft.suit.exosuit.SuitMk1Spec
@@ -27,12 +32,16 @@ import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
 
 /**
- * `/suit` command tree for Phase 2 MVP:
- * - `/suit buy` -> atomically purchases Standard Suit Mk.1 from PostgreSQL balance and delivers via 3-step token reservation
+ * `/suit` command tree:
+ * - `/suit buy` -> Phase 2 MVP direct purchase (core + armory assembly deferred to Phase 3 parts)
  * - `/suit claim` -> claims pending AVAILABLE suits into main inventory
  * - `/suit impulse` -> triggers Impulse thruster jump
- * - `/suit info` -> shows equipped suit status & player's suit records
- * - `/suit admin mint` -> operator-only direct mint + 3-step delivery
+ * - `/suit info` -> shows equipped carrier suit status & player's suit records
+ * - `/suit config ...` -> dynamic system/governance parameter inspection & OP updates
+ * - `/suit blueprint ...` -> permanent blueprint library inspection & OP management
+ * - `/suit cipher ...` -> suit cipher inspection & OP decryption/rekey/unlock verification
+ * - `/suit admin mint [blueprintId]` -> operator-only direct mint from blueprint + 3-step delivery
+ * - `/suit admin cipher key <uuid> [label]` -> operator-only physical cipher key mint
  * - `/suit admin stale list|resolve` -> read-only stale DELIVERING audit & manual resolution (INV-CNC-005)
  */
 object SuitCommand {
@@ -169,13 +178,23 @@ object SuitCommand {
                         .executes { ctx ->
                             val player = ctx.source.playerOrException
                             val chest = player.getItemBySlot(EquipmentSlot.CHEST)
-                            val equippedUuid = StandardSuitMk1Item.readSuitUuid(chest)
+                            val carrier = SuitCarrierCodec.readActiveFromStack(chest)
+                            val equippedUuid = carrier?.identity?.suitUuid
                             val runtime = equippedUuid?.let { SuitFlightController.getStateSnapshot(it) }
-                            if (equippedUuid != null) {
-                                val fuelInfo = runtime?.let { "연료 ${it.fuel}, 발열 ${it.heat.toInt()}°C, 스택 ${it.charges}" } ?: "대기 중"
+                                ?: carrier?.runtimeState
+                            if (carrier != null && equippedUuid != null) {
+                                val fuelInfo = runtime?.let {
+                                    "연료 ${it.fuel}/${carrier.bakedSpec.maxFuel}, 발열 ${it.heat.toInt()}°C, 스택 ${it.charges}/${carrier.bakedSpec.maxImpulseCharges}"
+                                } ?: "대기 중"
+                                val cipherInfo = if (carrier.cipher.isEncrypted) {
+                                    "암호 ${carrier.cipher.encryptionUuid.toString().take(8)} (${carrier.cipher.decryptionProgress}/${carrier.cipher.encryptionStrength})"
+                                } else {
+                                    "비암호화"
+                                }
                                 player.sendSystemMessage(
-                                    Component.literal("[Suit] 장착 중: 표준 슈트 Mk.1 (${equippedUuid.toString().take(8)}) | $fuelInfo")
-                                        .withStyle(ChatFormatting.AQUA)
+                                    Component.literal(
+                                        "[Suit] 장착 중: ${carrier.identity.displayName} [${carrier.identity.blueprintId} rev.${carrier.identity.blueprintRevision}] (${equippedUuid.toString().take(8)}) | $fuelInfo | $cipherInfo"
+                                    ).withStyle(ChatFormatting.AQUA)
                                 )
                             } else {
                                 player.sendSystemMessage(Component.literal("[Suit] 현재 장착 중인 슈트가 없습니다."))
@@ -207,6 +226,9 @@ object SuitCommand {
                             1
                         }
                 )
+                .then(SuitConfigSubcommand.build())
+                .then(SuitBlueprintSubcommand.build())
+                .then(SuitCipherSubcommand.build())
                 .then(
                     Commands.literal("admin")
                         .requires { source ->
@@ -216,44 +238,22 @@ object SuitCommand {
                         .then(
                             Commands.literal("mint")
                                 .executes { ctx ->
-                                    val player = ctx.source.playerOrException
-                                    val handle = DatabaseManager.handleOrNull()
-                                    if (handle == null) {
-                                        ctx.source.sendFailure(Component.literal("[Suit Admin] 데이터베이스가 준비되지 않았습니다."))
-                                        return@executes 0
-                                    }
-                                    val server = ctx.source.server
-                                    val playerUuid = player.uuid
-                                    Suit.ioScope.launch {
-                                        try {
-                                            val service = SuitService(handle)
-                                            val suit = service.mintSuit(playerUuid)
-                                            val reservation = service.reserveSuitDelivery(playerUuid, suit.suitUuid)
-                                            if (reservation == null) {
-                                                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                                                    player.sendSystemMessage(
-                                                        Component.literal(
-                                                            "[Suit Admin] 슈트 생성 완료 (UUID: ${suit.suitUuid}). `/suit claim`으로 수령하세요."
-                                                        ).withStyle(ChatFormatting.YELLOW)
-                                                    )
-                                                }
-                                                return@launch
-                                            }
-                                            deliverReservedSuit(server, handle, player, playerUuid, reservation) { delivered ->
-                                                val statusMsg = if (delivered) "지급 완료" else "인벤토리 부족 — /suit claim 으로 수령 가능"
-                                                player.sendSystemMessage(
-                                                    Component.literal(
-                                                        "[Suit Admin] 표준 슈트 Mk.1 $statusMsg (UUID: ${suit.suitUuid})"
-                                                    ).withStyle(if (delivered) ChatFormatting.GREEN else ChatFormatting.YELLOW)
-                                                )
-                                            }
-                                        } catch (ex: Exception) {
-                                            Suit.logger.error("Failed to mint suit for {}", playerUuid, ex)
-                                        }
-                                    }
-                                    1
+                                    mintSuitFromBlueprintCommand(
+                                        ctx.source,
+                                        SuitBlueprint.STANDARD_MK1.blueprintId
+                                    )
                                 }
+                                .then(
+                                    Commands.argument("blueprintId", StringArgumentType.word())
+                                        .executes { ctx ->
+                                            mintSuitFromBlueprintCommand(
+                                                ctx.source,
+                                                StringArgumentType.getString(ctx, "blueprintId")
+                                            )
+                                        }
+                                )
                         )
+                        .then(SuitCipherSubcommand.buildAdminCipher())
                         .then(
                             Commands.literal("stale")
                                 .then(
@@ -283,6 +283,55 @@ object SuitCommand {
         )
     }
 
+    private fun mintSuitFromBlueprintCommand(source: CommandSourceStack, blueprintId: String): Int {
+        val player = source.playerOrException
+        val blueprint = SuitBlueprintRegistry.resolve(blueprintId)
+        if (blueprint == null) {
+            source.sendFailure(Component.literal("[Suit Admin] 등록되지 않은 설계도 ID입니다: $blueprintId"))
+            return 0
+        }
+        val handle = DatabaseManager.handleOrNull()
+        if (handle == null) {
+            source.sendFailure(Component.literal("[Suit Admin] 데이터베이스가 준비되지 않았습니다."))
+            return 0
+        }
+        val server = source.server
+        val playerUuid = player.uuid
+        Suit.ioScope.launch {
+            try {
+                val service = SuitService(handle)
+                val suit = service.mintSuitFromBlueprint(playerUuid, blueprint)
+                val reservation = service.reserveSuitDelivery(playerUuid, suit.suitUuid)
+                if (reservation == null) {
+                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
+                        player.sendSystemMessage(
+                            Component.literal(
+                                "[Suit Admin] ${blueprint.displayName} 생성 완료 (UUID: ${suit.suitUuid}). `/suit claim`으로 수령하세요."
+                            ).withStyle(ChatFormatting.YELLOW)
+                        )
+                    }
+                    return@launch
+                }
+                deliverReservedSuit(server, handle, player, playerUuid, reservation) { delivered ->
+                    val statusMsg = if (delivered) "지급 완료" else "인벤토리 부족 — /suit claim 으로 수령 가능"
+                    player.sendSystemMessage(
+                        Component.literal(
+                            "[Suit Admin] ${blueprint.displayName} [${blueprint.blueprintId} rev.${blueprint.revision}] $statusMsg (UUID: ${suit.suitUuid})"
+                        ).withStyle(if (delivered) ChatFormatting.GREEN else ChatFormatting.YELLOW)
+                    )
+                }
+            } catch (ex: Exception) {
+                Suit.logger.error("Failed to mint suit {} for {}", blueprintId, playerUuid, ex)
+                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
+                    player.sendSystemMessage(
+                        Component.literal("[Suit Admin] 슈트 발급 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED)
+                    )
+                }
+            }
+        }
+        return 1
+    }
+
     private fun deliverReservedSuit(
         server: MinecraftServer,
         handle: DatabaseHandle,
@@ -296,7 +345,8 @@ object SuitCommand {
             playerUuid = playerUuid,
             expectedSession = player,
             onValidSession = { activePlayer ->
-                val boundStack = StandardSuitMk1Item.createBoundStack(reservation.suitUuid, reservation.modelId)
+                val blueprint = SuitBlueprintRegistry.resolveOrDefault(reservation.modelId)
+                val boundStack = ExosuitCarrierItem.createCarrierStack(reservation.suitUuid, blueprint)
                 InventoryDelivery.insertUpTo(activePlayer.inventory, boundStack, 1).inserted == 1
             },
             onInvalidSession = { false }
@@ -379,7 +429,7 @@ object SuitCommand {
             source.sendFailure(Component.literal("[Suit Admin] 데이터베이스가 준비되지 않았습니다."))
             return 0
         }
-        val minutes = StaleDeliveryMonitor.DEFAULT_STALE_THRESHOLD_MINUTES
+        val minutes = DynamicParameterRegistry.snapshot().staleThresholdMinutes
         val server = source.server
         Suit.ioScope.launch {
             try {

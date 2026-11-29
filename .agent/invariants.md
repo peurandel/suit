@@ -77,7 +77,7 @@
 | INV-THR-002 | `ServerSessionGuard`, `PlayerJoinListener`, `BazaarCoordinator`, `SuitCommand`, `SuitDeathListener`, `SuitFlightController`, `MothershipSafezone`, `Bazaar*Gui` | server thread / `server.execute` | `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest`, `Phase25CarrierAndCipherTest` | VERIFIED |
 | INV-THR-003 | `ServerSessionGuard` (`isSameActiveSession`, `runOnValidatedSession`, `runWithSessionCheck`), `PlayerJoinListener`, `BazaarCoordinator.runOnValidatedPlayer`, `SuitCommand.deliverReservedSuit` | 세션 객체 참조 동일성(`===`) | `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest` | VERIFIED |
 | INV-SPEC-IMMUTABLE | `SuitCarrierCodec`, `SuitBlueprintCodec`, `SuitBlueprintRegistry`, `ExosuitCarrierItem`, `SuitService` | `CUSTOM_DATA["suit"].baked_spec` 발급 박제, `suit_blueprints` 개정·단종 격리 | `Phase25CarrierAndCipherTest`, `Phase25PostgresIntegrationTest` | VERIFIED |
-| INV-CIPHER-KEY | `CipherKeyItem`, `CipherKeyAuthorization`, `SuitCipherSlot`, `SuitFlightController` | 메인 36칸/오프핸드 `encryption_uuid` 일치 검증, Rekey 소유권 검사 | `Phase25CarrierAndCipherTest` | VERIFIED |
+| INV-CIPHER-KEY | `CipherKeyItem`, `CipherKeyAuthorization`, `SuitCipherSlot`, `SuitCipherOperations`, `SuitCipherSubcommand`, `SuitFlightController` | 메인 36칸/오프핸드 `encryption_uuid` 일치 검증, 1회 해독 완료 중복 차단, Rekey 소유권·인벤토리 사전 검사 | `Phase25CarrierAndCipherTest`, `SuitCipherOperationsTest` | VERIFIED |
 
 `SUIT_TEST_DB_*`가 없으면 PostgreSQL 통합 테스트는 skip되며 그 실행에서는 미검증으로 보고한다.
 

@@ -110,11 +110,13 @@ data class SuitCipherSlot(
         get() = encryptionUuid != null && decryptionProgress >= encryptionStrength
 
     /**
-     * Advances guild decryption progress using [code] (Phase 3 ready).
+     * Advances guild decryption progress using [code].
+     * Rejects unencrypted or already-decrypted suits so a single suit cannot farm duplicate cipher keys.
      * Returns updated slot and whether decryption reached completion in this step.
      */
     fun applyDecryption(code: DecryptionCodeSpec): Pair<SuitCipherSlot, Boolean> {
         val uuid = encryptionUuid ?: throw IllegalStateException("Cannot decrypt an unencrypted suit")
+        check(!isDecrypted) { "Suit cipher is already decrypted; rekey required before decrypting again" }
         val nextProgress = (decryptionProgress + code.decryptionPower).coerceAtMost(encryptionStrength)
         val updated = copy(decryptionProgress = nextProgress)
         return updated to (nextProgress >= encryptionStrength && uuid == encryptionUuid)

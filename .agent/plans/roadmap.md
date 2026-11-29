@@ -33,9 +33,10 @@
 - [x] 행성/차원별 대기 상수(`yBase`, `rho0`, `atmosphereHeight`, 미등록 차원 진공 기본값) 분리 및 바자 거래세·보관료·모선 안전구역·물리·모니터 상수의 무중단 동적 변수 전환 (`command/` 패키지 수정 제외)
 - [x] 물리 '암호화 키 아이템'(`CipherKeyItem`, `encryption_uuid`) 및 암호화(`encryption_strength`)/복호화(`decryption_power`) 코드 데이터 기반 구축 (`Phase25CarrierAndCipherTest`, `Phase25PostgresIntegrationTest` 포함 48/48 통과)
 
-## Phase 3: 콘텐츠 심화 & AI/길드 확장 (예정)
-- [ ] 길드 슈트 복호화(진행도 `decryption_progress` 누적 → 해독 완료 시 동일 `encryption_uuid` 물리 키 아이템 발급) 및 유출 대응 슈트 암호 재설정(Rekey) 시스템
-- [ ] 동적 거버넌스·디버그 변수 및 설계도 관리 인게임 명령어 연결 (의회 세율 제어 / 개발자 무중단 튜닝)
-- [ ] 슈트 5대 파츠 풀세트 및 특수 무기·가젯, 비정형 경매장(Auction House)
+## Phase 3: 콘텐츠 심화 & AI/길드 확장 (진행 중)
+- [x] 동적 거버넌스·디버그 변수(`/suit config`) 및 설계도 관리(`/suit blueprint`, `/suit admin mint [blueprintId]`) 인게임 명령어 연결 (조회 전체 유저 / 변경 OP 분리)
+- [x] 길드 슈트 복호화·Rekey 명령어 우선 검증(`/suit cipher info|decrypt|rekey|unlock`, `/suit admin cipher key` — 1회 해독 완료 시 중복 해독 차단, 인벤토리 사전 검증 후 물리 키 자동 지급)
+- [ ] 길드 슈트 복호화/Rekey 전용 GUI 또는 월드 해독 설비 블록 확장
+- [ ] 코어 구매 + 무기고 부품 조합 기반 슈트 발급 루프, 슈트 5대 파츠 풀세트 및 특수 무기·가젯, 비정형 경매장(Auction House)
 - [ ] 공장 AI 2-Tier (하위 룰 엔진 + 가드레일 → 상위 Hermes LLM)
 - [ ] 길드 함선 인스턴스, 차원추진체 결투, 청사진 자동 시공

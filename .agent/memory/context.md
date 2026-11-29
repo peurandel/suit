@@ -1,8 +1,8 @@
 # Project Context
 
 ## 현재 단계 (Phase)
-- **현재 위치**: **Phase 2.5 (데이터 주도 기반 개편: 하드코딩 제거·캐리어 `suit` 모델·암호화 키 기반) 완료 → Phase 3 (복호화·Rekey·거버넌스 명령어·5파츠·AI/길드 확장) 준비 완료**
-- **기준 브랜치**: `feature/phase2-5-data-driven-foundation` (Phase 2.5 코어 구현·검증 및 문서 동기화 완료, `command/` 패키지 무수정 유지)
+- **현재 위치**: **Phase 2.5 마무리 완료 (동적 설정·설계도·암호 해독/Rekey 인게임 명령어 연결 및 검증 완료) → Phase 3 (해독 설비/UI, 코어+무기고 부품 조립 발급, 5파츠·무기·경매장, AI/길드 확장) 준비 완료**
+- **기준 브랜치**: `feature/phase2-5-data-driven-foundation` (Phase 2.5 코어 + 동적 설정/설계도/암호 명령어 및 단위·통합 검증 완료)
 
 ## 현재 구현된 상태 (Minecraft 26.3 클린 베이스)
 - **빌드 및 런타임 환경**:
@@ -35,19 +35,22 @@
   - `SuitBlueprintCodec` & `SuitBlueprintRegistry`: 4바이트 CRC32 체크섬 포함 `SBP1:<Base64Url>` 코덱 및 영구 설계도 저장소(`registerOrUpdateBlueprint`, `importEncodedBlueprint`, `exportEncodedBlueprint`, `retireBlueprint`)
   - `SuitCarrierCodec`: `CUSTOM_DATA["suit"]` 자기완결 코덱(`identity`, `baked_spec`, `runtime_state`, `cipher`, `destroyed`) — 구 형식 폴백 제거, 손상/누락 `cipher`는 `UNENCRYPTED`로 자가 복구, `refuelStack`/`refuelInRootTag` 및 `markDestroyed`/`markDestroyedInRootTag` 캐리어 직접 전이
   - `ExosuitCarrierItem` & `StandardSuitMk1Item`: 단일 Polymer 슈트 캐리어(`suit:exosuit_carrier`, `projection_item_id`, `DYED_COLOR`, `TRIM`, `CUSTOM_NAME` 동적 투영), `StandardSuitMk1Item`은 동결된 `command/` 호환 파사드 `object`로 유지
-  - `CipherKeyItem` & `CipherKeyAuthorization`: `Items.TRIAL_KEY` 투영 비소모 키 아이템(`suit:cipher_key`, `encryption_uuid`) 및 메인 36칸/오프핸드 키 소지 검증(`INV-CIPHER-KEY`), `SuitCipherSlot.applyDecryption`/`rekey` 도메인 모델
+  - `CipherKeyItem`, `CipherKeyAuthorization` & `SuitCipherOperations`: `Items.TRIAL_KEY` 투영 비소모 키 아이템(`suit:cipher_key`, `encryption_uuid`), 메인 36칸/오프핸드 키 소지 검증(`INV-CIPHER-KEY`), `SuitCipherSlot.applyDecryption`(1회 해독 완료 시 추가 해독 차단)·`rekey` 및 인벤토리 빈 칸 사전 검증 기반 캐리어 해독/재설정 연산
   - `SuitService`: `suits.blueprint_revision` 영속화, `mintSuitFromBlueprint`/`purchaseSuitFromBlueprint`, `recordRefuelAuditEvent`(감사 이벤트 전용), `FOR UPDATE` 원자적 구매·예약·확정·수동 복구·Permadeath 1회 전이
   - `SuitDeathListener` & `ServerPlayerDeathMixin`: `ServerPlayer.die` `HEAD` 확정 사망 시점(취소 가능한 `ALLOW_DEATH` 및 토템 보호 통과 이후, 드롭 생성 이전)에만 캐리어 `destroyed = true` 마킹 후 흉갑 슬롯 소거 및 비동기 `DESTROYED` 기록
   - `ImpulseThrusterPhysics` & `SuitFlightController`: 차원별 `AtmosphereProfile` 분리(미등록 차원 진공 `rho0 = 0.0` 기본값), 온라인 착용자 전용 `CustomData` 참조 동일성(`===`) 무복사 캐시, `ActiveSuitOwnershipTracker` 동일 `suit_uuid` 중복 가동 차단(UUID 재발급 금지), 로그아웃·종료 시 `runtime_state` 플러시, 착용 시 비동기 DB `DESTROYED` 대조로 크래시 롤백 좀비 슈트 회수, 암호화 키 검증
   - `MothershipSafezone`: `DynamicParameterRegistry.snapshot().safezone` (`enabled` 토글 포함) 및 `d^2 <= R^2` 제곱거리 기반 안전구역 보호
 - **명령어 및 서버 UI (`prd.minecraft.suit.command`, `prd.minecraft.suit.gui`)**:
-  - `BalanceCommand` (`/balance`), `BazaarCommand` (`/bazaar ...`), `SuitCommand` (`/suit buy|claim|impulse|info|admin mint|admin stale list|resolve`) — Phase 2.5 동결 정책 준수(무수정)
+  - `BalanceCommand` (`/balance`), `BazaarCommand` (`/bazaar ...`), `SuitCommand` (`/suit buy|claim|impulse|info|config|blueprint|cipher|admin mint [blueprintId]|admin cipher key|admin stale list|resolve`)
+  - `SuitConfigSubcommand`: 일반 유저 조회(`list`, `get`) / OP 변경(`set`, `audit`, `reload`) 분리 및 `Suit.ioScope` 비동기 DB 갱신
+  - `SuitBlueprintSubcommand`: 일반 유저 조회(`list`, `info`) / OP 관리(`import`, `export`, `retire`, `reload`)
+  - `SuitCipherSubcommand`: 일반 유저 상태 조회(`info`) / OP 명령어 검증(`decrypt`, `rekey`, `unlock`, `admin cipher key`) — 해독 1회 완료 시 중복 해독 차단 및 Rekey/해독 완료 시 인벤토리 1칸 사전 검증 후 물리 키 자동 지급
   - `sgui` 기반 `BazaarMarketGui` 및 `BazaarSettlementGui`
 - **아직 미구현 (Phase 3 예정)**:
-  - 길드 슈트 복호화(해독 설비/UI + 키 발급) 및 유출 대응 Rekey 실행 컨텐츠, 동적 거버넌스/설계도 관리 인게임 명령어, 슈트 5대 파츠 풀세트 및 특수 무기·가젯, 비정형 경매장(Auction House), 공장 AI 2-Tier, 길드 함선 인스턴스·차원추진체 결투·청사진 자동 시공
+  - 길드 슈트 복호화/Rekey 전용 GUI·월드 설비 블록, 코어 구매 + 무기고 부품 조립 기반 슈트 발급 루프, 슈트 5대 파츠 풀세트 및 특수 무기·가젯, 비정형 경매장(Auction House), 공장 AI 2-Tier, 길드 함선 인스턴스·차원추진체 결투·청사진 자동 시공
 
 ## 검증 상태 (2026-11-29)
-- 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`) 환경에서 `./gradlew test build --offline --no-daemon --rerun-tasks` 성공 (**13개 스위트 총 49/49 통과, skipped 0건, failures 0건, errors 0건**) 및 `suit-0.1.0-SNAPSHOT.jar` 생성 확인 (`suit.mixins.json` + `ServerPlayerDeathMixin.class` 포함)
+- 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`) 환경에서 `suit-pg gradle test build --offline --no-daemon --rerun-tasks` 성공 (**14개 스위트 총 53/53 통과, skipped 0건, failures 0건, errors 0건**) 및 `suit-0.1.0-SNAPSHOT.jar` 생성 확인 (`suit.mixins.json` + `ServerPlayerDeathMixin.class` 포함)
   - `SuitBootstrapTest` (1/1 통과)
   - `DatabaseConfigTest` (6/6 통과 — `ADR-005` 비폴백, `A-05` `DEV`/`PROD` 가드·미지원 프로필 거부·URL 마스킹)
   - `DatabasePostgresIntegrationTest` (3/3 통과 — Flyway V1~V4, `upsertOnJoin`, `INV-CONS-004` 음수 잔고 DB `CHECK`, 동시 접속 경합)
@@ -57,11 +60,12 @@
   - `BazaarPostgresConcurrencyIntegrationTest` (9/9 통과 — Phase 1 P0 동시성/복구/보관료 전 시나리오)
   - `ImpulseThrusterPhysicsTest` (4/4 통과 — 고도 대기 밀도/추력/페널티 수식, 2스택 충전·지연 냉각, 과열/연료 부족 거부, `MothershipSafezone` 경계)
   - `Phase25CarrierAndCipherTest` (5/5 통과 — `INV-SPEC-IMMUTABLE` `SBP1:`/CRC32/캐리어 `suit` 코덱·손상 암호 자가 복구·중복 `suit_uuid` 단일 가동·재접속/재시작 상태 복원, `INV-CIPHER-KEY` 키 검증·복호화·Rekey, `INV-THR-002` 미등록 차원 진공 기본값·안전구역 토글)
+  - `SuitCipherOperationsTest` (4/4 통과 — `INV-CIPHER-KEY` 1회 해독 완료 후 중복 해독 차단, 인벤토리 만석 시 NBT 변경 전 거부, Rekey 소유권·진행도 초기화·Unlock, `/suit` 전체 서브커맨드 트리 등록)
   - `Phase25PostgresIntegrationTest` (3/3 통과 — `INV-THR-001` & `INV-SPEC-IMMUTABLE` `V4` 설계도 등록·개정·단종 격리 및 서버 스레드 DB 차단, `system_parameters` 범위 검증·감사 로그·무잠금 스냅샷, `INV-CONS-001`/`INV-CONS-005`/`INV-CNC-001` 동시 바자 세율·보관료율 변경 중 체결 정합성)
   - `SuitPostgresConcurrencyIntegrationTest` (5/5 통과 — 동시 슈트 구매/지급 예약/stale 탐지·복구/Permadeath/2% 거래세 루프)
   - `ServerSessionGuardTest` (4/4 통과 — `INV-THR-001 ~ 003`)
   - `ServerThreadSessionPostgresIntegrationTest` (2/2 통과 — `INV-THR-001 ~ 003` 바자/슈트 비동기 지급 중 재접속 `AVAILABLE` 보존)
-- `git diff --check` 및 `command/` 무수정 확인 통과
+- `git diff --check` 통과
 - **불변조건 추적 상태**: `.agent/invariants.md` 기준 **25/25 `VERIFIED`** (`A-01 ~ A-05` 전 항목 해결)
 
 ## 스펙 및 설계 문서 (`.agent/specs/`, `.agent/plans/`)
