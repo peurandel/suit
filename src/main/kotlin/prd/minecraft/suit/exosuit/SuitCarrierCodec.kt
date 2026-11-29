@@ -109,21 +109,8 @@ object SuitCarrierCodec {
             lastChargeRegenMs = runtimeTag.getLongOr("last_charge_regen_ms", 0L)
         )
 
-        val cipherTag = suitTag.getCompound(KEY_CIPHER).orElse(null) ?: return null
-        val encUuidRaw = cipherTag.getString("encryption_uuid").orElse("")
-        val cipher = if (encUuidRaw.isBlank()) {
-            SuitCipherSlot.UNENCRYPTED
-        } else {
-            val encUuid = runCatching { UUID.fromString(encUuidRaw) }.getOrNull() ?: return null
-            val strength = cipherTag.getLongOr("encryption_strength", 0L)
-            if (strength <= 0L) return null
-            val progress = cipherTag.getLongOr("decryption_progress", 0L).coerceIn(0L, strength)
-            SuitCipherSlot(
-                encryptionUuid = encUuid,
-                encryptionStrength = strength,
-                decryptionProgress = progress
-            )
-        }
+        val cipherTag = suitTag.getCompound(KEY_CIPHER).orElse(null)
+        val cipher = parseCipherSlot(cipherTag)
 
         val destroyed = suitTag.getBooleanOr(KEY_DESTROYED, false)
 
@@ -148,6 +135,9 @@ object SuitCarrierCodec {
     fun writeToRootTag(rootTag: CompoundTag, data: SuitCarrierData) {
         rootTag.put(KEY_SUIT, toSuitCompound(data))
     }
+
+    fun readFromCustomData(customData: CustomData): SuitCarrierData? =
+        readFromRootTag(customData.copyTag())
 
     fun readFromRootTag(rootTag: CompoundTag): SuitCarrierData? {
         val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return null
@@ -251,6 +241,22 @@ object SuitCarrierCodec {
             marked = markDestroyedInRootTag(tag)
         }
         return marked
+    }
+
+    private fun parseCipherSlot(cipherTag: CompoundTag?): SuitCipherSlot {
+        if (cipherTag == null) return SuitCipherSlot.UNENCRYPTED
+        val encUuidRaw = cipherTag.getString("encryption_uuid").orElse("")
+        if (encUuidRaw.isBlank()) return SuitCipherSlot.UNENCRYPTED
+        val encUuid = runCatching { UUID.fromString(encUuidRaw) }.getOrNull()
+            ?: return SuitCipherSlot.UNENCRYPTED
+        val strength = cipherTag.getLongOr("encryption_strength", 0L)
+        if (strength <= 0L) return SuitCipherSlot.UNENCRYPTED
+        val progress = cipherTag.getLongOr("decryption_progress", 0L).coerceIn(0L, strength)
+        return SuitCipherSlot(
+            encryptionUuid = encUuid,
+            encryptionStrength = strength,
+            decryptionProgress = progress
+        )
     }
 
     private fun toRuntimeCompound(runtimeState: SuitFlightState): CompoundTag = CompoundTag().apply {

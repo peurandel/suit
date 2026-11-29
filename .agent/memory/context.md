@@ -33,12 +33,12 @@
   - `StaleDeliveryMonitor`: `DynamicParameterRegistry.snapshot()` 기반 동적 임계치/주기 읽기 및 15분 기본 주기 바자·슈트 stale `DELIVERING` 읽기 전용 감시(`INV-CNC-005`)
 - **외골격 슈트, 설계도, 암호화 키 & 안전구역 (`prd.minecraft.suit.exosuit`, `prd.minecraft.suit.world`)**:
   - `SuitBlueprintCodec` & `SuitBlueprintRegistry`: 4바이트 CRC32 체크섬 포함 `SBP1:<Base64Url>` 코덱 및 영구 설계도 저장소(`registerOrUpdateBlueprint`, `importEncodedBlueprint`, `exportEncodedBlueprint`, `retireBlueprint`)
-  - `SuitCarrierCodec`: `CUSTOM_DATA["suit"]` 엄격한 자기완결 코덱(`identity`, `baked_spec`, `runtime_state`, `cipher`, `destroyed`) — 구 형식(`suit_uuid`/`suit_model`) 폴백 제거, `refuelStack`/`refuelInRootTag` 및 `markDestroyed`/`markDestroyedInRootTag` 캐리어 직접 전이
+  - `SuitCarrierCodec`: `CUSTOM_DATA["suit"]` 자기완결 코덱(`identity`, `baked_spec`, `runtime_state`, `cipher`, `destroyed`) — 구 형식 폴백 제거, 손상/누락 `cipher`는 `UNENCRYPTED`로 자가 복구, `refuelStack`/`refuelInRootTag` 및 `markDestroyed`/`markDestroyedInRootTag` 캐리어 직접 전이
   - `ExosuitCarrierItem` & `StandardSuitMk1Item`: 단일 Polymer 슈트 캐리어(`suit:exosuit_carrier`, `projection_item_id`, `DYED_COLOR`, `TRIM`, `CUSTOM_NAME` 동적 투영), `StandardSuitMk1Item`은 동결된 `command/` 호환 파사드 `object`로 유지
   - `CipherKeyItem` & `CipherKeyAuthorization`: `Items.TRIAL_KEY` 투영 비소모 키 아이템(`suit:cipher_key`, `encryption_uuid`) 및 메인 36칸/오프핸드 키 소지 검증(`INV-CIPHER-KEY`), `SuitCipherSlot.applyDecryption`/`rekey` 도메인 모델
   - `SuitService`: `suits.blueprint_revision` 영속화, `mintSuitFromBlueprint`/`purchaseSuitFromBlueprint`, `recordRefuelAuditEvent`(감사 이벤트 전용), `FOR UPDATE` 원자적 구매·예약·확정·수동 복구·Permadeath 1회 전이
-  - `SuitDeathListener`: `ServerLivingEntityEvents.ALLOW_DEATH`에서 캐리어 `CUSTOM_DATA["suit"].destroyed = true` 마킹 후 흉갑 슬롯 즉시 제거(드롭 차단) + 비동기 `DESTROYED` 기록
-  - `ImpulseThrusterPhysics` & `SuitFlightController`: 차원별 `AtmosphereProfile` 분리(미등록 차원 진공 `rho0 = 0.0` 기본값), 슈트 힙 캐시 및 파괴 UUID Set 완전 제거(착용 슬롯 `ItemStack`만 직접 읽기·기록), 이산 상태 전이 시점에만 `CUSTOM_DATA["suit"].runtime_state` 기록, 0.5초 HUD 타임스탬프 지연 계산, 암호화 키 검증
+  - `SuitDeathListener` & `ServerPlayerDeathMixin`: `ServerPlayer.die` `HEAD` 확정 사망 시점(취소 가능한 `ALLOW_DEATH` 및 토템 보호 통과 이후, 드롭 생성 이전)에만 캐리어 `destroyed = true` 마킹 후 흉갑 슬롯 소거 및 비동기 `DESTROYED` 기록
+  - `ImpulseThrusterPhysics` & `SuitFlightController`: 차원별 `AtmosphereProfile` 분리(미등록 차원 진공 `rho0 = 0.0` 기본값), 온라인 착용자 전용 `CustomData` 참조 동일성(`===`) 무복사 캐시, `ActiveSuitOwnershipTracker` 동일 `suit_uuid` 중복 가동 차단(UUID 재발급 금지), 로그아웃·종료 시 `runtime_state` 플러시, 착용 시 비동기 DB `DESTROYED` 대조로 크래시 롤백 좀비 슈트 회수, 암호화 키 검증
   - `MothershipSafezone`: `DynamicParameterRegistry.snapshot().safezone` (`enabled` 토글 포함) 및 `d^2 <= R^2` 제곱거리 기반 안전구역 보호
 - **명령어 및 서버 UI (`prd.minecraft.suit.command`, `prd.minecraft.suit.gui`)**:
   - `BalanceCommand` (`/balance`), `BazaarCommand` (`/bazaar ...`), `SuitCommand` (`/suit buy|claim|impulse|info|admin mint|admin stale list|resolve`) — Phase 2.5 동결 정책 준수(무수정)
@@ -46,8 +46,8 @@
 - **아직 미구현 (Phase 3 예정)**:
   - 길드 슈트 복호화(해독 설비/UI + 키 발급) 및 유출 대응 Rekey 실행 컨텐츠, 동적 거버넌스/설계도 관리 인게임 명령어, 슈트 5대 파츠 풀세트 및 특수 무기·가젯, 비정형 경매장(Auction House), 공장 AI 2-Tier, 길드 함선 인스턴스·차원추진체 결투·청사진 자동 시공
 
-## 검증 상태 (2026-11-28)
-- 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`) 환경에서 `./gradlew test build --offline --no-daemon --rerun-tasks` 성공 (**13개 스위트 총 48/48 통과, skipped 0건, failures 0건, errors 0건**) 및 `suit-0.1.0-SNAPSHOT.jar` (1.2M) 생성 확인
+## 검증 상태 (2026-11-29)
+- 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`) 환경에서 `./gradlew test build --offline --no-daemon --rerun-tasks` 성공 (**13개 스위트 총 49/49 통과, skipped 0건, failures 0건, errors 0건**) 및 `suit-0.1.0-SNAPSHOT.jar` 생성 확인 (`suit.mixins.json` + `ServerPlayerDeathMixin.class` 포함)
   - `SuitBootstrapTest` (1/1 통과)
   - `DatabaseConfigTest` (6/6 통과 — `ADR-005` 비폴백, `A-05` `DEV`/`PROD` 가드·미지원 프로필 거부·URL 마스킹)
   - `DatabasePostgresIntegrationTest` (3/3 통과 — Flyway V1~V4, `upsertOnJoin`, `INV-CONS-004` 음수 잔고 DB `CHECK`, 동시 접속 경합)
@@ -56,7 +56,7 @@
   - `BazaarQueryIntegrationTest` (1/1 통과 — 활성 품목, 호가창 요약, 본인 활성 주문, 최신순 정산 조회)
   - `BazaarPostgresConcurrencyIntegrationTest` (9/9 통과 — Phase 1 P0 동시성/복구/보관료 전 시나리오)
   - `ImpulseThrusterPhysicsTest` (4/4 통과 — 고도 대기 밀도/추력/페널티 수식, 2스택 충전·지연 냉각, 과열/연료 부족 거부, `MothershipSafezone` 경계)
-  - `Phase25CarrierAndCipherTest` (4/4 통과 — `INV-SPEC-IMMUTABLE` `SBP1:`/CRC32/캐리어 `suit` 코덱·미착용 메모리 비적재, `INV-CIPHER-KEY` 키 검증·복호화·Rekey, `INV-THR-002` 미등록 차원 진공 기본값·안전구역 토글)
+  - `Phase25CarrierAndCipherTest` (5/5 통과 — `INV-SPEC-IMMUTABLE` `SBP1:`/CRC32/캐리어 `suit` 코덱·손상 암호 자가 복구·중복 `suit_uuid` 단일 가동·재접속/재시작 상태 복원, `INV-CIPHER-KEY` 키 검증·복호화·Rekey, `INV-THR-002` 미등록 차원 진공 기본값·안전구역 토글)
   - `Phase25PostgresIntegrationTest` (3/3 통과 — `INV-THR-001` & `INV-SPEC-IMMUTABLE` `V4` 설계도 등록·개정·단종 격리 및 서버 스레드 DB 차단, `system_parameters` 범위 검증·감사 로그·무잠금 스냅샷, `INV-CONS-001`/`INV-CONS-005`/`INV-CNC-001` 동시 바자 세율·보관료율 변경 중 체결 정합성)
   - `SuitPostgresConcurrencyIntegrationTest` (5/5 통과 — 동시 슈트 구매/지급 예약/stale 탐지·복구/Permadeath/2% 거래세 루프)
   - `ServerSessionGuardTest` (4/4 통과 — `INV-THR-001 ~ 003`)

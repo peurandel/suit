@@ -51,10 +51,12 @@
    - `decryption_progress`: `Long` (현재까지 누적된 복호화 진행도 `0 .. encryption_strength`)
    - `destroyed`: `Boolean` (`SuitDeathListener`가 슬롯 제거 직전 스탬프하며, 코덱·컨트롤러는 `destroyed == true` 캐리어의 재사용·연료 보충을 차단)
 
-### 2.2. 캐리어 단일 진실 원천 & 힙 상태 무잔류 원칙 (Zero Heap Suit Residency)
-- 창고·상자·인벤토리 일반 슬롯에 보관된 미착용 슈트는 물론 착용 중인 슈트 역시 **자신의 `ItemStack` `CUSTOM_DATA["suit"]`만을 단일 런타임 원천으로 사용**하며 서버 힙 메모리에 슈트 상태 맵이나 파괴된 슈트 UUID 집합을 적재·보유하지 않는다.
-- 서버 틱 루프(`SuitFlightController`)는 현재 흉갑 슬롯에 슈트를 **착용 중인 온라인 플레이어/개체**에 한해서만 슬롯의 `suit` 컴파운드를 직접 읽어 타임스탬프 기반 지연 방열·충전 및 HUD를 처리하고, 추진 발동·연료 보충(`SuitCarrierCodec.refuelStack`) 같은 이산 상태 전이 시점에만 캐리어 `suit` 데이터를 갱신한다.
-- 사망 시 `SuitDeathListener`는 슬롯 제거 전 아이템에 `destroyed = true`를 기록하고 PostgreSQL에 `DESTROYED` 감사 원장을 남기므로, 서버 힙 메모리에 파괴 UUID가 누적되지 않는다.
+### 2.2. 캐리어 단일 진실 원천, 무복사 틱 캐싱 & 사망·복제 방어 원칙
+- **캐리어 SSOT & 미착용/파괴 UUID 비적재**: 미착용 슈트는 물론 파괴된 슈트 UUID도 서버 힙 메모리에 영구 보관하지 않는다. `SuitFlightController`는 온라인 착용자에 한해 `CustomData` 컴포넌트 참조 동일성(`===`) 캐시만 유지하고(20 TPS 매 틱 `copyTag()` 역직렬화 배제), 착용 해제·사망·로그아웃·서버 종료 시 즉시 해제한다.
+- **중복 `suit_uuid` 단일 가동 원칙**: 동일 `suit_uuid`가 복제되어 2인 이상이 동시에 착용·기동하려 하면 `ActiveSuitOwnershipTracker`가 최초 가동자 1명만 허용하고 후발 중복 슈트의 구동을 차단한다(UUID 임의 재발급은 복제 세탁을 허용하므로 금지).
+- **암호 필드 자가 복구**: `CUSTOM_DATA["suit"].cipher`가 누락되거나 `encryption_uuid` / `encryption_strength`가 손상된 경우 슈트를 폐기하지 않고 안전하게 `SuitCipherSlot.UNENCRYPTED`(비암호화)로 전환한다.
+- **재접속·재시작 상태 보존 & 크래시 좀비 회수**: 로그아웃(`DISCONNECT`)과 서버 종료(`SERVER_STOPPING`) 시 착용 중인 슈트의 최신 연료·발열·충전 상태를 `CUSTOM_DATA["suit"].runtime_state`에 플러시하여 재접속/재시작 후에도 그대로 복원한다. 또한 서버 크래시로 인해 PostgreSQL `suits.status = 'DESTROYED'`만 커밋되고 월드 세이브가 롤백된 경우, 재착용 시 비동기 DB 대조(`triggerAsyncDestroyReconciliation`)로 해당 좀비 슈트를 즉시 회수·소거한다.
+- **확정 사망(`ServerPlayer.die` `HEAD`) 전용 영구 파괴**: `ServerPlayerDeathMixin`이 취소 가능한 `ALLOW_DEATH` 및 불사의 토템 보호를 모두 통과한 뒤 `dropAllDeathLoot` 직전에 `SuitDeathListener.onConfirmedPlayerDeath`를 호출하므로, 취소된 사망에서는 슈트가 절대 소거·파괴되지 않는다. (향후 Phase 3 블랙박스/칩 드롭 역시 동일 1회 확정 사망 훅 + PostgreSQL `ACTIVE -> DESTROYED` 단일 전이 조건으로 크래시 복제를 차단한다.)
 - PostgreSQL `suits` / `suit_events` 테이블은 **구매, 3단계 지급 보존(`AVAILABLE -> DELIVERING -> DELIVERED`), 및 Permadeath(`ACTIVE -> DESTROYED`) 감사 원장** 역할만 수행하며, 틱 단위 비행 상태를 DB에 저장·조회하지 않는다.
 
 ---

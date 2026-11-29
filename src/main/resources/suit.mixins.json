@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "prd.minecraft.suit.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "server": [
+    "ServerPlayerDeathMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

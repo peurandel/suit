@@ -133,7 +133,7 @@ class Phase25CarrierAndCipherTest {
         assertEquals(vintageSpec, refueled.bakedSpec)
         assertEquals(initialCarrier.cipher, refueled.cipher)
 
-        // Strict canonical codec: legacy Phase 2 root-only keys and incomplete suit compounds are rejected
+        // Strict canonical codec: legacy Phase 2 root-only keys and incomplete core compounds are rejected
         val legacyRoot = CompoundTag().apply {
             putString("suit_uuid", suitUuid.toString())
             putString("suit_model", "standard_mk1")
@@ -145,10 +145,29 @@ class Phase25CarrierAndCipherTest {
         incompleteRoot.getCompound(SuitCarrierCodec.KEY_SUIT).orElseThrow().remove(SuitCarrierCodec.KEY_RUNTIME_STATE)
         assertNull(SuitCarrierCodec.readFromRootTag(incompleteRoot))
 
+        // Corrupted or missing cipher sub-tag heals cleanly to UNENCRYPTED without invalidating the suit
         val missingCipherRoot = CompoundTag()
         SuitCarrierCodec.writeToRootTag(missingCipherRoot, initialCarrier)
         missingCipherRoot.getCompound(SuitCarrierCodec.KEY_SUIT).orElseThrow().remove(SuitCarrierCodec.KEY_CIPHER)
-        assertNull(SuitCarrierCodec.readFromRootTag(missingCipherRoot))
+        val healedMissingCipher = requireNotNull(SuitCarrierCodec.readFromRootTag(missingCipherRoot))
+        assertEquals(SuitCipherSlot.UNENCRYPTED, healedMissingCipher.cipher)
+        assertTrue(CipherKeyAuthorization.canOperateSuit(healedMissingCipher.cipher, emptySet()))
+
+        val corruptedCipherUuidRoot = CompoundTag()
+        SuitCarrierCodec.writeToRootTag(corruptedCipherUuidRoot, initialCarrier)
+        corruptedCipherUuidRoot.getCompound(SuitCarrierCodec.KEY_SUIT).orElseThrow()
+            .getCompound(SuitCarrierCodec.KEY_CIPHER).orElseThrow()
+            .putString("encryption_uuid", "not-a-valid-uuid")
+        val healedBadUuid = requireNotNull(SuitCarrierCodec.readFromRootTag(corruptedCipherUuidRoot))
+        assertEquals(SuitCipherSlot.UNENCRYPTED, healedBadUuid.cipher)
+
+        val badStrengthCipherRoot = CompoundTag()
+        SuitCarrierCodec.writeToRootTag(badStrengthCipherRoot, initialCarrier)
+        badStrengthCipherRoot.getCompound(SuitCarrierCodec.KEY_SUIT).orElseThrow()
+            .getCompound(SuitCarrierCodec.KEY_CIPHER).orElseThrow()
+            .putLong("encryption_strength", 0L)
+        val healedBadStrength = requireNotNull(SuitCarrierCodec.readFromRootTag(badStrengthCipherRoot))
+        assertEquals(SuitCipherSlot.UNENCRYPTED, healedBadStrength.cipher)
 
         // Marking destroyed stamps carrier NBT directly without retaining UUIDs in server heap memory
         assertTrue(SuitCarrierCodec.markDestroyedInRootTag(rootTag))
@@ -157,6 +176,56 @@ class Phase25CarrierAndCipherTest {
         assertNull(SuitCarrierCodec.refuelInRootTag(rootTag, addFuel = 100, nowMs = 18_000L))
         assertFalse(SuitCarrierCodec.updateRuntimeStateInRootTag(rootTag, nextRuntime))
         assertNull(SuitFlightController.getStateSnapshot(suitUuid))
+    }
+
+    @Test
+    fun `INV-SPEC-IMMUTABLE duplicate suitUuid allows single active wearer without reissuing UUID and preserves runtime_state across reconnect`() {
+        val tracker = ActiveSuitOwnershipTracker()
+        val suitUuid = UUID.randomUUID()
+        val playerA = UUID.randomUUID()
+        val playerB = UUID.randomUUID()
+
+        assertTrue(tracker.tryAcquire(suitUuid, playerA))
+        assertEquals(playerA, tracker.ownerOf(suitUuid))
+
+        // Duplicate wearer with identical suitUuid is rejected while playerA actively wears it
+        assertFalse(tracker.tryAcquire(suitUuid, playerB))
+        assertEquals(playerA, tracker.ownerOf(suitUuid))
+        assertEquals(1, tracker.activeSuitCount())
+
+        // Once playerA unequips/disconnects, playerB can legitimately operate the same suitUuid
+        assertEquals(suitUuid, tracker.releaseWearer(playerA))
+        assertEquals(0, tracker.activeSuitCount())
+        assertTrue(tracker.tryAcquire(suitUuid, playerB))
+        assertEquals(playerB, tracker.ownerOf(suitUuid))
+
+        // Stale wearer eviction: if current owner is no longer active, new wearer reclaims cleanly
+        val playerC = UUID.randomUUID()
+        assertTrue(tracker.tryAcquire(suitUuid, playerC) { _, _ -> false })
+        assertEquals(playerC, tracker.ownerOf(suitUuid))
+
+        // Reconnect / server restart state restoration round-trip via CompoundTag
+        val preRestart = SuitCarrierData(
+            identity = SuitCarrierIdentity(
+                suitUuid = suitUuid,
+                blueprintId = "standard_mk1",
+                blueprintRevision = 1,
+                displayName = "표준 슈트 Mk.1"
+            ),
+            bakedSpec = SuitBakedSpec.STANDARD_MK1,
+            runtimeState = SuitFlightState(
+                fuel = 720,
+                heat = 31.5,
+                charges = 1,
+                lastUpdatedMs = 50_000L,
+                lastChargeRegenMs = 48_000L
+            ),
+            cipher = SuitCipherSlot.UNENCRYPTED
+        )
+        val persistedTag = CompoundTag()
+        SuitCarrierCodec.writeToRootTag(persistedTag, preRestart)
+        val restored = requireNotNull(SuitCarrierCodec.readActiveFromRootTag(persistedTag))
+        assertEquals(preRestart.runtimeState, restored.runtimeState)
     }
 
     @Test
