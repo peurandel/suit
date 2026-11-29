@@ -15,7 +15,7 @@
   - IDE(`fwcd.kotlin` / `kotlin-language-server` `1.3.13`)의 Kotlin `2.1.0` 메타데이터 버전 제한 및 상위 워크스페이스(`.codeoss`/`History`) 스캔으로 인한 오탐 해결을 위해 로컬 Java Agent(`~/.local/share/suit/kls/kls-compat-agent.jar`)와 `.vscode/settings.json` `kotlin.java.opts` 구성 (`2026-11-28`)
 - **패키지 구조 확장**: `prd.minecraft.suit.config` (`DynamicParameterRegistry`, `SystemParameterSnapshot`, `AtmosphereProfile`) 추가
 - **진입점, 스레드 경계 및 이벤트 (`prd.minecraft.suit`, `prd.minecraft.suit.thread`, `prd.minecraft.suit.event`)**:
-  - `Suit`: `SuitItems.register()` (`EXOSUIT_CARRIER`, `STANDARD_SUIT_MK1`, `CIPHER_KEY` Polymer 등록), `Suit.ioScope` (`SupervisorJob + Dispatchers.IO`) 비동기 DB 초기화 후 `DynamicParameterRegistry.loadFromDatabase` & `SuitBlueprintRegistry.loadFromDatabase` 로드, `ServerSessionGuard.bindServerThread`/`clearServerThread`, `PlayerJoinListener`/`SuitDeathListener`/`SuitFlightController`/`MothershipSafezone` 등록, `BalanceCommand`/`BazaarCommand`/`SuitCommand` 등록, `StaleDeliveryMonitor` 기동/종료
+  - `Suit`: `SuitItems.register()` (`EXOSUIT_CARRIER`, `CIPHER_KEY` Polymer 등록), `Suit.ioScope` (`SupervisorJob + Dispatchers.IO`) 비동기 DB 초기화 후 `DynamicParameterRegistry.loadFromDatabase` & `SuitBlueprintRegistry.loadFromDatabase` 로드, `ServerSessionGuard.bindServerThread`/`clearServerThread`, `PlayerJoinListener`/`SuitDeathListener`/`SuitFlightController`/`MothershipSafezone` 등록, `BalanceCommand`/`BazaarCommand`/`SuitCommand` 등록, `StaleDeliveryMonitor` 기동/종료
   - `ServerSessionGuard`: 바인딩된 서버 스레드에서 `DatabaseHandle.dbQuery` 호출 즉시 차단(`INV-THR-001`), 서버 스레드 전용 실행(`INV-THR-002`) 및 동일 세션 참조 동일성(`===`) 재검증(`INV-THR-003`)
   - `PlayerJoinListener`: 인증 UUID(`INV-IDN-001`) 기반 비동기 `upsertOnJoin` 및 `BazaarCoordinator.runOnValidatedPlayer` 세션 재검증(`INV-THR-002`, `INV-THR-003`)
 - **데이터베이스 (`prd.minecraft.suit.database`, `src/main/resources/db/migration/`, `src/main/resources/db/rollback/`)**:
@@ -33,12 +33,12 @@
   - `StaleDeliveryMonitor`: `DynamicParameterRegistry.snapshot()` 기반 동적 임계치/주기 읽기 및 15분 기본 주기 바자·슈트 stale `DELIVERING` 읽기 전용 감시(`INV-CNC-005`)
 - **외골격 슈트, 설계도, 암호화 키 & 안전구역 (`prd.minecraft.suit.exosuit`, `prd.minecraft.suit.world`)**:
   - `SuitBlueprintCodec` & `SuitBlueprintRegistry`: 4바이트 CRC32 체크섬 포함 `SBP1:<Base64Url>` 코덱 및 영구 설계도 저장소(`registerOrUpdateBlueprint`, `importEncodedBlueprint`, `exportEncodedBlueprint`, `retireBlueprint`)
-  - `SuitCarrierCodec`: `CUSTOM_DATA["suit"]` 자기완결 코덱(`identity`, `baked_spec`, `runtime_state`, `cipher`) + 레거시 Phase 2 스택 폴백 읽기
-  - `ExosuitCarrierItem` & `StandardSuitMk1Item`: `PolymerItem` 기반 범용 슈트 캐리어(`projection_item_id`, `DYED_COLOR`, `TRIM`, `CUSTOM_NAME` 동적 투영), `StandardSuitMk1Item`은 호환 서브클래스로 `command/` 무수정 유지
+  - `SuitCarrierCodec`: `CUSTOM_DATA["suit"]` 엄격한 자기완결 코덱(`identity`, `baked_spec`, `runtime_state`, `cipher`, `destroyed`) — 구 형식(`suit_uuid`/`suit_model`) 폴백 제거, `refuelStack`/`refuelInRootTag` 및 `markDestroyed`/`markDestroyedInRootTag` 캐리어 직접 전이
+  - `ExosuitCarrierItem` & `StandardSuitMk1Item`: 단일 Polymer 슈트 캐리어(`suit:exosuit_carrier`, `projection_item_id`, `DYED_COLOR`, `TRIM`, `CUSTOM_NAME` 동적 투영), `StandardSuitMk1Item`은 동결된 `command/` 호환 파사드 `object`로 유지
   - `CipherKeyItem` & `CipherKeyAuthorization`: `Items.TRIAL_KEY` 투영 비소모 키 아이템(`suit:cipher_key`, `encryption_uuid`) 및 메인 36칸/오프핸드 키 소지 검증(`INV-CIPHER-KEY`), `SuitCipherSlot.applyDecryption`/`rekey` 도메인 모델
-  - `SuitService`: `suits.blueprint_revision` 영속화, `mintSuitFromBlueprint`/`purchaseSuitFromBlueprint`, `FOR UPDATE` 원자적 구매·예약·확정·수동 복구·Permadeath 1회 전이
-  - `SuitDeathListener`: `ServerLivingEntityEvents.ALLOW_DEATH`에서 흉갑 슬롯 슈트 즉시 제거(드롭 차단) + 런타임 세션 무효화 + 비동기 `DESTROYED` 기록
-  - `ImpulseThrusterPhysics` & `SuitFlightController`: 차원별 `AtmosphereProfile` 분리(미등록 차원 진공 `rho0 = 0.0` 기본값), 미착용 슈트 메모리 비적재(`activeWornSessions`만 유지), 이산 상태 전이 시점에만 `CUSTOM_DATA["suit"].runtime_state` 기록, 0.5초 HUD 타임스탬프 지연 계산, 암호화 키 검증
+  - `SuitService`: `suits.blueprint_revision` 영속화, `mintSuitFromBlueprint`/`purchaseSuitFromBlueprint`, `recordRefuelAuditEvent`(감사 이벤트 전용), `FOR UPDATE` 원자적 구매·예약·확정·수동 복구·Permadeath 1회 전이
+  - `SuitDeathListener`: `ServerLivingEntityEvents.ALLOW_DEATH`에서 캐리어 `CUSTOM_DATA["suit"].destroyed = true` 마킹 후 흉갑 슬롯 즉시 제거(드롭 차단) + 비동기 `DESTROYED` 기록
+  - `ImpulseThrusterPhysics` & `SuitFlightController`: 차원별 `AtmosphereProfile` 분리(미등록 차원 진공 `rho0 = 0.0` 기본값), 슈트 힙 캐시 및 파괴 UUID Set 완전 제거(착용 슬롯 `ItemStack`만 직접 읽기·기록), 이산 상태 전이 시점에만 `CUSTOM_DATA["suit"].runtime_state` 기록, 0.5초 HUD 타임스탬프 지연 계산, 암호화 키 검증
   - `MothershipSafezone`: `DynamicParameterRegistry.snapshot().safezone` (`enabled` 토글 포함) 및 `d^2 <= R^2` 제곱거리 기반 안전구역 보호
 - **명령어 및 서버 UI (`prd.minecraft.suit.command`, `prd.minecraft.suit.gui`)**:
   - `BalanceCommand` (`/balance`), `BazaarCommand` (`/bazaar ...`), `SuitCommand` (`/suit buy|claim|impulse|info|admin mint|admin stale list|resolve`) — Phase 2.5 동결 정책 준수(무수정)

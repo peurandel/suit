@@ -177,7 +177,6 @@ class Phase25PostgresIntegrationTest {
             assertThrows(IllegalStateException::class.java) {
                 runBlocking { db.dbQuery { } }
             }
-            Unit
         }
 
     @Test

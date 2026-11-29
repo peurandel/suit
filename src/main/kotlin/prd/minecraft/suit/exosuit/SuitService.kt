@@ -124,30 +124,32 @@ class SuitService(
         suit
     }
 
-    suspend fun refuelSuit(
+    /**
+     * Records an immutable REFUELED audit event after the carrier `ItemStack` has been refueled directly.
+     * Runtime fuel state lives solely in `CUSTOM_DATA["suit"].runtime_state`; this method never mirrors
+     * or overrides carrier fuel in PostgreSQL.
+     */
+    suspend fun recordRefuelAuditEvent(
         suitUuid: UUID,
         ownerUuid: UUID,
-        addFuel: Int
-    ): SuitRecord? = db.dbQuery {
-        require(addFuel > 0) { "addFuel must be positive" }
+        previousFuel: Int,
+        newFuel: Int
+    ): Boolean = db.dbQuery {
         val conn = jdbc()
-        val existing = lockSuitForOwner(conn, suitUuid, ownerUuid) ?: return@dbQuery null
-        if (existing.status != SuitStatus.ACTIVE) {
-            return@dbQuery null
-        }
-
-        val nextFuel = (existing.fuel + addFuel).coerceAtMost(existing.maxFuel)
-        val sql = "UPDATE suits SET fuel = ? WHERE suit_uuid = ? AND status = 'ACTIVE' RETURNING *"
-        val updated = conn.prepareStatement(sql).use { stmt ->
-            stmt.setInt(1, nextFuel)
-            stmt.setObject(2, suitUuid)
+        val status = conn.prepareStatement(
+            "SELECT status FROM suits WHERE suit_uuid = ? AND owner_uuid = ?"
+        ).use { stmt ->
+            stmt.setObject(1, suitUuid)
+            stmt.setObject(2, ownerUuid)
             stmt.executeQuery().use { rs ->
-                if (!rs.next()) null else rs.toSuitRecord()
+                if (!rs.next()) null else rs.getString("status")
             }
-        } ?: return@dbQuery null
-
-        insertSuitEvent(conn, suitUuid, ownerUuid, SuitEventType.REFUELED, "Fuel ${existing.fuel} -> $nextFuel")
-        updated
+        }
+        if (status != SuitStatus.ACTIVE.name) {
+            return@dbQuery false
+        }
+        insertSuitEvent(conn, suitUuid, ownerUuid, SuitEventType.REFUELED, "Fuel $previousFuel -> $newFuel")
+        true
     }
 
     /**
@@ -441,16 +443,6 @@ class SuitService(
             stmt.setLong(1, newBalance)
             stmt.setObject(2, userUuid)
             stmt.executeUpdate()
-        }
-    }
-
-    private fun lockSuitForOwner(conn: Connection, suitUuid: UUID, ownerUuid: UUID): SuitRecord? {
-        conn.prepareStatement("SELECT * FROM suits WHERE suit_uuid = ? AND owner_uuid = ? FOR UPDATE").use { stmt ->
-            stmt.setObject(1, suitUuid)
-            stmt.setObject(2, ownerUuid)
-            stmt.executeQuery().use { rs ->
-                return if (rs.next()) rs.toSuitRecord() else null
-            }
         }
     }
 

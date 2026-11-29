@@ -45,15 +45,16 @@
    - *환경 상수 제외*: `y_base`, `rho0`, `atmosphere_height`는 행성/차원 속성이므로 슈트 스펙에 포함하지 않는다.
 3. **가변 가동 상태 (`runtime_state`)**:
    - `fuel`, `heat`, `charges`, `last_updated_ms`, `last_charge_regen_ms`
-4. **암호화 및 복호화 진행도 (`cipher`)**:
+4. **암호화·복호화 진행도 및 파괴 상태 (`cipher`, `destroyed`)**:
    - `encryption_uuid`: `UUID?` (`null`이면 비암호화 슈트 — 키 아이템 없이 누구나 사용 가능)
    - `encryption_strength`: `Long` (암호 해독에 필요한 총 작업량/저항치, 비암호화 시 `0`)
    - `decryption_progress`: `Long` (현재까지 누적된 복호화 진행도 `0 .. encryption_strength`)
+   - `destroyed`: `Boolean` (`SuitDeathListener`가 슬롯 제거 직전 스탬프하며, 코덱·컨트롤러는 `destroyed == true` 캐리어의 재사용·연료 보충을 차단)
 
-### 2.2. 미착용 슈트 메모리 비적재 원칙 (Zero Unworn Residency)
-- 창고·상자·인벤토리 일반 슬롯에 보관된 미착용 슈트는 **자신의 `ItemStack` `CUSTOM_DATA["suit"]`에만 존재**하며 서버 힙 메모리에 별도 맵으로 적재하지 않는다.
-- 서버 틱 루프(`SuitFlightController`)는 현재 흉갑 슬롯에 슈트를 **착용 중인 온라인 플레이어/개체**에 한해서만 슬롯의 `suit` 컴파운드를 읽어 추진·지연 방열·HUD를 처리하고 변경된 가동 상태(`fuel`, `heat`, `charges`, 타임스탬프)를 캐리어 `suit` 데이터에 기록한다.
-- 착용 해제·로그아웃 시 해당 개체의 임시 런타임 상태는 즉시 소멸된다. (`destroyedSuits` 등 사망 무효화 검사는 PostgreSQL/캐리어 소멸과 함께 단기 가드로만 유지한다.)
+### 2.2. 캐리어 단일 진실 원천 & 힙 상태 무잔류 원칙 (Zero Heap Suit Residency)
+- 창고·상자·인벤토리 일반 슬롯에 보관된 미착용 슈트는 물론 착용 중인 슈트 역시 **자신의 `ItemStack` `CUSTOM_DATA["suit"]`만을 단일 런타임 원천으로 사용**하며 서버 힙 메모리에 슈트 상태 맵이나 파괴된 슈트 UUID 집합을 적재·보유하지 않는다.
+- 서버 틱 루프(`SuitFlightController`)는 현재 흉갑 슬롯에 슈트를 **착용 중인 온라인 플레이어/개체**에 한해서만 슬롯의 `suit` 컴파운드를 직접 읽어 타임스탬프 기반 지연 방열·충전 및 HUD를 처리하고, 추진 발동·연료 보충(`SuitCarrierCodec.refuelStack`) 같은 이산 상태 전이 시점에만 캐리어 `suit` 데이터를 갱신한다.
+- 사망 시 `SuitDeathListener`는 슬롯 제거 전 아이템에 `destroyed = true`를 기록하고 PostgreSQL에 `DESTROYED` 감사 원장을 남기므로, 서버 힙 메모리에 파괴 UUID가 누적되지 않는다.
 - PostgreSQL `suits` / `suit_events` 테이블은 **구매, 3단계 지급 보존(`AVAILABLE -> DELIVERING -> DELIVERED`), 및 Permadeath(`ACTIVE -> DESTROYED`) 감사 원장** 역할만 수행하며, 틱 단위 비행 상태를 DB에 저장·조회하지 않는다.
 
 ---

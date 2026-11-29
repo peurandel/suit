@@ -21,10 +21,10 @@ import java.util.UUID
  * Universal data-driven Polymer exosuit carrier (Phase 2.5).
  *
  * All immutable mint-time specs (`baked_spec`), appearance projection metadata, runtime telemetry,
- * and cipher lock state live inside `CUSTOM_DATA["suit"]`, allowing new custom/guild blueprints
- * to be minted and projected to vanilla clients without server restarts or item re-registration.
+ * destruction state, and cipher lock state live inside `CUSTOM_DATA["suit"]`, allowing new custom/guild
+ * blueprints to be minted and projected to vanilla clients without server restarts or item re-registration.
  */
-open class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem {
+class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem {
 
     override fun getPolymerItem(itemStack: ItemStack, context: PacketContext): Item {
         val rawId = SuitCarrierCodec.readFromStack(itemStack)?.identity?.projectionItemId
@@ -85,6 +85,10 @@ open class ExosuitCarrierItem(properties: Properties) : Item(properties), Polyme
             ).withStyle(ChatFormatting.AQUA)
         )
         tooltip.add(Component.literal("식별자: $shortId").withStyle(ChatFormatting.GRAY))
+        if (carrier.destroyed) {
+            tooltip.add(Component.literal("상태: 영구 파괴됨 (사용 불가)").withStyle(ChatFormatting.RED))
+            return
+        }
         tooltip.add(
             Component.literal(
                 "연료: ${carrier.runtimeState.fuel}/${carrier.bakedSpec.maxFuel} | 스택: ${carrier.runtimeState.charges}/${carrier.bakedSpec.maxImpulseCharges}"
@@ -105,14 +109,16 @@ open class ExosuitCarrierItem(properties: Properties) : Item(properties), Polyme
     }
 
     companion object {
+        fun isActiveSuitStack(stack: ItemStack): Boolean =
+            !stack.isEmpty && stack.item is ExosuitCarrierItem && SuitCarrierCodec.readActiveFromStack(stack) != null
+
         fun createCarrierStack(
             suitUuid: UUID,
             blueprint: SuitBlueprint,
             cipher: SuitCipherSlot = SuitCipherSlot.UNENCRYPTED,
-            nowMs: Long = System.currentTimeMillis(),
-            item: Item = SuitItems.EXOSUIT_CARRIER
+            nowMs: Long = System.currentTimeMillis()
         ): ItemStack {
-            val stack = ItemStack(item, 1)
+            val stack = ItemStack(SuitItems.EXOSUIT_CARRIER, 1)
             stack.set(
                 DataComponents.CUSTOM_NAME,
                 Component.literal(blueprint.displayName).withStyle(ChatFormatting.AQUA)

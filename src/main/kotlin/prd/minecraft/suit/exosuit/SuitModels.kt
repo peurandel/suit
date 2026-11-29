@@ -157,7 +157,8 @@ data class SuitCarrierData(
     val identity: SuitCarrierIdentity,
     val bakedSpec: SuitBakedSpec,
     val runtimeState: SuitFlightState,
-    val cipher: SuitCipherSlot = SuitCipherSlot.UNENCRYPTED
+    val cipher: SuitCipherSlot = SuitCipherSlot.UNENCRYPTED,
+    val destroyed: Boolean = false
 )
 
 /**

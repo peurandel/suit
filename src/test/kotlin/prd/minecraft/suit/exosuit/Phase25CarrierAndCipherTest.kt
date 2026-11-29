@@ -124,18 +124,38 @@ class Phase25CarrierAndCipherTest {
         assertEquals(nextRuntime, afterRuntime.runtimeState)
         assertEquals(initialCarrier.cipher, afterRuntime.cipher)
 
-        // Legacy Phase 2 stack fallback (top-level suit_uuid + suit_model only)
-        val legacyRoot = CompoundTag().apply {
-            putString(StandardSuitMk1Item.TAG_SUIT_UUID, suitUuid.toString())
-            putString(StandardSuitMk1Item.TAG_SUIT_MODEL, "standard_mk1")
-        }
-        val fromLegacy = SuitCarrierCodec.readFromRootTag(legacyRoot)
-        assertNotNull(fromLegacy)
-        assertEquals(suitUuid, fromLegacy?.identity?.suitUuid)
-        assertEquals("standard_mk1", fromLegacy?.identity?.blueprintId)
+        // Direct carrier refuel advances lazy cooling/charges, clamps fuel, and preserves bakedSpec/cipher
+        val refueled = requireNotNull(
+            SuitCarrierCodec.refuelInRootTag(rootTag, addFuel = 1_000, nowMs = 17_000L)
+        )
+        assertEquals(1_800, refueled.runtimeState.fuel)
+        assertEquals(38.0, refueled.runtimeState.heat, 1e-6)
+        assertEquals(vintageSpec, refueled.bakedSpec)
+        assertEquals(initialCarrier.cipher, refueled.cipher)
 
-        // Zero Unworn Residency: unworn suits never reside in SuitFlightController heap state
-        assertEquals(0, SuitFlightController.activeWornSessionCount())
+        // Strict canonical codec: legacy Phase 2 root-only keys and incomplete suit compounds are rejected
+        val legacyRoot = CompoundTag().apply {
+            putString("suit_uuid", suitUuid.toString())
+            putString("suit_model", "standard_mk1")
+        }
+        assertNull(SuitCarrierCodec.readFromRootTag(legacyRoot))
+
+        val incompleteRoot = CompoundTag()
+        SuitCarrierCodec.writeToRootTag(incompleteRoot, initialCarrier)
+        incompleteRoot.getCompound(SuitCarrierCodec.KEY_SUIT).orElseThrow().remove(SuitCarrierCodec.KEY_RUNTIME_STATE)
+        assertNull(SuitCarrierCodec.readFromRootTag(incompleteRoot))
+
+        val missingCipherRoot = CompoundTag()
+        SuitCarrierCodec.writeToRootTag(missingCipherRoot, initialCarrier)
+        missingCipherRoot.getCompound(SuitCarrierCodec.KEY_SUIT).orElseThrow().remove(SuitCarrierCodec.KEY_CIPHER)
+        assertNull(SuitCarrierCodec.readFromRootTag(missingCipherRoot))
+
+        // Marking destroyed stamps carrier NBT directly without retaining UUIDs in server heap memory
+        assertTrue(SuitCarrierCodec.markDestroyedInRootTag(rootTag))
+        assertTrue(requireNotNull(SuitCarrierCodec.readFromRootTag(rootTag)).destroyed)
+        assertNull(SuitCarrierCodec.readActiveFromRootTag(rootTag))
+        assertNull(SuitCarrierCodec.refuelInRootTag(rootTag, addFuel = 100, nowMs = 18_000L))
+        assertFalse(SuitCarrierCodec.updateRuntimeStateInRootTag(rootTag, nextRuntime))
         assertNull(SuitFlightController.getStateSnapshot(suitUuid))
     }
 

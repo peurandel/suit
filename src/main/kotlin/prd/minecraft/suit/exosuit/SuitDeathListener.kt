@@ -31,14 +31,16 @@ object SuitDeathListener {
             // Check equipped CHEST slot (primary exosuit mount).
             val chestStack = entity.getItemBySlot(EquipmentSlot.CHEST)
             var destroyedDisplayName = "외골격 슈트"
-            if (StandardSuitMk1Item.isSuitStack(chestStack)) {
-                val carrier = SuitCarrierCodec.readFromStack(chestStack)
-                if (carrier != null) {
-                    strippedSuitUuids += carrier.identity.suitUuid
-                    destroyedDisplayName = carrier.identity.displayName
-                } else {
-                    StandardSuitMk1Item.readSuitUuid(chestStack)?.let { strippedSuitUuids += it }
-                }
+            val carrier = if (ExosuitCarrierItem.isActiveSuitStack(chestStack)) {
+                SuitCarrierCodec.readActiveFromStack(chestStack)
+            } else {
+                null
+            }
+            if (carrier != null) {
+                strippedSuitUuids += carrier.identity.suitUuid
+                destroyedDisplayName = carrier.identity.displayName
+                // Stamp destroyed=true into the ItemStack itself (zero heap destroyed-UUID set) before clearing slot.
+                SuitCarrierCodec.markDestroyed(chestStack)
                 entity.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY)
                 entity.inventory.setChanged()
                 strippedCount++
@@ -47,7 +49,7 @@ object SuitDeathListener {
             if (strippedCount > 0) {
                 val playerUuid = entity.uuid
                 val cause = damageSource.msgId
-                strippedSuitUuids.forEach { SuitFlightController.markSuitDestroyed(it, playerUuid) }
+                SuitFlightController.clearPlayerTriggerState(playerUuid)
 
                 entity.sendSystemMessage(
                     Component.literal(
