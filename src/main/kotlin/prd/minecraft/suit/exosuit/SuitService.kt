@@ -159,7 +159,8 @@ class SuitService(
     suspend fun reserveSuitDelivery(ownerUuid: UUID, suitUuid: UUID): SuitDeliveryReservation? = db.dbQuery {
         val conn = jdbc()
         val selectSql = """
-            SELECT model_id, blueprint_revision
+            SELECT model_id, blueprint_revision, deployment_mode, sealed, tuning_count,
+                   baked_spec_json, loadout_json, armor_snapshot_json
             FROM suits
             WHERE suit_uuid = ? AND owner_uuid = ? AND status = 'ACTIVE' AND delivery_status = 'AVAILABLE'
             FOR UPDATE
@@ -168,11 +169,25 @@ class SuitService(
             stmt.setObject(1, suitUuid)
             stmt.setObject(2, ownerUuid)
             stmt.executeQuery().use { rs ->
-                if (!rs.next()) null else rs.getString("model_id") to rs.getInt("blueprint_revision")
+                if (!rs.next()) null else SuitDeliveryReservation(
+                    suitUuid = suitUuid,
+                    ownerUuid = ownerUuid,
+                    modelId = rs.getString("model_id"),
+                    blueprintRevision = rs.getInt("blueprint_revision"),
+                    deliveryToken = UUID.randomUUID(),
+                    deploymentMode = rs.getString("deployment_mode")
+                        ?.let { runCatching { SuitDeploymentMode.valueOf(it.uppercase()) }.getOrNull() }
+                        ?: SuitDeploymentMode.DIRECT_CHEST,
+                    sealed = rs.getBoolean("sealed"),
+                    tuningCount = rs.getInt("tuning_count"),
+                    bakedSpecJson = rs.getString("baked_spec_json"),
+                    loadoutJson = rs.getString("loadout_json"),
+                    armorSnapshotJson = rs.getString("armor_snapshot_json")
+                )
             }
         } ?: return@dbQuery null
 
-        val token = UUID.randomUUID()
+        val token = row.deliveryToken
         val now = Timestamp.from(clock.instant())
         val updateSql = """
             UPDATE suits
@@ -188,13 +203,7 @@ class SuitService(
         }
         if (updated == 0) return@dbQuery null
 
-        SuitDeliveryReservation(
-            suitUuid = suitUuid,
-            ownerUuid = ownerUuid,
-            modelId = row.first,
-            blueprintRevision = row.second,
-            deliveryToken = token
-        )
+        row
     }
 
     /**
@@ -343,15 +352,18 @@ class SuitService(
         cause: String
     ): Boolean = db.dbQuery {
         val conn = jdbc()
-        val selectSql = "SELECT status FROM suits WHERE suit_uuid = ? FOR UPDATE"
-        val currentStatus = conn.prepareStatement(selectSql).use { stmt ->
+        val selectSql = "SELECT status, core_uuid FROM suits WHERE suit_uuid = ? FOR UPDATE"
+        val currentRow = conn.prepareStatement(selectSql).use { stmt ->
             stmt.setObject(1, suitUuid)
             stmt.executeQuery().use { rs ->
-                if (!rs.next()) null else SuitStatus.valueOf(rs.getString("status"))
+                if (!rs.next()) null else (
+                    SuitStatus.valueOf(rs.getString("status")) to
+                        rs.getObject("core_uuid")?.let { it as UUID }
+                )
             }
         } ?: return@dbQuery false
 
-        if (currentStatus != SuitStatus.ACTIVE) {
+        if (currentRow.first != SuitStatus.ACTIVE) {
             return@dbQuery false
         }
 
@@ -370,6 +382,16 @@ class SuitService(
         }
         if (changed == 0) {
             return@dbQuery false
+        }
+
+        // Also mark linked physical core as permanently DESTROYED (INV-CORE-ONCE, INV-DEATH-LOOT-ONCE)
+        currentRow.second?.let { linkedCoreUuid ->
+            conn.prepareStatement(
+                "UPDATE suit_cores SET status = 'DESTROYED' WHERE core_uuid = ?"
+            ).use { stmt ->
+                stmt.setObject(1, linkedCoreUuid)
+                stmt.executeUpdate()
+            }
         }
 
         insertSuitEvent(conn, suitUuid, actorUuid, SuitEventType.DESTROYED, "Pilot death: $normalizedCause")
@@ -514,6 +536,15 @@ class SuitService(
         maxHeat = getDouble("max_heat"),
         createdAt = getTimestamp("created_at").toInstant(),
         destroyedAt = getTimestamp("destroyed_at")?.toInstant(),
-        destructionCause = getString("destruction_cause")
+        destructionCause = getString("destruction_cause"),
+        coreUuid = getObject("core_uuid")?.let { it as UUID },
+        deploymentMode = getString("deployment_mode")
+            ?.let { runCatching { SuitDeploymentMode.valueOf(it.uppercase()) }.getOrNull() }
+            ?: SuitDeploymentMode.DIRECT_CHEST,
+        sealed = getBoolean("sealed"),
+        tuningCount = getInt("tuning_count"),
+        bakedSpecJson = getString("baked_spec_json"),
+        loadoutJson = getString("loadout_json"),
+        armorSnapshotJson = getString("armor_snapshot_json")
     )
 }

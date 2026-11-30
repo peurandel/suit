@@ -1,0 +1,219 @@
+package prd.minecraft.suit.exosuit
+
+import net.minecraft.core.HolderLookup
+import net.minecraft.world.entity.EquipmentSlot
+import net.minecraft.world.item.ItemStack
+import kotlin.math.roundToInt
+
+/**
+ * Result of deterministic 5-part + variable tactical/software + 4-piece armor assembly composition.
+ * Baked immutably into `CUSTOM_DATA["suit"]` and PostgreSQL `suits` snapshot columns (`INV-SPEC-IMMUTABLE`).
+ */
+data class ComposedSuitAssembly(
+    val displayName: String,
+    val modelId: String,
+    val projectionItemId: String,
+    val tintRgb: Int?,
+    val bakedSpec: SuitBakedSpec,
+    val loadout: SuitPartLoadout,
+    val armorSnapshot: SuitArmorSnapshot? = null,
+    val deploymentMode: SuitDeploymentMode = SuitDeploymentMode.DIRECT_CHEST,
+    val sealed: Boolean = false,
+    val tuningCount: Int = 0
+)
+
+/**
+ * Pure deterministic physics, armor-constraint, and variable-slot composer for Exosuit armory assembly.
+ */
+object SuitAssemblyComposer {
+
+    /**
+     * Composes a suit directly from vintage baked [SuitPartDefinition]s (extracted from physical items)
+     * and optional 4-piece real armor stacks (`REQ-3A1-002`, `REQ-3A1-003`, `REQ-3A1-004`).
+     */
+    fun composeFromDefinitions(
+        core: SuitPartDefinition,
+        armor: SuitPartDefinition,
+        propulsion: SuitPartDefinition,
+        frame: SuitPartDefinition,
+        muzzle: SuitPartDefinition,
+        tacticals: List<SuitPartDefinition> = emptyList(),
+        softwares: List<SuitPartDefinition> = emptyList(),
+        armorPieces: Map<EquipmentSlot, ItemStack> = emptyMap(),
+        armorSnapshotOverride: SuitArmorSnapshot? = null,
+        lookup: HolderLookup.Provider? = null,
+        customDisplayName: String? = null,
+        projectionItemIdOverride: String? = null,
+        tintRgb: Int? = null,
+        tuningCount: Int = 0
+    ): ComposedSuitAssembly {
+        require(core.slot == SuitPartSlot.CORE) { "Part ${core.partId} has slot ${core.slot}, expected CORE" }
+        require(armor.slot == SuitPartSlot.ARMOR) { "Part ${armor.partId} has slot ${armor.slot}, expected ARMOR" }
+        require(propulsion.slot == SuitPartSlot.PROPULSION) { "Part ${propulsion.partId} has slot ${propulsion.slot}, expected PROPULSION" }
+        require(frame.slot == SuitPartSlot.FRAME) { "Part ${frame.partId} has slot ${frame.slot}, expected FRAME" }
+        require(muzzle.slot == SuitPartSlot.MUZZLE) { "Part ${muzzle.partId} has slot ${muzzle.slot}, expected MUZZLE" }
+
+        require(tacticals.size <= core.tacticalSlotCount) {
+            "Core ${core.partId} allows at most ${core.tacticalSlotCount} tactical modules, got ${tacticals.size}"
+        }
+        require(tacticals.all { it.slot == SuitPartSlot.TACTICAL }) { "All tactical parts must have slot TACTICAL" }
+        require(tacticals.map { it.partId }.distinct().size == tacticals.size) {
+            "Duplicate tactical modules are not allowed"
+        }
+
+        require(softwares.size <= core.softwareSlotCount) {
+            "Core ${core.partId} allows at most ${core.softwareSlotCount} software chips, got ${softwares.size}"
+        }
+        require(softwares.all { it.slot == SuitPartSlot.SOFTWARE }) { "All software parts must have slot SOFTWARE" }
+        require(softwares.map { it.partId }.distinct().size == softwares.size) {
+            "Duplicate software chips are not allowed"
+        }
+
+        // Enforce core-specific physical armor constraints (REQ-3A1-003)
+        if (armorPieces.isNotEmpty() || core.armorConstraint.requiredSlots.isNotEmpty()) {
+            val validation = ArmorConstraintValidator.validateAll(core.armorConstraint, armorPieces)
+            require(validation.valid) { validation.reason ?: "Armor constraint violation" }
+        }
+
+        val allParts = listOf(core, armor, propulsion, frame, muzzle) + tacticals + softwares
+        val base = SuitBakedSpec.STANDARD_MK1
+
+        val maxFuel = (base.maxFuel + allParts.sumOf { it.fuelDelta }).coerceAtLeast(200)
+        val maxHeat = (base.maxHeat + allParts.sumOf { it.heatCapacityDelta }).coerceAtLeast(40.0)
+
+        var coolingMult = 1.0
+        var heatGainMult = 1.0
+        var fuelCostMult = 1.0
+        var thrustMult = 1.0
+        var liftMult = 1.0
+        for (part in allParts) {
+            coolingMult *= part.coolingPerSecMultiplier
+            heatGainMult *= part.heatGainMultiplier
+            fuelCostMult *= part.fuelCostMultiplier
+            thrustMult *= part.thrustMultiplier
+            liftMult *= part.verticalLiftMultiplier
+        }
+
+        val impulseFuelCost = (base.impulseFuelCost * fuelCostMult).roundToInt().coerceAtLeast(5)
+        val impulseHeatGain = (base.impulseHeatGain * heatGainMult).coerceAtLeast(1.0)
+        val passiveCooling = (base.passiveCoolingPerSecond * coolingMult).coerceAtLeast(1.0)
+        val baseThrust = (base.baseThrustSpeed * thrustMult).coerceIn(0.45, 3.0)
+        val verticalLift = (base.verticalLift * liftMult).coerceIn(0.25, 2.0)
+
+        val alpha = propulsion.alphaOverride ?: base.alpha
+        val beta = propulsion.betaOverride ?: base.beta
+        val maxCharges = propulsion.maxChargesOverride ?: base.maxImpulseCharges
+
+        val bakedSpec = SuitBakedSpec(
+            maxFuel = maxFuel,
+            impulseFuelCost = impulseFuelCost,
+            impulseHeatGain = impulseHeatGain,
+            maxHeat = maxHeat,
+            passiveCoolingPerSecond = passiveCooling,
+            maxImpulseCharges = maxCharges,
+            chargeRegenMs = base.chargeRegenMs,
+            alpha = alpha,
+            beta = beta,
+            baseThrustSpeed = baseThrust,
+            verticalLift = verticalLift
+        )
+
+        val scaleModifier = armor.scaleModifier.coerceIn(0.5, 2.0)
+        val ballisticMitigation = allParts.sumOf { it.ballisticMitigation }.coerceIn(0.0, 0.85)
+        val explosionMitigation = allParts.sumOf { it.explosionMitigation }.coerceIn(0.0, 0.85)
+        val recoilReduction = allParts.sumOf { it.recoilReduction }.coerceIn(0.0, 0.95)
+
+        val bakedPartsMap = allParts.associateBy { it.partId }
+        val loadout = SuitPartLoadout(
+            corePartId = core.partId,
+            armorPartId = armor.partId,
+            propulsionPartId = propulsion.partId,
+            framePartId = frame.partId,
+            muzzlePartId = muzzle.partId,
+            tacticalPartIds = tacticals.map { it.partId },
+            softwarePartIds = softwares.map { it.partId },
+            tacticalSlotCapacity = core.tacticalSlotCount,
+            softwareSlotCapacity = core.softwareSlotCount,
+            scaleModifier = scaleModifier,
+            ballisticMitigation = ballisticMitigation,
+            explosionMitigation = explosionMitigation,
+            recoilReduction = recoilReduction,
+            bakedParts = bakedPartsMap
+        )
+
+        val resolvedArmorSnapshot = armorSnapshotOverride
+            ?: if (armorPieces.isNotEmpty()) SuitArmorSnapshot.fromStacks(armorPieces, lookup) else null
+
+        val displayName = customDisplayName?.takeIf { it.isNotBlank() }
+            ?: "커스텀 슈트 [${core.displayName.substringBefore(' ')}·${armor.displayName.substringBefore(' ')}]"
+        val projectionItemId = projectionItemIdOverride?.takeIf { it.isNotBlank() }
+            ?: armor.projectionItemId
+
+        return ComposedSuitAssembly(
+            displayName = displayName,
+            modelId = "assembled_custom",
+            projectionItemId = projectionItemId,
+            tintRgb = tintRgb,
+            bakedSpec = bakedSpec,
+            loadout = loadout,
+            armorSnapshot = resolvedArmorSnapshot,
+            deploymentMode = core.deploymentMode,
+            sealed = core.mutabilityPolicy == SuitMutabilityPolicy.SEALED_ON_SHIP,
+            tuningCount = tuningCount
+        )
+    }
+
+    /**
+     * Convenience overload resolving part IDs from the live [SuitPartRegistry] snapshot.
+     */
+    fun compose(
+        corePartId: String,
+        armorPartId: String,
+        propulsionPartId: String,
+        framePartId: String,
+        muzzlePartId: String,
+        tacticalPartIds: List<String> = emptyList(),
+        softwarePartIds: List<String> = emptyList(),
+        armorPieces: Map<EquipmentSlot, ItemStack> = emptyMap(),
+        lookup: HolderLookup.Provider? = null,
+        customDisplayName: String? = null,
+        projectionItemIdOverride: String? = null,
+        tintRgb: Int? = null,
+        tuningCount: Int = 0
+    ): ComposedSuitAssembly = composeFromDefinitions(
+        core = requireSlot(corePartId, SuitPartSlot.CORE),
+        armor = requireSlot(armorPartId, SuitPartSlot.ARMOR),
+        propulsion = requireSlot(propulsionPartId, SuitPartSlot.PROPULSION),
+        frame = requireSlot(framePartId, SuitPartSlot.FRAME),
+        muzzle = requireSlot(muzzlePartId, SuitPartSlot.MUZZLE),
+        tacticals = tacticalPartIds.map { requireSlot(it, SuitPartSlot.TACTICAL) },
+        softwares = softwarePartIds.map { requireSlot(it, SuitPartSlot.SOFTWARE) },
+        armorPieces = armorPieces,
+        lookup = lookup,
+        customDisplayName = customDisplayName,
+        projectionItemIdOverride = projectionItemIdOverride,
+        tintRgb = tintRgb,
+        tuningCount = tuningCount
+    )
+
+    fun composePreset(preset: SuitArmoryPreset): ComposedSuitAssembly = compose(
+        corePartId = preset.corePartId,
+        armorPartId = preset.armorPartId,
+        propulsionPartId = preset.propulsionPartId,
+        framePartId = preset.framePartId,
+        muzzlePartId = preset.muzzlePartId,
+        tacticalPartIds = preset.tacticalPartIds,
+        softwarePartIds = preset.softwarePartIds,
+        customDisplayName = preset.displayName,
+        projectionItemIdOverride = preset.projectionItemId,
+        tintRgb = preset.tintRgb
+    ).copy(modelId = "preset_${preset.presetId}")
+
+    private fun requireSlot(partId: String, expectedSlot: SuitPartSlot): SuitPartDefinition {
+        val part = requireNotNull(SuitPartRegistry.findPart(partId)) { "Unknown active partId: $partId" }
+        require(part.slot == expectedSlot) {
+            "Part $partId has slot ${part.slot}, expected $expectedSlot"
+        }
+        return part
+    }
+}

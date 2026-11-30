@@ -37,8 +37,8 @@
 > Phase 3A 재설계 스펙: [phase3_core_armory_and_parts_spec.md](file:///home/peurandel/suit/.agent/specs/phase3_core_armory_and_parts_spec.md) / 구현 계획: [phase3a_redesign_plan.md](file:///home/peurandel/suit/.agent/plans/phase3a_redesign_plan.md) (`ADR-011`)
 - [x] 동적 거버넌스·디버그 변수(`/suit config`) 및 설계도 관리(`/suit blueprint`, `/suit admin mint [blueprintId]`) 인게임 명령어 연결 (조회 전체 유저 / 변경 OP 분리)
 - [x] 길드 슈트 복호화·Rekey 명령어 우선 검증(`/suit cipher info|decrypt|rekey|unlock`, `/suit admin cipher key` — 1회 해독 완료 시 중복 해독 차단, 인벤토리 사전 검증 후 물리 키 자동 지급)
-- [ ] **Phase 3A-1 (재설계 착수 대기)**: 완전 데이터 주도 부품·코어 레지스트리(`V5` `suit_part_definitions` + `behavior_key` 분리), 거래 가능 물리 코어·부품 빈티지 박제, 4부위 실물 갑옷 + 코어별 `ArmorConstraint` + 가변 슬롯, Polymer 무기고 설비 블록 + 개인별 트랜잭션 `sgui` 워크벤치(탈부착 회수·봉인·튜닝 수수료·프리셋 보유 부품 자동 배치, `/suit armory` OP 전용), `웅크리기+F` 전투 모드 가상 핫바 우클릭, 확정 사망 코어 영구 파괴 + 4부위 갑옷/부품 1회 드롭
-- [ ] **Phase 3A-2 (재설계 예정)**: 나노 코어 전용 제3 자원 **나노입자**(부위별 내구도↔나노 다이얼, 해제 시 잔여 내구도 환수, 현장 수복·형태 전환, 바자 나노 카트리지) 및 4대 전개 모드 완성(`NANO_DEPLOY`, `ARMOR_STAND_DOCK` 아머스탠드 거치·암호키 노획, `ARMORY_GANTRY` 무기고 전용 착탈, `REMOTE_PARTS_SUMMON` Mk.42 4아머스탠드 파츠 비행 호출)
+- [x] **Phase 3A-1 (재설계 구현·검증 완료)**: 완전 데이터 주도 부품·코어 레지스트리(`V5` `suit_part_definitions` + `behavior_key` 분리), 거래 가능 물리 코어·부품 빈티지 박제, 4부위 실물 갑옷 + 코어별 `ArmorConstraint` + 가변 슬롯, Polymer 무기고 설비 블록 + 개인별 트랜잭션 `sgui` 워크벤치(탈부착 회수·봉인·튜닝 수수료·프리셋 보유 부품 자동 배치, `/suit armory` OP 전용), `웅크리기+F` 전투 모드 가상 핫바 우클릭, 확정 사망 코어 영구 파괴 + 4부위 갑옷/부품 1회 드롭 (`16개 스위트 64/64 통과`, `28/28 INV VERIFIED`)
+- [ ] **Phase 3A-2 (다음 구현 대상)**: 나노 코어 전용 제3 자원 **나노입자**(부위별 내구도↔나노 다이얼, 해제 시 잔여 내구도 환수, 현장 수복·형태 전환, 바자 나노 카트리지) 및 4대 전개 모드 완성(`NANO_DEPLOY`, `ARMOR_STAND_DOCK` 아머스탠드 거치·암호키 노획, `ARMORY_GANTRY` 무기고 전용 착탈, `REMOTE_PARTS_SUMMON` Mk.42 4아머스탠드 파츠 비행 호출)
 - [ ] 길드 슈트 복호화/Rekey 전용 GUI 또는 월드 해독 설비 블록 확장 (`Phase 3B`)
 - [ ] 무법자 누더기 리그(Scrap Modular Rig) 4슬롯 비트마스크 (`Phase 3B`)
 - [ ] 비정형 경매장(Auction House)

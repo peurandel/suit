@@ -94,6 +94,30 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
                 "연료: ${carrier.runtimeState.fuel}/${carrier.bakedSpec.maxFuel} | 스택: ${carrier.runtimeState.charges}/${carrier.bakedSpec.maxImpulseCharges}"
             ).withStyle(ChatFormatting.DARK_AQUA)
         )
+        carrier.loadout?.let { loadout ->
+            val muzzleName = loadout.resolvePart(loadout.muzzlePartId)?.displayName ?: loadout.muzzlePartId
+            val armorName = loadout.resolvePart(loadout.armorPartId)?.displayName ?: loadout.armorPartId
+            tooltip.add(
+                Component.literal("장갑: $armorName (Scale x${String.format("%.2f", loadout.scaleModifier)})")
+                    .withStyle(ChatFormatting.AQUA)
+            )
+            tooltip.add(Component.literal("주무장: $muzzleName (전투모드 1번 우클릭)").withStyle(ChatFormatting.RED))
+            if (loadout.tacticalPartIds.isNotEmpty()) {
+                val tacNames = loadout.tacticalPartIds.mapIndexed { idx, id ->
+                    "${idx + 1}:${loadout.resolvePart(id)?.displayName ?: id}"
+                }.joinToString(", ")
+                tooltip.add(Component.literal("전술 슬롯(${loadout.tacticalPartIds.size}/${loadout.tacticalSlotCapacity}): $tacNames").withStyle(ChatFormatting.LIGHT_PURPLE))
+            }
+            if (loadout.softwarePartIds.isNotEmpty()) {
+                val swNames = loadout.softwarePartIds.map { loadout.resolvePart(it)?.displayName ?: it }.joinToString(", ")
+                tooltip.add(Component.literal("소프트웨어(${loadout.softwarePartIds.size}/${loadout.softwareSlotCapacity}): $swNames").withStyle(ChatFormatting.BLUE))
+            }
+            val sealLabel = if (carrier.sealed) "영구 봉인됨" else "무기고 재튜닝 가능 (튜닝 ${carrier.tuningCount}회)"
+            tooltip.add(
+                Component.literal("전개: ${carrier.deploymentMode.displayName} | $sealLabel")
+                    .withStyle(if (carrier.sealed) ChatFormatting.GOLD else ChatFormatting.GRAY)
+            )
+        }
         if (carrier.cipher.isEncrypted) {
             val keyShort = carrier.cipher.encryptionUuid.toString().take(8)
             tooltip.add(
@@ -104,13 +128,13 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
         } else {
             tooltip.add(Component.literal("암호 잠금: 없음 (공개 운용)").withStyle(ChatFormatting.GREEN))
         }
-        tooltip.add(Component.literal("웅크리기 + 점프 또는 /suit impulse 로 추진 도약").withStyle(ChatFormatting.YELLOW))
-        tooltip.add(Component.literal("경고: 착용 사망 시 영구 파괴(Permadeath)").withStyle(ChatFormatting.RED))
+        tooltip.add(Component.literal("웅크리기 + F: 전투 모드 토글 | 웅크리기 + 점프: 추진 도약").withStyle(ChatFormatting.YELLOW))
+        tooltip.add(Component.literal("경고: 착용 사망 시 코어 영구 파괴 + 갑옷/부품 드롭").withStyle(ChatFormatting.RED))
     }
 
     companion object {
         fun isActiveSuitStack(stack: ItemStack): Boolean =
-            !stack.isEmpty && stack.item is ExosuitCarrierItem && SuitCarrierCodec.readActiveFromStack(stack) != null
+            !stack.isEmpty && SuitItems.isCarrierItemType(stack) && SuitCarrierCodec.readActiveFromStack(stack) != null
 
         fun createCarrierStack(
             suitUuid: UUID,
@@ -118,7 +142,7 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
             cipher: SuitCipherSlot = SuitCipherSlot.UNENCRYPTED,
             nowMs: Long = System.currentTimeMillis()
         ): ItemStack {
-            val stack = ItemStack(SuitItems.EXOSUIT_CARRIER, 1)
+            val stack = ItemStack(SuitItems.carrierItemOrTestFallback(), 1)
             stack.set(
                 DataComponents.CUSTOM_NAME,
                 Component.literal(blueprint.displayName).withStyle(ChatFormatting.AQUA)
@@ -137,6 +161,111 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
                 bakedSpec = blueprint.bakedSpec,
                 runtimeState = SuitFlightState.initial(blueprint.bakedSpec, nowMs),
                 cipher = cipher
+            )
+            SuitCarrierCodec.writeToStack(stack, data)
+            return stack
+        }
+
+        fun createAssembledCarrierStack(
+            suitUuid: UUID,
+            assembly: ComposedSuitAssembly,
+            cipher: SuitCipherSlot = SuitCipherSlot.UNENCRYPTED,
+            nowMs: Long = System.currentTimeMillis()
+        ): ItemStack {
+            val stack = ItemStack(SuitItems.carrierItemOrTestFallback(), 1)
+            stack.set(
+                DataComponents.CUSTOM_NAME,
+                Component.literal(assembly.displayName).withStyle(ChatFormatting.AQUA)
+            )
+            val data = SuitCarrierData(
+                identity = SuitCarrierIdentity(
+                    suitUuid = suitUuid,
+                    blueprintId = assembly.modelId,
+                    blueprintRevision = 1,
+                    displayName = assembly.displayName,
+                    projectionItemId = assembly.projectionItemId,
+                    tintRgb = assembly.tintRgb
+                ),
+                bakedSpec = assembly.bakedSpec,
+                runtimeState = SuitFlightState.initial(assembly.bakedSpec, nowMs),
+                cipher = cipher,
+                loadout = assembly.loadout,
+                armorSnapshot = assembly.armorSnapshot,
+                deploymentMode = assembly.deploymentMode,
+                sealed = assembly.sealed,
+                tuningCount = assembly.tuningCount
+            )
+            SuitCarrierCodec.writeToStack(stack, data)
+            return stack
+        }
+
+        /**
+         * Pure data reconstruction strictly from persisted PostgreSQL snapshot columns
+         * (`baked_spec_json`, `loadout_json`, `armor_snapshot_json`, `deployment_mode`, `sealed`, `tuning_count`)
+         * without recalculating from live part catalogs (`INV-SPEC-IMMUTABLE`, `REQ-3A1-007`).
+         */
+        fun buildCarrierDataFromReservation(
+            reservation: SuitDeliveryReservation,
+            nowMs: Long = System.currentTimeMillis()
+        ): SuitCarrierData {
+            val bakedSpec = reservation.bakedSpecJson?.let { SuitBakedSpec.fromJson(it) }
+            val loadout = reservation.loadoutJson?.let { SuitPartLoadout.fromJson(it) }
+            val armorSnapshot = SuitArmorSnapshot.fromJson(reservation.armorSnapshotJson)
+
+            if (bakedSpec != null && loadout != null) {
+                val coreName = loadout.resolvePart(loadout.corePartId)?.displayName?.substringBefore(' ')
+                    ?: loadout.corePartId
+                val armorPart = loadout.resolvePart(loadout.armorPartId)
+                val armorName = armorPart?.displayName?.substringBefore(' ') ?: loadout.armorPartId
+                val displayName = "커스텀 슈트 [$coreName·$armorName]"
+                val projectionItemId = armorPart?.projectionItemId ?: "minecraft:netherite_chestplate"
+                return SuitCarrierData(
+                    identity = SuitCarrierIdentity(
+                        suitUuid = reservation.suitUuid,
+                        blueprintId = reservation.modelId,
+                        blueprintRevision = 1,
+                        displayName = displayName,
+                        projectionItemId = projectionItemId,
+                        tintRgb = armorPart?.tintRgb
+                    ),
+                    bakedSpec = bakedSpec,
+                    runtimeState = SuitFlightState.initial(bakedSpec, nowMs),
+                    cipher = SuitCipherSlot.UNENCRYPTED,
+                    loadout = loadout,
+                    armorSnapshot = armorSnapshot,
+                    deploymentMode = reservation.deploymentMode,
+                    sealed = reservation.sealed,
+                    tuningCount = reservation.tuningCount
+                )
+            }
+
+            val blueprint = SuitBlueprintRegistry.resolveOrDefault(reservation.modelId)
+            return SuitCarrierData(
+                identity = SuitCarrierIdentity(
+                    suitUuid = reservation.suitUuid,
+                    blueprintId = blueprint.blueprintId,
+                    blueprintRevision = blueprint.revision,
+                    displayName = blueprint.displayName,
+                    projectionItemId = blueprint.projectionItemId,
+                    tintRgb = blueprint.tintRgb,
+                    trimPattern = blueprint.trimPattern,
+                    trimMaterial = blueprint.trimMaterial
+                ),
+                bakedSpec = blueprint.bakedSpec,
+                runtimeState = SuitFlightState.initial(blueprint.bakedSpec, nowMs),
+                cipher = SuitCipherSlot.UNENCRYPTED
+            )
+        }
+
+        fun createFromReservationSnapshot(
+            reservation: SuitDeliveryReservation,
+            nowMs: Long = System.currentTimeMillis()
+        ): ItemStack {
+            val data = buildCarrierDataFromReservation(reservation, nowMs)
+            val stack = ItemStack(SuitItems.carrierItemOrTestFallback(), 1)
+            stack.set(
+                DataComponents.CUSTOM_NAME,
+                Component.literal(data.identity.displayName).withStyle(ChatFormatting.AQUA)
             )
             SuitCarrierCodec.writeToStack(stack, data)
             return stack

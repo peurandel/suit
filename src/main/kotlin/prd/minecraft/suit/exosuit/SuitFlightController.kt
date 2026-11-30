@@ -7,9 +7,12 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.ChatFormatting
 import net.minecraft.core.component.DataComponents
 import net.minecraft.network.chat.Component
+import net.minecraft.resources.Identifier
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.EquipmentSlot
+import net.minecraft.world.entity.ai.attributes.AttributeModifier
+import net.minecraft.world.entity.ai.attributes.Attributes
 import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.component.CustomData
@@ -20,6 +23,7 @@ import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 
 /**
  * Enforces single-active-suit exclusivity per `suit_uuid` across currently wearing entities.
@@ -98,6 +102,7 @@ object SuitFlightController {
     )
 
     private const val DUPLICATE_WARN_INTERVAL_MS: Long = 5_000L
+    private val ARMOR_SCALE_MODIFIER_ID: Identifier = Identifier.parse("${Suit.MOD_ID}:armor_scale_modifier")
 
     @Volatile
     private var activeServer: MinecraftServer? = null
@@ -114,19 +119,26 @@ object SuitFlightController {
         ServerLifecycleEvents.SERVER_STOPPING.register {
             val nowMs = System.currentTimeMillis()
             activeServer?.playerList?.players?.forEach { player ->
+                SuitCombatModeController.exitCombatMode(player, notify = false)
                 flushPlayerCarrierState(player, nowMs)
+                clearArmorScale(player)
             }
             activeServer = null
             wornCache.clear()
             ownershipTracker.clear()
             lastSneakAirTrigger.clear()
             lastDuplicateWarnMs.clear()
+            SuitWeaponController.clearAllState()
+            SuitCombatModeController.clearAll()
         }
 
         ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
             val player = handler.player
+            SuitCombatModeController.clearPlayer(player.uuid)
             flushPlayerCarrierState(player, System.currentTimeMillis())
+            clearArmorScale(player)
             evictPlayer(player.uuid)
+            SuitWeaponController.clearPlayerState(player.uuid)
         }
 
         ServerTickEvents.END_SERVER_TICK.register { server ->
@@ -305,12 +317,17 @@ object SuitFlightController {
 
     private fun resolveWornCarrier(player: ServerPlayer, chest: ItemStack): SuitCarrierData? {
         if (chest.isEmpty || chest.item !is ExosuitCarrierItem) {
+            if (SuitCombatModeController.isInCombatMode(player.uuid)) {
+                SuitCombatModeController.exitCombatMode(player, notify = false)
+            }
+            clearArmorScale(player)
             evictPlayer(player.uuid)
             return null
         }
 
         val customData = chest.get(DataComponents.CUSTOM_DATA)
         if (customData == null) {
+            clearArmorScale(player)
             evictPlayer(player.uuid)
             return null
         }
@@ -318,6 +335,7 @@ object SuitFlightController {
         val existing = wornCache[player.uuid]
         if (existing != null && existing.customDataRef === customData) {
             if (existing.carrier.destroyed) {
+                clearArmorScale(player)
                 evictPlayer(player.uuid)
                 return null
             }
@@ -327,6 +345,7 @@ object SuitFlightController {
         // Slow path: CustomData component changed (equip, reconnect, Impulse, refuel, cipher edit).
         val parsed = SuitCarrierCodec.readFromCustomData(customData)
         if (parsed == null || parsed.destroyed) {
+            clearArmorScale(player)
             evictPlayer(player.uuid)
             return null
         }
@@ -339,11 +358,44 @@ object SuitFlightController {
             dbReconciled = sameSuitAlreadyReconciled
         )
         wornCache[player.uuid] = entry
+        syncArmorScale(player, parsed.loadout?.scaleModifier ?: 1.0)
         if (!sameSuitAlreadyReconciled) {
             entry.dbReconciled = true
             triggerAsyncDestroyReconciliation(player, parsed.identity.suitUuid)
         }
         return parsed
+    }
+
+    private fun syncArmorScale(player: ServerPlayer, scaleModifier: Double) {
+        val attr = player.getAttribute(Attributes.SCALE) ?: return
+        val delta = scaleModifier - 1.0
+        if (abs(delta) < 0.001) {
+            if (attr.hasModifier(ARMOR_SCALE_MODIFIER_ID)) {
+                attr.removeModifier(ARMOR_SCALE_MODIFIER_ID)
+            }
+            return
+        }
+        val existing = attr.getModifier(ARMOR_SCALE_MODIFIER_ID)
+        if (existing != null && abs(existing.amount - delta) < 0.001) {
+            return
+        }
+        if (existing != null) {
+            attr.removeModifier(ARMOR_SCALE_MODIFIER_ID)
+        }
+        attr.addTransientModifier(
+            AttributeModifier(
+                ARMOR_SCALE_MODIFIER_ID,
+                delta,
+                AttributeModifier.Operation.ADD_MULTIPLIED_BASE
+            )
+        )
+    }
+
+    private fun clearArmorScale(player: ServerPlayer) {
+        val attr = player.getAttribute(Attributes.SCALE) ?: return
+        if (attr.hasModifier(ARMOR_SCALE_MODIFIER_ID)) {
+            attr.removeModifier(ARMOR_SCALE_MODIFIER_ID)
+        }
     }
 
     private fun acquireOwnership(server: MinecraftServer, player: ServerPlayer, suitUuid: UUID): Boolean =

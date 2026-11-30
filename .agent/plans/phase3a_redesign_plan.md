@@ -4,7 +4,7 @@
 - **관련 ADR**: `ADR-011` (`.agent/memory/decisions.md`)
 - **브랜치**: `feature/phase3-core-armory-and-parts` (기존 미커밋 v1 초안을 대체 재설계)
 - **작성일**: 2026-11-29
-- **현재 상태**: 계획 확정 (코드 작업 착수 전)
+- **현재 상태**: `Phase 3A-1` 구현 및 격리 PostgreSQL 검증 완료 (`64/64` 통과) — `Phase 3A-2` 착수 대기
 
 ---
 
@@ -26,14 +26,14 @@
 
 ## 3. 단계별 구현 체크리스트
 
-### Phase 3A-1: 물리 무기고 워크벤치 · 데이터 주도 부품 · 전투 모드 · 사망 드롭
-- [ ] Step 1 (`V5` 스키마 및 롤백 재설계): `V5__create_suit_cores_and_armory.sql`과 `V5__rollback_suit_cores_and_armory.sql`을 `suit_part_definitions`, 거래 가능 물리 `suit_cores`, `suits` 스냅샷 컬럼(`baked_spec_json`, `loadout_json`, `armor_snapshot_json`, `sealed`, `tuning_count`, `deployment_mode`), `suit_events`(`ASSEMBLED`, `TUNED`, `SEALED`), `system_parameters` 시드로 개편한다.
-- [ ] Step 2 (완전 데이터 주도 부품·코어 레지스트리 & 빈티지 아이템): `SuitPartRegistry`(DB 로드 + `AtomicReference` 무잠금 스냅샷 + 개정/단종 관리)를 구현하고, `SuitPartCatalog` / `SuitWeaponController` 하드코딩 스펙을 제거해 `behavior_key` 실행기만 남긴다. 물리 코어 아이템과 `SuitPartItem` NBT에 발급 시점 스펙을 박제한다.
-- [ ] Step 3 (4부위 실물 갑옷 제약·가변 슬롯 합성기 & DB 서비스): `ArmorConstraint` 검증기, 코어별 전술/소프트웨어 가변 슬롯 합성기(`SuitAssemblyComposer`), `SuitArmoryService`(물리 코어 조립, `MUTABLE` 튜닝 수수료 차감 + `TUNED` 이벤트, `SEALED` 변경 차단, 스냅샷 완전 저장)를 구현한다. `SuitCommand.buildCarrierStackForReservation`의 재계산 경로를 제거해 DB 박제 스냅샷에서 캐리어를 복원한다.
-- [ ] Step 4 (Polymer 무기고 설비 블록 & 개인별 트랜잭션 `sgui` 워크벤치): `ArmoryStationBlock`(Polymer 서버사이드 블록)과 개인별 트랜잭션 `SuitArmoryGui`(코어/슈트 투입, 4부위 갑옷 투입/회수, 기능·전술·소프트웨어 물리 부품 투입/회수, 프리셋 보유 부품 체크리스트+자동 배치, GUI 종료/오류 시 미적용 부품 100% 반환)를 구현한다. `/suit armory` 명령어를 OP 전용으로 전환한다.
-- [ ] Step 5 (`웅크리기 + F` 전투 모드 가상 핫바 우클릭): `SuitCombatModeController`(Swap Hands 패킷 인터셉트, Zero-Inventory-Mutation 가상 핫바 오버레이, 우클릭 포구/전술/해제 발동, 인벤토리 오픈·사망·로그아웃 시 즉시 동기화 복원)를 구현하고 `SuitWeaponController`와 연동한다.
-- [ ] Step 6 (확정 사망 코어 영구 파괴 + 갑옷/부품 1회 드롭): `SuitDeathListener` / `ServerPlayerDeathMixin`을 개편해 확정 사망 시 코어(`suit_uuid`)만 영구 파괴하고 4부위 실물 갑옷 및 `RECOVERABLE` 기능 부품을 이중 드롭 없이 정확히 1회 드롭하도록 구현한다.
-- [ ] Step 7 (`Phase 3A-1` 단위·동시성 통합 테스트): `INV-CORE-ONCE`, `INV-SPEC-IMMUTABLE`, `INV-PART-CONSERVATION`, `INV-COMBAT-HUD-SAFE`, `INV-DEATH-LOOT-ONCE`, `INV-CNC-002 ~ 005`, `INV-THR-001 ~ 003` 검증 테스트를 작성하고 격리 PostgreSQL(`SUIT_TEST_DB_*`)에서 전 스위트 통과를 확인한다.
+### Phase 3A-1: 물리 무기고 워크벤치 · 데이터 주도 부품 · 전투 모드 · 사망 드롭 (완료)
+- [x] Step 1 (`V5` 스키마 및 롤백 재설계): `V5__create_suit_cores_and_armory.sql`과 `V5__rollback_suit_cores_and_armory.sql`을 `suit_part_definitions`, 거래 가능 물리 `suit_cores`, `suits` 스냅샷 컬럼(`baked_spec_json`, `loadout_json`, `armor_snapshot_json`, `sealed`, `tuning_count`, `deployment_mode`), `suit_events`(`ASSEMBLED`, `TUNED`, `SEALED`), `system_parameters` 시드로 개편한다.
+- [x] Step 2 (완전 데이터 주도 부품·코어 레지스트리 & 빈티지 아이템): `SuitPartRegistry`(DB 로드 + `AtomicReference` 무잠금 스냅샷 + 개정/단종 관리)를 구현하고, `SuitPartCatalog` / `SuitWeaponController` 하드코딩 스펙을 제거해 `behavior_key` 실행기만 남긴다. 물리 코어 아이템(`SuitCoreItem`)과 `SuitPartItem` NBT에 발급 시점 스펙을 박제한다.
+- [x] Step 3 (4부위 실물 갑옷 제약·가변 슬롯 합성기 & DB 서비스): `ArmorConstraint` 검증기, 코어별 전술/소프트웨어 가변 슬롯 합성기(`SuitAssemblyComposer`), `SuitArmoryService`(물리 코어 조립, `MUTABLE` 튜닝 수수료 차감 + `TUNED` 이벤트, `SEALED` 변경 차단, 스냅샷 완전 저장)를 구현한다. `SuitCommand.buildCarrierStackForReservation`의 재계산 경로를 제거해 DB 박제 스냅샷에서 캐리어를 복원한다.
+- [x] Step 4 (Polymer 무기고 설비 블록 & 개인별 트랜잭션 `sgui` 워크벤치): `ArmoryStationBlock`(Polymer 서버사이드 블록)과 개인별 트랜잭션 `SuitArmoryGui`/`ArmoryWorkbenchSession`(코어/슈트 투입, 4부위 갑옷 투입/회수, 기능·전술·소프트웨어 물리 부품 투입/회수, 프리셋 보유 부품 체크리스트+자동 배치, GUI 종료/오류 시 미적용 부품 100% 반환)를 구현한다. `/suit armory` 명령어를 OP 전용으로 전환한다.
+- [x] Step 5 (`웅크리기 + F` 전투 모드 가상 핫바 우클릭): `SuitCombatModeController` & `ServerGamePacketListenerCombatMixin`(Swap Hands 패킷 인터셉트, Zero-Inventory-Mutation 가상 핫바 오버레이, 우클릭 포구/전술/해제 발동, 인벤토리 오픈·사망·로그아웃 시 즉시 동기화 복원)을 구현하고 `SuitWeaponController`와 연동한다.
+- [x] Step 6 (확정 사망 코어 영구 파괴 + 갑옷/부품 1회 드롭): `SuitDeathListener` / `ServerPlayerDeathMixin`을 개편해 확정 사망 시 코어(`suit_uuid` + `suit_cores`)만 영구 파괴하고 4부위 실물 갑옷 및 `RECOVERABLE` 기능 부품을 이중 드롭 없이 정확히 1회 드롭하도록 구현한다.
+- [x] Step 7 (`Phase 3A-1` 단위·동시성 통합 테스트): `INV-CORE-ONCE`, `INV-SPEC-IMMUTABLE`, `INV-PART-CONSERVATION`, `INV-COMBAT-HUD-SAFE`, `INV-DEATH-LOOT-ONCE`, `INV-CNC-002 ~ 005`, `INV-THR-001 ~ 003` 검증 테스트를 작성하고 격리 PostgreSQL(`SUIT_TEST_DB_*`)에서 전 스위트 통과(`64/64`, `0 skipped`)를 확인한다.
 
 ### Phase 3A-2: 나노입자 제3 자원 & 4대 전개 모드 완성
 - [ ] Step 8 (나노입자 자원 & 바자 카트리지): 나노 코어 전용 `nano / max_nano` 런타임 상태·HUD·지연 보충·바자 나노 카트리지 충전 아이템 및 무기고 부위별 내구도↔나노 비용 다이얼(`armorcost`)을 구현한다.

@@ -7,7 +7,7 @@ import net.minecraft.world.item.component.CustomData
 import java.util.UUID
 
 /**
- * Self-contained NBT codec for `CUSTOM_DATA["suit"]` on suit carriers (Phase 2.5).
+ * Self-contained NBT codec for `CUSTOM_DATA["suit"]` on suit carriers (Phase 2.5 + Phase 3A-1).
  *
  * Structure under root `CUSTOM_DATA`:
  * ```
@@ -16,7 +16,12 @@ import java.util.UUID
  *   baked_spec: { max_fuel, impulse_fuel_cost, impulse_heat_gain, max_heat, passive_cooling_per_sec, max_impulse_charges, charge_regen_ms, alpha, beta, base_thrust_speed, vertical_lift },
  *   runtime_state: { fuel, heat, charges, last_updated_ms, last_charge_regen_ms },
  *   cipher: { [encryption_uuid], encryption_strength, decryption_progress },
- *   destroyed: boolean
+ *   destroyed: boolean,
+ *   [deployment_mode]: string,
+ *   [sealed]: boolean,
+ *   [tuning_count]: int,
+ *   [loadout_json]: string (full JSON with vintage baked_parts),
+ *   [armor_snapshot]: { [head], [chest], [legs], [feet] }
  * }
  * ```
  */
@@ -27,6 +32,12 @@ object SuitCarrierCodec {
     const val KEY_RUNTIME_STATE: String = "runtime_state"
     const val KEY_CIPHER: String = "cipher"
     const val KEY_DESTROYED: String = "destroyed"
+    const val KEY_LOADOUT: String = "loadout"
+    const val KEY_LOADOUT_JSON: String = "loadout_json"
+    const val KEY_ARMOR_SNAPSHOT: String = "armor_snapshot"
+    const val KEY_DEPLOYMENT_MODE: String = "deployment_mode"
+    const val KEY_SEALED: String = "sealed"
+    const val KEY_TUNING_COUNT: String = "tuning_count"
 
     fun toSuitCompound(data: SuitCarrierData): CompoundTag {
         val suitTag = CompoundTag()
@@ -61,6 +72,15 @@ object SuitCarrierCodec {
         suitTag.put(KEY_RUNTIME_STATE, toRuntimeCompound(data.runtimeState))
         suitTag.put(KEY_CIPHER, toCipherCompound(data.cipher))
         suitTag.putBoolean(KEY_DESTROYED, data.destroyed)
+        suitTag.putString(KEY_DEPLOYMENT_MODE, data.deploymentMode.name)
+        suitTag.putBoolean(KEY_SEALED, data.sealed)
+        suitTag.putInt(KEY_TUNING_COUNT, data.tuningCount)
+        data.loadout?.let {
+            suitTag.putString(KEY_LOADOUT_JSON, it.toJson())
+        }
+        data.armorSnapshot?.takeIf { !it.isEmpty }?.let {
+            suitTag.put(KEY_ARMOR_SNAPSHOT, it.toCompoundTag())
+        }
         return suitTag
     }
 
@@ -113,6 +133,18 @@ object SuitCarrierCodec {
         val cipher = parseCipherSlot(cipherTag)
 
         val destroyed = suitTag.getBooleanOr(KEY_DESTROYED, false)
+        val deploymentMode = suitTag.getString(KEY_DEPLOYMENT_MODE).orElse("")
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { SuitDeploymentMode.valueOf(it.uppercase()) }.getOrNull() }
+            ?: SuitDeploymentMode.DIRECT_CHEST
+        val sealed = suitTag.getBooleanOr(KEY_SEALED, false)
+        val tuningCount = suitTag.getIntOr(KEY_TUNING_COUNT, 0).coerceAtLeast(0)
+
+        val loadout = suitTag.getString(KEY_LOADOUT_JSON).orElse("")
+            .takeIf { it.isNotBlank() }
+            ?.let { SuitPartLoadout.fromJson(it) }
+            ?: parseLegacyLoadout(suitTag.getCompound(KEY_LOADOUT).orElse(null))
+        val armorSnapshot = SuitArmorSnapshot.fromCompoundTag(suitTag.getCompound(KEY_ARMOR_SNAPSHOT).orElse(null))
 
         return SuitCarrierData(
             identity = SuitCarrierIdentity(
@@ -128,7 +160,12 @@ object SuitCarrierCodec {
             bakedSpec = bakedSpec,
             runtimeState = runtimeState,
             cipher = cipher,
-            destroyed = destroyed
+            destroyed = destroyed,
+            loadout = loadout,
+            armorSnapshot = armorSnapshot,
+            deploymentMode = deploymentMode,
+            sealed = sealed,
+            tuningCount = tuningCount
         )
     }
 
@@ -271,5 +308,35 @@ object SuitCarrierCodec {
         cipher.encryptionUuid?.let { putString("encryption_uuid", it.toString()) }
         putLong("encryption_strength", cipher.encryptionStrength)
         putLong("decryption_progress", cipher.decryptionProgress)
+    }
+
+    private fun parseLegacyLoadout(loadoutTag: CompoundTag?): SuitPartLoadout? {
+        if (loadoutTag == null) return null
+        val coreId = loadoutTag.getString("core_part_id").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val armorId = loadoutTag.getString("armor_part_id").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val propId = loadoutTag.getString("propulsion_part_id").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val frameId = loadoutTag.getString("frame_part_id").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val muzzleId = loadoutTag.getString("muzzle_part_id").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val tacticalRaw = loadoutTag.getString("tactical_part_ids").orElse("")
+        val tacticals = tacticalRaw.split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(SuitPartLoadout.MAX_TACTICAL_SLOTS)
+        return runCatching {
+            SuitPartLoadout(
+                corePartId = coreId,
+                armorPartId = armorId,
+                propulsionPartId = propId,
+                framePartId = frameId,
+                muzzlePartId = muzzleId,
+                tacticalPartIds = tacticals,
+                tacticalSlotCapacity = maxOf(2, tacticals.size),
+                scaleModifier = loadoutTag.getDoubleOr("scale_modifier", 1.0),
+                ballisticMitigation = loadoutTag.getDoubleOr("ballistic_mitigation", 0.0),
+                explosionMitigation = loadoutTag.getDoubleOr("explosion_mitigation", 0.0),
+                recoilReduction = loadoutTag.getDoubleOr("recoil_reduction", 0.0)
+            )
+        }.getOrNull()
     }
 }

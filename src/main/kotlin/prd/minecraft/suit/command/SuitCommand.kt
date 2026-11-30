@@ -21,12 +21,15 @@ import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.exosuit.ExosuitCarrierItem
 import prd.minecraft.suit.exosuit.StandardSuitMk1Item
+import prd.minecraft.suit.exosuit.SuitAssemblyComposer
 import prd.minecraft.suit.exosuit.SuitBlueprint
 import prd.minecraft.suit.exosuit.SuitBlueprintRegistry
 import prd.minecraft.suit.exosuit.SuitCarrierCodec
 import prd.minecraft.suit.exosuit.SuitDeliveryReservation
 import prd.minecraft.suit.exosuit.SuitFlightController
 import prd.minecraft.suit.exosuit.SuitMk1Spec
+import prd.minecraft.suit.exosuit.SuitPartCatalog
+import prd.minecraft.suit.exosuit.SuitPartLoadout
 import prd.minecraft.suit.exosuit.SuitService
 import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
@@ -229,6 +232,11 @@ object SuitCommand {
                 .then(SuitConfigSubcommand.build())
                 .then(SuitBlueprintSubcommand.build())
                 .then(SuitCipherSubcommand.build())
+                .then(SuitArmorySubcommand.buildCore())
+                .then(SuitArmorySubcommand.buildPart())
+                .then(SuitArmorySubcommand.buildArmory())
+                .then(SuitArmorySubcommand.buildFire())
+                .then(SuitArmorySubcommand.buildTactical())
                 .then(
                     Commands.literal("admin")
                         .requires { source ->
@@ -254,6 +262,9 @@ object SuitCommand {
                                 )
                         )
                         .then(SuitCipherSubcommand.buildAdminCipher())
+                        .then(SuitArmorySubcommand.buildAdminArmory())
+                        .then(SuitArmorySubcommand.buildAdminCore())
+                        .then(SuitArmorySubcommand.buildAdminPart())
                         .then(
                             Commands.literal("stale")
                                 .then(
@@ -332,7 +343,7 @@ object SuitCommand {
         return 1
     }
 
-    private fun deliverReservedSuit(
+    internal fun deliverReservedSuit(
         server: MinecraftServer,
         handle: DatabaseHandle,
         player: ServerPlayer,
@@ -345,8 +356,7 @@ object SuitCommand {
             playerUuid = playerUuid,
             expectedSession = player,
             onValidSession = { activePlayer ->
-                val blueprint = SuitBlueprintRegistry.resolveOrDefault(reservation.modelId)
-                val boundStack = ExosuitCarrierItem.createCarrierStack(reservation.suitUuid, blueprint)
+                val boundStack = buildCarrierStackForReservation(reservation)
                 InventoryDelivery.insertUpTo(activePlayer.inventory, boundStack, 1).inserted == 1
             },
             onInvalidSession = { false }
@@ -373,6 +383,9 @@ object SuitCommand {
             }
         }
     }
+
+    private fun buildCarrierStackForReservation(reservation: SuitDeliveryReservation): net.minecraft.world.item.ItemStack =
+        ExosuitCarrierItem.createFromReservationSnapshot(reservation)
 
     private fun claimSuitsSequentially(
         server: MinecraftServer,

@@ -80,7 +80,10 @@ data class SystemParameterSnapshot(
     val sneakJumpCooldownMs: Long = 600L,
     val hudIntervalTicks: Int = 10,
     val staleThresholdMinutes: Long = 5L,
-    val staleCheckIntervalMs: Long = 15L * 60L * 1000L
+    val staleCheckIntervalMs: Long = 15L * 60L * 1000L,
+    val armoryDefaultTuningFeeCoins: Long = 500L,
+    val armoryRequireZone: Boolean = false,
+    val deathPartDropRate: Double = 1.0
 ) {
     init {
         require(maxThrustDensityCap > 0.0 && maxThrustDensityCap.isFinite()) {
@@ -93,6 +96,10 @@ data class SystemParameterSnapshot(
         require(hudIntervalTicks > 0) { "hudIntervalTicks must be positive" }
         require(staleThresholdMinutes >= 0L) { "staleThresholdMinutes must be non-negative" }
         require(staleCheckIntervalMs >= 1_000L) { "staleCheckIntervalMs must be >= 1000ms" }
+        require(armoryDefaultTuningFeeCoins >= 0L) { "armoryDefaultTuningFeeCoins must be non-negative" }
+        require(deathPartDropRate in 0.0..1.0 && deathPartDropRate.isFinite()) {
+            "deathPartDropRate must be in [0.0, 1.0]"
+        }
     }
 
     fun atmosphereForDimension(dimensionId: String): AtmosphereProfile =
@@ -364,7 +371,10 @@ object DynamicParameterRegistry {
             sneakJumpCooldownMs = longOr("physics.flight.sneak_cooldown_ms", 600L),
             hudIntervalTicks = intOr("physics.flight.hud_interval_ticks", 10),
             staleThresholdMinutes = longOr("monitor.stale.threshold_minutes", 5L),
-            staleCheckIntervalMs = longOr("monitor.stale.check_interval_ms", 15L * 60L * 1000L)
+            staleCheckIntervalMs = longOr("monitor.stale.check_interval_ms", 15L * 60L * 1000L),
+            armoryDefaultTuningFeeCoins = longOr("suit.armory.default_tuning_fee_coins", 500L),
+            armoryRequireZone = boolOr("suit.armory.require_zone", false),
+            deathPartDropRate = doubleOr("suit.death.part_drop_rate", 1.0)
         )
     }
 

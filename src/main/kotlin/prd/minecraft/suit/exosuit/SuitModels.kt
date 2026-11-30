@@ -1,5 +1,8 @@
 package prd.minecraft.suit.exosuit
 
+import com.google.gson.GsonBuilder
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import prd.minecraft.suit.config.AtmosphereProfile
 import java.time.Instant
 import java.util.UUID
@@ -8,10 +11,43 @@ enum class SuitStatus { ACTIVE, DESTROYED }
 
 enum class SuitDeliveryStatus { AVAILABLE, DELIVERING, DELIVERED }
 
-enum class SuitEventType { MINTED, PURCHASED, DELIVERED, REFUELED, DESTROYED }
+enum class SuitEventType { MINTED, PURCHASED, ASSEMBLED, TUNED, SEALED, DELIVERED, REFUELED, DESTROYED }
+
+enum class SuitCoreStatus { AVAILABLE, ASSEMBLED, DESTROYED }
+
+enum class SuitDeploymentMode(val displayName: String) {
+    DIRECT_CHEST("표준 흉갑 장착형"),
+    ARMORY_GANTRY("무기고 거치대 전용형"),
+    ARMOR_STAND_DOCK("아머스탠드 도킹형"),
+    REMOTE_PARTS_SUMMON("원격 파츠 호출형 (Mk.42)"),
+    NANO_DEPLOY("나노입자 전개형")
+}
+
+enum class SuitMutabilityPolicy(val displayName: String) {
+    MUTABLE_AT_ARMORY("무기고 재튜닝 가능"),
+    SEALED_ON_SHIP("출하 시 영구 봉인")
+}
+
+enum class PartDetachPolicy(val displayName: String) {
+    RECOVERABLE("탈착 시 100% 회수"),
+    DESTROY_ON_REMOVE("탈착 시 소각")
+}
+
+data class SuitCoreRecord(
+    val coreUuid: UUID,
+    val corePartId: String,
+    val corePartRevision: Int,
+    val mintedByUuid: UUID,
+    val bakedCoreSpecJson: String,
+    val status: SuitCoreStatus,
+    val assembledSuitUuid: UUID?,
+    val purchasePrice: Long,
+    val createdAt: Instant,
+    val assembledAt: Instant?
+)
 
 /**
- * Immutable physics/thermal spec baked into each suit carrier at mint time (Phase 2.5).
+ * Immutable physics/thermal spec baked into each suit carrier at mint/ship time (Phase 2.5+).
  * Atmospheric environment constants (`yBase`, `rho0`, `atmosphereHeight`) are intentionally
  * excluded because they belong to dimensions via [AtmosphereProfile].
  */
@@ -44,8 +80,43 @@ data class SuitBakedSpec(
         require(verticalLift >= 0.0 && verticalLift.isFinite()) { "verticalLift must be non-negative and finite" }
     }
 
+    fun toJson(): String {
+        val obj = JsonObject().apply {
+            addProperty("max_fuel", maxFuel)
+            addProperty("impulse_fuel_cost", impulseFuelCost)
+            addProperty("impulse_heat_gain", impulseHeatGain)
+            addProperty("max_heat", maxHeat)
+            addProperty("passive_cooling_per_sec", passiveCoolingPerSecond)
+            addProperty("max_impulse_charges", maxImpulseCharges)
+            addProperty("charge_regen_ms", chargeRegenMs)
+            addProperty("alpha", alpha)
+            addProperty("beta", beta)
+            addProperty("base_thrust_speed", baseThrustSpeed)
+            addProperty("vertical_lift", verticalLift)
+        }
+        return GSON.toJson(obj)
+    }
+
     companion object {
         val STANDARD_MK1 = SuitBakedSpec()
+        private val GSON = GsonBuilder().disableHtmlEscaping().create()
+
+        fun fromJson(json: String): SuitBakedSpec? = runCatching {
+            val obj = JsonParser.parseString(json).asJsonObject
+            SuitBakedSpec(
+                maxFuel = obj.get("max_fuel").asInt,
+                impulseFuelCost = obj.get("impulse_fuel_cost").asInt,
+                impulseHeatGain = obj.get("impulse_heat_gain").asDouble,
+                maxHeat = obj.get("max_heat").asDouble,
+                passiveCoolingPerSecond = obj.get("passive_cooling_per_sec").asDouble,
+                maxImpulseCharges = obj.get("max_impulse_charges").asInt,
+                chargeRegenMs = obj.get("charge_regen_ms").asLong,
+                alpha = obj.get("alpha").asDouble,
+                beta = obj.get("beta").asDouble,
+                baseThrustSpeed = obj.get("base_thrust_speed").asDouble,
+                verticalLift = obj.get("vertical_lift").asDouble
+            )
+        }.getOrNull()
     }
 }
 
@@ -109,11 +180,6 @@ data class SuitCipherSlot(
     val isDecrypted: Boolean
         get() = encryptionUuid != null && decryptionProgress >= encryptionStrength
 
-    /**
-     * Advances guild decryption progress using [code].
-     * Rejects unencrypted or already-decrypted suits so a single suit cannot farm duplicate cipher keys.
-     * Returns updated slot and whether decryption reached completion in this step.
-     */
     fun applyDecryption(code: DecryptionCodeSpec): Pair<SuitCipherSlot, Boolean> {
         val uuid = encryptionUuid ?: throw IllegalStateException("Cannot decrypt an unencrypted suit")
         check(!isDecrypted) { "Suit cipher is already decrypted; rekey required before decrypting again" }
@@ -122,10 +188,6 @@ data class SuitCipherSlot(
         return updated to (nextProgress >= encryptionStrength && uuid == encryptionUuid)
     }
 
-    /**
-     * Rotates or clears cipher lock (Rekey). Requires either an unencrypted suit or possession of the
-     * currently active [encryptionUuid] key item to prevent unauthorized lock overwrite of captured suits.
-     */
     fun rekey(newCipher: CipherCodeSpec?, heldKeyUuids: Set<UUID>): SuitCipherSlot {
         val currentUuid = encryptionUuid
         if (currentUuid != null) {
@@ -160,11 +222,16 @@ data class SuitCarrierData(
     val bakedSpec: SuitBakedSpec,
     val runtimeState: SuitFlightState,
     val cipher: SuitCipherSlot = SuitCipherSlot.UNENCRYPTED,
-    val destroyed: Boolean = false
+    val destroyed: Boolean = false,
+    val loadout: SuitPartLoadout? = null,
+    val armorSnapshot: SuitArmorSnapshot? = null,
+    val deploymentMode: SuitDeploymentMode = SuitDeploymentMode.DIRECT_CHEST,
+    val sealed: Boolean = false,
+    val tuningCount: Int = 0
 )
 
 /**
- * Compatibility view for Standard Suit Mk.1 & legacy callers (including frozen `command/` package).
+ * Compatibility view for Standard Suit Mk.1 & legacy callers.
  * Dynamically pulls its default blueprint parameters from [SuitBlueprintRegistry].
  */
 data class SuitMk1Spec(
@@ -238,7 +305,14 @@ data class SuitRecord(
     val maxHeat: Double,
     val createdAt: Instant,
     val destroyedAt: Instant?,
-    val destructionCause: String?
+    val destructionCause: String?,
+    val coreUuid: UUID? = null,
+    val deploymentMode: SuitDeploymentMode = SuitDeploymentMode.DIRECT_CHEST,
+    val sealed: Boolean = false,
+    val tuningCount: Int = 0,
+    val bakedSpecJson: String? = null,
+    val loadoutJson: String? = null,
+    val armorSnapshotJson: String? = null
 )
 
 data class SuitDeliveryReservation(
@@ -246,7 +320,13 @@ data class SuitDeliveryReservation(
     val ownerUuid: UUID,
     val modelId: String,
     val blueprintRevision: Int = 1,
-    val deliveryToken: UUID
+    val deliveryToken: UUID,
+    val deploymentMode: SuitDeploymentMode = SuitDeploymentMode.DIRECT_CHEST,
+    val sealed: Boolean = false,
+    val tuningCount: Int = 0,
+    val bakedSpecJson: String? = null,
+    val loadoutJson: String? = null,
+    val armorSnapshotJson: String? = null
 )
 
 data class SuitEventRecord(

@@ -2,7 +2,7 @@
 
 경제·인벤토리·주문·정산 변경은 아래 불변조건을 의무적으로 보존한다. ID는 안정적인 추적 키이며 의미를 다른 규칙으로 재사용하지 않는다. 변경 작업은 관련 ID를 스펙, 구현 주석 또는 테스트 이름, 추적표에 기록한다.
 
-상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-11-29` Phase 2.5 완료 및 Phase 3A 재설계 기준: Phase 0~2.5 `25/25 VERIFIED`, Phase 3A 재설계 신규/개정 4건 `PARTIAL/MISSING`)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`는 초기 감사 기준선과 해결 이력을 보존한다.
+상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-11-30` Phase 3A-1 재설계 구현·검증 기준: **28/28 VERIFIED**)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`는 초기 감사 기준선과 해결 이력을 보존한다.
 
 ## Identity and availability
 
@@ -53,7 +53,7 @@
 
 ## Implementation and test traceability
 
-> 2026-11-29 MC 26.3 클린 베이스 기준 현행화 (Phase 0~2.5 `25/25 VERIFIED`; Phase 3A는 `ADR-011` 재설계 확정으로 `INV-CORE-ONCE` `PARTIAL` 및 신규 3건 `MISSING`, 미커밋 v1 프로토타입 코드는 `Phase 3A-1` 착수 시 대체 예정).
+> 2026-11-30 MC 26.3 클린 베이스 기준 현행화 (Phase 0~3A-1 **28/28 `VERIFIED`**, 격리 PostgreSQL `16개 스위트 64/64 통과, 0 skipped`).
 
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|
@@ -82,10 +82,10 @@
 | INV-THR-003 | `ServerSessionGuard` (`isSameActiveSession`, `runOnValidatedSession`, `runWithSessionCheck`), `PlayerJoinListener`, `BazaarCoordinator.runOnValidatedPlayer`, `SuitCommand.deliverReservedSuit` | 세션 객체 참조 동일성(`===`) | `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest` | VERIFIED |
 | INV-SPEC-IMMUTABLE | `SuitCarrierCodec`, `SuitBlueprintCodec`, `SuitBlueprintRegistry`, `ExosuitCarrierItem`, `SuitService` | `CUSTOM_DATA["suit"].baked_spec` 발급 박제, `suit_blueprints` 개정·단종 격리 | `Phase25CarrierAndCipherTest`, `Phase25PostgresIntegrationTest` | VERIFIED |
 | INV-CIPHER-KEY | `CipherKeyItem`, `CipherKeyAuthorization`, `SuitCipherSlot`, `SuitCipherOperations`, `SuitCipherSubcommand`, `SuitFlightController`, `SuitWeaponController` | 메인 36칸/오프핸드 `encryption_uuid` 일치 검증, 1회 해독 완료 중복 차단, Rekey 소유권·인벤토리 사전 검사 | `Phase25CarrierAndCipherTest`, `SuitCipherOperationsTest` | VERIFIED |
-| INV-CORE-ONCE | `SuitArmoryService`, `V5` `suit_cores` + `uq_suits_core_uuid` *(미커밋 v1은 계정 귀속 DB 행 기준; `3A-1`에서 거래 가능 물리 코어 기준으로 재설계 예정)* | `suit_cores` `FOR UPDATE` + `suits.core_uuid` 부분 유니크 인덱스 | `SuitArmoryPostgresConcurrencyIntegrationTest` *(v1 기준 통과, `3A-1` 재설계 후 재검증 필요)* | PARTIAL |
-| INV-PART-CONSERVATION | *(Phase 3A-1 예정)* `ArmoryStationBlock`, `SuitArmoryGui`, `SuitArmoryService` | 개인별 트랜잭션 워크벤치 세션, 미적용 부품 반환, `MUTABLE`/`SEALED`·`RECOVERABLE`/`DESTROY_ON_REMOVE` 정책 | *(Phase 3A-1 예정)* `SuitArmoryWorkbenchTest`, `SuitArmoryPostgresConcurrencyIntegrationTest` | MISSING |
-| INV-COMBAT-HUD-SAFE | *(Phase 3A-1 예정)* `SuitCombatModeController`, `SuitWeaponController` | 서버사이드 가상 핫바 패킷 오버레이(실제 인벤토리 무변경), 해제·사망·로그아웃 즉시 재동기화 | *(Phase 3A-1 예정)* `SuitCombatModeAndWeaponTest` | MISSING |
-| INV-DEATH-LOOT-ONCE | *(Phase 3A-1 예정)* `ServerPlayerDeathMixin`, `SuitDeathListener`, `SuitService.destroySuitOnDeath` | `ServerPlayer.die` `HEAD` 1회 전이: 코어 `DESTROYED` + 4부위 갑옷/`RECOVERABLE` 부품 1회 드롭(이중 드롭 차단) | *(Phase 3A-1 예정)* `SuitDeathLootAndPermadeathTest`, `SuitPostgresConcurrencyIntegrationTest` | MISSING |
+| INV-CORE-ONCE | `SuitArmoryService`, `SuitCoreItem`, `V5` `suit_cores` + `uq_suits_core_uuid`, `ActiveSuitOwnershipTracker` | 거래 허용 물리 코어 + `suit_cores` `FOR UPDATE` + `suits.core_uuid` 부분 유니크 인덱스 + 사망 시 코어 `DESTROYED` | `SuitArmoryPostgresConcurrencyIntegrationTest` (거래된 코어 20스레드 동시 조립 1회 승격) | VERIFIED |
+| INV-PART-CONSERVATION | `ArmoryStationBlock`, `ArmoryWorkbenchSession`, `SuitArmoryGui`, `SuitArmoryService` | 개인별 트랜잭션 워크벤치 세션, 미적용 부품 반환, `MUTABLE`/`SEALED`·`RECOVERABLE`/`DESTROY_ON_REMOVE` 정책, 튜닝 수수료 `users` `FOR UPDATE` | `SuitArmoryAndWeaponTest`, `SuitArmoryPostgresConcurrencyIntegrationTest` (봉인 차단 + 10스레드 동시 튜닝 수수료 직렬화) | VERIFIED |
+| INV-COMBAT-HUD-SAFE | `SuitCombatModeController`, `ServerGamePacketListenerCombatMixin`, `SuitWeaponController` | `웅크리기+F` 서버사이드 가상 핫바 패킷 오버레이(실제 인벤토리 무변경), 해제·인벤토리 클릭·사망·로그아웃 즉시 재동기화 | `SuitArmoryAndWeaponTest` (가변 전술 슬롯 가상 핫바 액션 매핑 및 무변경 경계) | VERIFIED |
+| INV-DEATH-LOOT-ONCE | `ServerPlayerDeathMixin`, `SuitDeathListener`, `SuitService.destroySuitOnDeath` | `ServerPlayer.die` `HEAD` 1회 전이: `suits`+`suit_cores` `DESTROYED` + 4부위 갑옷/`RECOVERABLE` 부품 1회 드롭(이중 드롭 차단) | `SuitArmoryAndWeaponTest`, `SuitArmoryPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
 
 `SUIT_TEST_DB_*`가 없으면 PostgreSQL 통합 테스트는 skip되며 그 실행에서는 미검증으로 보고한다.
 

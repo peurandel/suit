@@ -20,6 +20,7 @@ import prd.minecraft.suit.exosuit.SuitBlueprintRegistry
 import prd.minecraft.suit.exosuit.SuitDeathListener
 import prd.minecraft.suit.exosuit.SuitFlightController
 import prd.minecraft.suit.exosuit.SuitItems
+import prd.minecraft.suit.exosuit.SuitPartRegistry
 import prd.minecraft.suit.thread.ServerSessionGuard
 import prd.minecraft.suit.world.MothershipSafezone
 
@@ -46,6 +47,7 @@ object Suit : ModInitializer {
                     runCatching {
                         DynamicParameterRegistry.loadFromDatabase(handle)
                         SuitBlueprintRegistry.loadFromDatabase(handle)
+                        SuitPartRegistry.loadFromDatabase(handle)
                     }.onFailure { ex ->
                         logger.error("Failed to load initial Phase 2.5 registries from PostgreSQL", ex)
                     }
