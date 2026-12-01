@@ -19,7 +19,15 @@
 
 ## 진행 중 / 예정 단계
 
-### Phase 3A-2: 나노입자, 4대 전개 모드 & 비전투 유틸 모듈 기초 (다음 구현 대상 — 슈트 축 완결)
+### Phase 3P (Platform Foundation): 멀티모듈 · 통합 사회 · 보호구역 · TaCZ 전투 플랫폼 (최우선 다음 구현 대상 — `ADR-014`)
+> 상세 계획서: [platform_foundation_plan.md](platform_foundation_plan.md)
+- [ ] **Stage 0 — Gradle 멀티모듈 전환**: `core-design` / `social` / `zone-protection` / `combat-ballistics` / `suit-game` 단방향 DAG 분리 및 기존 100/100 회귀 검증
+- [ ] **Stage 1 — `social` (통합 사회적 관계 & IFF)**: 친구·차단·파티/소대(4~8인)·길드 RBAC·길드 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`/`MERCENARY`), O(1) 결정론적 IFF 우선순위 리졸버 (`V7`)
+- [ ] **Stage 2 — `zone-protection` (계층형 3D 보호구역 & 함선 보호)**: 부모-자식 상속·우선순위·청크 해시 공간 인덱스, 함선 상태 머신(`SAFE_HARBOR`/`RESTRICTED`/`DUEL_COMBAT`/`BREACHED`), 만료형 임대/승선권 ACL, 경계 교차 방어(쌍방향 PvP·전투 태그 진입 차단·피스톤/폭발/유체/화재/NPC 보호)로 `C-2` 및 `H-10` 안전구역 항목 완전 종결 (`V8`)
+- [ ] **Stage 3 — `combat-ballistics` (TaCZ 기반 통합 서버사이드 전투)**: 순수 바닐라+Polymer 가상 탄도체(탄속·낙차·거리 감쇠·부위별 히트박스·`armor_ignore`·엄폐물 관통·히트스캔), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물, 탄환 전용 i-frame 우회 및 150ms 핑 보정, 슈트 포구/보병 총기/포탑/함선 무장 통합 (`V9`)
+- [ ] **Stage 4 (후속 보류) — `core-design` (디자인 언어 & 텔레메트리 UX)**: 시각 톤·컬러 토큰·HUD 채널 규격·리소스팩 글리프(핵심 3축 구축 후 `/grill-me` 정렬)
+
+### Phase 3A-2: 나노입자, 4대 전개 모드 & 비전투 유틸 모듈 기초 (`Phase 3P` 이후 — 슈트 축 완결)
 > 상세 스펙: [phase3_core_armory_and_parts_spec.md](../specs/phase3_core_armory_and_parts_spec.md) / 계획: [phase3a_redesign_plan.md](phase3a_redesign_plan.md)
 - [ ] 나노 코어 전용 제3 자원 **나노입자**(부위별 내구도↔나노 다이얼, 해제 시 잔여 내구도 환수, 현장 수복·형태 전환, 바자 카트리지)
 - [ ] 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK` 거치·암호키 노획, `ARMORY_GANTRY` 무기고 전용 착탈, `REMOTE_PARTS_SUMMON` Mk.42 파츠 호출)
@@ -42,6 +50,6 @@
 ### 별도 백로그 (보안 하드닝 · 기술 부채)
 - [x] 글리치 감사 `CRITICAL` 8건 수정 및 검증 (`C-1`, `C-3 ~ C-9` — `fix/critical-glitch-hardening`, `20개 스위트 91/91 통과`)
 - [x] 글리치 감사 `HIGH` 10건 수정 및 검증 (`H-1 ~ H-10`, 모선 안전구역 제외 — `fix/critical-glitch-hardening`, `22개 스위트 100/100 통과`)
-- [ ] **함선·모선 보호 체계 (별도 사이드 프로젝트 보류 — `C-2`, `H-10` 안전구역 항목)**: 모선 역시 함선의 일종이므로 안전구역 피해/블록/폭발/피스톤/경계·NPC 보호는 전용 함선 보호 모듈로 별도 설계·구현
-- [ ] 글리치 감사 잔여 `MEDIUM` (11건) / `LOW` (6건) 사실 검증 및 순차 패치
+- [ ] **함선·모선 보호 체계 (`C-2`, `H-10` 안전구역 항목)** → `Phase 3P Stage 2 (zone-protection)` 통합 보호구역 엔진에서 일괄 해결 ([platform_foundation_plan.md](platform_foundation_plan.md))
+- [ ] 글리치 감사 잔여 `MEDIUM` (11건) / `LOW` (6건) 사실 검증 및 순차 패치 (플랫폼 착수 전 또는 관련 모듈 이관 시 병행 정리)
 - [ ] 대형 파일 책임 분리 검토: `BazaarService.kt`(42K), `BazaarCoordinator.kt`(33K), `SuitCommand.kt`(28K) (바자 동시성 회귀 방지를 위해 별도 PR로 분리 수행)

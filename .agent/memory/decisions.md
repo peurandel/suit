@@ -20,6 +20,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-011 | 물리 무기고 워크벤치, 4부위 갑옷, 4대 전개 모드, 나노입자, 전투 핫바, 사망 드롭 | Accepted | 본 문서 하단 |
 | ADR-012 | 마스터 비전 정렬 (대격변 소프트 시즌·3계층 함선·Polymer 산업·정치 분리·언론) | Accepted | 본 문서 하단 |
 | ADR-013 | 무기고 단일 TX 커밋·`armory_deliveries`·`V6` 양방향 복합 FK·워크벤치 책임 분리 & 기획 정합화 | Accepted | 본 문서 하단 |
+| ADR-014 | Gradle 멀티모듈 기반 통합 사회(`social`)·계층형 3D 보호구역(`zone-protection`)·TaCZ 서버사이드 전투(`combat-ballistics`) 플랫폼 전환 | Accepted | 본 문서 하단 |
 
 ---
 
@@ -69,3 +70,16 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
   - **`V6` 관계형 무결성**: `suit_cores.destroyed_at` 및 엄격한 `DESTROYED` CHECK를 강제하고, `suit_cores(core_uuid, assembled_suit_uuid)`↔`suits(core_uuid, suit_uuid)` 상호 `MATCH SIMPLE DEFERRABLE INITIALLY DEFERRED` 복합 FK로 트리거 없는 양방향 1:1 일관성을 보장한다.
   - **책임 분리 & 데이터 주도 경계**: `ArmoryWorkbenchSession`을 `WorkbenchEscrow`(명시적 `EDITING`/`COMMITTING`/`COMMITTED`/`ABORTED` 상태 머신)·`WorkbenchInventory`·`WorkbenchAssembler`·`WorkbenchDetachAccounting`(순수 함수)로, `SuitArmoryGui` 커밋 오케스트레이션을 `ArmoryCommitCoordinator`로 분리한다. `SuitAssemblyContract`(`SuitSlotLimits` 전술 6/SW 4·`SuitAssemblyPolicy`·`SuitBehaviorRegistry`)로 전 계층 경계를 통일하고 `SuitPartRegistry.loadFromDatabaseOrFallback`으로 DB 장애·손상 행을 격리한다.
   - **`ADR-011/012` 런타임 정합화**: `SuitDefenseMitigation`(실탄/폭발 경감·음파 관통·반동 저감) 적용, `ServerGamePacketListenerCombatMixin` `MAIN_HAND` 단일화, `ActiveSuitOwnershipTracker` 무장/전투모드 확장, `weapon_offensive` 기반 안전구역 분기, `/suit buy` 동적 파라미터(`suit.legacy_direct_buy_enabled`, 기본 `false`) 및 `mothership.safezone.protect_blocks`(기본 `false`) 게이팅을 적용한다.
+
+---
+
+## ADR-014: Gradle 멀티모듈 기반 통합 사회(`social`) · 계층형 3D 보호구역(`zone-protection`) · TaCZ 서버사이드 전투(`combat-ballistics`) 플랫폼 아키텍처 (`2026-12-01`)
+
+- **상태**: 채택 (Accepted — 상세 계획: [platform_foundation_plan.md](../plans/platform_foundation_plan.md))
+- **배경**: 모선·길드 함선·임대 객실 보호(`C-2`, `H-10` 안전구역), 외골격 무장·보병 총기·포탑·함선 무장의 통합 탄도 전투, 그리고 보호구역 권한과 전투 IFF가 공통 참조할 유저 사회적 관계 시스템을 단일 모듈에 혼재시키지 않고 재사용 가능한 플랫폼 계층으로 정립할 필요가 있다.
+- **결정**:
+  1. **단일 저장소 Gradle 멀티모듈 DAG**: `core-design` ← `social` ← `zone-protection` ← `combat-ballistics` ← `suit-game` 단방향 의존성으로 경계를 강제 분리한다. (`core-design` 디자인 언어 상세는 후속 단계 보류)
+  2. **`social` (4계층 + IFF 우선순위)**: 친구(1:1 소셜 편의 전용, IFF/구역 자동 우회 없음) · 파티/소대(임시 4~8인, 1순위 IFF) · 길드(커스텀 RBAC, 2순위 IFF) · 길드 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`/`MERCENARY`, 3순위 IFF)를 통합 제공한다.
+  3. **`zone-protection` (계층형 3D 구역 + 함선 상태 + 만료형 임대)**: 차원/3D AABB/다각형 부모-자식 상속·우선순위·청크 해시 O(1) 공간 인덱스를 구축하고, 함선 동적 상태(`SAFE_HARBOR`/`RESTRICTED`/`DUEL_COMBAT`/`BREACHED`), 경계 교차 방어(쌍방향 PvP·전투 태그 진입 차단·피스톤/폭발/유체/화재/NPC 보호), 만료형 임대/승선권(`zone_leases`)을 1급 모델로 내장해 `C-2`/`H-10`을 완전 종결한다.
+  4. **`combat-ballistics` (바닐라+Polymer TaCZ 서버사이드 엔진)**: 엔티티 미스폰 가상 탄도체(탄속·낙차·항력·거리 감쇠·헤드/몸통/사지 히트박스·`armor_ignore`·엄폐물 관통·히트스캔 공존), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물 슬롯, 탄환 전용 i-frame 우회 및 최대 150ms 핑 보정(현재 월드 벽 차폐 강제)으로 슈트 포구·보병 총기·포탑·함선 무장을 단일 파이프라인에 통합한다.
+  5. **구현 순서**: ① 멀티모듈 전환 + `social` → ② `zone-protection` → ③ `combat-ballistics` → 이후 `Phase 3A-2` 및 `core-design` 순으로 진행한다.

@@ -3,10 +3,11 @@
 > 완료된 Phase별 구현 상세와 과거 테스트 스위트 내역은 [phases.md](../history/phases.md)에 보관합니다. 이 문서는 **현재 활성 상태**만 간결하게 유지합니다.
 
 ## 현재 단계 (Phase)
-- **현재 위치**: `Phase 3A-1.5` 완료 + **글리치 감사 `CRITICAL` (C-1, C-3~C-9) 및 `HIGH` (H-1~H-10) 보안 하드닝 완료** (C-2 및 H-10 모선/함선 보호는 별도 사이드 프로젝트 보류) — **`MEDIUM`/`LOW` 보안 패치 또는 `Phase 3A-2` 착수 준비 완료**
-- **작업 브랜치**: `fix/critical-glitch-hardening` (`origin/fix/critical-glitch-hardening` 푸시 완료, HIGH 패치 반영 중)
+- **현재 위치**: `Phase 3A-1.5` + 글리치 감사 `CRITICAL` (`C-1`, `C-3~C-9`) · `HIGH` (`H-1~H-10`) 보안 하드닝 완료 (`cc0af0a`, `origin` 푸시 완료) + **`ADR-014` 플랫폼 기반 계획(`Phase 3P`) 수립 완료**
+- **작업 브랜치**: `fix/critical-glitch-hardening` (`cc0af0a`, `origin/fix/critical-glitch-hardening` 동기화 완료)
 - **다음 구현 대상**:
-  - 잔여 글리치 감사 항목(`MEDIUM` 11건 / `LOW` 6건) 우선순위 검증·패치 또는 **`Phase 3A-2` (슈트 축 완결)**: 나노입자 제3 자원, 4대 전개 모드, 다목적 비전투 유틸 모듈 기초 ([phase3a_redesign_plan.md](../plans/phase3a_redesign_plan.md))
+  - **최우선 — `Phase 3P (Platform Foundation)`** ([platform_foundation_plan.md](../plans/platform_foundation_plan.md), `ADR-014`): ① Gradle 멀티모듈 전환 + `social` (친구·파티·길드·외교·IFF) → ② `zone-protection` (계층형 3D 보호구역·함선 상태·임대/승선권·`C-2`/`H-10` 종결) → ③ `combat-ballistics` (바닐라+Polymer TaCZ 탄도·장전·ADS·반동·i-frame·핑 보정) → 이후 `Phase 3A-2` 및 `core-design`
+  - *(잔여 글리치 감사 `MEDIUM` 11건 / `LOW` 6건은 착수 전 또는 관련 모듈 이관 시 병행 정리)*
 
 ## 런타임 스택 & 현재 코드베이스 요약
 - **플랫폼**: Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar()`), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Loom `1.19.4`, Gradle `9.8.2`, Java `25`, Kotlin `2.4.21`
@@ -24,6 +25,6 @@
 - **불변조건**: [invariants.md](../invariants.md) 기준 **28/28 `VERIFIED`** (`A-01 ~ A-05` + `REQ-HARD-01 ~ 08` + `REQ-ALIGN-01 ~ 02` + CRITICAL `C-1`, `C-3 ~ C-9` + HIGH `H-1 ~ H-10` 수정 검증 완료; 모선 안전구역 `C-2`/`H-10 일부` 보류)
 
 ## 활성 계획·스펙 인덱스
-- **활성 계획서**: [roadmap.md](../plans/roadmap.md) · [phase3a_redesign_plan.md](../plans/phase3a_redesign_plan.md)
+- **활성 계획서**: [platform_foundation_plan.md](../plans/platform_foundation_plan.md) · [roadmap.md](../plans/roadmap.md) · [phase3a_redesign_plan.md](../plans/phase3a_redesign_plan.md)
 - **핵심 스펙**: [phase3_core_armory_and_parts_spec.md](../specs/phase3_core_armory_and_parts_spec.md) · [phase2_5_data_driven_and_cipher_spec.md](../specs/phase2_5_data_driven_and_cipher_spec.md) · [feature_space_and_suit.md](../specs/feature_space_and_suit.md) · [system_design_v2.md](../specs/system_design_v2.md) · [masterplan_v3.md](../specs/masterplan_v3.md) · [suit_and_weapon_design_v1.1.md](../specs/suit_and_weapon_design_v1.1.md)
 - **완료 히스토리·아카이브**: [phases.md](../history/phases.md) · [decisions_archive.md](../history/decisions_archive.md) · `.agent/history/plans/`
