@@ -1,5 +1,7 @@
 package prd.minecraft.suit.exosuit
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
 import net.minecraft.core.HolderLookup
@@ -7,25 +9,31 @@ import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.EquipmentSlot
+import net.minecraft.world.entity.item.ItemEntity
 import net.minecraft.world.item.ItemStack
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.gui.SuitArmoryGui
 import java.util.UUID
 import kotlin.random.Random
 
 /**
  * Enforces Exosuit Core Permadeath + 1-time 4-piece Armor & Recoverable Part Salvage Drop
- * ONLY upon irrevocable confirmed pilot death (`INV-DEATH-LOOT-ONCE`, `REQ-3A1-009`):
+ * ONLY upon irrevocable confirmed pilot death (`INV-DEATH-LOOT-ONCE`, `INV-CIPHER-KEY`, `REQ-3A1-009`):
  *
  * - Triggered from `ServerPlayerDeathMixin` (`ServerPlayer.die` `HEAD`), AFTER `ALLOW_DEATH`
  *   cancellation gates and totem checks, and BEFORE `dropAllDeathLoot` spawns vanilla drops.
- * - Exits Combat Mode first (`INV-COMBAT-HUD-SAFE`) so real hotbar state is cleanly restored.
+ * - Immediately settles any open [SuitArmoryGui] workbench (`C-6`, `INV-PART-CONSERVATION`) and exits
+ *   Combat Mode (`INV-COMBAT-HUD-SAFE`).
+ * - Enforces `INV-CIPHER-KEY` (`C-1`): an unauthorized player wearing an encrypted suit CANNOT bypass
+ *   the cipher lock via suicide — the core is NOT destroyed and embedded armor/parts are NOT extracted;
+ *   the locked carrier remains intact for normal vanilla drop.
  * - Marks `CUSTOM_DATA["suit"].destroyed = true` and clears `EquipmentSlot.CHEST` before vanilla
  *   loot drops so the core carrier is NEVER dropped or duplicated.
- * - Spawns the suit's embedded 4-piece real armor plus `RECOVERABLE` functional parts (weighted by
- *   dynamic parameter `suit.death.part_drop_rate`, default `1.0`) at the death site exactly once.
- * - Asynchronously persists `ACTIVE -> DESTROYED` on both `suits` and linked `suit_cores` in PostgreSQL (`INV-THR-001`).
+ * - Enforces DB-confirmed 1-time salvage (`C-4`, `INV-DEATH-LOOT-ONCE`): spawns embedded 4-piece armor
+ *   and `RECOVERABLE` functional parts at the death site ONLY after PostgreSQL confirms
+ *   `ACTIVE -> DESTROYED` (`destroySuitOnDeath == true`). Already-destroyed duplicates drop nothing.
  */
 data class DeathSalvagePlan(
     val armorSnbts: Map<EquipmentSlot, String>,
@@ -35,6 +43,19 @@ data class DeathSalvagePlan(
 object SuitDeathListener {
     fun register() {
         Suit.logger.info("Confirmed-death Permadeath & Salvage Loot listener active (hooked at ServerPlayer.die HEAD)")
+    }
+
+    /**
+     * Pure deterministic cipher-authorization gate (`INV-CIPHER-KEY`, C-1).
+     * Returns false when an encrypted suit is worn without a matching physical `CipherKeyItem`,
+     * preventing unauthorized players from suiciding to strip embedded armor/parts or destroy the core.
+     */
+    fun shouldProcessDeathPermadeath(
+        carrier: SuitCarrierData?,
+        heldKeyUuids: Set<UUID>
+    ): Boolean {
+        if (carrier == null || carrier.destroyed) return false
+        return CipherKeyAuthorization.canOperateSuit(carrier.cipher, heldKeyUuids)
     }
 
     /**
@@ -72,15 +93,12 @@ object SuitDeathListener {
     }
 
     /**
-     * Converts [computeSalvagePlan] into live Minecraft [ItemStack] drops on the server thread.
+     * Converts [DeathSalvagePlan] into live Minecraft [ItemStack] drops on the server thread.
      */
-    fun computeSalvageDrops(
-        carrier: SuitCarrierData,
-        partDropRate: Double = 1.0,
-        lookup: HolderLookup.Provider? = null,
-        random: Random = Random.Default
+    fun materializeSalvagePlan(
+        plan: DeathSalvagePlan,
+        lookup: HolderLookup.Provider? = null
     ): List<ItemStack> {
-        val plan = computeSalvagePlan(carrier, partDropRate, random)
         val drops = mutableListOf<ItemStack>()
         plan.armorSnbts.values.forEach { snbt ->
             val stack = SuitArmorSnapshot.decodeStack(snbt, lookup)
@@ -92,80 +110,157 @@ object SuitDeathListener {
         return drops
     }
 
+    /**
+     * Converts [computeSalvagePlan] into live Minecraft [ItemStack] drops on the server thread.
+     */
+    fun computeSalvageDrops(
+        carrier: SuitCarrierData,
+        partDropRate: Double = 1.0,
+        lookup: HolderLookup.Provider? = null,
+        random: Random = Random.Default
+    ): List<ItemStack> = materializeSalvagePlan(computeSalvagePlan(carrier, partDropRate, random), lookup)
+
+    /**
+     * Testable DB-confirmed permadeath salvage coordinator (`C-4`, `INV-DEATH-LOOT-ONCE`, `INV-THR-001 ~ 002`).
+     * Executes [destroyInDb] asynchronously on [scope] and invokes [onConfirmedSalvage] ONLY when
+     * PostgreSQL confirms `ACTIVE -> DESTROYED == true`. Duplicate/already-destroyed suits and DB errors
+     * NEVER spawn salvage drops.
+     */
+    fun launchDbConfirmedSalvage(
+        suitUuid: UUID,
+        playerUuid: UUID,
+        cause: String,
+        salvagePlan: DeathSalvagePlan,
+        scope: CoroutineScope = Suit.ioScope,
+        destroyInDb: suspend () -> Boolean,
+        executeOnServer: (() -> Unit) -> Unit,
+        onConfirmedSalvage: (DeathSalvagePlan) -> Unit,
+        onDuplicateBlocked: () -> Unit = {},
+        onDbFailure: (Exception) -> Unit = {}
+    ): Job = scope.launch {
+        val transitioned = try {
+            destroyInDb()
+        } catch (ex: Exception) {
+            Suit.logger.error(
+                "CRITICAL: Failed DB permadeath transition for suitUuid={}, owner={}, cause={}; salvage withheld to prevent dupe laundering (armorSlots={}, recoverableParts={})",
+                suitUuid,
+                playerUuid,
+                cause,
+                salvagePlan.armorSnbts.keys.joinToString(","),
+                salvagePlan.recoverableParts.joinToString(",") { it.partId },
+                ex
+            )
+            onDbFailure(ex)
+            return@launch
+        }
+
+        if (!transitioned) {
+            Suit.logger.warn(
+                "Blocked duplicate/non-ACTIVE death salvage for suitUuid={}, owner={}, cause={} (DB already DESTROYED or missing)",
+                suitUuid, playerUuid, cause
+            )
+            onDuplicateBlocked()
+            return@launch
+        }
+
+        executeOnServer {
+            onConfirmedSalvage(salvagePlan)
+        }
+    }
+
     @JvmStatic
     fun onConfirmedPlayerDeath(entity: ServerPlayer, damageSource: DamageSource) {
+        // 0. Settle any open Armory Workbench BEFORE vanilla dropAllDeathLoot & sgui$onDeath (C-6)
+        SuitArmoryGui.onPlayerConfirmedDeath(entity)
+
         // Restore real hotbar immediately if player died while in Combat Mode (INV-COMBAT-HUD-SAFE)
         SuitCombatModeController.exitCombatMode(entity, notify = false)
 
-        val strippedSuitUuids = mutableListOf<UUID>()
-        var strippedCount = 0
+        // Spectator deaths should never process exosuit permadeath salvage
+        if (entity.isSpectator) return
 
         val chestStack = entity.getItemBySlot(EquipmentSlot.CHEST)
-        var destroyedDisplayName = "외골격 슈트"
         val carrier = if (ExosuitCarrierItem.isActiveSuitStack(chestStack)) {
             SuitCarrierCodec.readActiveFromStack(chestStack)
         } else {
             null
+        } ?: return
+
+        // INV-CIPHER-KEY (C-1): unauthorized wearer of an encrypted suit cannot suicide to strip parts
+        // or destroy the original owner's core. Leave the locked carrier intact for normal vanilla drop.
+        val heldKeys = if (carrier.cipher.isEncrypted) CipherKeyAuthorization.collectHeldKeyUuids(entity) else emptySet()
+        if (!shouldProcessDeathPermadeath(carrier, heldKeys)) {
+            SuitFlightController.clearPlayerTriggerState(entity.uuid)
+            SuitWeaponController.clearPlayerState(entity.uuid)
+            Suit.logger.info(
+                "Skipped permadeath core destruction/salvage for unauthorized encrypted suit wearer: suitUuid={}, wearer={}",
+                carrier.identity.suitUuid, entity.uuid
+            )
+            return
         }
 
-        var droppedSalvageCount = 0
-        if (carrier != null) {
-            strippedSuitUuids += carrier.identity.suitUuid
-            destroyedDisplayName = carrier.identity.displayName
+        val suitUuid = carrier.identity.suitUuid
+        val destroyedDisplayName = carrier.identity.displayName
+        val playerUuid = entity.uuid
+        val cause = damageSource.msgId
+        val deathLevel = entity.level()
+        val deathPos = entity.position()
+        val server = deathLevel.server
 
-            // 1. Mark destroyed and clear slot BEFORE vanilla dropAllDeathLoot runs (zero double-drop)
-            SuitCarrierCodec.markDestroyed(chestStack)
-            entity.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY)
-            entity.inventory.setChanged()
-            strippedCount++
+        // 1. Mark destroyed and clear slot BEFORE vanilla dropAllDeathLoot runs (zero double-drop)
+        SuitCarrierCodec.markDestroyed(chestStack)
+        entity.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY)
+        entity.inventory.setChanged()
+        SuitFlightController.onSuitUnequipped(entity)
+        SuitWeaponController.clearPlayerState(playerUuid)
 
-            // 2. Drop embedded 4-piece real armor + RECOVERABLE functional parts exactly once
-            val dropRate = DynamicParameterRegistry.snapshot().deathPartDropRate
-            val salvageDrops = computeSalvageDrops(
-                carrier = carrier,
-                partDropRate = dropRate,
-                lookup = entity.level().registryAccess()
+        // 2. Capture deterministic salvage plan on server thread before async DB confirmation (C-4)
+        val dropRate = DynamicParameterRegistry.snapshot().deathPartDropRate
+        val salvagePlan = computeSalvagePlan(carrier = carrier, partDropRate = dropRate)
+
+        val handle = DatabaseManager.handleOrNull()
+        if (handle == null) {
+            Suit.logger.error(
+                "CRITICAL: Database unavailable during confirmed suit death for suitUuid={}, owner={}, cause={}; salvage withheld (armorSlots={}, recoverableParts={})",
+                suitUuid,
+                playerUuid,
+                cause,
+                salvagePlan.armorSnbts.keys.joinToString(","),
+                salvagePlan.recoverableParts.joinToString(",") { it.partId }
             )
-            for (dropStack in salvageDrops) {
-                if (!dropStack.isEmpty) {
-                    entity.spawnAtLocation(entity.level(), dropStack)
-                    droppedSalvageCount++
-                }
-            }
+            return
         }
 
-        if (strippedCount > 0) {
-            val playerUuid = entity.uuid
-            val cause = damageSource.msgId
-            SuitFlightController.clearPlayerTriggerState(playerUuid)
-            SuitWeaponController.clearPlayerState(playerUuid)
-
-            entity.sendSystemMessage(
-                Component.literal(
-                    "[Suit] 치명적 손상! 장착 중이던 $destroyedDisplayName 코어가 영구 파괴되었으며, 갑옷·회수 부품 ${droppedSalvageCount}개가 사망 지점에 드롭되었습니다."
-                ).withStyle(ChatFormatting.RED)
-            )
-
-            val handle = DatabaseManager.handleOrNull()
-            if (handle != null && strippedSuitUuids.isNotEmpty()) {
-                val service = SuitService(handle)
-                Suit.ioScope.launch {
-                    for (suitUuid in strippedSuitUuids) {
-                        try {
-                            val destroyed = service.destroySuitOnDeath(suitUuid, playerUuid, cause)
-                            Suit.logger.info(
-                                "Suit permadeath recorded: suitUuid={}, owner={}, cause={}, transitioned={}, salvageDropped={}",
-                                suitUuid, playerUuid, cause, destroyed, droppedSalvageCount
-                            )
-                        } catch (ex: Exception) {
-                            Suit.logger.error(
-                                "Failed to record suit permadeath for suitUuid={}, owner={}",
-                                suitUuid, playerUuid, ex
-                            )
-                        }
+        val service = SuitService(handle)
+        launchDbConfirmedSalvage(
+            suitUuid = suitUuid,
+            playerUuid = playerUuid,
+            cause = cause,
+            salvagePlan = salvagePlan,
+            scope = Suit.ioScope,
+            destroyInDb = { service.destroySuitOnDeath(suitUuid, playerUuid, cause) },
+            executeOnServer = { task -> server.execute(task) },
+            onConfirmedSalvage = { confirmedPlan ->
+                val drops = materializeSalvagePlan(confirmedPlan, deathLevel.registryAccess())
+                var droppedSalvageCount = 0
+                for (dropStack in drops) {
+                    if (!dropStack.isEmpty) {
+                        val itemEntity = ItemEntity(deathLevel, deathPos.x, deathPos.y + 0.5, deathPos.z, dropStack)
+                        itemEntity.setDefaultPickUpDelay()
+                        deathLevel.addFreshEntity(itemEntity)
+                        droppedSalvageCount++
                     }
                 }
+                Suit.logger.info(
+                    "Suit permadeath confirmed & salvage spawned: suitUuid={}, owner={}, cause={}, salvageDropped={}",
+                    suitUuid, playerUuid, cause, droppedSalvageCount
+                )
+                server.playerList.getPlayer(playerUuid)?.sendSystemMessage(
+                    Component.literal(
+                        "[Suit] 치명적 손상! 장착 중이던 $destroyedDisplayName 코어가 영구 파괴되었으며, 갑옷·회수 부품 ${droppedSalvageCount}개가 사망 지점에 드롭되었습니다."
+                    ).withStyle(ChatFormatting.RED)
+                )
             }
-        }
+        )
     }
 }

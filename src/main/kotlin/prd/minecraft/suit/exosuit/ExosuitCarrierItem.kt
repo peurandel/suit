@@ -10,11 +10,16 @@ import net.minecraft.core.registries.Registries
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
 import net.minecraft.resources.ResourceKey
+import net.minecraft.server.level.ServerPlayer
+import net.minecraft.world.InteractionHand
+import net.minecraft.world.InteractionResult
+import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.DyedItemColor
 import net.minecraft.world.item.equipment.trim.ArmorTrim
+import net.minecraft.world.level.Level
 import java.util.UUID
 
 /**
@@ -25,6 +30,29 @@ import java.util.UUID
  * blueprints to be minted and projected to vanilla clients without server restarts or item re-registration.
  */
 class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem {
+
+    /**
+     * Enforces `INV-CIPHER-KEY` on right-click equip: an encrypted suit carrier cannot be equipped
+     * unless the player holds a matching physical `CipherKeyItem` in main inventory or offhand.
+     */
+    override fun use(level: Level, player: Player, hand: InteractionHand): InteractionResult {
+        if (!level.isClientSide && player is ServerPlayer) {
+            val stack = player.getItemInHand(hand)
+            val carrier = SuitCarrierCodec.readActiveFromStack(stack)
+            if (carrier != null && carrier.cipher.isEncrypted) {
+                val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(player)
+                if (!canPlayerEquipCarrier(carrier, heldKeys)) {
+                    val shortKey = carrier.cipher.encryptionUuid.toString().take(8)
+                    player.sendOverlayMessage(
+                        Component.literal("[${carrier.identity.displayName}] 암호 잠금: 키 [$shortKey] 없이는 착용할 수 없습니다.")
+                            .withStyle(ChatFormatting.RED)
+                    )
+                    return InteractionResult.FAIL
+                }
+            }
+        }
+        return super.use(level, player, hand)
+    }
 
     override fun getPolymerItem(itemStack: ItemStack, context: PacketContext): Item {
         val rawId = SuitCarrierCodec.readFromStack(itemStack)?.identity?.projectionItemId
@@ -135,6 +163,15 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
     companion object {
         fun isActiveSuitStack(stack: ItemStack): Boolean =
             !stack.isEmpty && SuitItems.isCarrierItemType(stack) && SuitCarrierCodec.readActiveFromStack(stack) != null
+
+        /**
+         * Pure deterministic gate (`INV-CIPHER-KEY`, C-1): returns false when an active encrypted
+         * carrier is equipped without holding a matching physical `CipherKeyItem`.
+         */
+        fun canPlayerEquipCarrier(carrier: SuitCarrierData?, heldKeyUuids: Set<UUID>): Boolean {
+            if (carrier == null || carrier.destroyed) return true
+            return CipherKeyAuthorization.canOperateSuit(carrier.cipher, heldKeyUuids)
+        }
 
         fun createCarrierStack(
             suitUuid: UUID,

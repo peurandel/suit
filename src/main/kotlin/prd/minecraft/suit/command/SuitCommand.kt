@@ -55,6 +55,10 @@ object SuitCommand {
                     Commands.literal("buy")
                         .executes { ctx ->
                             val player = ctx.source.playerOrException
+                            if (!ServerSessionGuard.isLivePlayer(player)) {
+                                ctx.source.sendFailure(Component.literal("[Suit] 사망 상태에서는 슈트를 구매할 수 없습니다. 리스폰 후 다시 시도하세요."))
+                                return@executes 0
+                            }
                             val params = DynamicParameterRegistry.snapshot()
                             if (!params.legacyDirectBuyEnabled) {
                                 player.sendSystemMessage(
@@ -139,6 +143,10 @@ object SuitCommand {
                     Commands.literal("claim")
                         .executes { ctx ->
                             val player = ctx.source.playerOrException
+                            if (!ServerSessionGuard.isLivePlayer(player)) {
+                                ctx.source.sendFailure(Component.literal("[Suit] 사망 상태에서는 물품을 수령할 수 없습니다. 리스폰 후 다시 시도하세요."))
+                                return@executes 0
+                            }
                             val handle = DatabaseManager.handleOrNull()
                             if (handle == null) {
                                 ctx.source.sendFailure(Component.literal("[Suit] 데이터베이스가 아직 준비되지 않았습니다."))

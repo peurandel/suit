@@ -35,6 +35,12 @@ object BazaarCoordinator {
      * 3) Server thread: revalidate session and insert filled items; preserve any race remainder
      *    in an AVAILABLE settlement (INV-INST-004, INV-THR-003).
      */
+    private fun requireLivePlayer(player: ServerPlayer, actionLabel: String): Boolean {
+        if (ServerSessionGuard.isLivePlayer(player)) return true
+        player.sendSystemMessage(Component.literal("[Bazaar] 사망 상태에서는 ${actionLabel}할 수 없습니다. 리스폰 후 다시 시도하세요."))
+        return false
+    }
+
     fun instantBuy(
         player: ServerPlayer,
         rawItemId: String,
@@ -42,6 +48,7 @@ object BazaarCoordinator {
         maxUnitPrice: Long? = null,
         onComplete: () -> Unit = {}
     ) {
+        if (!requireLivePlayer(player, "즉시 구매")) return
         if (requestedQuantity <= 0) {
             player.sendSystemMessage(Component.literal("[Bazaar] 수량은 1 이상이어야 합니다."))
             return
@@ -137,6 +144,7 @@ object BazaarCoordinator {
         minUnitPrice: Long? = null,
         onComplete: () -> Unit = {}
     ) {
+        if (!requireLivePlayer(player, "즉시 판매")) return
         if (requestedQuantity <= 0) {
             player.sendSystemMessage(Component.literal("[Bazaar] 수량은 1 이상이어야 합니다."))
             return
@@ -237,6 +245,7 @@ object BazaarCoordinator {
         unitPrice: Long,
         onComplete: () -> Unit = {}
     ) {
+        if (!requireLivePlayer(player, "매수 주문")) return
         if (quantity <= 0 || unitPrice <= 0L) {
             player.sendSystemMessage(Component.literal("[Bazaar] 수량과 단가는 1 이상이어야 합니다."))
             return
@@ -283,6 +292,7 @@ object BazaarCoordinator {
         unitPrice: Long,
         onComplete: () -> Unit = {}
     ) {
+        if (!requireLivePlayer(player, "매도 주문")) return
         if (quantity <= 0 || unitPrice <= 0L) {
             player.sendSystemMessage(Component.literal("[Bazaar] 수량과 단가는 1 이상이어야 합니다."))
             return
@@ -393,6 +403,7 @@ object BazaarCoordinator {
         settlementId: Long,
         onComplete: () -> Unit = {}
     ) {
+        if (!requireLivePlayer(player, "정산 수령")) return
         val service = serviceOrNull() ?: run {
             player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
             return
@@ -451,6 +462,7 @@ object BazaarCoordinator {
         player: ServerPlayer,
         onComplete: () -> Unit = {}
     ) {
+        if (!requireLivePlayer(player, "정산 수령")) return
         val service = serviceOrNull() ?: run {
             player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
             return

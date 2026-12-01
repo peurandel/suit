@@ -219,6 +219,10 @@ object SuitArmorySubcommand {
 
     private fun buyCore(source: CommandSourceStack, corePartId: String): Int {
         val player = source.playerOrException
+        if (!ServerSessionGuard.isLivePlayer(player)) {
+            source.sendFailure(Component.literal("[Suit Core] 사망 상태에서는 코어를 구매할 수 없습니다. 리스폰 후 다시 시도하세요."))
+            return 0
+        }
         val coreDef = SuitPartRegistry.findCore(corePartId)
         if (coreDef == null) {
             source.sendFailure(Component.literal("[Suit Core] 알 수 없는 코어 ID입니다: $corePartId"))

@@ -396,6 +396,8 @@ class SuitService(
             }
         }
 
+        // Ensure actor exists in users so suit_events.actor_uuid FK never rolls back permadeath (C-4).
+        ensureUserRow(conn, actorUuid)
         insertSuitEvent(conn, suitUuid, actorUuid, SuitEventType.DESTROYED, "Pilot death: $normalizedCause")
         true
     }
@@ -450,6 +452,21 @@ class SuitService(
 
     private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection =
         connection.connection as Connection
+
+    private fun ensureUserRow(conn: Connection, userUuid: UUID) {
+        val fallbackName = "u_${userUuid.toString().replace("-", "").take(16)}"
+        conn.prepareStatement(
+            """
+            INSERT INTO users (uuid, username, balance, first_joined_at, last_seen_at)
+            VALUES (?, ?, 0, NOW(), NOW())
+            ON CONFLICT (uuid) DO NOTHING
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, userUuid)
+            stmt.setString(2, fallbackName)
+            stmt.executeUpdate()
+        }
+    }
 
     private fun lockUserBalance(conn: Connection, userUuid: UUID): Long {
         conn.prepareStatement("SELECT balance FROM users WHERE uuid = ? FOR UPDATE").use { stmt ->

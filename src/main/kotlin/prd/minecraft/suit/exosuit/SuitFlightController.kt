@@ -80,6 +80,25 @@ class ActiveSuitOwnershipTracker {
 }
 
 /**
+ * Explicit DB reconciliation state for a worn suit carrier (`C-3`, `INV-CORE-ONCE`).
+ * - [PENDING]: DB check not yet confirmed (or failed transiently and eligible for retry).
+ * - [VERIFIED_ACTIVE]: PostgreSQL confirmed `status = 'ACTIVE'`.
+ * - [UNREGISTERED_BLOCKED]: PostgreSQL is online but has no row for this `suit_uuid`; operation
+ *   is blocked without deleting the item so manual/legacy items are protected from accidental purge.
+ */
+enum class SuitReconcileState {
+    PENDING,
+    VERIFIED_ACTIVE,
+    UNREGISTERED_BLOCKED
+}
+
+enum class SuitReconcileAction {
+    MARK_VERIFIED_ACTIVE,
+    PURGE_DESTROYED,
+    BLOCK_UNREGISTERED
+}
+
+/**
  * Server-thread Impulse flight controller & ActionBar HUD (Phase 2.5 Hardened Carrier SSOT).
  *
  * Guarantees:
@@ -88,20 +107,24 @@ class ActiveSuitOwnershipTracker {
  *   unequip, death, disconnect, and shutdown.
  * - Per-tick overhead stays O(1) without NBT deep copies via `CustomData` reference identity (`===`).
  *   Slow-path NBT parsing triggers only when `CustomData` actually changes (equip, reconnect,
- *   Impulse, refuel, cipher edit), and schedules a one-time async DB `DESTROYED` reconciliation
- *   to catch crash-rolled-back zombie suits.
+ *   Impulse, weapon fire, refuel, cipher edit), and schedules async DB `DESTROYED` reconciliation
+ *   until PostgreSQL confirms `ACTIVE` (`C-3`).
  * - Duplicate `suit_uuid` collisions allow at most one active wearer and block duplicate instances.
- * - Disconnect and shutdown flush lazy runtime telemetry back to `CUSTOM_DATA["suit"]` so
- *   reconnect and server restart preserve exact fuel, heat, and charge state.
+ * - Disconnect and shutdown flush lazy runtime telemetry back to `CUSTOM_DATA["suit"]` using the
+ *   freshest NBT state so weapon fuel/heat mutations are never rolled back (`C-8`).
  */
 object SuitFlightController {
     private class CachedWornCarrier(
         val customDataRef: CustomData,
         val carrier: SuitCarrierData,
-        @Volatile var dbReconciled: Boolean = false
+        @Volatile var reconcileState: SuitReconcileState = SuitReconcileState.PENDING,
+        @Volatile var reconcileInFlight: Boolean = false,
+        @Volatile var lastReconcileAttemptMs: Long = 0L
     )
 
     private const val DUPLICATE_WARN_INTERVAL_MS: Long = 5_000L
+    private const val UNREGISTERED_WARN_INTERVAL_MS: Long = 5_000L
+    private const val RECONCILE_RETRY_BACKOFF_MS: Long = 5_000L
     private val ARMOR_SCALE_MODIFIER_ID: Identifier = Identifier.parse("${Suit.MOD_ID}:armor_scale_modifier")
 
     @Volatile
@@ -110,6 +133,50 @@ object SuitFlightController {
     private val ownershipTracker = ActiveSuitOwnershipTracker()
     private val lastSneakAirTrigger = ConcurrentHashMap<UUID, Long>()
     private val lastDuplicateWarnMs = ConcurrentHashMap<UUID, Long>()
+    private val lastUnregisteredWarnMs = ConcurrentHashMap<UUID, Long>()
+
+    /**
+     * Pure deterministic DB reconciliation outcome classifier (`C-3`).
+     */
+    fun classifyReconcileRecord(statusOrNull: SuitStatus?): SuitReconcileAction = when (statusOrNull) {
+        null -> SuitReconcileAction.BLOCK_UNREGISTERED
+        SuitStatus.ACTIVE -> SuitReconcileAction.MARK_VERIFIED_ACTIVE
+        SuitStatus.DESTROYED -> SuitReconcileAction.PURGE_DESTROYED
+    }
+
+    /**
+     * Pure deterministic check for whether a player can operate a suit (`C-9`).
+     */
+    fun canOperateAsPlayer(isSpectator: Boolean, isAlive: Boolean, isDeadOrDying: Boolean): Boolean =
+        !isSpectator && isAlive && !isDeadOrDying
+
+    /**
+     * Pure deterministic check for whether a cached carrier's `reconcileState` should be inherited
+     * when its `CustomData` changes (`C-3`). Defaults to [SuitReconcileState.PENDING] (never `true`).
+     */
+    fun inheritReconcileState(
+        previousSuitUuid: UUID?,
+        previousState: SuitReconcileState?,
+        currentSuitUuid: UUID
+    ): SuitReconcileState =
+        if (previousSuitUuid == currentSuitUuid && previousState != null) previousState
+        else SuitReconcileState.PENDING
+
+    /**
+     * Pure deterministic selector choosing the authoritative runtime state on disconnect flush (`C-8`).
+     * If `cachedCustomDataRef !== liveCustomDataRef`, always prefers [liveCarrierState] so weapon/tactical
+     * fuel and heat mutations written to NBT are never rolled back by a stale cache entry.
+     */
+    fun selectAuthoritativeFlushState(
+        cachedCustomDataRef: Any?,
+        liveCustomDataRef: Any?,
+        cachedState: SuitFlightState?,
+        liveCarrierState: SuitFlightState?
+    ): SuitFlightState? = when {
+        cachedCustomDataRef != null && cachedCustomDataRef === liveCustomDataRef && cachedState != null -> cachedState
+        liveCarrierState != null -> liveCarrierState
+        else -> cachedState
+    }
 
     fun register() {
         ServerLifecycleEvents.SERVER_STARTED.register { server ->
@@ -128,6 +195,7 @@ object SuitFlightController {
             ownershipTracker.clear()
             lastSneakAirTrigger.clear()
             lastDuplicateWarnMs.clear()
+            lastUnregisteredWarnMs.clear()
             SuitWeaponController.clearAllState()
             SuitCombatModeController.clearAll()
         }
@@ -148,8 +216,23 @@ object SuitFlightController {
             val params = DynamicParameterRegistry.snapshot()
 
             for (player in server.playerList.players) {
+                if (!canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
+                    if (SuitCombatModeController.isInCombatMode(player.uuid)) {
+                        SuitCombatModeController.exitCombatMode(player, notify = false)
+                    }
+                    clearArmorScale(player)
+                    evictPlayer(player.uuid)
+                    continue
+                }
+
                 val chest = player.getItemBySlot(EquipmentSlot.CHEST)
-                val carrier = resolveWornCarrier(player, chest) ?: continue
+                val carrier = resolveWornCarrier(player, chest, nowMs) ?: continue
+
+                if (isSuitBlockedUnregistered(player.uuid, carrier.identity.suitUuid)) {
+                    clearArmorScale(player)
+                    warnUnregisteredSuit(player, carrier.identity.displayName, carrier.identity.suitUuid, nowMs)
+                    continue
+                }
 
                 if (!acquireOwnership(server, player, carrier.identity.suitUuid)) {
                     warnDuplicateSuit(player, carrier.identity.displayName, carrier.identity.suitUuid, nowMs)
@@ -167,8 +250,9 @@ object SuitFlightController {
 
                 // Refresh lightweight ActionBar HUD using zero-copy cached carrier (no NBT write on tick).
                 if (tickCount % params.hudIntervalTicks == 0) {
-                    val liveCarrier = resolveWornCarrier(player, player.getItemBySlot(EquipmentSlot.CHEST))
+                    val liveCarrier = resolveWornCarrier(player, player.getItemBySlot(EquipmentSlot.CHEST), nowMs)
                         ?: continue
+                    if (isSuitBlockedUnregistered(player.uuid, liveCarrier.identity.suitUuid)) continue
                     val advanced = ImpulseThrusterPhysics.advanceState(
                         liveCarrier.runtimeState,
                         nowMs,
@@ -184,6 +268,10 @@ object SuitFlightController {
         player: ServerPlayer,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
+        if (!canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
+            return false
+        }
+
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
         if (chest.isEmpty || chest.item !is ExosuitCarrierItem) {
             clearArmorScale(player)
@@ -192,19 +280,22 @@ object SuitFlightController {
             return false
         }
 
-        val customData = chest.get(DataComponents.CUSTOM_DATA)
-        val rawCarrier = customData?.let {
-            val cached = wornCache[player.uuid]
-            if (cached != null && cached.customDataRef === it) cached.carrier
-            else SuitCarrierCodec.readFromCustomData(it)
-        }
+        // Always route through resolveWornCarrier so first-tick /suit impulse triggers
+        // syncArmorScale and DB DESTROYED reconciliation instead of bypassing them (C-3).
+        val rawCarrier = resolveWornCarrier(player, chest, nowMs)
         if (rawCarrier == null || rawCarrier.destroyed) {
             clearArmorScale(player)
             evictPlayer(player.uuid)
-            val name = rawCarrier?.identity?.displayName ?: "Suit"
+            val name = SuitCarrierCodec.readFromStack(chest)?.identity?.displayName ?: "Suit"
             player.sendOverlayMessage(
                 Component.literal("[$name] 유효하지 않거나 파괴된 슈트입니다.").withStyle(ChatFormatting.RED)
             )
+            return false
+        }
+
+        if (isSuitBlockedUnregistered(player.uuid, rawCarrier.identity.suitUuid)) {
+            clearArmorScale(player)
+            warnUnregisteredSuit(player, rawCarrier.identity.displayName, rawCarrier.identity.suitUuid, nowMs)
             return false
         }
 
@@ -254,14 +345,7 @@ object SuitFlightController {
 
         // Persist updated runtime_state directly into the carrier ItemStack on discrete Impulse firing.
         SuitCarrierCodec.updateRuntimeState(chest, evaluation.state)
-        chest.get(DataComponents.CUSTOM_DATA)?.let { updatedCustomData ->
-            val wasReconciled = wornCache[player.uuid]?.dbReconciled ?: true
-            wornCache[player.uuid] = CachedWornCarrier(
-                customDataRef = updatedCustomData,
-                carrier = rawCarrier.copy(runtimeState = evaluation.state),
-                dbReconciled = wasReconciled
-            )
-        }
+        notifyCarrierRuntimeUpdated(player, chest, evaluation.state)
 
         val look = player.lookAngle
         val speed = rawCarrier.bakedSpec.baseThrustSpeed * evaluation.effectiveThrustMultiplier
@@ -282,6 +366,35 @@ object SuitFlightController {
     }
 
     /**
+     * Synchronizes [wornCache] immediately after an out-of-band NBT runtime update (such as
+     * weapon firing, tactical activation, or thermal feedback heat drain) so disconnect flush
+     * can never overwrite fresh fuel/heat values with a stale cached snapshot (`C-8`).
+     */
+    fun notifyCarrierRuntimeUpdated(
+        player: ServerPlayer,
+        chest: ItemStack,
+        updatedState: SuitFlightState
+    ) {
+        val updatedCustomData = chest.get(DataComponents.CUSTOM_DATA) ?: return
+        val existing = wornCache[player.uuid]
+        val liveCarrier = SuitCarrierCodec.readFromCustomData(updatedCustomData) ?: return
+        val nextCarrier = liveCarrier.copy(runtimeState = updatedState)
+        val inheritedState = inheritReconcileState(
+            previousSuitUuid = existing?.carrier?.identity?.suitUuid,
+            previousState = existing?.reconcileState,
+            currentSuitUuid = nextCarrier.identity.suitUuid
+        )
+        val sameSuit = existing != null && existing.carrier.identity.suitUuid == nextCarrier.identity.suitUuid
+        wornCache[player.uuid] = CachedWornCarrier(
+            customDataRef = updatedCustomData,
+            carrier = nextCarrier,
+            reconcileState = inheritedState,
+            reconcileInFlight = if (sameSuit) existing.reconcileInFlight else false,
+            lastReconcileAttemptMs = if (sameSuit) existing.lastReconcileAttemptMs else 0L
+        )
+    }
+
+    /**
      * Evaluates lazy-advanced telemetry from the currently worn `ItemStack` of an online player.
      * Returns null when the suit is unworn or destroyed (zero unworn heap state retention).
      */
@@ -291,14 +404,14 @@ object SuitFlightController {
         if (ownerUuid != null) {
             val owner = server.playerList.getPlayer(ownerUuid)
             if (owner != null) {
-                val carrier = resolveWornCarrier(owner, owner.getItemBySlot(EquipmentSlot.CHEST))
+                val carrier = resolveWornCarrier(owner, owner.getItemBySlot(EquipmentSlot.CHEST), nowMs)
                 if (carrier != null && carrier.identity.suitUuid == suitUuid) {
                     return ImpulseThrusterPhysics.advanceState(carrier.runtimeState, nowMs, carrier.bakedSpec)
                 }
             }
         }
         for (player in server.playerList.players) {
-            val carrier = resolveWornCarrier(player, player.getItemBySlot(EquipmentSlot.CHEST)) ?: continue
+            val carrier = resolveWornCarrier(player, player.getItemBySlot(EquipmentSlot.CHEST), nowMs) ?: continue
             if (carrier.identity.suitUuid == suitUuid) {
                 return ImpulseThrusterPhysics.advanceState(carrier.runtimeState, nowMs, carrier.bakedSpec)
             }
@@ -319,10 +432,29 @@ object SuitFlightController {
     }
 
     /**
-     * Enforces `INV-CORE-ONCE` duplicate `suit_uuid` exclusivity for weapon firing, combat mode,
-     * and armor defense mitigation (not only flight).
+     * Returns true when PostgreSQL confirmed that [suitUuid] has no registered `suits` row (`C-3`).
+     */
+    fun isSuitBlockedUnregistered(playerUuid: UUID, suitUuid: UUID): Boolean {
+        val cached = wornCache[playerUuid] ?: return false
+        return cached.carrier.identity.suitUuid == suitUuid &&
+            cached.reconcileState == SuitReconcileState.UNREGISTERED_BLOCKED
+    }
+
+    /**
+     * Enforces `INV-CORE-ONCE` duplicate `suit_uuid` exclusivity, `C-3` unregistered suit blocking,
+     * and `C-9` spectator/dead blocking for weapon firing, combat mode, and armor defense mitigation.
      */
     fun isActiveAuthorizedWearer(player: ServerPlayer, suitUuid: UUID): Boolean {
+        if (!canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
+            return false
+        }
+        val chest = player.getItemBySlot(EquipmentSlot.CHEST)
+        val resolved = resolveWornCarrier(player, chest, System.currentTimeMillis()) ?: return false
+        if (resolved.identity.suitUuid != suitUuid) return false
+        if (isSuitBlockedUnregistered(player.uuid, suitUuid)) {
+            warnUnregisteredSuit(player, resolved.identity.displayName, suitUuid, System.currentTimeMillis())
+            return false
+        }
         val server = activeServer ?: player.level().server
         return acquireOwnership(server, player, suitUuid)
     }
@@ -332,9 +464,23 @@ object SuitFlightController {
         ownershipTracker.releaseWearer(playerUuid)
         lastSneakAirTrigger.remove(playerUuid)
         lastDuplicateWarnMs.remove(playerUuid)
+        lastUnregisteredWarnMs.remove(playerUuid)
     }
 
-    private fun resolveWornCarrier(player: ServerPlayer, chest: ItemStack): SuitCarrierData? {
+    private fun resolveWornCarrier(
+        player: ServerPlayer,
+        chest: ItemStack,
+        nowMs: Long = System.currentTimeMillis()
+    ): SuitCarrierData? {
+        if (!canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
+            if (SuitCombatModeController.isInCombatMode(player.uuid)) {
+                SuitCombatModeController.exitCombatMode(player, notify = false)
+            }
+            clearArmorScale(player)
+            evictPlayer(player.uuid)
+            return null
+        }
+
         if (chest.isEmpty || chest.item !is ExosuitCarrierItem) {
             if (SuitCombatModeController.isInCombatMode(player.uuid)) {
                 SuitCombatModeController.exitCombatMode(player, notify = false)
@@ -358,10 +504,18 @@ object SuitFlightController {
                 evictPlayer(player.uuid)
                 return null
             }
+            if (existing.reconcileState == SuitReconcileState.PENDING &&
+                !existing.reconcileInFlight &&
+                (nowMs - existing.lastReconcileAttemptMs) >= RECONCILE_RETRY_BACKOFF_MS
+            ) {
+                existing.reconcileInFlight = true
+                existing.lastReconcileAttemptMs = nowMs
+                triggerAsyncDestroyReconciliation(player, existing.carrier.identity.suitUuid)
+            }
             return existing.carrier
         }
 
-        // Slow path: CustomData component changed (equip, reconnect, Impulse, refuel, cipher edit).
+        // Slow path: CustomData component changed (equip, reconnect, Impulse, weapon fire, refuel, cipher edit).
         val parsed = SuitCarrierCodec.readFromCustomData(customData)
         if (parsed == null || parsed.destroyed) {
             clearArmorScale(player)
@@ -369,17 +523,28 @@ object SuitFlightController {
             return null
         }
 
-        val sameSuitAlreadyReconciled =
-            existing != null && existing.carrier.identity.suitUuid == parsed.identity.suitUuid && existing.dbReconciled
+        val sameSuit = existing != null && existing.carrier.identity.suitUuid == parsed.identity.suitUuid
+        val inheritedState = inheritReconcileState(
+            previousSuitUuid = existing?.carrier?.identity?.suitUuid,
+            previousState = existing?.reconcileState,
+            currentSuitUuid = parsed.identity.suitUuid
+        )
+        val shouldStartReconcile = inheritedState == SuitReconcileState.PENDING &&
+            !(sameSuit && existing.reconcileInFlight)
         val entry = CachedWornCarrier(
             customDataRef = customData,
             carrier = parsed,
-            dbReconciled = sameSuitAlreadyReconciled
+            reconcileState = inheritedState,
+            reconcileInFlight = if (shouldStartReconcile) true else (sameSuit && existing.reconcileInFlight),
+            lastReconcileAttemptMs = if (shouldStartReconcile) nowMs else (if (sameSuit) existing.lastReconcileAttemptMs else 0L)
         )
         wornCache[player.uuid] = entry
-        syncArmorScale(player, parsed.loadout?.scaleModifier ?: 1.0)
-        if (!sameSuitAlreadyReconciled) {
-            entry.dbReconciled = true
+        if (inheritedState == SuitReconcileState.UNREGISTERED_BLOCKED) {
+            clearArmorScale(player)
+        } else {
+            syncArmorScale(player, parsed.loadout?.scaleModifier ?: 1.0)
+        }
+        if (shouldStartReconcile) {
             triggerAsyncDestroyReconciliation(player, parsed.identity.suitUuid)
         }
         return parsed
@@ -420,7 +585,7 @@ object SuitFlightController {
     private fun acquireOwnership(server: MinecraftServer, player: ServerPlayer, suitUuid: UUID): Boolean =
         ownershipTracker.tryAcquire(suitUuid, player.uuid) { otherUuid, targetSuitUuid ->
             val otherPlayer = server.playerList.getPlayer(otherUuid)
-            if (otherPlayer == null) {
+            if (otherPlayer == null || !canOperateAsPlayer(otherPlayer.isSpectator, otherPlayer.isAlive, otherPlayer.isDeadOrDying)) {
                 false
             } else {
                 val otherChest = otherPlayer.getItemBySlot(EquipmentSlot.CHEST)
@@ -442,65 +607,134 @@ object SuitFlightController {
         )
     }
 
+    private fun warnUnregisteredSuit(player: ServerPlayer, displayName: String, suitUuid: UUID, nowMs: Long) {
+        val lastWarn = lastUnregisteredWarnMs[player.uuid] ?: 0L
+        if (nowMs - lastWarn < UNREGISTERED_WARN_INTERVAL_MS) return
+        lastUnregisteredWarnMs[player.uuid] = nowMs
+        player.sendOverlayMessage(
+            Component.literal("[$displayName] 미등록 슈트 식별자(${suitUuid.toString().take(8)}): DB 검증 실패로 가동이 차단되었습니다.")
+                .withStyle(ChatFormatting.RED)
+        )
+        Suit.logger.warn(
+            "Blocked unregistered suit UUID {} on wearer {} ({}) (no row in PostgreSQL suits)",
+            suitUuid, player.name.string, player.uuid
+        )
+    }
+
     private fun flushPlayerCarrierState(player: ServerPlayer, nowMs: Long) {
-        val cached = wornCache[player.uuid] ?: return
-        if (cached.carrier.destroyed) return
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
         if (chest.isEmpty || chest.item !is ExosuitCarrierItem) return
-        if (SuitCarrierCodec.readSuitUuid(chest) != cached.carrier.identity.suitUuid) return
+        val liveCustomData = chest.get(DataComponents.CUSTOM_DATA) ?: return
+        val liveCarrier = SuitCarrierCodec.readFromCustomData(liveCustomData) ?: return
+        if (liveCarrier.destroyed) return
 
-        val flushed = ImpulseThrusterPhysics.advanceState(cached.carrier.runtimeState, nowMs, cached.carrier.bakedSpec)
+        val cached = wornCache[player.uuid]?.takeIf {
+            !it.carrier.destroyed && it.carrier.identity.suitUuid == liveCarrier.identity.suitUuid
+        }
+        val baseState = selectAuthoritativeFlushState(
+            cachedCustomDataRef = cached?.customDataRef,
+            liveCustomDataRef = liveCustomData,
+            cachedState = cached?.carrier?.runtimeState,
+            liveCarrierState = liveCarrier.runtimeState
+        ) ?: return
+
+        val flushed = ImpulseThrusterPhysics.advanceState(baseState, nowMs, liveCarrier.bakedSpec)
         SuitCarrierCodec.updateRuntimeState(chest, flushed)
     }
 
     private fun triggerAsyncDestroyReconciliation(player: ServerPlayer, suitUuid: UUID) {
-        val handle = DatabaseManager.handleOrNull() ?: return
+        val handle = DatabaseManager.handleOrNull()
+        if (handle == null) {
+            wornCache[player.uuid]?.takeIf { it.carrier.identity.suitUuid == suitUuid }?.reconcileInFlight = false
+            return
+        }
         val server = activeServer ?: player.level().server
         val playerUuid = player.uuid
         Suit.ioScope.launch {
             try {
-                val record = SuitService(handle).getSuit(suitUuid) ?: return@launch
-                if (record.status != SuitStatus.DESTROYED) return@launch
+                val record = SuitService(handle).getSuit(suitUuid)
+                val action = classifyReconcileRecord(record?.status)
 
-                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                    var purged = false
-                    val chest = player.getItemBySlot(EquipmentSlot.CHEST)
-                    if (SuitCarrierCodec.readFromStack(chest)?.identity?.suitUuid == suitUuid) {
-                        SuitCarrierCodec.markDestroyed(chest)
-                        player.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY)
-                        purged = true
-                    }
-                    val inv = player.inventory
-                    for (slot in 0 until Inventory.INVENTORY_SIZE) {
-                        val stack = inv.getItem(slot)
-                        if (SuitCarrierCodec.readFromStack(stack)?.identity?.suitUuid == suitUuid) {
-                            SuitCarrierCodec.markDestroyed(stack)
-                            inv.setItem(slot, ItemStack.EMPTY)
-                            purged = true
+                when (action) {
+                    SuitReconcileAction.MARK_VERIFIED_ACTIVE -> {
+                        wornCache[playerUuid]?.takeIf { it.carrier.identity.suitUuid == suitUuid }?.let { cached ->
+                            cached.reconcileState = SuitReconcileState.VERIFIED_ACTIVE
+                            cached.reconcileInFlight = false
                         }
                     }
-                    val offhand = player.getItemBySlot(EquipmentSlot.OFFHAND)
-                    if (SuitCarrierCodec.readFromStack(offhand)?.identity?.suitUuid == suitUuid) {
-                        SuitCarrierCodec.markDestroyed(offhand)
-                        player.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY)
-                        purged = true
+
+                    SuitReconcileAction.BLOCK_UNREGISTERED -> {
+                        BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
+                            wornCache[playerUuid]?.takeIf { it.carrier.identity.suitUuid == suitUuid }?.let { cached ->
+                                cached.reconcileState = SuitReconcileState.UNREGISTERED_BLOCKED
+                                cached.reconcileInFlight = false
+                            }
+                            if (SuitCombatModeController.isInCombatMode(playerUuid)) {
+                                SuitCombatModeController.exitCombatMode(player, notify = false)
+                            }
+                            clearArmorScale(player)
+                            val displayName = wornCache[playerUuid]?.carrier?.identity?.displayName ?: "Suit"
+                            warnUnregisteredSuit(player, displayName, suitUuid, System.currentTimeMillis())
+                        }
                     }
-                    if (purged) {
-                        player.inventory.setChanged()
-                        evictPlayer(playerUuid)
-                        player.sendSystemMessage(
-                            Component.literal(
-                                "[Suit] 크래시 롤백 복구: 이미 영구 파괴된 슈트(${suitUuid.toString().take(8)})가 소거되었습니다."
-                            ).withStyle(ChatFormatting.RED)
-                        )
-                        Suit.logger.warn(
-                            "Reconciled crash-rolled-back DESTROYED suit {} on player {}",
-                            suitUuid, playerUuid
-                        )
+
+                    SuitReconcileAction.PURGE_DESTROYED -> {
+                        BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
+                            var purged = false
+                            val chest = player.getItemBySlot(EquipmentSlot.CHEST)
+                            if (SuitCarrierCodec.readFromStack(chest)?.identity?.suitUuid == suitUuid) {
+                                SuitCarrierCodec.markDestroyed(chest)
+                                player.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY)
+                                purged = true
+                            }
+                            val inv = player.inventory
+                            for (slot in 0 until Inventory.INVENTORY_SIZE) {
+                                val stack = inv.getItem(slot)
+                                if (SuitCarrierCodec.readFromStack(stack)?.identity?.suitUuid == suitUuid) {
+                                    SuitCarrierCodec.markDestroyed(stack)
+                                    inv.setItem(slot, ItemStack.EMPTY)
+                                    purged = true
+                                }
+                            }
+                            val offhand = player.getItemBySlot(EquipmentSlot.OFFHAND)
+                            if (SuitCarrierCodec.readFromStack(offhand)?.identity?.suitUuid == suitUuid) {
+                                SuitCarrierCodec.markDestroyed(offhand)
+                                player.setItemSlot(EquipmentSlot.OFFHAND, ItemStack.EMPTY)
+                                purged = true
+                            }
+                            // Also purge cursor/carried slot to block inventory-hold bypass (C-3).
+                            val carried = player.containerMenu.carried
+                            if (!carried.isEmpty && SuitCarrierCodec.readFromStack(carried)?.identity?.suitUuid == suitUuid) {
+                                SuitCarrierCodec.markDestroyed(carried)
+                                player.containerMenu.carried = ItemStack.EMPTY
+                                purged = true
+                            }
+                            if (purged) {
+                                player.inventory.setChanged()
+                                if (SuitCombatModeController.isInCombatMode(playerUuid)) {
+                                    SuitCombatModeController.exitCombatMode(player, notify = false)
+                                }
+                                clearArmorScale(player)
+                                evictPlayer(playerUuid)
+                                player.sendSystemMessage(
+                                    Component.literal(
+                                        "[Suit] 크래시 롤백 복구: 이미 영구 파괴된 슈트(${suitUuid.toString().take(8)})가 소거되었습니다."
+                                    ).withStyle(ChatFormatting.RED)
+                                )
+                                Suit.logger.warn(
+                                    "Reconciled crash-rolled-back DESTROYED suit {} on player {}",
+                                    suitUuid, playerUuid
+                                )
+                            } else {
+                                wornCache[playerUuid]?.takeIf { it.carrier.identity.suitUuid == suitUuid }?.reconcileInFlight = false
+                            }
+                        }
                     }
                 }
             } catch (ex: Exception) {
-                Suit.logger.debug("Failed async DESTROYED reconciliation for suit {}", suitUuid, ex)
+                // Keep PENDING so reconciliation retries after backoff instead of permanently skipping (C-3).
+                wornCache[playerUuid]?.takeIf { it.carrier.identity.suitUuid == suitUuid }?.reconcileInFlight = false
+                Suit.logger.debug("Failed async DESTROYED reconciliation for suit {}; will retry", suitUuid, ex)
             }
         }
     }

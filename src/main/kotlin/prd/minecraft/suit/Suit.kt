@@ -2,9 +2,13 @@ package prd.minecraft.suit
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import net.fabricmc.api.ModInitializer
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
@@ -22,6 +26,7 @@ import prd.minecraft.suit.exosuit.SuitDefenseMitigation
 import prd.minecraft.suit.exosuit.SuitFlightController
 import prd.minecraft.suit.exosuit.SuitItems
 import prd.minecraft.suit.exosuit.SuitPartRegistry
+import prd.minecraft.suit.gui.SuitArmoryGui
 import prd.minecraft.suit.thread.ServerSessionGuard
 import prd.minecraft.suit.world.MothershipSafezone
 
@@ -57,6 +62,7 @@ object Suit : ModInitializer {
 
         PlayerJoinListener.register()
         SuitDeathListener.register()
+        SuitArmoryGui.register()
         MothershipSafezone.register()
         SuitDefenseMitigation.register()
         SuitFlightController.register()
@@ -73,8 +79,23 @@ object Suit : ModInitializer {
         }
 
         ServerLifecycleEvents.SERVER_STOPPING.register {
-            logger.info("Server stopping: cancelling Suit IO scope and closing database pool")
+            logger.info("Server stopping: flushing open Armory GUIs and draining in-flight Suit IO jobs")
             StaleDeliveryMonitor.stop()
+            // C-5: Flush open Armory GUI escrows BEFORE playerList.saveAll() and BEFORE shutting down DB/ioScope.
+            SuitArmoryGui.flushAllOpenGuisOnShutdown()
+            // Drain active DB coroutines up to 5 seconds so in-flight commits/escrow writes persist cleanly.
+            runBlocking {
+                val activeChildren = ioScope.coroutineContext[Job]?.children?.toList().orEmpty()
+                if (activeChildren.isNotEmpty()) {
+                    val finished = withTimeoutOrNull(5_000L) {
+                        activeChildren.joinAll()
+                        true
+                    }
+                    if (finished == null) {
+                        logger.warn("Timed out waiting 5s for {} in-flight Suit IO jobs during shutdown", activeChildren.size)
+                    }
+                }
+            }
             ServerSessionGuard.clearServerThread()
             ioScope.cancel("Minecraft server stopping")
             DatabaseManager.shutdown()

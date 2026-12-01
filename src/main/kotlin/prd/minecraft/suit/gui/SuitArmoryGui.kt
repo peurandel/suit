@@ -3,16 +3,22 @@ package prd.minecraft.suit.gui
 import eu.pb4.sgui.api.ClickType
 import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.EquipmentSlot
+import net.minecraft.world.entity.item.ItemEntity
 import net.minecraft.world.inventory.ContainerInput
 import net.minecraft.world.inventory.MenuType
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.minecraft.world.level.gamerules.GameRules
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.bazaar.InventoryDelivery
 import prd.minecraft.suit.config.DynamicParameterRegistry
@@ -39,6 +45,14 @@ import prd.minecraft.suit.exosuit.SuitSlotLimits
 import prd.minecraft.suit.exosuit.WorkbenchCommitPlan
 import prd.minecraft.suit.exosuit.WorkbenchInsertResult
 import prd.minecraft.suit.thread.ServerSessionGuard
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+enum class ArmoryEscrowReturnTarget {
+    INVENTORY_WITH_DB_OVERFLOW,
+    DROP_AT_DEATH_SITE,
+    DB_ROLLBACK_ESCROW_ONLY
+}
 
 /**
  * Per-player transactional `sgui` Armory Workbench view (`REQ-3A1-005`, `REQ-3A1-006`, `INV-PART-CONSERVATION`).
@@ -84,26 +98,88 @@ class SuitArmoryGui private constructor(
         return super.onAnyClick(index, type, action)
     }
 
+    override fun onManualClose() {
+        // sgui$onDeath invokes close(true) -> onManualClose() without calling onRemoved() (C-6).
+        // Route through the same idempotent state-machine settlement so escrowed items NEVER vanish.
+        settleEscrowOnClose(isDeathHook = false, isDisconnectHook = false, synchronousDbFlush = false)
+        super.onManualClose()
+    }
+
     override fun onRemoved() {
-        // State-machine guarded: returns items ONLY if in EDITING; returns emptyList() while COMMITTING!
-        val returned = session.onGuiRemoved()
-        if (returned.isNotEmpty()) {
-            val overflow = insertIntoInventoryReturningOverflow(viewer, returned)
-            if (overflow.isEmpty()) {
-                viewer.sendSystemMessage(
-                    Component.literal("[Suit Armory] 미적용 투입 아이템 ${returned.size}개를 인벤토리로 반환했습니다.")
-                        .withStyle(ChatFormatting.YELLOW)
+        settleEscrowOnClose(isDeathHook = false, isDisconnectHook = false, synchronousDbFlush = false)
+        super.onRemoved()
+    }
+
+    internal fun settleEscrowOnClose(
+        isDeathHook: Boolean,
+        isDisconnectHook: Boolean,
+        synchronousDbFlush: Boolean
+    ) {
+        openGuis.remove(viewer.uuid, this)
+        // State-machine guarded: returns items ONLY if in EDITING; returns empty while COMMITTING/COMMITTED/ABORTED!
+        val drained = session.onGuiRemovedDetailed()
+        if (drained.isEmpty) return
+
+        val keepInventory = if (isDeathHook) {
+            viewer.level().gameRules.get(GameRules.KEEP_INVENTORY)
+        } else {
+            false
+        }
+        val target = decideCloseReturnAction(
+            isAlive = viewer.isAlive,
+            isDeadOrDying = viewer.isDeadOrDying,
+            hasDisconnected = viewer.hasDisconnected() || isDisconnectHook,
+            isRemoved = viewer.isRemoved,
+            isDeathHook = isDeathHook,
+            keepInventory = keepInventory
+        )
+
+        when (target) {
+            ArmoryEscrowReturnTarget.INVENTORY_WITH_DB_OVERFLOW -> {
+                val overflow = insertIntoInventoryReturningOverflow(viewer, drained.stacks)
+                if (overflow.isEmpty()) {
+                    viewer.sendSystemMessage(
+                        Component.literal("[Suit Armory] 미적용 투입 아이템 ${drained.stacks.size}개를 인벤토리로 반환했습니다.")
+                            .withStyle(ChatFormatting.YELLOW)
+                    )
+                } else {
+                    persistOverflowOrDropLastResort(viewer, overflow, synchronous = synchronousDbFlush)
+                    viewer.sendSystemMessage(
+                        Component.literal(
+                            "[Suit Armory] 인벤토리 공간 부족으로 미반환 아이템 ${overflow.size}개를 안전 보관했습니다. 공간 확보 후 `/suit claim`으로 수령하세요."
+                        ).withStyle(ChatFormatting.YELLOW)
+                    )
+                }
+            }
+
+            ArmoryEscrowReturnTarget.DROP_AT_DEATH_SITE -> {
+                // C-6: Drop EDITING escrowed items at death site to prevent PvP/raid loot hiding and corpse-inventory evaporation.
+                val level = viewer.level()
+                val pos = viewer.position()
+                for (stack in drained.stacks) {
+                    if (!stack.isEmpty) {
+                        val itemEntity = ItemEntity(level, pos.x, pos.y + 0.5, pos.z, stack)
+                        itemEntity.setDefaultPickUpDelay()
+                        level.addFreshEntity(itemEntity)
+                    }
+                }
+                Suit.logger.info(
+                    "Dropped {} uncommitted Armory GUI escrowed items at death site for {}",
+                    drained.stacks.size, viewer.uuid
                 )
-            } else {
-                persistOverflowOrDropLastResort(viewer, overflow)
-                viewer.sendSystemMessage(
-                    Component.literal(
-                        "[Suit Armory] 인벤토리 공간 부족으로 미반환 아이템 ${overflow.size}개를 안전 보관했습니다. 공간 확보 후 `/suit claim`으로 수령하세요."
-                    ).withStyle(ChatFormatting.YELLOW)
+            }
+
+            ArmoryEscrowReturnTarget.DB_ROLLBACK_ESCROW_ONLY -> {
+                // C-5 / C-6: NEVER write to an already-saved disconnecting player or discarded corpse inventory.
+                persistOverflowOrDropLastResort(
+                    player = viewer,
+                    overflow = drained.stacks,
+                    prebuiltEntries = drained.entries,
+                    synchronous = synchronousDbFlush,
+                    allowGroundDropFallback = !isDisconnectHook && viewer.isAlive && !viewer.isRemoved
                 )
             }
         }
-        super.onRemoved()
     }
 
     private fun renderWorkbench() {
@@ -434,8 +510,86 @@ class SuitArmoryGui private constructor(
     }
 
     companion object {
+        private val openGuis = ConcurrentHashMap<UUID, SuitArmoryGui>()
+
+        fun register() {
+            // C-5: Settle open Armory GUIs on disconnect BEFORE PlayerList.remove saves & discards inventory.
+            ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
+                onPlayerDisconnect(handler.player)
+            }
+        }
+
+        /**
+         * Pure deterministic close-settlement policy (`C-5`, `C-6`, `INV-PART-CONSERVATION`):
+         * - Confirmed death: drop at death site when `keepInventory = false`, or persist to
+         *   `ROLLBACK_ESCROW` when `keepInventory = true`.
+         * - Disconnected / removed / dead-screen player: NEVER write to memory inventory (already saved
+         *   or about to be discarded); persist strictly to PostgreSQL `ROLLBACK_ESCROW`.
+         * - Live connected player: return to inventory and persist only overflow to `ROLLBACK_ESCROW`.
+         */
+        fun decideCloseReturnAction(
+            isAlive: Boolean,
+            isDeadOrDying: Boolean,
+            hasDisconnected: Boolean,
+            isRemoved: Boolean,
+            isDeathHook: Boolean,
+            keepInventory: Boolean
+        ): ArmoryEscrowReturnTarget = when {
+            isDeathHook -> if (keepInventory) {
+                ArmoryEscrowReturnTarget.DB_ROLLBACK_ESCROW_ONLY
+            } else {
+                ArmoryEscrowReturnTarget.DROP_AT_DEATH_SITE
+            }
+            !ServerSessionGuard.isLivePlayerSession(isAlive, isDeadOrDying, hasDisconnected, isRemoved) ->
+                ArmoryEscrowReturnTarget.DB_ROLLBACK_ESCROW_ONLY
+            else -> ArmoryEscrowReturnTarget.INVENTORY_WITH_DB_OVERFLOW
+        }
+
         fun open(player: ServerPlayer) {
-            SuitArmoryGui(player).open()
+            if (!ServerSessionGuard.isLivePlayer(player)) {
+                player.sendSystemMessage(
+                    Component.literal("[Suit Armory] 사망 또는 비정상 세션 상태에서는 무기고를 열 수 없습니다.")
+                        .withStyle(ChatFormatting.RED)
+                )
+                return
+            }
+            openGuis.remove(player.uuid)?.let { previous ->
+                previous.settleEscrowOnClose(isDeathHook = false, isDisconnectHook = false, synchronousDbFlush = false)
+            }
+            val gui = SuitArmoryGui(player)
+            openGuis[player.uuid] = gui
+            gui.open()
+        }
+
+        /**
+         * Invoked from `SuitDeathListener.onConfirmedPlayerDeath` BEFORE `dropAllDeathLoot` and `sgui$onDeath` (`C-6`).
+         */
+        fun onPlayerConfirmedDeath(player: ServerPlayer) {
+            val gui = openGuis.remove(player.uuid) ?: return
+            gui.settleEscrowOnClose(isDeathHook = true, isDisconnectHook = false, synchronousDbFlush = false)
+        }
+
+        /**
+         * Invoked on `ServerPlayConnectionEvents.DISCONNECT` (`C-5`).
+         */
+        fun onPlayerDisconnect(player: ServerPlayer) {
+            val gui = openGuis.remove(player.uuid) ?: return
+            gui.settleEscrowOnClose(isDeathHook = false, isDisconnectHook = true, synchronousDbFlush = false)
+        }
+
+        /**
+         * Invoked on `SERVER_STOPPING` BEFORE `playerList.saveAll()`, `ioScope.cancel()`, and `DatabaseManager.shutdown()` (`C-5`).
+         */
+        fun flushAllOpenGuisOnShutdown() {
+            val snapshot = openGuis.values.toList()
+            openGuis.clear()
+            for (gui in snapshot) {
+                runCatching {
+                    gui.settleEscrowOnClose(isDeathHook = false, isDisconnectHook = false, synchronousDbFlush = true)
+                }.onFailure { ex ->
+                    Suit.logger.error("Failed to flush open Armory GUI for {} during shutdown", gui.viewer.uuid, ex)
+                }
+            }
         }
 
         internal fun insertIntoInventoryReturningOverflow(
@@ -516,32 +670,76 @@ class SuitArmoryGui private constructor(
             }
         }
 
-        private fun persistOverflowOrDropLastResort(player: ServerPlayer, overflow: List<ItemStack>) {
+        private fun persistOverflowOrDropLastResort(
+            player: ServerPlayer,
+            overflow: List<ItemStack>,
+            prebuiltEntries: List<ArmoryDeliveryItemEntry> = emptyList(),
+            synchronous: Boolean = false,
+            allowGroundDropFallback: Boolean = true
+        ) {
             val handle = DatabaseManager.handleOrNull()
-            val payload = ArmoryDeliveryPayload.fromStacks(overflow, player.level().registryAccess())
+            val payload = if (prebuiltEntries.isNotEmpty() && overflow.isEmpty()) {
+                ArmoryDeliveryPayload(prebuiltEntries)
+            } else {
+                val fromStacks = ArmoryDeliveryPayload.fromStacks(overflow, player.level().registryAccess())
+                if (fromStacks.items.isNotEmpty()) fromStacks else ArmoryDeliveryPayload(prebuiltEntries)
+            }
             if (handle != null && payload.items.isNotEmpty()) {
                 val ownerUuid = player.uuid
-                Suit.ioScope.launch {
-                    try {
-                        SuitArmoryService(handle).createRollbackEscrowDelivery(
-                            ownerUuid = ownerUuid,
-                            payload = payload,
-                            packageType = ArmoryDeliveryPackageType.ROLLBACK_ESCROW
-                        )
-                    } catch (ex: Exception) {
-                        Suit.logger.error(
-                            "Failed to persist ROLLBACK_ESCROW overflow ({} items) for {}",
-                            payload.items.size, ownerUuid, ex
-                        )
+                if (synchronous) {
+                    // SERVER_STOPPING path: run on Dispatchers.IO so INV-THR-001 holds while guaranteeing persistence before DB close.
+                    runBlocking(Dispatchers.IO) {
+                        val saved = withTimeoutOrNull(3_000L) {
+                            runCatching {
+                                SuitArmoryService(handle).createRollbackEscrowDelivery(
+                                    ownerUuid = ownerUuid,
+                                    payload = payload,
+                                    packageType = ArmoryDeliveryPackageType.ROLLBACK_ESCROW
+                                )
+                            }.onFailure { ex ->
+                                Suit.logger.error(
+                                    "CRITICAL: Failed synchronous ROLLBACK_ESCROW flush ({} items, json={}) for {}",
+                                    payload.items.size, payload.toJson(), ownerUuid, ex
+                                )
+                            }.isSuccess
+                        }
+                        if (saved != true) {
+                            Suit.logger.error(
+                                "CRITICAL: Timed out or failed synchronous ROLLBACK_ESCROW flush ({} items, json={}) for {}",
+                                payload.items.size, payload.toJson(), ownerUuid
+                            )
+                        }
+                    }
+                } else {
+                    Suit.ioScope.launch {
+                        try {
+                            SuitArmoryService(handle).createRollbackEscrowDelivery(
+                                ownerUuid = ownerUuid,
+                                payload = payload,
+                                packageType = ArmoryDeliveryPackageType.ROLLBACK_ESCROW
+                            )
+                        } catch (ex: Exception) {
+                            Suit.logger.error(
+                                "CRITICAL: Failed to persist ROLLBACK_ESCROW overflow ({} items, json={}) for {}",
+                                payload.items.size, payload.toJson(), ownerUuid, ex
+                            )
+                        }
                     }
                 }
                 return
             }
-            // Last resort only when DB is offline: drop at player location
-            for (stack in overflow) {
-                if (!stack.isEmpty) {
-                    player.spawnAtLocation(player.level(), stack)
+            if (allowGroundDropFallback) {
+                // Last resort only when DB is offline and player is live in-world
+                for (stack in overflow) {
+                    if (!stack.isEmpty) {
+                        player.spawnAtLocation(player.level(), stack)
+                    }
                 }
+            } else {
+                Suit.logger.error(
+                    "CRITICAL: DB unavailable while persisting disconnected/dead Armory escrow ({} items, json={}) for {}",
+                    payload.items.size, payload.toJson(), player.uuid
+                )
             }
         }
     }

@@ -548,8 +548,11 @@ class SuitArmoryService(
         idempotencyKey: UUID? = null
     ): ArmoryDeliveryRecord = db.dbQuery {
         require(payload.items.isNotEmpty()) { "Rollback escrow payload must not be empty" }
+        val conn = jdbc()
+        // Ensure owner exists in users so armory_deliveries.owner_uuid FK never fails on early disconnect/death (C-5/C-6).
+        ensureUserRow(conn, ownerUuid)
         insertArmoryDeliveryRow(
-            conn = jdbc(),
+            conn = conn,
             ownerUuid = ownerUuid,
             suitUuid = suitUuid,
             packageType = packageType,
@@ -906,6 +909,21 @@ class SuitArmoryService(
                 check(rs.next()) { "Expected RETURNING row from armory_deliveries insert" }
                 rs.toArmoryDeliveryRecord()
             }
+        }
+    }
+
+    private fun ensureUserRow(conn: Connection, userUuid: UUID) {
+        val fallbackName = "u_${userUuid.toString().replace("-", "").take(16)}"
+        conn.prepareStatement(
+            """
+            INSERT INTO users (uuid, username, balance, first_joined_at, last_seen_at)
+            VALUES (?, ?, 0, NOW(), NOW())
+            ON CONFLICT (uuid) DO NOTHING
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, userUuid)
+            stmt.setString(2, fallbackName)
+            stmt.executeUpdate()
         }
     }
 

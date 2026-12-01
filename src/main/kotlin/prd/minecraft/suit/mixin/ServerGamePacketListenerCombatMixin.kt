@@ -13,6 +13,7 @@ import org.spongepowered.asm.mixin.injection.At
 import org.spongepowered.asm.mixin.injection.Inject
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo
 import prd.minecraft.suit.exosuit.SuitCombatModeController
+import prd.minecraft.suit.exosuit.SuitFlightController
 
 /**
  * Intercepts server-side player action / right-click / container-click packets for
@@ -42,6 +43,12 @@ abstract class ServerGamePacketListenerCombatMixin {
         cancellable = true
     )
     private fun suitOnPlayerAction(packet: ServerboundPlayerActionPacket, ci: CallbackInfo) {
+        if (!SuitFlightController.canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
+            if (SuitCombatModeController.isInCombatMode(player.uuid)) {
+                SuitCombatModeController.exitCombatMode(player, notify = false)
+            }
+            return
+        }
         if (packet.action == ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND && player.isShiftKeyDown) {
             if (SuitCombatModeController.toggleCombatMode(player)) {
                 ci.cancel()
@@ -62,6 +69,10 @@ abstract class ServerGamePacketListenerCombatMixin {
     )
     private fun suitOnUseItem(packet: ServerboundUseItemPacket, ci: CallbackInfo) {
         if (!SuitCombatModeController.isInCombatMode(player.uuid)) return
+        if (!SuitFlightController.canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
+            SuitCombatModeController.exitCombatMode(player, notify = false)
+            return
+        }
         if (packet.hand != InteractionHand.MAIN_HAND) {
             ci.cancel()
             return
@@ -84,6 +95,10 @@ abstract class ServerGamePacketListenerCombatMixin {
     )
     private fun suitOnUseItemOn(packet: ServerboundUseItemOnPacket, ci: CallbackInfo) {
         if (!SuitCombatModeController.isInCombatMode(player.uuid)) return
+        if (!SuitFlightController.canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
+            SuitCombatModeController.exitCombatMode(player, notify = false)
+            return
+        }
         if (packet.hand != InteractionHand.MAIN_HAND) {
             ci.cancel()
             return

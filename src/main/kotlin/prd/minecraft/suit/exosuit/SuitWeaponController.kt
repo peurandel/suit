@@ -85,7 +85,84 @@ object SuitWeaponController {
         return WeaponActivationResult(true, next, null)
     }
 
+    private const val BLINK_STEP_BLOCKS: Double = 0.25
+    private const val BLINK_MIN_TRAVEL_BLOCKS: Double = 0.5
+
+    /**
+     * Pure deterministic safe blink destination solver (`C-9`).
+     *
+     * Maps ray samples along `[eyePos, eyePos + lookDir * effectiveDist]` back to candidate player
+     * feet positions (preventing upward ceiling/Nether-bedrock clipping where feet would jump to `eyePos`),
+     * then verifies world-border bounds, vertical world limits (`[minY, maxY]`), full bounding-box
+     * collision (`hasNoCollision`), and unobstructed eye-to-destination line-of-sight (`hasClearPath`).
+     * Returns `null` when no safe landing spot exists so the caller aborts without spending resources.
+     */
+    fun resolveSafeBlinkDestination(
+        eyePos: Vec3,
+        feetPos: Vec3,
+        lookDir: Vec3,
+        maxDist: Double,
+        rayHitDistance: Double,
+        minY: Double,
+        maxY: Double,
+        bboxWidth: Double,
+        bboxHeight: Double,
+        isWithinWorldBorder: (AABB) -> Boolean,
+        hasNoCollision: (AABB) -> Boolean,
+        hasClearPath: (fromEye: Vec3, toCenter: Vec3) -> Boolean = { _, _ -> true }
+    ): Vec3? {
+        val normalizedLook = if (lookDir.lengthSqr() > 1e-9) lookDir.normalize() else return null
+        val eyeHeight = (eyePos.y - feetPos.y).coerceAtLeast(0.0)
+        val halfW = (bboxWidth * 0.5).coerceAtLeast(0.1)
+        val height = bboxHeight.coerceAtLeast(0.5)
+        val maxReach = minOf(maxDist, rayHitDistance).coerceAtLeast(0.0)
+        if (maxReach < BLINK_MIN_TRAVEL_BLOCKS) return null
+
+        fun isValidFeet(candidate: Vec3): Boolean {
+            if (candidate.distanceTo(feetPos) < BLINK_MIN_TRAVEL_BLOCKS) return false
+            val box = AABB(
+                candidate.x - halfW,
+                candidate.y,
+                candidate.z - halfW,
+                candidate.x + halfW,
+                candidate.y + height,
+                candidate.z + halfW
+            )
+            if (box.minY < minY || box.maxY > maxY) return false
+            if (!isWithinWorldBorder(box)) return false
+            if (!hasNoCollision(box)) return false
+            val targetCenter = Vec3(candidate.x, candidate.y + (height * 0.5), candidate.z)
+            if (!hasClearPath(eyePos, targetCenter)) return false
+            return true
+        }
+
+        val totalSteps = kotlin.math.floor(maxReach / BLINK_STEP_BLOCKS).toInt()
+        for (step in totalSteps downTo 1) {
+            val dist = step * BLINK_STEP_BLOCKS
+            if (dist < BLINK_MIN_TRAVEL_BLOCKS) break
+            val rayPoint = eyePos.add(normalizedLook.scale(dist))
+
+            // Primary candidate preserves eye-to-feet offset so looking up NEVER moves feet into a ceiling.
+            val eyeAlignedFeet = Vec3(rayPoint.x, rayPoint.y - eyeHeight, rayPoint.z)
+            if (isValidFeet(eyeAlignedFeet)) {
+                return eyeAlignedFeet
+            }
+
+            // When aiming downward toward a floor, also allow landing with feet directly at the open ray point.
+            if (normalizedLook.y < -0.15) {
+                val floorFeet = Vec3(rayPoint.x, rayPoint.y, rayPoint.z)
+                if (isValidFeet(floorFeet)) {
+                    return floorFeet
+                }
+            }
+        }
+        return null
+    }
+
     fun tryFireMuzzle(player: ServerPlayer, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!SuitFlightController.canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
+            return false
+        }
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
         val carrier = SuitCarrierCodec.readActiveFromStack(chest)
         if (carrier == null) {
@@ -129,6 +206,7 @@ object SuitWeaponController {
 
         lastMuzzleFireMs[player.uuid] = nowMs
         SuitCarrierCodec.updateRuntimeState(chest, eval.nextState)
+        SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, eval.nextState)
 
         val range = if (part.weaponRange > 0.0) part.weaponRange else 24.0
         val baseDamage = if (part.weaponDamage > 0.0f) part.weaponDamage else 4.0f
@@ -204,6 +282,9 @@ object SuitWeaponController {
         slotIndex1Based: Int,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
+        if (!SuitFlightController.canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
+            return false
+        }
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
         val carrier = SuitCarrierCodec.readActiveFromStack(chest)
         if (carrier == null) {
@@ -239,6 +320,44 @@ object SuitWeaponController {
             return false
         }
 
+        val behaviorKey = part.behaviorKey?.uppercase()
+
+        // C-9: pre-validate PHASE_BLINK safe landing destination BEFORE spending fuel, heat, or cooldown.
+        var resolvedBlinkDest: Vec3? = null
+        if (behaviorKey == BEHAVIOR_PHASE_BLINK) {
+            val eye = player.eyePosition
+            val feet = player.position()
+            val look = player.lookAngle
+            val maxDist = if (part.weaponRange > 0.0) part.weaponRange else 12.0
+            val end = eye.add(look.scale(maxDist))
+            val clip = level.clip(ClipContext(eye, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
+            val rayHitDistance = if (clip.type == HitResult.Type.MISS) maxDist else clip.location.distanceTo(eye)
+            val dims = player.getDimensions(player.pose)
+            resolvedBlinkDest = resolveSafeBlinkDestination(
+                eyePos = eye,
+                feetPos = feet,
+                lookDir = look,
+                maxDist = maxDist,
+                rayHitDistance = rayHitDistance,
+                minY = level.minY.toDouble(),
+                maxY = level.maxY.toDouble(),
+                bboxWidth = dims.width.toDouble(),
+                bboxHeight = dims.height.toDouble(),
+                isWithinWorldBorder = { box -> level.worldBorder.isWithinBounds(box) },
+                hasNoCollision = { box -> level.noCollision(player, box) },
+                hasClearPath = { fromEye, toCenter ->
+                    val pathClip = level.clip(ClipContext(fromEye, toCenter, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
+                    pathClip.type == HitResult.Type.MISS
+                }
+            )
+            if (resolvedBlinkDest == null) {
+                player.sendOverlayMessage(
+                    Component.literal("[${part.displayName}] 점멸 가능한 안전 공간이 없습니다. (자원 미소비)").withStyle(ChatFormatting.YELLOW)
+                )
+                return false
+            }
+        }
+
         val cooldownKey = "${player.uuid}:$partId"
         val eval = evaluateActivation(
             currentState = carrier.runtimeState,
@@ -256,8 +375,9 @@ object SuitWeaponController {
 
         lastTacticalUseMs[cooldownKey] = nowMs
         SuitCarrierCodec.updateRuntimeState(chest, eval.nextState)
+        SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, eval.nextState)
 
-        when (part.behaviorKey?.uppercase()) {
+        when (behaviorKey) {
             BEHAVIOR_CORROSIVE_AOE -> {
                 val range = if (part.weaponRange > 0.0) part.weaponRange else 36.0
                 val radius = if (part.effectRadius > 0.0) part.effectRadius else 5.0
@@ -280,17 +400,7 @@ object SuitWeaponController {
             }
 
             BEHAVIOR_PHASE_BLINK -> {
-                val eye = player.eyePosition
-                val look = player.lookAngle
-                val maxDist = if (part.weaponRange > 0.0) part.weaponRange else 12.0
-                val end = eye.add(look.scale(maxDist))
-                val clip = level.clip(ClipContext(eye, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
-                val dest = if (clip.type == HitResult.Type.MISS) {
-                    end
-                } else {
-                    val dist = (clip.location.distanceTo(eye) - 0.8).coerceAtLeast(0.0)
-                    eye.add(look.scale(dist))
-                }
+                val dest = resolvedBlinkDest ?: return false
                 level.sendParticles(ParticleTypes.PORTAL, player.x, player.y + 1.0, player.z, 20, 0.4, 0.8, 0.4, 0.1)
                 player.teleportTo(dest.x, dest.y, dest.z)
                 player.resetFallDistance()
@@ -321,7 +431,9 @@ object SuitWeaponController {
                                 targetCarrier.runtimeState, nowMs, targetCarrier.bakedSpec
                             )
                             val drainedHeat = targetState.heat
-                            SuitCarrierCodec.updateRuntimeState(targetChest, targetState.copy(heat = 0.0, lastUpdatedMs = nowMs))
+                            val cooledTargetState = targetState.copy(heat = 0.0, lastUpdatedMs = nowMs)
+                            SuitCarrierCodec.updateRuntimeState(targetChest, cooledTargetState)
+                            SuitFlightController.notifyCarrierRuntimeUpdated(target, targetChest, cooledTargetState)
                             feedbackDamage = (drainedHeat * 0.16).toFloat().coerceIn(4.0f, 16.0f)
                         }
                     }

@@ -167,6 +167,9 @@ object SuitCombatModeController {
             exitCombatMode(player, notify = true)
             return true
         }
+        if (!SuitFlightController.canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
+            return false
+        }
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
         val carrier = SuitCarrierCodec.readActiveFromStack(chest) ?: return false
         if (carrier.loadout == null) {
@@ -221,6 +224,10 @@ object SuitCombatModeController {
      */
     fun handleCombatRightClick(player: ServerPlayer): Boolean {
         if (!activeCombatPlayers.contains(player.uuid)) return false
+        if (!SuitFlightController.canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
+            exitCombatMode(player, notify = false)
+            return false
+        }
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
         val carrier = SuitCarrierCodec.readActiveFromStack(chest)
         if (carrier == null || carrier.loadout == null) {
