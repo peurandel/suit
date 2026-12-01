@@ -13,9 +13,9 @@ Use this workflow for any change touching economy, Bazaar, inventory delivery, o
 ## Steps
 
 1. **Read authoritative references**:
-   - Read `.agent/invariants.md` (all 23 `INV-*` IDs and traceability table).
+   - Read `.agent/invariants.md` (all 28 `INV-*` IDs and traceability table).
    - Read `.agent/testing.md` (Mandatory Concurrency Trigger and required scenarios).
-   - Read `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (historical audit baseline and remaining `A-05` / `INV-THR-002~003` items).
+   - Read `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (historical audit baseline and full `A-01 ~ A-05` resolution history).
 2. **Map affected invariants**:
    - List every impacted `INV-*` ID in the spec/plan and link each to its implementation function, PostgreSQL lock/SQL boundary, and test name.
 3. **Enforce concurrency & recovery rules**:

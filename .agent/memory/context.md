@@ -1,10 +1,11 @@
 # Project Context
 
 ## 현재 단계 (Phase)
-- **현재 위치**: **`Phase 3A-1` 구현 및 격리 DB 동시성 검증 완료 (`ADR-011`) — `Phase 3A-2` 착수 대기**
-  - **`Phase 3A-1` (완료)**: PostgreSQL `V5` `suit_part_definitions` 완전 데이터 주도 부품·코어 레지스트리(`SuitPartRegistry`, `behavior_key` 분리), 거래 가능 물리 코어(`SuitCoreItem`)·부품(`SuitPartItem`) 빈티지 NBT 박제, 4부위 실물 갑옷(`SuitArmorSnapshot`) + 코어별 `ArmorConstraint` + 가변 전술/소프트웨어 슬롯, Polymer 무기고 설비 블록(`ArmoryStationBlock`, `suit:armory_station`) + 개인별 트랜잭션 `sgui` 워크벤치(`ArmoryWorkbenchSession`, `SuitArmoryGui`, 탈부착 회수/소각·봉인·튜닝 수수료·프리셋 보유 부품 자동 배치, `/suit armory` OP 전용), `웅크리기+F` 전투 모드 가상 핫바 우클릭(`SuitCombatModeController`, `ServerGamePacketListenerCombatMixin`), 확정 사망 코어 영구 파괴(`suits` + `suit_cores`) + 4부위 갑옷/`RECOVERABLE` 부품 1회 드롭(`SuitDeathListener`) 구현 및 격리 PostgreSQL `64/64` 통과.
-  - **`Phase 3A-2` (다음 구현 대상)**: 나노 코어 전용 제3 자원 **나노입자**(부위별 내구도↔나노 다이얼, 해제 시 잔여 내구도 환수, 바자 카트리지) 및 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK` 아머스탠드 거치·암호키 노획, `ARMORY_GANTRY` 무기고 전용 착탈, `REMOTE_PARTS_SUMMON` Mk.42 4아머스탠드 파츠 비행 호출).
-- **기준 브랜치**: `feature/phase3-core-armory-and-parts` (`Phase 3A-1` 코드·`V5` SQL·테스트·문서 작업 트리 반영, 커밋 대기)
+- **현재 위치**: **`Phase 3A-1` 구현·커밋 및 격리 DB 동시성 검증 완료 (`ADR-011`) + 마스터 비전·로드맵 문서 동기화 완료 (`ADR-012`) — `Phase 3A-2` 착수 대기**
+  - **`Phase 3A-1` (완료, 커밋 `b345286`)**: PostgreSQL `V5` `suit_part_definitions` 완전 데이터 주도 부품·코어 레지스트리(`SuitPartRegistry`, `behavior_key` 분리), 거래 가능 물리 코어(`SuitCoreItem`)·부품(`SuitPartItem`) 빈티지 NBT 박제, 4부위 실물 갑옷(`SuitArmorSnapshot`) + 코어별 `ArmorConstraint` + 가변 전술/소프트웨어 슬롯, Polymer 무기고 설비 블록(`ArmoryStationBlock`, `suit:armory_station`) + 개인별 트랜잭션 `sgui` 워크벤치(`ArmoryWorkbenchSession`, `SuitArmoryGui`, 탈부착 회수/소각·봉인·튜닝 수수료·프리셋 보유 부품 자동 배치, `/suit armory` OP 전용), `웅크리기+F` 전투 모드 가상 핫바 우클릭(`SuitCombatModeController`, `ServerGamePacketListenerCombatMixin`), 확정 사망 코어 영구 파괴(`suits` + `suit_cores`) + 4부위 갑옷/`RECOVERABLE` 부품 1회 드롭(`SuitDeathListener`) 구현 및 격리 PostgreSQL `64/64` 통과.
+  - **`ADR-012` 마스터 비전 정렬 (완료, `2026-12-01`)**: 살아있는 SF 가상 사회 정체성, 대격변 방어전 계승형 소프트 시즌, 계층형 약탈 + 모선 소형 개인 락커, 수평 중심 발전·다목적 외골격 슈트, 3계층 함선(모선·길드 함선·소형 개인정) + 선체 영속/모듈 파손형 결투, 노-레드스톤 Polymer 산업 설비 & 공장 AI 경쟁/분업형, 등급별 외부 행성, 제한적 구조물 이설 텔레포트 & 오픈 설계도, 5대 비전투 전문직, 탄력 통화(Faucet/Sink), 길드(산업·군사·경제)와 의회 정치(개인 1인 1표/명성) 분리, 이원화 언론 생태계(크로니클러 AI + 플레이어 언론), 사회적 명성 계승·일회성 시즌 보상 분리를 문서에 반영.
+  - **`Phase 3A-2` (다음 구현 대상)**: 나노 코어 전용 제3 자원 **나노입자**(부위별 내구도↔나노 다이얼, 해제 시 잔여 내구도 환수, 바자 카트리지), 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK` 아머스탠드 거치·암호키 노획, `ARMORY_GANTRY` 무기고 전용 착탈, `REMOTE_PARTS_SUMMON` Mk.42 4아머스탠드 파츠 비행 호출), 그리고 **다목적 비전투 유틸리티 슈트 모듈 기초**(채굴·건축·공병 `behavior_key`).
+- **작업 브랜치**: `feature/docs-master-vision-v3` (`feature/phase3-core-armory-and-parts` `b345286`에서 분기 — `ADR-012` 문서 동기화 반영)
 
 ## 현재 구현된 상태 (Minecraft 26.3 클린 베이스)
 - **빌드 및 런타임 환경**:
@@ -43,9 +44,9 @@
   - `SuitDeathListener` & `ServerPlayerDeathMixin`: `ServerPlayer.die` `HEAD` 확정 사망 시점(취소 가능한 `ALLOW_DEATH` 및 토템 보호 통과 이후, 드롭 생성 이전)에만 캐리어 `destroyed = true` 마킹 후 흉갑 슬롯 소거 및 비동기 `DESTROYED` 기록
   - `ImpulseThrusterPhysics` & `SuitFlightController`: 차원별 `AtmosphereProfile` 분리(미등록 차원 진공 `rho0 = 0.0` 기본값), 온라인 착용자 전용 `CustomData` 참조 동일성(`===`) 무복사 캐시, `ActiveSuitOwnershipTracker` 동일 `suit_uuid` 중복 가동 차단(UUID 재발급 금지), 로그아웃·종료 시 `runtime_state` 플러시, 착용 시 비동기 DB `DESTROYED` 대조로 크래시 롤백 좀비 슈트 회수, 암호화 키 검증
   - `MothershipSafezone`: `DynamicParameterRegistry.snapshot().safezone` (`enabled` 토글 포함) 및 `d^2 <= R^2` 제곱거리 기반 안전구역 보호
-  - `SuitItems`: `EXOSUIT_CARRIER` (`suit:exosuit_carrier`), `CIPHER_KEY` (`suit:cipher_key`) 및 *(미커밋 v1 초안)* `SUIT_PART` (`suit:suit_part`) Polymer 서버사이드 아이템 등록
+  - `SuitItems`: `EXOSUIT_CARRIER` (`suit:exosuit_carrier`), `CIPHER_KEY` (`suit:cipher_key`), `SUIT_CORE` (`suit:suit_core`), `SUIT_PART` (`suit:suit_part`), `ARMORY_STATION_BLOCK`/`ARMORY_STATION_ITEM` (`suit:armory_station`) Polymer 서버사이드 아이템·블록 등록
 - **명령어 및 서버 UI (`prd.minecraft.suit.command`, `prd.minecraft.suit.gui`)**:
-  - `BalanceCommand` (`/balance`), `BazaarCommand` (`/bazaar ...`), `SuitCommand` (`/suit buy|claim|impulse|info|config|blueprint|cipher|admin ...` + 미커밋 v1 초안 서브커맨드)
+  - `BalanceCommand` (`/balance`), `BazaarCommand` (`/bazaar ...`), `SuitCommand` (`/suit buy|claim|impulse|info|config|blueprint|cipher|core|part|armory|fire|tactical|admin ...`)
   - `SuitConfigSubcommand`: 일반 유저 조회(`list`, `get`) / OP 변경(`set`, `audit`, `reload`) 분리 및 `Suit.ioScope` 비동기 DB 갱신
   - `SuitBlueprintSubcommand`: 일반 유저 조회(`list`, `info`) / OP 관리(`import`, `export`, `retire`, `reload`)
   - `SuitCipherSubcommand`: 일반 유저 상태 조회(`info`) / OP 명령어 검증(`decrypt`, `rekey`, `unlock`, `admin cipher key`) — 해독 1회 완료 시 중복 해독 차단 및 Rekey/해독 완료 시 인벤토리 1칸 사전 검증 후 물리 키 자동 지급
@@ -58,9 +59,10 @@
   - `ArmoryStationBlock` (`suit:armory_station`, Polymer Smithing Table 투영) & `ArmoryWorkbenchSession` / `SuitArmoryGui`: 개인별 트랜잭션 `sgui` 워크벤치(미적용 부품 100% 반환, `RECOVERABLE`/`DESTROY_ON_REMOVE` 회수·소각, 프리셋 보유 부품 자동 배치, `/suit armory` OP 전용)
   - `SuitCombatModeController` & `ServerGamePacketListenerCombatMixin` & `SuitWeaponController`: `behavior_key` 기반 데이터 주도 무장/전술 실행, `웅크리기+F` Zero-Inventory-Mutation 가상 핫바 오버레이(`1=포구, 2..N=전술, 9=해제`), 해제·인벤토리 클릭·사망·로그아웃 시 즉시 복원
   - `SuitDeathListener`: 확정 사망 시 전투 모드 해제 + 코어(`suits` + `suit_cores`) 영구 파괴 + 4부위 실물 갑옷 및 `RECOVERABLE` 기능 부품 1회 드롭
-- **아직 미구현 (`Phase 3A-2` & `Phase 3B+` 예정)**:
-  - `Phase 3A-2`: 나노 코어 전용 제3 자원 나노입자(내구도 다이얼·환수·바자 카트리지), 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK`, `ARMORY_GANTRY`, `REMOTE_PARTS_SUMMON`)
-  - `Phase 3B+`: 길드 슈트 복호화/Rekey 전용 GUI·월드 설비 블록, 무법자 누더기 리그 4슬롯 비트마스크, 비정형 경매장(Auction House), 공장 AI 2-Tier, 길드 함선 인스턴스·차원추진체 결투·청사진 자동 시공
+- **아직 미구현 (`Phase 3A-2`, `Phase 3B`, `Phase 4` 예정 — `ADR-012`)**:
+  - `Phase 3A-2`: 나노 코어 전용 제3 자원 나노입자(내구도 다이얼·환수·바자 카트리지), 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK`, `ARMORY_GANTRY`, `REMOTE_PARTS_SUMMON`), 다목적 비전투 유틸리티 슈트 모듈 기초(채굴·건축·공병)
+  - `Phase 3B`: 모선 소형 개인 락커, 길드 슈트 복호화/Rekey 전용 GUI·설비 블록, 무법자 누더기 리그 4슬롯 비트마스크, 비정형 경매장, 길드 조직·3계층 함선(길드 함선·소형 개인정)·선체 영속/모듈 파손형 결투, 노-레드스톤 Polymer 산업 설비 기초
+  - `Phase 4`: 등급별 외부 행성·환경 기믹, 공장 AI 2-Tier & 탄력 통화(중앙은행), 개인 기반 모선 의회, 이원화 언론(크로니클러 AI + 플레이어 언론), 틱 분할 청사진 시공 & 제한적 구조물 이설 텔레포트, 대격변 방어전 계승형 소프트 시즌
 
 ## 검증 상태 (2026-11-30)
 - **Phase 3A-1 완료 기준**: 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`) 환경에서 `suit-pg gradle test build --offline --no-daemon --rerun-tasks` 성공 (**16개 스위트 총 64/64 통과, skipped 0건, failures 0건, errors 0건**).
@@ -92,9 +94,9 @@
 - `.agent/specs/phase2_suit_mvp.md`: Phase 2 최소 플레이 루프 MVP (표준 슈트 Mk.1, V3 지급/영구파괴, Impulse 비행, 모선 안전구역, 2% 거래세) 스펙 및 추적표
 - `.agent/specs/feature_bazaar_consistency.md`: 바자 정합성·즉시 지급·정산함 스펙
 - `.agent/specs/bazaar_storage_fee_and_p0_concurrency.md`: 바자 보관료 지연 정산 및 P0 동시성·DB CHECK·SELL escrow·stale DELIVERING runbook 설계서
-- `.agent/specs/feature_space_and_suit.md`: 슈트 및 우주 항해/차원 이동 아키텍처 스펙
-- `.agent/specs/suit_and_weapon_design_v1.1.md`: SF 슈트 커스텀 및 특수 무기 체계 설계서 v1.1
-- `.agent/specs/system_design_v2.md`: 우주 SF 판타지 서버 통합 시스템 기획서 v2.0
-- `.agent/specs/masterplan_v3.md`: 통합 구축 마스터플랜 v3.0
+- `.agent/specs/feature_space_and_suit.md`: 슈트 다목적 역할·3계층 함선·등급별 행성 및 노-레드스톤 Polymer 산업 설비/공장 AI 분업 아키텍처 스펙 (`ADR-012` 개정)
+- `.agent/specs/suit_and_weapon_design_v1.1.md`: SF 슈트 커스텀 및 특수 무기 체계 설계서 v1.1 (`ADR-011` 추록 포함)
+- `.agent/specs/system_design_v2.md`: 우주 SF 판타지 서버 통합 시스템 기획서 v2.1 (`ADR-011`/`ADR-012` 반영 — 대격변 소프트 시즌·계층형 약탈·3계층 함선·Polymer 산업·이원화 언론·정치 분리)
+- `.agent/specs/masterplan_v3.md`: 통합 구축 마스터플랜 v3.1 (`ADR-011`/`ADR-012` 반영)
 - `.agent/specs/infra_fabric_optimization.md`: Fabric 1.21+ 최적화 및 서버 관리 종합 분석 보고서
 - `.agent/plans/roadmap_v1_detail.md`: 우주 SF 서버 개발 상세 로드맵 v1.0

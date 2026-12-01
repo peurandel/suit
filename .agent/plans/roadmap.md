@@ -1,6 +1,6 @@
 # Suit Mod Roadmap & Tasks
 
-> 기준: Minecraft `26.3` (Unobfuscated) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway 클린 베이스 (`.agent/plans/roadmap_v1_detail.md` 및 `ADR-006`/`ADR-007` 동기화)
+> 기준: Minecraft `26.3` (Unobfuscated) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway 클린 베이스 (`.agent/plans/roadmap_v1_detail.md` 및 `ADR-006`/`ADR-007`/`ADR-011`/`ADR-012` 동기화)
 
 ## Phase 0: 개발 기반 완성 (완료)
 - [x] Gradle `9.8.2` + Fabric Loom `1.19.4` + Minecraft `26.3` + Java `25` + Kotlin `2.4.21` 환경 구축
@@ -33,14 +33,25 @@
 - [x] 행성/차원별 대기 상수(`yBase`, `rho0`, `atmosphereHeight`, 미등록 차원 진공 기본값) 분리 및 바자 거래세·보관료·모선 안전구역·물리·모니터 상수의 무중단 동적 변수 전환 (`command/` 패키지 수정 제외)
 - [x] 물리 '암호화 키 아이템'(`CipherKeyItem`, `encryption_uuid`) 및 암호화(`encryption_strength`)/복호화(`decryption_power`) 코드 데이터 기반 구축 (`Phase25CarrierAndCipherTest`, `Phase25PostgresIntegrationTest` 포함 48/48 통과)
 
-## Phase 3: 콘텐츠 심화 & AI/길드 확장 (진행 중)
-> Phase 3A 재설계 스펙: [phase3_core_armory_and_parts_spec.md](file:///home/peurandel/suit/.agent/specs/phase3_core_armory_and_parts_spec.md) / 구현 계획: [phase3a_redesign_plan.md](file:///home/peurandel/suit/.agent/plans/phase3a_redesign_plan.md) (`ADR-011`)
+## Phase 3: 슈트 완결 & 사회·함선·산업 기반 (진행 중 — `ADR-011`/`ADR-012`)
+> Phase 3A 재설계 스펙: [phase3_core_armory_and_parts_spec.md](file:///home/peurandel/suit/.agent/specs/phase3_core_armory_and_parts_spec.md) / 구현 계획: [phase3a_redesign_plan.md](file:///home/peurandel/suit/.agent/plans/phase3a_redesign_plan.md)
 - [x] 동적 거버넌스·디버그 변수(`/suit config`) 및 설계도 관리(`/suit blueprint`, `/suit admin mint [blueprintId]`) 인게임 명령어 연결 (조회 전체 유저 / 변경 OP 분리)
 - [x] 길드 슈트 복호화·Rekey 명령어 우선 검증(`/suit cipher info|decrypt|rekey|unlock`, `/suit admin cipher key` — 1회 해독 완료 시 중복 해독 차단, 인벤토리 사전 검증 후 물리 키 자동 지급)
 - [x] **Phase 3A-1 (재설계 구현·검증 완료)**: 완전 데이터 주도 부품·코어 레지스트리(`V5` `suit_part_definitions` + `behavior_key` 분리), 거래 가능 물리 코어·부품 빈티지 박제, 4부위 실물 갑옷 + 코어별 `ArmorConstraint` + 가변 슬롯, Polymer 무기고 설비 블록 + 개인별 트랜잭션 `sgui` 워크벤치(탈부착 회수·봉인·튜닝 수수료·프리셋 보유 부품 자동 배치, `/suit armory` OP 전용), `웅크리기+F` 전투 모드 가상 핫바 우클릭, 확정 사망 코어 영구 파괴 + 4부위 갑옷/부품 1회 드롭 (`16개 스위트 64/64 통과`, `28/28 INV VERIFIED`)
-- [ ] **Phase 3A-2 (다음 구현 대상)**: 나노 코어 전용 제3 자원 **나노입자**(부위별 내구도↔나노 다이얼, 해제 시 잔여 내구도 환수, 현장 수복·형태 전환, 바자 나노 카트리지) 및 4대 전개 모드 완성(`NANO_DEPLOY`, `ARMOR_STAND_DOCK` 아머스탠드 거치·암호키 노획, `ARMORY_GANTRY` 무기고 전용 착탈, `REMOTE_PARTS_SUMMON` Mk.42 4아머스탠드 파츠 비행 호출)
-- [ ] 길드 슈트 복호화/Rekey 전용 GUI 또는 월드 해독 설비 블록 확장 (`Phase 3B`)
-- [ ] 무법자 누더기 리그(Scrap Modular Rig) 4슬롯 비트마스크 (`Phase 3B`)
-- [ ] 비정형 경매장(Auction House)
-- [ ] 공장 AI 2-Tier (하위 룰 엔진 + 가드레일 → 상위 Hermes LLM)
-- [ ] 길드 함선 인스턴스, 차원추진체 결투, 청사진 자동 시공
+- [ ] **Phase 3A-2 (다음 구현 대상 — 슈트 축 완결)**:
+  - 나노 코어 전용 제3 자원 **나노입자**(부위별 내구도↔나노 다이얼, 해제 시 잔여 내구도 환수, 현장 수복·형태 전환, 바자 나노 카트리지)
+  - 4대 전개 모드 완성(`NANO_DEPLOY`, `ARMOR_STAND_DOCK` 아머스탠드 거치·암호키 노획, `ARMORY_GANTRY` 무기고 전용 착탈, `REMOTE_PARTS_SUMMON` Mk.42 4아머스탠드 파츠 비행 호출)
+  - **다목적 비전투 슈트 유틸 모듈 기초**(`ADR-012`: 채굴 레이저·광맥 스캐너·건축 정밀 호버/도달 보조·공병 수리 빔 등 데이터 주도 `behavior_key` 시드 및 가상 핫바 연동)
+- [ ] **Phase 3B (사회·3계층 함선·노-레드스톤 산업 기반 — `ADR-012`)**:
+  - 모선 **소형 개인 락커**(절대 보호 안전망) 및 길드 슈트 복호화/Rekey 전용 GUI·월드 설비 블록
+  - 무법자 누더기 리그(Scrap Modular Rig) 4슬롯 비트마스크 및 비정형 경매장(Auction House — 순수 상인·감정·빈티지 거래 지원)
+  - 길드 조직(공동 금고·RBAC·외교/용병 계약 — 의회 정치와 분리) 및 **3계층 함선 인스턴스**(길드 함선 + 승선권/객실 임대, 소형 개인정) + 선체 영속·모듈 파손형 결투/차원추진체
+  - **노-레드스톤 Polymer 산업 설비 블록** 기초(수경 농장·정련기·조립기 등 연료/전력 기반 시간차 지연 연산)
+
+## Phase 4: 등급별 행성·AI 경제·의회·언론·건축 이설 & 대격변 소프트 시즌 (`ADR-012`)
+- [ ] **등급별 외부 행성 차원 & 환경 기믹**: 저위험 개척 행성 → 중위험 돌연변이·정예 수호자/드론 행성 → 고위험 극한 환경·희소 촉매·PvP 분쟁 행성
+- [ ] **공장 AI 2-Tier & 탄력 통화(중앙은행)**: 하위 룰 엔진 + 하드 가드레일(지출 10%·창고 20%) → 상위 Hermes LLM, 공장 AI 원자재 매수/모선 공공 조달 Faucet + 중앙은행 부분지급준비·예금 금리·동적 세율 Sink
+- [ ] **개인 기반 모선 의회(Council) 거버넌스**: 길드와 분리된 개인 1인 1표/명성 기반 정책 발의·투표(`COUNCIL` 등급 `system_parameters` 및 모선 항로·문화재 지정)
+- [ ] **이원화 언론 생태계 & 사회적 명성 체계**: 크로니클러 AI(공개 DB 원장만 수집하는 중립 연대기, 비밀 좌표·사적 채팅 제외) + 독립 플레이어 언론/기사 발행 + 박물관·기록보관소·칭호 전시
+- [ ] **건축 청사진 틱 분할 자동 시공 & 제한적 구조물 이설 텔레포트**: 오픈 복제 설계도 거래(커미션 경제), 전투/결투 중 시공 차단, 비전투·고비용·창고 내용물 제외 조건의 구조물 이설, 보존 문화재 현상금·토벌전
+- [ ] **대격변 방어전 계승형 소프트 시즌 파이프라인**: 시즌 말 방어 대상(기록보관소·공장·박물관·문화재 등) 지정 시간 방어 성공 시 다음 시즌 계승 + 청사진·명성·역사 이월 및 일반 경제·장비 초기화
