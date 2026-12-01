@@ -18,15 +18,36 @@ data class SuitFlightState(
     val heat: Double,
     val charges: Int,
     val lastUpdatedMs: Long,
-    val lastChargeRegenMs: Long
+    val lastChargeRegenMs: Long,
+    val overheated: Boolean = false
 ) {
+    /**
+     * Clamps a persisted runtime state to [bakedSpec] bounds (used when re-tuning an existing suit
+     * whose maxFuel/maxHeat/maxImpulseCharges changed, H-1).
+     */
+    fun clampedTo(bakedSpec: SuitBakedSpec): SuitFlightState {
+        val clampedHeat = heat.coerceIn(0.0, bakedSpec.maxHeat)
+        val clampedOverheated = if (overheated) {
+            clampedHeat > bakedSpec.maxHeat * ImpulseThrusterPhysics.OVERHEAT_RECOVERY_RATIO
+        } else {
+            clampedHeat >= bakedSpec.maxHeat - 1e-6
+        }
+        return copy(
+            fuel = fuel.coerceIn(0, bakedSpec.maxFuel),
+            heat = clampedHeat,
+            charges = charges.coerceIn(0, bakedSpec.maxImpulseCharges),
+            overheated = clampedOverheated
+        )
+    }
+
     companion object {
         fun initial(bakedSpec: SuitBakedSpec, nowMs: Long): SuitFlightState = SuitFlightState(
             fuel = bakedSpec.maxFuel,
             heat = 0.0,
             charges = bakedSpec.maxImpulseCharges,
             lastUpdatedMs = nowMs,
-            lastChargeRegenMs = nowMs
+            lastChargeRegenMs = nowMs,
+            overheated = false
         )
 
         fun initial(spec: SuitMk1Spec, nowMs: Long): SuitFlightState =
@@ -50,6 +71,12 @@ data class ImpulseEvaluation(
  * density thrust cap is supplied via [DynamicParameterRegistry.snapshot].
  */
 object ImpulseThrusterPhysics {
+    /**
+     * Hysteresis recovery ratio (`H-4`): once a suit enters overheat lockout (reaching 100% `maxHeat`),
+     * thrusters and weapons remain locked until passive cooling reduces heat to `<= 70%` of `maxHeat`.
+     */
+    const val OVERHEAT_RECOVERY_RATIO: Double = 0.70
+
     /**
      * Local atmospheric density: rho(y) = rho_0 * max(0, 1 - max(0, y - Y_base) / H)
      */
@@ -116,11 +143,20 @@ object ImpulseThrusterPhysics {
             lastRegen = nowMs
         }
 
+        val wasOverheated = state.overheated || state.heat >= bakedSpec.maxHeat - 1e-6
+        val recoveryThreshold = bakedSpec.maxHeat * OVERHEAT_RECOVERY_RATIO
+        val nextOverheated = if (wasOverheated) {
+            cooledHeat > recoveryThreshold
+        } else {
+            cooledHeat >= bakedSpec.maxHeat - 1e-6
+        }
+
         return state.copy(
             heat = cooledHeat,
             charges = charges,
             lastUpdatedMs = max(nowMs, state.lastUpdatedMs),
-            lastChargeRegenMs = lastRegen
+            lastChargeRegenMs = lastRegen,
+            overheated = nextOverheated
         )
     }
 
@@ -144,7 +180,8 @@ object ImpulseThrusterPhysics {
         val fuelCost = ceil(bakedSpec.impulseFuelCost * costMult).toInt().coerceAtLeast(1)
         val heatGain = bakedSpec.impulseHeatGain * costMult
 
-        if (advanced.heat >= bakedSpec.maxHeat) {
+        // H-4: Block firing when locked in overheat hysteresis OR when this impulse would exceed maxHeat.
+        if (advanced.overheated || advanced.heat >= bakedSpec.maxHeat || (advanced.heat + heatGain) > bakedSpec.maxHeat) {
             return ImpulseEvaluation(
                 succeeded = false,
                 failureReason = ImpulseFailureReason.OVERHEATED,
@@ -178,12 +215,15 @@ object ImpulseThrusterPhysics {
             )
         }
 
+        val nextHeat = (advanced.heat + heatGain).coerceAtMost(bakedSpec.maxHeat)
+        val nextOverheated = nextHeat >= bakedSpec.maxHeat - 1e-6
         val nextState = advanced.copy(
             fuel = advanced.fuel - fuelCost,
-            heat = (advanced.heat + heatGain).coerceAtMost(bakedSpec.maxHeat),
+            heat = nextHeat,
             charges = advanced.charges - 1,
             lastUpdatedMs = nowMs,
-            lastChargeRegenMs = if (advanced.charges == bakedSpec.maxImpulseCharges) nowMs else advanced.lastChargeRegenMs
+            lastChargeRegenMs = if (advanced.charges == bakedSpec.maxImpulseCharges) nowMs else advanced.lastChargeRegenMs,
+            overheated = nextOverheated
         )
         return ImpulseEvaluation(
             succeeded = true,

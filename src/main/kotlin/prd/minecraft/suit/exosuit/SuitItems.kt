@@ -70,7 +70,7 @@ object SuitItems {
         val carrierProps = Item.Properties()
             .setId(carrierKey)
             .stacksTo(1)
-            .equippable(EquipmentSlot.CHEST)
+            .equippableUnswappable(EquipmentSlot.CHEST)
         EXOSUIT_CARRIER = Registry.register(
             BuiltInRegistries.ITEM,
             carrierKey,

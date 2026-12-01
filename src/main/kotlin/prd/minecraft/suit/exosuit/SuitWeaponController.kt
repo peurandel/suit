@@ -56,7 +56,7 @@ object SuitWeaponController {
     private val nanoBeamRamp = ConcurrentHashMap<UUID, NanoRampTracker>()
 
     /**
-     * Pure deterministic fuel/heat/cooldown check for unit testing and server execution.
+     * Pure deterministic fuel/heat/cooldown check for unit testing and server execution (`H-4`).
      */
     fun evaluateActivation(
         currentState: SuitFlightState,
@@ -71,18 +71,64 @@ object SuitWeaponController {
         if (lastUsedMs != null && (nowMs - lastUsedMs) < cooldownMs) {
             return WeaponActivationResult(false, advanced, WeaponRejectionReason.COOLDOWN)
         }
-        if (advanced.heat >= bakedSpec.maxHeat || (advanced.heat + heatGain) > bakedSpec.maxHeat) {
+        if (advanced.overheated || advanced.heat >= bakedSpec.maxHeat || (advanced.heat + heatGain) > bakedSpec.maxHeat) {
             return WeaponActivationResult(false, advanced, WeaponRejectionReason.OVERHEATED)
         }
         if (advanced.fuel < fuelCost) {
             return WeaponActivationResult(false, advanced, WeaponRejectionReason.INSUFFICIENT_FUEL)
         }
+        val nextHeat = (advanced.heat + heatGain).coerceAtMost(bakedSpec.maxHeat)
+        val nextOverheated = nextHeat >= bakedSpec.maxHeat - 1e-6
         val next = advanced.copy(
             fuel = advanced.fuel - fuelCost,
-            heat = (advanced.heat + heatGain).coerceAtMost(bakedSpec.maxHeat),
-            lastUpdatedMs = nowMs
+            heat = nextHeat,
+            lastUpdatedMs = nowMs,
+            overheated = nextOverheated
         )
         return WeaponActivationResult(true, next, null)
+    }
+
+    /**
+     * Pure deterministic target eligibility check for suit weapons and AoE modules (`H-10`).
+     * Excludes self, dead entities, spectators, creative-mode players, and PvP/friendly-fire protected players.
+     */
+    fun canTargetEntity(
+        isSelf: Boolean,
+        isAlive: Boolean,
+        isSpectator: Boolean,
+        isCreativePlayer: Boolean,
+        isPlayerTarget: Boolean,
+        canHarmPlayerTarget: Boolean
+    ): Boolean {
+        if (isSelf || !isAlive || isSpectator || isCreativePlayer) return false
+        if (isPlayerTarget && !canHarmPlayerTarget) return false
+        return true
+    }
+
+    /**
+     * Pure deterministic AoE hit validation combining spherical distance and line-of-sight wall occlusion (`H-10`).
+     */
+    fun isWithinUnobstructedAoe(
+        center: Vec3,
+        targetCenter: Vec3,
+        radius: Double,
+        hasClearLineOfSight: (from: Vec3, to: Vec3) -> Boolean
+    ): Boolean {
+        if (radius <= 0.0) return false
+        if (center.distanceToSqr(targetCenter) > radius * radius) return false
+        return hasClearLineOfSight(center, targetCenter)
+    }
+
+    private fun canShooterHarm(shooter: ServerPlayer, target: LivingEntity): Boolean {
+        val targetPlayer = target as? ServerPlayer
+        return canTargetEntity(
+            isSelf = target === shooter,
+            isAlive = target.isAlive,
+            isSpectator = target.isSpectator,
+            isCreativePlayer = targetPlayer?.isCreative == true,
+            isPlayerTarget = targetPlayer != null,
+            canHarmPlayerTarget = targetPlayer == null || shooter.canHarmPlayer(targetPlayer)
+        )
     }
 
     private const val BLINK_STEP_BLOCKS: Double = 0.25
@@ -182,6 +228,14 @@ object SuitWeaponController {
             player.sendOverlayMessage(Component.literal("[Suit] 암호화 키가 없어 무장이 잠겨 있습니다.").withStyle(ChatFormatting.RED))
             return false
         }
+        val warmupRemaining = SuitFlightController.getRemainingEquipWarmupMs(player, nowMs)
+        if (warmupRemaining > 0L) {
+            val sec = String.format("%.1f", warmupRemaining / 1000.0)
+            player.sendOverlayMessage(
+                Component.literal("[${carrier.identity.displayName}] 기동 워밍업 중... (${sec}초)").withStyle(ChatFormatting.YELLOW)
+            )
+            return false
+        }
 
         val part = loadout.resolvePart(loadout.muzzlePartId) ?: return false
         val level = player.level()
@@ -205,6 +259,9 @@ object SuitWeaponController {
         }
 
         lastMuzzleFireMs[player.uuid] = nowMs
+        if (SuitBehaviorRegistry.isOffensivePart(part)) {
+            SuitFlightController.recordCombatActivity(player.uuid, nowMs)
+        }
         SuitCarrierCodec.updateRuntimeState(chest, eval.nextState)
         SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, eval.nextState)
 
@@ -233,17 +290,19 @@ object SuitWeaponController {
         }
 
         val target = ray.hitEntity
-        if (target != null) {
+        if (target != null && canShooterHarm(player, target)) {
             val targetInSafezone = target is ServerPlayer && MothershipSafezone.isInside(dimId, target.x, target.z)
             if (!targetInSafezone) {
                 val targetLoadout = (target as? ServerPlayer)
                     ?.let { SuitDefenseMitigation.resolveAuthorizedLoadout(it) }
                 when (behavior) {
                     BEHAVIOR_ACOUSTIC_PULSE -> {
-                        // Acoustic cavitation explicitly bypasses spaced/ballistic armor mitigation (v1.1 design)
+                        // Acoustic cavitation explicitly bypasses spaced/ballistic armor mitigation (v1.1 design),
+                        // attributed to shooter via indirectMagic so pvp=false / friendlyFire=false / kill credit work (H-10).
                         val dmg = SuitDefenseMitigation.applyBallisticMitigation(baseDamage, targetLoadout, bypassArmor = true)
-                        target.hurtServer(level, level.damageSources().magic(), dmg)
-                        target.addEffect(MobEffectInstance(MobEffects.SLOWNESS, 30, 1))
+                        if (target.hurtServer(level, level.damageSources().indirectMagic(player, player), dmg)) {
+                            target.addEffect(MobEffectInstance(MobEffects.SLOWNESS, 30, 1))
+                        }
                     }
                     BEHAVIOR_NANO_CORROSIVE_BEAM -> {
                         val prev = nanoBeamRamp[player.uuid]
@@ -311,6 +370,14 @@ object SuitWeaponController {
             player.sendOverlayMessage(Component.literal("[Suit] 암호화 키가 없어 전술 모듈이 잠겨 있습니다.").withStyle(ChatFormatting.RED))
             return false
         }
+        val warmupRemaining = SuitFlightController.getRemainingEquipWarmupMs(player, nowMs)
+        if (warmupRemaining > 0L) {
+            val sec = String.format("%.1f", warmupRemaining / 1000.0)
+            player.sendOverlayMessage(
+                Component.literal("[${carrier.identity.displayName}] 기동 워밍업 중... (${sec}초)").withStyle(ChatFormatting.YELLOW)
+            )
+            return false
+        }
 
         val part = loadout.resolvePart(partId) ?: return false
         val level = player.level()
@@ -374,6 +441,9 @@ object SuitWeaponController {
         }
 
         lastTacticalUseMs[cooldownKey] = nowMs
+        if (SuitBehaviorRegistry.isOffensivePart(part)) {
+            SuitFlightController.recordCombatActivity(player.uuid, nowMs)
+        }
         SuitCarrierCodec.updateRuntimeState(chest, eval.nextState)
         SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, eval.nextState)
 
@@ -382,21 +452,34 @@ object SuitWeaponController {
                 val range = if (part.weaponRange > 0.0) part.weaponRange else 36.0
                 val radius = if (part.effectRadius > 0.0) part.effectRadius else 5.0
                 val dmg = if (part.weaponDamage > 0.0f) part.weaponDamage else 4.0f
-                val ray = traceRay(level, player, player.eyePosition, player.lookAngle, range)
-                val center = ray.hitPos
+                val look = player.lookAngle
+                val ray = traceRay(level, player, player.eyePosition, look, range)
+                // Back off slightly from impact face so wall-hit ray starts outside solid block collider (H-10).
+                val center = ray.hitPos.subtract(look.scale(0.15))
                 val box = AABB(
                     center.x - radius, center.y - radius, center.z - radius,
                     center.x + radius, center.y + radius, center.z + radius
                 )
-                val targets = level.getEntitiesOfClass(LivingEntity::class.java, box) { it != player && it.isAlive }
-                for (target in targets) {
+                val candidates = level.getEntitiesOfClass(LivingEntity::class.java, box) { entity ->
+                    canShooterHarm(player, entity)
+                }
+                var affectedCount = 0
+                for (target in candidates) {
                     if (target is ServerPlayer && MothershipSafezone.isInside(dimId, target.x, target.z)) continue
-                    target.addEffect(MobEffectInstance(MobEffects.GLOWING, 120, 0))
-                    target.addEffect(MobEffectInstance(MobEffects.WEAKNESS, 120, 0))
-                    target.hurtServer(level, level.damageSources().magic(), dmg)
+                    val targetCenter = target.boundingBox.center
+                    val unobstructed = isWithinUnobstructedAoe(center, targetCenter, radius) { from, to ->
+                        level.clip(ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
+                            .type == HitResult.Type.MISS
+                    }
+                    if (!unobstructed) continue
+                    if (target.hurtServer(level, level.damageSources().indirectMagic(player, player), dmg)) {
+                        target.addEffect(MobEffectInstance(MobEffects.GLOWING, 120, 0))
+                        target.addEffect(MobEffectInstance(MobEffects.WEAKNESS, 120, 0))
+                        affectedCount++
+                    }
                 }
                 level.sendParticles(ParticleTypes.FLAME, center.x, center.y, center.z, 24, 2.0, 1.0, 2.0, 0.02)
-                player.sendOverlayMessage(Component.literal("[${part.displayName}] 표식 적용 (${targets.size}기)").withStyle(ChatFormatting.RED))
+                player.sendOverlayMessage(Component.literal("[${part.displayName}] 표식 적용 (${affectedCount}기)").withStyle(ChatFormatting.RED))
             }
 
             BEHAVIOR_PHASE_BLINK -> {
@@ -421,8 +504,9 @@ object SuitWeaponController {
                 val baseDmg = if (part.weaponDamage > 0.0f) part.weaponDamage else 5.0f
                 val ray = traceRay(level, player, player.eyePosition, player.lookAngle, range)
                 val target = ray.hitEntity
-                if (target != null && !(target is ServerPlayer && MothershipSafezone.isInside(dimId, target.x, target.z))) {
+                if (target != null && canShooterHarm(player, target) && !(target is ServerPlayer && MothershipSafezone.isInside(dimId, target.x, target.z))) {
                     var feedbackDamage = baseDmg
+                    var cooledTargetPair: Pair<net.minecraft.world.item.ItemStack, SuitFlightState>? = null
                     if (target is ServerPlayer) {
                         val targetChest = target.getItemBySlot(EquipmentSlot.CHEST)
                         val targetCarrier = SuitCarrierCodec.readActiveFromStack(targetChest)
@@ -431,18 +515,24 @@ object SuitWeaponController {
                                 targetCarrier.runtimeState, nowMs, targetCarrier.bakedSpec
                             )
                             val drainedHeat = targetState.heat
-                            val cooledTargetState = targetState.copy(heat = 0.0, lastUpdatedMs = nowMs)
-                            SuitCarrierCodec.updateRuntimeState(targetChest, cooledTargetState)
-                            SuitFlightController.notifyCarrierRuntimeUpdated(target, targetChest, cooledTargetState)
+                            val cooledTargetState = targetState.copy(heat = 0.0, overheated = false, lastUpdatedMs = nowMs)
+                            cooledTargetPair = targetChest to cooledTargetState
                             feedbackDamage = (drainedHeat * 0.16).toFloat().coerceIn(4.0f, 16.0f)
                         }
                     }
-                    target.hurtServer(level, level.damageSources().magic(), feedbackDamage)
-                    level.sendParticles(ParticleTypes.CRIT, target.x, target.y + 1.0, target.z, 18, 0.5, 0.8, 0.5, 0.1)
-                    player.sendOverlayMessage(
-                        Component.literal("[${part.displayName}] 적중! 고정 피해 ${String.format("%.1f", feedbackDamage)}")
-                            .withStyle(ChatFormatting.GOLD)
-                    )
+                    if (target.hurtServer(level, level.damageSources().indirectMagic(player, player), feedbackDamage)) {
+                        if (target is ServerPlayer && cooledTargetPair != null) {
+                            SuitCarrierCodec.updateRuntimeState(cooledTargetPair.first, cooledTargetPair.second)
+                            SuitFlightController.notifyCarrierRuntimeUpdated(target, cooledTargetPair.first, cooledTargetPair.second)
+                        }
+                        level.sendParticles(ParticleTypes.CRIT, target.x, target.y + 1.0, target.z, 18, 0.5, 0.8, 0.5, 0.1)
+                        player.sendOverlayMessage(
+                            Component.literal("[${part.displayName}] 적중! 고정 피해 ${String.format("%.1f", feedbackDamage)}")
+                                .withStyle(ChatFormatting.GOLD)
+                        )
+                    } else {
+                        player.sendOverlayMessage(Component.literal("[${part.displayName}] 대상에게 피해를 줄 수 없습니다.").withStyle(ChatFormatting.GRAY))
+                    }
                 } else {
                     player.sendOverlayMessage(Component.literal("[${part.displayName}] 사거리 내 대상이 없습니다.").withStyle(ChatFormatting.GRAY))
                 }
@@ -455,11 +545,37 @@ object SuitWeaponController {
         return true
     }
 
-    fun clearPlayerState(playerUuid: UUID) {
-        lastMuzzleFireMs.remove(playerUuid)
+    /**
+     * Clears transient combo ramp state on disconnect while preserving active weapon/tactical
+     * cooldown timestamps (`H-10`) so relogging cannot reset 6-12s tactical cooldowns.
+     */
+    fun clearPlayerState(playerUuid: UUID, nowMs: Long = System.currentTimeMillis()) {
         nanoBeamRamp.remove(playerUuid)
-        val prefix = "$playerUuid:"
-        lastTacticalUseMs.keys.removeIf { it.startsWith(prefix) }
+        pruneExpiredCooldowns(nowMs)
+    }
+
+    internal fun recordCooldownForTest(playerUuid: UUID, partId: String?, nowMs: Long) {
+        if (partId == null) {
+            lastMuzzleFireMs[playerUuid] = nowMs
+        } else {
+            lastTacticalUseMs["$playerUuid:$partId"] = nowMs
+        }
+    }
+
+    internal fun getLastTacticalUseMs(playerUuid: UUID, partId: String): Long? =
+        lastTacticalUseMs["$playerUuid:$partId"]
+
+    internal fun getLastMuzzleFireMs(playerUuid: UUID): Long? =
+        lastMuzzleFireMs[playerUuid]
+
+    private fun pruneExpiredCooldowns(nowMs: Long) {
+        val ttlMs = 300_000L // 5 minutes upper bound well beyond any weapon/tactical cooldown
+        if (lastMuzzleFireMs.size > 256) {
+            lastMuzzleFireMs.entries.removeIf { (_, ts) -> (nowMs - ts) > ttlMs }
+        }
+        if (lastTacticalUseMs.size > 512) {
+            lastTacticalUseMs.entries.removeIf { (_, ts) -> (nowMs - ts) > ttlMs }
+        }
     }
 
     fun clearAllState() {

@@ -61,8 +61,8 @@ data class OrderBookSummary(
     val itemId: String,
     val bestBuyPrice: Long?,
     val bestSellPrice: Long?,
-    val totalBuyVolume: Int,
-    val totalSellVolume: Int
+    val totalBuyVolume: Long,
+    val totalSellVolume: Long
 )
 
 data class BazaarOrderRecord(
@@ -128,7 +128,8 @@ data class BazaarSettlementRecord(
 data class InstantBuyResult(
     val filledQuantity: Int,
     val totalSpent: Long,
-    val trades: List<BazaarTradeRecord>
+    val trades: List<BazaarTradeRecord>,
+    val deliveryReservation: ItemReservation? = null
 )
 
 data class InstantSellResult(

@@ -145,7 +145,10 @@ class BazaarService(
             val orderRemaining = order.remainingAmount
             if (orderRemaining <= 0) continue
 
-            val affordableQty = (availableBalance / order.unitPrice).toInt()
+            // H-6: Clamp before .toInt() so high balances (>= 2^31) never overflow into negative quantities on 1-coin orders.
+            val affordableQty = (availableBalance / order.unitPrice)
+                .coerceAtMost(Int.MAX_VALUE.toLong())
+                .toInt()
             if (affordableQty <= 0) break
 
             val fillQty = minOf(remainingToBuy, orderRemaining, affordableQty)
@@ -205,10 +208,37 @@ class BazaarService(
             updateUserBalance(conn, takerUuid, availableBalance)
         }
 
+        // H-9: Atomically persist a DELIVERING settlement row inside the same DB transaction as coin debit
+        // so crash/OOM/shutdown timeout between DB commit and inventory insertion NEVER evaporates buyer coins.
+        val deliveryReservation = if (totalFilled > 0) {
+            val token = UUID.randomUUID()
+            val settlementId = insertDeliveringItemSettlement(
+                conn = conn,
+                ownerUuid = takerUuid,
+                reason = SettlementReason.INSTANT_BUY_REMAINDER,
+                itemId = itemId,
+                quantity = totalFilled,
+                orderId = trades.lastOrNull()?.orderId,
+                tradeId = trades.lastOrNull()?.id,
+                deliveryToken = token,
+                reservedAt = fillTime
+            )
+            ItemReservation(
+                settlementId = settlementId,
+                ownerUuid = takerUuid,
+                itemId = itemId,
+                itemAmount = totalFilled,
+                deliveryToken = token
+            )
+        } else {
+            null
+        }
+
         InstantBuyResult(
             filledQuantity = totalFilled,
             totalSpent = totalSpent,
-            trades = trades
+            trades = trades,
+            deliveryReservation = deliveryReservation
         )
     }
 
@@ -555,6 +585,7 @@ class BazaarService(
 
     /**
      * Preserves undelivered items from an instant buy/sell capacity race as an AVAILABLE settlement (INV-INST-004).
+     * Auto-ensures the `users` row exists (`H-8`) so fallback storage never fails on a missing user FK.
      */
     suspend fun createFallbackItemSettlement(
         ownerUuid: UUID,
@@ -565,8 +596,10 @@ class BazaarService(
         tradeId: Long? = null
     ): Long = db.dbQuery {
         require(quantity > 0) { "quantity must be positive" }
+        val conn = jdbc()
+        ensureUserRow(conn, ownerUuid)
         insertItemSettlement(
-            conn = jdbc(),
+            conn = conn,
             ownerUuid = ownerUuid,
             reason = reason,
             itemId = itemId,
@@ -575,6 +608,18 @@ class BazaarService(
             tradeId = tradeId,
             parentSettlementId = null
         )
+    }
+
+    /**
+     * Read-only pre-flight check verifying [itemId] is currently registered and active in `bazaar_items` (`H-8`).
+     */
+    suspend fun isActiveItem(itemId: String): Boolean = db.dbQuery {
+        jdbc().prepareStatement("SELECT active FROM bazaar_items WHERE item_id = ?").use { stmt ->
+            stmt.setString(1, itemId)
+            stmt.executeQuery().use { rs ->
+                rs.next() && rs.getBoolean("active")
+            }
+        }
     }
 
     /**
@@ -695,16 +740,17 @@ class BazaarService(
             stmt.setString(1, itemId)
             stmt.executeQuery().use { rs ->
                 if (!rs.next()) {
-                    OrderBookSummary(itemId, null, null, 0, 0)
+                    OrderBookSummary(itemId, null, null, 0L, 0L)
                 } else {
                     val bestBuy = rs.getObject("best_buy_price")?.let { (it as Number).toLong() }
                     val bestSell = rs.getObject("best_sell_price")?.let { (it as Number).toLong() }
+                    // H-7: Read BIGINT SUM(...) via getLong so high aggregate order volume never throws 22003 DoS.
                     OrderBookSummary(
                         itemId = itemId,
                         bestBuyPrice = bestBuy,
                         bestSellPrice = bestSell,
-                        totalBuyVolume = rs.getInt("total_buy_volume"),
-                        totalSellVolume = rs.getInt("total_sell_volume")
+                        totalBuyVolume = rs.getLong("total_buy_volume"),
+                        totalSellVolume = rs.getLong("total_sell_volume")
                     )
                 }
             }
@@ -987,6 +1033,58 @@ class BazaarService(
             stmt.setTimestamp(6, Timestamp.from(clock.instant()))
             stmt.executeQuery().use { rs ->
                 check(rs.next()) { "Expected RETURNING id from coin settlement insert" }
+                rs.getLong("id")
+            }
+        }
+    }
+
+    private fun ensureUserRow(conn: Connection, userUuid: UUID) {
+        conn.prepareStatement(
+            """
+            INSERT INTO users (uuid, username, balance, first_joined_at, last_seen_at)
+            VALUES (?, ?, 0, NOW(), NOW())
+            ON CONFLICT (uuid) DO NOTHING
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, userUuid)
+            stmt.setString(2, "player_${userUuid.toString().take(8)}")
+            stmt.executeUpdate()
+        }
+    }
+
+    private fun insertDeliveringItemSettlement(
+        conn: Connection,
+        ownerUuid: UUID,
+        reason: SettlementReason,
+        itemId: String,
+        quantity: Int,
+        orderId: Long?,
+        tradeId: Long?,
+        deliveryToken: UUID,
+        reservedAt: Instant
+    ): Long {
+        val sql = """
+            INSERT INTO bazaar_settlements (
+                owner_uuid, kind, reason, item_id, coin_amount, initial_item_amount, item_amount,
+                order_id, trade_id, parent_settlement_id, status, delivery_token, reserved_at, created_at
+            )
+            VALUES (?, 'ITEM', ?, ?, 0, ?, ?, ?, ?, NULL, 'DELIVERING', ?, ?, ?)
+            RETURNING id
+        """.trimIndent()
+        val ts = Timestamp.from(reservedAt)
+        return conn.prepareStatement(sql).use { stmt ->
+            stmt.setObject(1, ownerUuid)
+            stmt.setString(2, reason.name)
+            stmt.setString(3, itemId)
+            stmt.setInt(4, quantity)
+            stmt.setInt(5, quantity)
+            if (orderId != null) stmt.setLong(6, orderId) else stmt.setNull(6, Types.BIGINT)
+            if (tradeId != null) stmt.setLong(7, tradeId) else stmt.setNull(7, Types.BIGINT)
+            stmt.setObject(8, deliveryToken)
+            stmt.setTimestamp(9, ts)
+            stmt.setTimestamp(10, ts)
+            stmt.executeQuery().use { rs ->
+                check(rs.next()) { "Expected RETURNING id from delivering item settlement insert" }
                 rs.getLong("id")
             }
         }

@@ -59,6 +59,10 @@ class ArmoryCommitCoordinator<S : Any>(
         plan: WorkbenchCommitPlan
     ): Job? {
         ServerSessionGuard.requireServerThread(runtime, "ArmoryCommitCoordinator.submitCommit")
+        if (Suit.isShuttingDown) {
+            adapter.onUiFeedback(expectedSession, "[Suit Armory] 서버 종료 중이므로 조립/튜닝을 진행할 수 없습니다.", isError = true)
+            return null
+        }
         if (!workbench.beginCommit(plan.commitId)) {
             return null
         }
@@ -544,12 +548,6 @@ class ArmoryCommitCoordinator<S : Any>(
                     val unreturned = adapter.returnEscrowedItems(active, drained)
                     if (unreturned.items.isEmpty()) {
                         adapter.onUiFeedback(active, reasonMessage, isError = true)
-                    } else {
-                        adapter.onUiFeedback(
-                            active,
-                            "$reasonMessage 인벤토리 부족분 ${unreturned.items.size}개는 `/suit claim`으로 보관됩니다.",
-                            isWarning = true
-                        )
                     }
                     unreturned
                 }
@@ -558,20 +556,39 @@ class ArmoryCommitCoordinator<S : Any>(
                 val drained = workbench.rollbackCommitAndDrainDetailed()
                 ArmoryDeliveryPayload(drained.entries)
             }
-        ) { _, payloadToPersist ->
+        ) { validSession, payloadToPersist ->
             if (payloadToPersist.items.isNotEmpty()) {
                 scope.launch {
-                    try {
+                    val persisted = try {
                         armoryService.createRollbackEscrowDelivery(
                             ownerUuid = playerUuid,
                             payload = payloadToPersist,
                             packageType = ArmoryDeliveryPackageType.ROLLBACK_ESCROW
                         )
+                        true
                     } catch (ex: Exception) {
                         Suit.logger.error(
-                            "CRITICAL: failed to persist ROLLBACK_ESCROW ({} items) for offline/full-inventory player {}",
-                            payloadToPersist.items.size, playerUuid, ex
+                            "CRITICAL: failed to persist ROLLBACK_ESCROW ({} items, json={}) for offline/full-inventory player {}",
+                            payloadToPersist.items.size, payloadToPersist.toJson(), playerUuid, ex
                         )
+                        false
+                    }
+                    if (validSession) {
+                        ServerSessionGuard.runOnValidatedSession(runtime, playerUuid, expectedSession) { active ->
+                            if (persisted) {
+                                adapter.onUiFeedback(
+                                    active,
+                                    "$reasonMessage 인벤토리 부족분 ${payloadToPersist.items.size}개는 `/suit claim`으로 안전 보관되었습니다.",
+                                    isWarning = true
+                                )
+                            } else {
+                                adapter.onUiFeedback(
+                                    active,
+                                    "$reasonMessage 경고: 인벤토리 부족분 ${payloadToPersist.items.size}개의 DB 보관에 실패했습니다. 관리자에게 문의하세요.",
+                                    isError = true
+                                )
+                            }
+                        }
                     }
                 }
             }

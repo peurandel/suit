@@ -191,6 +191,10 @@ object SuitCommand {
                 )
                 .then(
                     Commands.literal("impulse")
+                        .requires { source ->
+                            source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
+                                source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
+                        }
                         .executes { ctx ->
                             val player = ctx.source.playerOrException
                             if (SuitFlightController.tryTriggerImpulse(player)) 1 else 0

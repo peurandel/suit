@@ -40,6 +40,14 @@ object Suit : ModInitializer {
      */
     val ioScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /**
+     * Set to `true` at the start of `SERVER_STOPPING` to reject new financial/armory mutations
+     * while in-flight DB transactions drain cleanly (`H-9`).
+     */
+    @Volatile
+    var isShuttingDown: Boolean = false
+        private set
+
     override fun onInitialize() {
         logger.info("Initializing Suit server mod (modId={})", MOD_ID)
 
@@ -74,12 +82,14 @@ object Suit : ModInitializer {
         }
 
         ServerLifecycleEvents.SERVER_STARTED.register {
+            isShuttingDown = false
             ServerSessionGuard.bindServerThread(Thread.currentThread())
             StaleDeliveryMonitor.start()
         }
 
         ServerLifecycleEvents.SERVER_STOPPING.register {
-            logger.info("Server stopping: flushing open Armory GUIs and draining in-flight Suit IO jobs")
+            isShuttingDown = true
+            logger.info("Server stopping: blocking new transactions, flushing open Armory GUIs, and draining in-flight Suit IO jobs")
             StaleDeliveryMonitor.stop()
             // C-5: Flush open Armory GUI escrows BEFORE playerList.saveAll() and BEFORE shutting down DB/ioScope.
             SuitArmoryGui.flushAllOpenGuisOnShutdown()

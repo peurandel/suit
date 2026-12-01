@@ -38,9 +38,38 @@ sealed class ArmoryDeliveryItemEntry {
         val deploymentMode: SuitDeploymentMode,
         val sealed: Boolean,
         val tuningCount: Int,
-        val cipher: SuitCipherSlot
+        val cipher: SuitCipherSlot,
+        val blueprintRevision: Int = 1,
+        val trimPattern: String? = null,
+        val trimMaterial: String? = null,
+        val runtimeState: SuitFlightState? = null
     ) : ArmoryDeliveryItemEntry() {
         override fun label(): String = displayName
+
+        fun toCarrierData(nowMs: Long = System.currentTimeMillis()): SuitCarrierData {
+            val resolvedRuntime = runtimeState?.clampedTo(bakedSpec)
+                ?: SuitFlightState.initial(bakedSpec, nowMs)
+            return SuitCarrierData(
+                identity = SuitCarrierIdentity(
+                    suitUuid = suitUuid,
+                    blueprintId = modelId,
+                    blueprintRevision = blueprintRevision.coerceAtLeast(1),
+                    displayName = displayName,
+                    projectionItemId = projectionItemId,
+                    tintRgb = tintRgb,
+                    trimPattern = trimPattern,
+                    trimMaterial = trimMaterial
+                ),
+                bakedSpec = bakedSpec,
+                runtimeState = resolvedRuntime,
+                cipher = cipher,
+                loadout = loadout,
+                armorSnapshot = armorSnapshot,
+                deploymentMode = deploymentMode,
+                sealed = sealed,
+                tuningCount = tuningCount
+            )
+        }
 
         override fun toItemStack(lookup: HolderLookup.Provider?): ItemStack {
             val assembly = ComposedSuitAssembly(
@@ -58,7 +87,11 @@ sealed class ArmoryDeliveryItemEntry {
             return ExosuitCarrierItem.createAssembledCarrierStack(
                 suitUuid = suitUuid,
                 assembly = assembly,
-                cipher = cipher
+                cipher = cipher,
+                blueprintRevision = blueprintRevision,
+                trimPattern = trimPattern,
+                trimMaterial = trimMaterial,
+                runtimeState = runtimeState
             )
         }
 
@@ -66,9 +99,12 @@ sealed class ArmoryDeliveryItemEntry {
             addProperty("kind", KIND_TUNED_CARRIER)
             addProperty("suit_uuid", suitUuid.toString())
             addProperty("model_id", modelId)
+            addProperty("blueprint_revision", blueprintRevision)
             addProperty("display_name", displayName)
             addProperty("projection_item_id", projectionItemId)
             tintRgb?.let { addProperty("tint_rgb", it) }
+            trimPattern?.let { addProperty("trim_pattern", it) }
+            trimMaterial?.let { addProperty("trim_material", it) }
             add("baked_spec", JsonParser.parseString(bakedSpec.toJson()))
             add("loadout", JsonParser.parseString(loadout.toJson()))
             armorSnapshot?.takeIf { !it.isEmpty }?.let { add("armor_snapshot", JsonParser.parseString(it.toJson())) }
@@ -80,6 +116,16 @@ sealed class ArmoryDeliveryItemEntry {
                 addProperty("encryption_strength", cipher.encryptionStrength)
                 addProperty("decryption_progress", cipher.decryptionProgress)
             })
+            runtimeState?.let { rt ->
+                add("runtime_state", JsonObject().apply {
+                    addProperty("fuel", rt.fuel)
+                    addProperty("heat", rt.heat)
+                    addProperty("charges", rt.charges)
+                    addProperty("last_updated_ms", rt.lastUpdatedMs)
+                    addProperty("last_charge_regen_ms", rt.lastChargeRegenMs)
+                    addProperty("overheated", rt.overheated)
+                })
+            }
         }
     }
 
@@ -161,6 +207,17 @@ sealed class ArmoryDeliveryItemEntry {
                     } else {
                         SuitCipherSlot.UNENCRYPTED
                     }
+                    val runtimeObj = obj.get("runtime_state")?.takeIf { it.isJsonObject }?.asJsonObject
+                    val runtimeState = runtimeObj?.let { rt ->
+                        SuitFlightState(
+                            fuel = rt.get("fuel")?.asInt ?: bakedSpec.maxFuel,
+                            heat = rt.get("heat")?.asDouble ?: 0.0,
+                            charges = rt.get("charges")?.asInt ?: bakedSpec.maxImpulseCharges,
+                            lastUpdatedMs = rt.get("last_updated_ms")?.asLong ?: System.currentTimeMillis(),
+                            lastChargeRegenMs = rt.get("last_charge_regen_ms")?.asLong ?: System.currentTimeMillis(),
+                            overheated = rt.get("overheated")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+                        ).clampedTo(bakedSpec)
+                    }
                     TunedSuitCarrier(
                         suitUuid = suitUuid,
                         modelId = obj.get("model_id").asString,
@@ -173,7 +230,11 @@ sealed class ArmoryDeliveryItemEntry {
                         deploymentMode = mode,
                         sealed = obj.get("sealed")?.asBoolean ?: false,
                         tuningCount = obj.get("tuning_count")?.asInt ?: 0,
-                        cipher = cipher
+                        cipher = cipher,
+                        blueprintRevision = obj.get("blueprint_revision")?.takeIf { !it.isJsonNull }?.asInt?.coerceAtLeast(1) ?: 1,
+                        trimPattern = obj.get("trim_pattern")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() },
+                        trimMaterial = obj.get("trim_material")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() },
+                        runtimeState = runtimeState
                     )
                 }
 
@@ -248,7 +309,11 @@ data class ArmoryDeliveryPayload(
                         deploymentMode = plan.assembly.deploymentMode,
                         sealed = plan.assembly.sealed,
                         tuningCount = plan.assembly.tuningCount,
-                        cipher = existingCarrier.cipher
+                        cipher = existingCarrier.cipher,
+                        blueprintRevision = existingCarrier.identity.blueprintRevision,
+                        trimPattern = existingCarrier.identity.trimPattern,
+                        trimMaterial = existingCarrier.identity.trimMaterial,
+                        runtimeState = existingCarrier.runtimeState.clampedTo(plan.assembly.bakedSpec)
                     )
                 )
                 for (partDef in plan.recoveredPartDefinitions) {
@@ -295,7 +360,11 @@ data class ArmoryDeliveryPayload(
                                 deploymentMode = carrier.deploymentMode,
                                 sealed = carrier.sealed,
                                 tuningCount = carrier.tuningCount,
-                                cipher = carrier.cipher
+                                cipher = carrier.cipher,
+                                blueprintRevision = carrier.identity.blueprintRevision,
+                                trimPattern = carrier.identity.trimPattern,
+                                trimMaterial = carrier.identity.trimMaterial,
+                                runtimeState = carrier.runtimeState
                             )
                         )
                         continue

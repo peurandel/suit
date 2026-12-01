@@ -126,7 +126,8 @@ object SuitCarrierCodec {
             heat = runtimeTag.getDoubleOr("heat", 0.0).coerceIn(0.0, bakedSpec.maxHeat),
             charges = runtimeTag.getIntOr("charges", 0).coerceIn(0, bakedSpec.maxImpulseCharges),
             lastUpdatedMs = runtimeTag.getLongOr("last_updated_ms", 0L),
-            lastChargeRegenMs = runtimeTag.getLongOr("last_charge_regen_ms", 0L)
+            lastChargeRegenMs = runtimeTag.getLongOr("last_charge_regen_ms", 0L),
+            overheated = runtimeTag.getBooleanOr("overheated", false)
         )
 
         val cipherTag = suitTag.getCompound(KEY_CIPHER).orElse(null)
@@ -302,6 +303,7 @@ object SuitCarrierCodec {
         putInt("charges", runtimeState.charges)
         putLong("last_updated_ms", runtimeState.lastUpdatedMs)
         putLong("last_charge_regen_ms", runtimeState.lastChargeRegenMs)
+        putBoolean("overheated", runtimeState.overheated)
     }
 
     private fun toCipherCompound(cipher: SuitCipherSlot): CompoundTag = CompoundTag().apply {

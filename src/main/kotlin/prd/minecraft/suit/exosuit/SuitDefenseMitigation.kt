@@ -1,8 +1,8 @@
 package prd.minecraft.suit.exosuit
 
-import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.tags.DamageTypeTags
+import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.EquipmentSlot
 import prd.minecraft.suit.Suit
 import java.util.UUID
@@ -12,12 +12,11 @@ import java.util.UUID
  * and frame `recoilReduction`.
  *
  * - Pure deterministic calculation helpers operate without a live Minecraft server for unit testing.
- * - Server-side `ALLOW_DAMAGE` hook applies projectile and explosion mitigation to players wearing
- *   an active, authorized, cipher-unlocked exosuit using a thread-local reentrancy guard.
+ * - [mitigateIncomingDamage] is invoked directly from `LivingEntityHurtMixin` (`@ModifyVariable` on
+ *   `LivingEntity.hurtServer` `amount`), avoiding `ALLOW_DAMAGE` cancellation+recursion so vanilla
+ *   projectile hit handling (arrow stick-in, Flame, Punch, Tipped Arrows, Piercing, Channeling) stays intact (`H-3`).
  */
 object SuitDefenseMitigation {
-    private val reenteringMitigation = ThreadLocal.withInitial { false }
-
     /**
      * Computes post-mitigation ballistic/projectile damage (`0.0` .. `rawDamage`).
      * `ACOUSTIC_PULSE` explicitly bypasses spaced/ballistic armor mitigation per v1.1 design.
@@ -73,7 +72,7 @@ object SuitDefenseMitigation {
 
     /**
      * Resolves an active, duplicate-free, cipher-unlocked exosuit loadout for [player], or null otherwise.
-     * Shared across vanilla `ALLOW_DAMAGE` mitigation and [SuitWeaponController] raycast hit mitigation.
+     * Shared across `LivingEntityHurtMixin` mitigation and [SuitWeaponController] raycast hit mitigation.
      */
     fun resolveAuthorizedLoadout(player: ServerPlayer): SuitPartLoadout? {
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
@@ -83,34 +82,28 @@ object SuitDefenseMitigation {
         return resolveMitigationLoadout(carrier, isAuthorized, heldKeys)
     }
 
-    fun register() {
-        ServerLivingEntityEvents.ALLOW_DAMAGE.register { entity, damageSource, amount ->
-            if (reenteringMitigation.get()) return@register true
-            if (entity !is ServerPlayer || amount <= 0.0f) return@register true
+    /**
+     * Direct in-place damage modifier invoked from `LivingEntityHurtMixin` (`H-3`).
+     */
+    fun mitigateIncomingDamage(
+        player: ServerPlayer,
+        damageSource: DamageSource,
+        amount: Float
+    ): Float {
+        if (amount <= 0.0f) return amount
+        val isExplosion = damageSource.`is`(DamageTypeTags.IS_EXPLOSION)
+        val isProjectile = damageSource.`is`(DamageTypeTags.IS_PROJECTILE)
+        if (!isExplosion && !isProjectile) return amount
 
-            val isExplosion = damageSource.`is`(DamageTypeTags.IS_EXPLOSION)
-            val isProjectile = damageSource.`is`(DamageTypeTags.IS_PROJECTILE)
-            if (!isExplosion && !isProjectile) return@register true
-
-            val loadout = resolveAuthorizedLoadout(entity) ?: return@register true
-
-            val mitigated = if (isExplosion) {
-                applyExplosionMitigation(amount, loadout)
-            } else {
-                applyBallisticMitigation(amount, loadout)
-            }
-            if (mitigated >= amount - 0.01f) return@register true
-
-            reenteringMitigation.set(true)
-            try {
-                if (mitigated > 0.0f) {
-                    entity.hurtServer(entity.level(), damageSource, mitigated)
-                }
-            } finally {
-                reenteringMitigation.set(false)
-            }
-            false
+        val loadout = resolveAuthorizedLoadout(player) ?: return amount
+        return if (isExplosion) {
+            applyExplosionMitigation(amount, loadout)
+        } else {
+            applyBallisticMitigation(amount, loadout)
         }
-        Suit.logger.info("Registered SuitDefenseMitigation listener for ballistic & explosion armor modules")
+    }
+
+    fun register() {
+        Suit.logger.info("SuitDefenseMitigation active via LivingEntityHurtMixin (H-3 in-place damage mitigation)")
     }
 }

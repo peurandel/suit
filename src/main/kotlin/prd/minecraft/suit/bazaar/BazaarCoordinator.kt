@@ -36,6 +36,10 @@ object BazaarCoordinator {
      *    in an AVAILABLE settlement (INV-INST-004, INV-THR-003).
      */
     private fun requireLivePlayer(player: ServerPlayer, actionLabel: String): Boolean {
+        if (Suit.isShuttingDown) {
+            player.sendSystemMessage(Component.literal("[Bazaar] 서버 종료 중이므로 ${actionLabel}할 수 없습니다."))
+            return false
+        }
         if (ServerSessionGuard.isLivePlayer(player)) return true
         player.sendSystemMessage(Component.literal("[Bazaar] 사망 상태에서는 ${actionLabel}할 수 없습니다. 리스폰 후 다시 시도하세요."))
         return false
@@ -91,30 +95,70 @@ object BazaarCoordinator {
                     return@launch
                 }
 
-                // Deliver filled items on server thread; preserve any remainder as AVAILABLE settlement (INV-INST-004).
-                deliverOrFallback(
-                    server = server,
-                    service = service,
-                    player = player,
-                    playerUuid = playerUuid,
-                    itemId = itemId,
-                    template = template,
-                    quantity = result.filledQuantity,
-                    fallbackReason = SettlementReason.INSTANT_BUY_REMAINDER,
-                    orderId = result.trades.lastOrNull()?.orderId,
-                    tradeId = result.trades.lastOrNull()?.id
-                ) { delivered, remainder ->
-                    val suffix = if (remainder > 0) {
-                        " (인벤토리 부족분 ${remainder}개는 정산함으로 안전 보관됨)"
-                    } else {
-                        ""
-                    }
-                    player.sendSystemMessage(
-                        Component.literal(
-                            "[Bazaar] 즉시 구매 완료: $itemId ${result.filledQuantity}개 (지출: ${result.totalSpent} 코인, 즉시 수령: ${delivered}개)$suffix"
-                        )
+                val reservation = result.deliveryReservation
+                if (reservation == null) {
+                    Suit.logger.error(
+                        "CRITICAL: instantBuy returned filledQuantity={} without deliveryReservation for {} ({})",
+                        result.filledQuantity, playerUuid, itemId
                     )
-                    onComplete()
+                    runOnValidatedPlayer(server, playerUuid, player) {
+                        player.sendSystemMessage(Component.literal("[Bazaar] 즉시 구매 정산 예약 오류가 발생했습니다. 관리자에게 문의하세요."))
+                        onComplete()
+                    }
+                    return@launch
+                }
+
+                // H-9: Deliver via crash-safe 3-step DELIVERING reservation created atomically inside instantBuy.
+                ServerSessionGuard.runWithSessionCheck(
+                    runtime = ServerSessionGuard.minecraftRuntime(server),
+                    playerUuid = playerUuid,
+                    expectedSession = player,
+                    onValidSession = { activePlayer ->
+                        InventoryDelivery.insertUpTo(activePlayer.inventory, template, reservation.itemAmount)
+                    },
+                    onInvalidSession = {
+                        DeliveryInsertResult(requested = reservation.itemAmount, inserted = 0, remainder = reservation.itemAmount)
+                    }
+                ) { stillSameSession, insertResult ->
+                    Suit.ioScope.launch {
+                        try {
+                            val completion = service.finishItemDelivery(
+                                settlementId = reservation.settlementId,
+                                deliveryToken = reservation.deliveryToken,
+                                deliveredQuantity = insertResult.inserted
+                            )
+                            if (stillSameSession) {
+                                runOnValidatedPlayer(server, playerUuid, player) {
+                                    val suffix = when {
+                                        insertResult.remainder <= 0 -> ""
+                                        completion != null -> " (인벤토리 부족분 ${insertResult.remainder}개는 정산함으로 안전 보관됨)"
+                                        else -> " (경고: 정산 확정 기록 확인 필요 #${reservation.settlementId})"
+                                    }
+                                    player.sendSystemMessage(
+                                        Component.literal(
+                                            "[Bazaar] 즉시 구매 완료: $itemId ${result.filledQuantity}개 (지출: ${result.totalSpent} 코인, 즉시 수령: ${insertResult.inserted}개)$suffix"
+                                        )
+                                    )
+                                    onComplete()
+                                }
+                            }
+                        } catch (ex: Exception) {
+                            Suit.logger.error(
+                                "CRITICAL: finishItemDelivery failed after instantBuy insert ({} of {}, settlementId={}, token={}) for {}",
+                                insertResult.inserted, reservation.itemAmount, reservation.settlementId, reservation.deliveryToken, playerUuid, ex
+                            )
+                            if (stillSameSession) {
+                                runOnValidatedPlayer(server, playerUuid, player) {
+                                    player.sendSystemMessage(
+                                        Component.literal(
+                                            "[Bazaar] 즉시 구매 수령 기록 확정 중 오류가 발생했습니다. 관리자에게 문의하세요. (#${reservation.settlementId})"
+                                        )
+                                    )
+                                    onComplete()
+                                }
+                            }
+                        }
+                    }
                 }
             } catch (ex: IllegalArgumentException) {
                 runOnValidatedPlayer(server, playerUuid, player) {
@@ -162,11 +206,11 @@ object BazaarCoordinator {
             return
         }
 
-        // Withdraw items atomically on server thread BEFORE entering IO coroutine.
-        if (!InventoryDelivery.removeExact(player.inventory, template, requestedQuantity)) {
-            val owned = InventoryDelivery.countMatching(player.inventory, template)
+        // Non-mutating pre-check on server thread before async item registration check (H-8).
+        val initialOwned = InventoryDelivery.countMatching(player.inventory, template)
+        if (initialOwned < requestedQuantity) {
             player.sendSystemMessage(
-                Component.literal("[Bazaar] 인벤토리에 아이템이 부족합니다. (요청: ${requestedQuantity}개, 보유: ${owned}개)")
+                Component.literal("[Bazaar] 인벤토리에 아이템이 부족합니다. (요청: ${requestedQuantity}개, 보유: ${initialOwned}개)")
             )
             return
         }
@@ -175,64 +219,116 @@ object BazaarCoordinator {
         val playerUuid = player.uuid
 
         Suit.ioScope.launch {
-            try {
-                val result = service.instantSell(playerUuid, itemId, requestedQuantity, minUnitPrice)
-                if (result.unfilledQuantity > 0) {
-                    deliverOrFallback(
-                        server = server,
-                        service = service,
-                        player = player,
-                        playerUuid = playerUuid,
-                        itemId = itemId,
-                        template = template,
-                        quantity = result.unfilledQuantity,
-                        fallbackReason = SettlementReason.INSTANT_SELL_RETURN,
-                        orderId = null,
-                        tradeId = null
-                    ) { returned, remainder ->
-                        val remainderMsg = if (remainder > 0) " (인벤토리 부족분 ${remainder}개는 정산함 보관)" else ""
-                        if (result.filledQuantity > 0) {
-                            player.sendSystemMessage(
-                                Component.literal(
-                                    "[Bazaar] 즉시 판매 완료: $itemId ${result.filledQuantity}개 판매 (+${result.totalEarned} 코인), 미체결 ${returned}개 반환$remainderMsg"
-                                )
-                            )
-                        } else {
-                            player.sendSystemMessage(
-                                Component.literal("[Bazaar] 즉시 판매 가능한 매수 주문이 없어 ${returned}개를 반환했습니다.$remainderMsg")
-                            )
-                        }
-                        onComplete()
-                    }
-                } else {
-                    runOnValidatedPlayer(server, playerUuid, player) {
-                        player.sendSystemMessage(
-                            Component.literal(
-                                "[Bazaar] 즉시 판매 완료: $itemId ${result.filledQuantity}개 (+${result.totalEarned} 코인)"
-                            )
+            val activeItem = try {
+                service.isActiveItem(itemId)
+            } catch (ex: Exception) {
+                Suit.logger.error("Failed active-item precheck for instantSell {} ({})", playerUuid, itemId, ex)
+                runOnValidatedPlayer(server, playerUuid, player) {
+                    player.sendSystemMessage(Component.literal("[Bazaar] 품목 검증 중 오류가 발생했습니다. 잠시 후 다시 시도하세요."))
+                    onComplete()
+                }
+                return@launch
+            }
+            if (!activeItem) {
+                runOnValidatedPlayer(server, playerUuid, player) {
+                    player.sendSystemMessage(Component.literal("[Bazaar] 바자에 등록되지 않았거나 비활성화된 품목입니다: $itemId"))
+                    onComplete()
+                }
+                return@launch
+            }
+
+            // Withdraw items atomically on server thread ONLY AFTER DB verified active bazaar item (H-8, INV-INST-005).
+            ServerSessionGuard.runWithSessionCheck(
+                runtime = ServerSessionGuard.minecraftRuntime(server),
+                playerUuid = playerUuid,
+                expectedSession = player,
+                onValidSession = { activePlayer ->
+                    if (Suit.isShuttingDown) {
+                        activePlayer.sendSystemMessage(Component.literal("[Bazaar] 서버 종료 중이므로 즉시 판매할 수 없습니다."))
+                        false
+                    } else if (!InventoryDelivery.removeExact(activePlayer.inventory, template, requestedQuantity)) {
+                        val owned = InventoryDelivery.countMatching(activePlayer.inventory, template)
+                        activePlayer.sendSystemMessage(
+                            Component.literal("[Bazaar] 인벤토리에 아이템이 부족합니다. (요청: ${requestedQuantity}개, 보유: ${owned}개)")
                         )
                         onComplete()
+                        false
+                    } else {
+                        true
                     }
-                }
-            } catch (ex: Exception) {
-                Suit.logger.error("Instant sell failed for {} ({}); returning {} items", playerUuid, itemId, requestedQuantity, ex)
-                deliverOrFallback(
-                    server = server,
-                    service = service,
-                    player = player,
-                    playerUuid = playerUuid,
-                    itemId = itemId,
-                    template = template,
-                    quantity = requestedQuantity,
-                    fallbackReason = SettlementReason.INSTANT_SELL_RETURN,
-                    orderId = null,
-                    tradeId = null
-                ) { _, remainder ->
-                    val suffix = if (remainder > 0) " (정산함에 ${remainder}개 보관)" else ""
-                    player.sendSystemMessage(
-                        Component.literal("[Bazaar] 판매 실패(${ex.message ?: "오류"}): 아이템을 반환했습니다.$suffix")
-                    )
-                    onComplete()
+                },
+                onInvalidSession = { false }
+            ) { validSession, removed ->
+                if (!validSession || !removed) return@runWithSessionCheck
+                Suit.ioScope.launch {
+                    try {
+                        val result = service.instantSell(playerUuid, itemId, requestedQuantity, minUnitPrice)
+                        if (result.unfilledQuantity > 0) {
+                            deliverOrFallback(
+                                server = server,
+                                service = service,
+                                player = player,
+                                playerUuid = playerUuid,
+                                itemId = itemId,
+                                template = template,
+                                quantity = result.unfilledQuantity,
+                                fallbackReason = SettlementReason.INSTANT_SELL_RETURN,
+                                orderId = null,
+                                tradeId = null
+                            ) { returned, remainder, fallbackSaved ->
+                                val remainderMsg = when {
+                                    remainder <= 0 -> ""
+                                    fallbackSaved -> " (인벤토리 부족분 ${remainder}개는 정산함 보관)"
+                                    else -> " (경고: 인벤토리 부족분 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
+                                }
+                                if (result.filledQuantity > 0) {
+                                    player.sendSystemMessage(
+                                        Component.literal(
+                                            "[Bazaar] 즉시 판매 완료: $itemId ${result.filledQuantity}개 판매 (+${result.totalEarned} 코인), 미체결 ${returned}개 반환$remainderMsg"
+                                        )
+                                    )
+                                } else {
+                                    player.sendSystemMessage(
+                                        Component.literal("[Bazaar] 즉시 판매 가능한 매수 주문이 없어 ${returned}개를 반환했습니다.$remainderMsg")
+                                    )
+                                }
+                                onComplete()
+                            }
+                        } else {
+                            runOnValidatedPlayer(server, playerUuid, player) {
+                                player.sendSystemMessage(
+                                    Component.literal(
+                                        "[Bazaar] 즉시 판매 완료: $itemId ${result.filledQuantity}개 (+${result.totalEarned} 코인)"
+                                    )
+                                )
+                                onComplete()
+                            }
+                        }
+                    } catch (ex: Exception) {
+                        Suit.logger.error("Instant sell failed for {} ({}); returning {} items", playerUuid, itemId, requestedQuantity, ex)
+                        deliverOrFallback(
+                            server = server,
+                            service = service,
+                            player = player,
+                            playerUuid = playerUuid,
+                            itemId = itemId,
+                            template = template,
+                            quantity = requestedQuantity,
+                            fallbackReason = SettlementReason.INSTANT_SELL_RETURN,
+                            orderId = null,
+                            tradeId = null
+                        ) { _, remainder, fallbackSaved ->
+                            val suffix = when {
+                                remainder <= 0 -> ""
+                                fallbackSaved -> " (정산함에 ${remainder}개 보관)"
+                                else -> " (경고: 미반환 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
+                            }
+                            player.sendSystemMessage(
+                                Component.literal("[Bazaar] 판매 실패(${ex.message ?: "오류"}): 아이템을 반환했습니다.$suffix")
+                            )
+                            onComplete()
+                        }
+                    }
                 }
             }
         }
@@ -308,11 +404,11 @@ object BazaarCoordinator {
             return
         }
 
-        // Remove items from inventory on server thread before creating SELL order + escrow ledger.
-        if (!InventoryDelivery.removeExact(player.inventory, template, quantity)) {
-            val owned = InventoryDelivery.countMatching(player.inventory, template)
+        // Non-mutating pre-check on server thread before async item registration check (H-8).
+        val initialOwned = InventoryDelivery.countMatching(player.inventory, template)
+        if (initialOwned < quantity) {
             player.sendSystemMessage(
-                Component.literal("[Bazaar] 인벤토리에 아이템이 부족합니다. (요청: ${quantity}개, 보유: ${owned}개)")
+                Component.literal("[Bazaar] 인벤토리에 아이템이 부족합니다. (요청: ${quantity}개, 보유: ${initialOwned}개)")
             )
             return
         }
@@ -321,35 +417,83 @@ object BazaarCoordinator {
         val playerUuid = player.uuid
 
         Suit.ioScope.launch {
-            try {
-                val order = service.placeSellOrder(playerUuid, itemId, quantity, unitPrice)
+            val activeItem = try {
+                service.isActiveItem(itemId)
+            } catch (ex: Exception) {
+                Suit.logger.error("Failed active-item precheck for placeSellOrder {} ({})", playerUuid, itemId, ex)
                 runOnValidatedPlayer(server, playerUuid, player) {
-                    player.sendSystemMessage(
-                        Component.literal(
-                            "[Bazaar] 매도 주문 #${order.id} 등록 완료: $itemId ${quantity}개 @ ${unitPrice} 코인"
-                        )
-                    )
+                    player.sendSystemMessage(Component.literal("[Bazaar] 품목 검증 중 오류가 발생했습니다. 잠시 후 다시 시도하세요."))
                     onComplete()
                 }
-            } catch (ex: Exception) {
-                Suit.logger.error("placeSellOrder failed for {} ({}); returning {} items", playerUuid, itemId, quantity, ex)
-                deliverOrFallback(
-                    server = server,
-                    service = service,
-                    player = player,
-                    playerUuid = playerUuid,
-                    itemId = itemId,
-                    template = template,
-                    quantity = quantity,
-                    fallbackReason = SettlementReason.CANCEL_SELL_RETURN,
-                    orderId = null,
-                    tradeId = null
-                ) { _, remainder ->
-                    val suffix = if (remainder > 0) " (정산함에 ${remainder}개 보관)" else ""
-                    player.sendSystemMessage(
-                        Component.literal("[Bazaar] 매도 주문 등록 실패(${ex.message ?: "오류"}): 아이템을 반환했습니다.$suffix")
-                    )
+                return@launch
+            }
+            if (!activeItem) {
+                runOnValidatedPlayer(server, playerUuid, player) {
+                    player.sendSystemMessage(Component.literal("[Bazaar] 바자에 등록되지 않았거나 비활성화된 품목입니다: $itemId"))
                     onComplete()
+                }
+                return@launch
+            }
+
+            // Remove items on server thread ONLY AFTER DB verified active bazaar item (H-8).
+            ServerSessionGuard.runWithSessionCheck(
+                runtime = ServerSessionGuard.minecraftRuntime(server),
+                playerUuid = playerUuid,
+                expectedSession = player,
+                onValidSession = { activePlayer ->
+                    if (Suit.isShuttingDown) {
+                        activePlayer.sendSystemMessage(Component.literal("[Bazaar] 서버 종료 중이므로 매도 주문을 등록할 수 없습니다."))
+                        false
+                    } else if (!InventoryDelivery.removeExact(activePlayer.inventory, template, quantity)) {
+                        val owned = InventoryDelivery.countMatching(activePlayer.inventory, template)
+                        activePlayer.sendSystemMessage(
+                            Component.literal("[Bazaar] 인벤토리에 아이템이 부족합니다. (요청: ${quantity}개, 보유: ${owned}개)")
+                        )
+                        onComplete()
+                        false
+                    } else {
+                        true
+                    }
+                },
+                onInvalidSession = { false }
+            ) { validSession, removed ->
+                if (!validSession || !removed) return@runWithSessionCheck
+                Suit.ioScope.launch {
+                    try {
+                        val order = service.placeSellOrder(playerUuid, itemId, quantity, unitPrice)
+                        runOnValidatedPlayer(server, playerUuid, player) {
+                            player.sendSystemMessage(
+                                Component.literal(
+                                    "[Bazaar] 매도 주문 #${order.id} 등록 완료: $itemId ${quantity}개 @ ${unitPrice} 코인"
+                                )
+                            )
+                            onComplete()
+                        }
+                    } catch (ex: Exception) {
+                        Suit.logger.error("placeSellOrder failed for {} ({}); returning {} items", playerUuid, itemId, quantity, ex)
+                        deliverOrFallback(
+                            server = server,
+                            service = service,
+                            player = player,
+                            playerUuid = playerUuid,
+                            itemId = itemId,
+                            template = template,
+                            quantity = quantity,
+                            fallbackReason = SettlementReason.CANCEL_SELL_RETURN,
+                            orderId = null,
+                            tradeId = null
+                        ) { _, remainder, fallbackSaved ->
+                            val suffix = when {
+                                remainder <= 0 -> ""
+                                fallbackSaved -> " (정산함에 ${remainder}개 보관)"
+                                else -> " (경고: 미반환 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
+                            }
+                            player.sendSystemMessage(
+                                Component.literal("[Bazaar] 매도 주문 등록 실패(${ex.message ?: "오류"}): 아이템을 반환했습니다.$suffix")
+                            )
+                            onComplete()
+                        }
+                    }
                 }
             }
         }
@@ -360,6 +504,7 @@ object BazaarCoordinator {
         orderId: Long,
         onComplete: () -> Unit = {}
     ) {
+        if (!requireLivePlayer(player, "주문 취소")) return
         val service = serviceOrNull() ?: run {
             player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
             return
@@ -694,7 +839,7 @@ object BazaarCoordinator {
         fallbackReason: SettlementReason,
         orderId: Long?,
         tradeId: Long?,
-        onValidatedServerResult: (delivered: Int, remainder: Int) -> Unit
+        onValidatedServerResult: (delivered: Int, remainder: Int, fallbackSaved: Boolean) -> Unit
     ) {
         ServerSessionGuard.runWithSessionCheck(
             runtime = ServerSessionGuard.minecraftRuntime(server),
@@ -709,7 +854,7 @@ object BazaarCoordinator {
         ) { stillSameSession, insertResult ->
             if (insertResult.remainder > 0) {
                 Suit.ioScope.launch {
-                    try {
+                    val saved = try {
                         service.createFallbackItemSettlement(
                             ownerUuid = playerUuid,
                             itemId = itemId,
@@ -718,20 +863,22 @@ object BazaarCoordinator {
                             orderId = orderId,
                             tradeId = tradeId
                         )
+                        true
                     } catch (ex: Exception) {
                         Suit.logger.error(
-                            "CRITICAL: failed to persist fallback settlement for {} ({} x{})",
-                            playerUuid, itemId, insertResult.remainder, ex
+                            "CRITICAL: failed to persist fallback settlement for {} (itemId={}, qty={}, reason={}, orderId={}, tradeId={})",
+                            playerUuid, itemId, insertResult.remainder, fallbackReason, orderId, tradeId, ex
                         )
+                        false
                     }
                     if (stillSameSession) {
                         runOnValidatedPlayer(server, playerUuid, player) {
-                            onValidatedServerResult(insertResult.inserted, insertResult.remainder)
+                            onValidatedServerResult(insertResult.inserted, insertResult.remainder, saved)
                         }
                     }
                 }
             } else if (stillSameSession) {
-                onValidatedServerResult(insertResult.inserted, 0)
+                onValidatedServerResult(insertResult.inserted, 0, true)
             }
         }
     }

@@ -257,6 +257,10 @@ object SuitCombatModeController {
     }
 
     private fun handleUnequipAction(player: ServerPlayer, chestStack: ItemStack, carrier: SuitCarrierData) {
+        if (!SuitFlightController.checkUnequipAllowed(player, notify = true)) {
+            sendVirtualHotbar(player, carrier)
+            return
+        }
         if (!InventoryDelivery.canFitAll(player.inventory, chestStack, 1)) {
             player.sendOverlayMessage(
                 Component.literal("[Suit] 인벤토리에 빈 슬롯이 1칸 이상 있어야 슈트를 해제할 수 있습니다.").withStyle(ChatFormatting.RED)

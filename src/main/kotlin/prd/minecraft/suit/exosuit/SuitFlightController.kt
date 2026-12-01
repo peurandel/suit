@@ -98,6 +98,11 @@ enum class SuitReconcileAction {
     BLOCK_UNREGISTERED
 }
 
+sealed class SuitUnequipBlockReason {
+    data class CombatTagged(val remainingMs: Long) : SuitUnequipBlockReason()
+    data object MidAir : SuitUnequipBlockReason()
+}
+
 /**
  * Server-thread Impulse flight controller & ActionBar HUD (Phase 2.5 Hardened Carrier SSOT).
  *
@@ -119,9 +124,12 @@ object SuitFlightController {
         val carrier: SuitCarrierData,
         @Volatile var reconcileState: SuitReconcileState = SuitReconcileState.PENDING,
         @Volatile var reconcileInFlight: Boolean = false,
-        @Volatile var lastReconcileAttemptMs: Long = 0L
+        @Volatile var lastReconcileAttemptMs: Long = 0L,
+        val equippedAtMs: Long = System.currentTimeMillis()
     )
 
+    const val COMBAT_UNEQUIP_LOCK_MS: Long = 10_000L
+    const val EQUIP_WARMUP_MS: Long = 3_000L
     private const val DUPLICATE_WARN_INTERVAL_MS: Long = 5_000L
     private const val UNREGISTERED_WARN_INTERVAL_MS: Long = 5_000L
     private const val RECONCILE_RETRY_BACKOFF_MS: Long = 5_000L
@@ -134,6 +142,84 @@ object SuitFlightController {
     private val lastSneakAirTrigger = ConcurrentHashMap<UUID, Long>()
     private val lastDuplicateWarnMs = ConcurrentHashMap<UUID, Long>()
     private val lastUnregisteredWarnMs = ConcurrentHashMap<UUID, Long>()
+    private val lastCombatActivityMs = ConcurrentHashMap<UUID, Long>()
+
+    /**
+     * Pure deterministic unequip/swap policy (`H-2`, `H-5`):
+     * - Creative players bypass unequip restrictions.
+     * - Players within [COMBAT_UNEQUIP_LOCK_MS] (10s) of taking/dealing damage or offensive weapon use cannot unequip/swap.
+     * - Non-flying players in mid-air cannot unequip/swap suits (blocks hotbar multi-suit air swapping and fall-death dodge).
+     */
+    fun evaluateUnequipBlockReason(
+        isCreative: Boolean,
+        mayFly: Boolean,
+        onGround: Boolean,
+        lastCombatMs: Long?,
+        nowMs: Long
+    ): SuitUnequipBlockReason? {
+        if (isCreative) return null
+        if (lastCombatMs != null) {
+            val elapsed = nowMs - lastCombatMs
+            if (elapsed in 0L until COMBAT_UNEQUIP_LOCK_MS) {
+                return SuitUnequipBlockReason.CombatTagged(COMBAT_UNEQUIP_LOCK_MS - elapsed)
+            }
+        }
+        if (!onGround && !mayFly) {
+            return SuitUnequipBlockReason.MidAir
+        }
+        return null
+    }
+
+    /**
+     * Pure deterministic suit equip warmup calculation (`H-5`):
+     * Newly equipped or swapped suits must complete a 3-second boot warmup before thrusters/weapons fire.
+     */
+    fun remainingEquipWarmupMs(equippedAtMs: Long?, nowMs: Long): Long {
+        if (equippedAtMs == null) return 0L
+        val elapsed = nowMs - equippedAtMs
+        return if (elapsed in 0L until EQUIP_WARMUP_MS) EQUIP_WARMUP_MS - elapsed else 0L
+    }
+
+    fun recordCombatActivity(playerUuid: UUID, nowMs: Long = System.currentTimeMillis()) {
+        lastCombatActivityMs[playerUuid] = nowMs
+        // Lazily prune expired combat tags when map grows large.
+        if (lastCombatActivityMs.size > 512) {
+            lastCombatActivityMs.entries.removeIf { (_, ts) -> (nowMs - ts) >= COMBAT_UNEQUIP_LOCK_MS }
+        }
+    }
+
+    fun checkUnequipAllowed(
+        player: ServerPlayer,
+        notify: Boolean = true,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val reason = evaluateUnequipBlockReason(
+            isCreative = player.isCreative,
+            mayFly = player.abilities.mayfly,
+            onGround = player.onGround(),
+            lastCombatMs = lastCombatActivityMs[player.uuid],
+            nowMs = nowMs
+        ) ?: return true
+
+        if (notify) {
+            val msg = when (reason) {
+                is SuitUnequipBlockReason.CombatTagged -> {
+                    val sec = String.format("%.1f", reason.remainingMs / 1000.0)
+                    "[Suit] 전투/피격 태그 중에는 슈트를 탈착·교체할 수 없습니다. (${sec}초 남음)"
+                }
+                SuitUnequipBlockReason.MidAir ->
+                    "[Suit] 공중에서는 슈트를 탈착·교체할 수 없습니다. 착지 후 시도하세요."
+            }
+            player.sendOverlayMessage(Component.literal(msg).withStyle(ChatFormatting.RED))
+        }
+        return false
+    }
+
+    fun getRemainingEquipWarmupMs(player: ServerPlayer, nowMs: Long = System.currentTimeMillis()): Long {
+        if (player.isCreative) return 0L
+        val cached = wornCache[player.uuid] ?: return 0L
+        return remainingEquipWarmupMs(cached.equippedAtMs, nowMs)
+    }
 
     /**
      * Pure deterministic DB reconciliation outcome classifier (`C-3`).
@@ -196,6 +282,7 @@ object SuitFlightController {
             lastSneakAirTrigger.clear()
             lastDuplicateWarnMs.clear()
             lastUnregisteredWarnMs.clear()
+            lastCombatActivityMs.clear()
             SuitWeaponController.clearAllState()
             SuitCombatModeController.clearAll()
         }
@@ -243,8 +330,7 @@ object SuitFlightController {
                 if (player.isShiftKeyDown && !player.onGround() && player.deltaMovement.y > 0.25) {
                     val lastTrigger = lastSneakAirTrigger[player.uuid] ?: 0L
                     if (nowMs - lastTrigger >= params.sneakJumpCooldownMs) {
-                        lastSneakAirTrigger[player.uuid] = nowMs
-                        tryTriggerImpulse(player, nowMs)
+                        tryTriggerImpulse(player, nowMs, bypassCooldown = false)
                     }
                 }
 
@@ -266,7 +352,8 @@ object SuitFlightController {
 
     fun tryTriggerImpulse(
         player: ServerPlayer,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        bypassCooldown: Boolean = false
     ): Boolean {
         if (!canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
             return false
@@ -299,6 +386,25 @@ object SuitFlightController {
             return false
         }
 
+        // H-5: enforce equip warmup after suit equip/swap and internal cooldown floor.
+        val warmupRemaining = getRemainingEquipWarmupMs(player, nowMs)
+        if (warmupRemaining > 0L) {
+            val sec = String.format("%.1f", warmupRemaining / 1000.0)
+            player.sendOverlayMessage(
+                Component.literal("[${rawCarrier.identity.displayName}] 기동 워밍업 중... (${sec}초)")
+                    .withStyle(ChatFormatting.YELLOW)
+            )
+            return false
+        }
+
+        val params = DynamicParameterRegistry.snapshot()
+        if (!bypassCooldown) {
+            val lastTrigger = lastSneakAirTrigger[player.uuid] ?: 0L
+            if (nowMs - lastTrigger < params.sneakJumpCooldownMs) {
+                return false
+            }
+        }
+
         val server = activeServer ?: player.level().server
         if (!acquireOwnership(server, player, rawCarrier.identity.suitUuid)) {
             warnDuplicateSuit(player, rawCarrier.identity.displayName, rawCarrier.identity.suitUuid, nowMs)
@@ -316,7 +422,6 @@ object SuitFlightController {
             return false
         }
 
-        val params = DynamicParameterRegistry.snapshot()
         val dimId = player.level().dimension().identifier().toString()
         val atmosphere = params.atmosphereForDimension(dimId)
 
@@ -331,7 +436,10 @@ object SuitFlightController {
 
         if (!evaluation.succeeded) {
             val reasonText = when (evaluation.failureReason) {
-                ImpulseFailureReason.OVERHEATED -> "과열 상태! 냉각 대기 중"
+                ImpulseFailureReason.OVERHEATED -> {
+                    val recoveryTarget = (rawCarrier.bakedSpec.maxHeat * ImpulseThrusterPhysics.OVERHEAT_RECOVERY_RATIO).toInt()
+                    if (evaluation.state.overheated) "과열 잠금! ${recoveryTarget}°C 이하로 냉각 필요" else "과열 임계 초과! 냉각 대기 중"
+                }
                 ImpulseFailureReason.NO_CHARGES -> "Impulse 충전 대기 중"
                 ImpulseFailureReason.INSUFFICIENT_FUEL -> "연료 부족"
                 ImpulseFailureReason.CIPHER_LOCKED -> "암호 키 필요"
@@ -342,6 +450,8 @@ object SuitFlightController {
             )
             return false
         }
+
+        lastSneakAirTrigger[player.uuid] = nowMs
 
         // Persist updated runtime_state directly into the carrier ItemStack on discrete Impulse firing.
         SuitCarrierCodec.updateRuntimeState(chest, evaluation.state)
@@ -390,7 +500,8 @@ object SuitFlightController {
             carrier = nextCarrier,
             reconcileState = inheritedState,
             reconcileInFlight = if (sameSuit) existing.reconcileInFlight else false,
-            lastReconcileAttemptMs = if (sameSuit) existing.lastReconcileAttemptMs else 0L
+            lastReconcileAttemptMs = if (sameSuit) existing.lastReconcileAttemptMs else 0L,
+            equippedAtMs = if (sameSuit) existing.equippedAtMs else System.currentTimeMillis()
         )
     }
 
@@ -536,7 +647,8 @@ object SuitFlightController {
             carrier = parsed,
             reconcileState = inheritedState,
             reconcileInFlight = if (shouldStartReconcile) true else (sameSuit && existing.reconcileInFlight),
-            lastReconcileAttemptMs = if (shouldStartReconcile) nowMs else (if (sameSuit) existing.lastReconcileAttemptMs else 0L)
+            lastReconcileAttemptMs = if (shouldStartReconcile) nowMs else (if (sameSuit) existing.lastReconcileAttemptMs else 0L),
+            equippedAtMs = if (sameSuit) existing.equippedAtMs else nowMs
         )
         wornCache[player.uuid] = entry
         if (inheritedState == SuitReconcileState.UNREGISTERED_BLOCKED) {
@@ -746,12 +858,13 @@ object SuitFlightController {
         bakedSpec: SuitBakedSpec
     ) {
         val heatColor = when {
-            state.heat >= bakedSpec.maxHeat * 0.85 -> ChatFormatting.RED
+            state.overheated || state.heat >= bakedSpec.maxHeat * 0.85 -> ChatFormatting.RED
             state.heat >= bakedSpec.maxHeat * 0.5 -> ChatFormatting.GOLD
             else -> ChatFormatting.AQUA
         }
+        val overheatTag = if (state.overheated) " [과열 잠금]" else ""
         val hud = Component.literal(
-            "[${identity.displayName}] 연료 ${state.fuel}/${bakedSpec.maxFuel} | 발열 ${state.heat.toInt()}°C/${bakedSpec.maxHeat.toInt()}°C | Impulse ${state.charges}/${bakedSpec.maxImpulseCharges}"
+            "[${identity.displayName}] 연료 ${state.fuel}/${bakedSpec.maxFuel} | 발열 ${state.heat.toInt()}°C/${bakedSpec.maxHeat.toInt()}°C$overheatTag | Impulse ${state.charges}/${bakedSpec.maxImpulseCharges}"
         ).withStyle(heatColor)
         player.sendOverlayMessage(hud)
     }

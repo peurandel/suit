@@ -207,24 +207,32 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
             suitUuid: UUID,
             assembly: ComposedSuitAssembly,
             cipher: SuitCipherSlot = SuitCipherSlot.UNENCRYPTED,
-            nowMs: Long = System.currentTimeMillis()
+            nowMs: Long = System.currentTimeMillis(),
+            blueprintRevision: Int = 1,
+            trimPattern: String? = null,
+            trimMaterial: String? = null,
+            runtimeState: SuitFlightState? = null
         ): ItemStack {
             val stack = ItemStack(SuitItems.carrierItemOrTestFallback(), 1)
             stack.set(
                 DataComponents.CUSTOM_NAME,
                 Component.literal(assembly.displayName).withStyle(ChatFormatting.AQUA)
             )
+            val resolvedRuntime = runtimeState?.clampedTo(assembly.bakedSpec)
+                ?: SuitFlightState.initial(assembly.bakedSpec, nowMs)
             val data = SuitCarrierData(
                 identity = SuitCarrierIdentity(
                     suitUuid = suitUuid,
                     blueprintId = assembly.modelId,
-                    blueprintRevision = 1,
+                    blueprintRevision = blueprintRevision.coerceAtLeast(1),
                     displayName = assembly.displayName,
                     projectionItemId = assembly.projectionItemId,
-                    tintRgb = assembly.tintRgb
+                    tintRgb = assembly.tintRgb,
+                    trimPattern = trimPattern,
+                    trimMaterial = trimMaterial
                 ),
                 bakedSpec = assembly.bakedSpec,
-                runtimeState = SuitFlightState.initial(assembly.bakedSpec, nowMs),
+                runtimeState = resolvedRuntime,
                 cipher = cipher,
                 loadout = assembly.loadout,
                 armorSnapshot = assembly.armorSnapshot,

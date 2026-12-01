@@ -6,7 +6,9 @@
   "server": [
     "ServerPlayerDeathMixin",
     "ServerGamePacketListenerCombatMixin",
-    "ArmorSlotCipherMixin"
+    "ArmorSlotCipherMixin",
+    "EquippableSwapMixin",
+    "LivingEntityHurtMixin"
   ],
   "injectors": {
     "defaultRequire": 1

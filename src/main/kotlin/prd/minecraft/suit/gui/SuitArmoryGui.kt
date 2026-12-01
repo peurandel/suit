@@ -20,6 +20,7 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.gamerules.GameRules
 import prd.minecraft.suit.Suit
+import prd.minecraft.suit.bazaar.BazaarCoordinator
 import prd.minecraft.suit.bazaar.InventoryDelivery
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
@@ -143,11 +144,12 @@ class SuitArmoryGui private constructor(
                             .withStyle(ChatFormatting.YELLOW)
                     )
                 } else {
-                    persistOverflowOrDropLastResort(viewer, overflow, synchronous = synchronousDbFlush)
-                    viewer.sendSystemMessage(
-                        Component.literal(
-                            "[Suit Armory] 인벤토리 공간 부족으로 미반환 아이템 ${overflow.size}개를 안전 보관했습니다. 공간 확보 후 `/suit claim`으로 수령하세요."
-                        ).withStyle(ChatFormatting.YELLOW)
+                    // H-8: Only confirm safe storage AFTER PostgreSQL commit succeeds; otherwise fall back safely.
+                    persistOverflowOrDropLastResort(
+                        player = viewer,
+                        overflow = overflow,
+                        synchronous = synchronousDbFlush,
+                        notifyPlayerOnResult = true
                     )
                 }
             }
@@ -675,7 +677,8 @@ class SuitArmoryGui private constructor(
             overflow: List<ItemStack>,
             prebuiltEntries: List<ArmoryDeliveryItemEntry> = emptyList(),
             synchronous: Boolean = false,
-            allowGroundDropFallback: Boolean = true
+            allowGroundDropFallback: Boolean = true,
+            notifyPlayerOnResult: Boolean = false
         ) {
             val handle = DatabaseManager.handleOrNull()
             val payload = if (prebuiltEntries.isNotEmpty() && overflow.isEmpty()) {
@@ -684,12 +687,15 @@ class SuitArmoryGui private constructor(
                 val fromStacks = ArmoryDeliveryPayload.fromStacks(overflow, player.level().registryAccess())
                 if (fromStacks.items.isNotEmpty()) fromStacks else ArmoryDeliveryPayload(prebuiltEntries)
             }
+            val server = player.level().server
+            val ownerUuid = player.uuid
+            val overflowCopies = if (allowGroundDropFallback) overflow.map { it.copy() } else emptyList()
+
             if (handle != null && payload.items.isNotEmpty()) {
-                val ownerUuid = player.uuid
                 if (synchronous) {
                     // SERVER_STOPPING path: run on Dispatchers.IO so INV-THR-001 holds while guaranteeing persistence before DB close.
-                    runBlocking(Dispatchers.IO) {
-                        val saved = withTimeoutOrNull(3_000L) {
+                    val persisted = runBlocking(Dispatchers.IO) {
+                        withTimeoutOrNull(3_000L) {
                             runCatching {
                                 SuitArmoryService(handle).createRollbackEscrowDelivery(
                                     ownerUuid = ownerUuid,
@@ -702,27 +708,68 @@ class SuitArmoryGui private constructor(
                                     payload.items.size, payload.toJson(), ownerUuid, ex
                                 )
                             }.isSuccess
-                        }
-                        if (saved != true) {
-                            Suit.logger.error(
-                                "CRITICAL: Timed out or failed synchronous ROLLBACK_ESCROW flush ({} items, json={}) for {}",
-                                payload.items.size, payload.toJson(), ownerUuid
-                            )
-                        }
+                        } == true
+                    }
+                    if (!persisted) {
+                        Suit.logger.error(
+                            "CRITICAL: Timed out or failed synchronous ROLLBACK_ESCROW flush ({} items, json={}) for {}",
+                            payload.items.size, payload.toJson(), ownerUuid
+                        )
+                    } else if (notifyPlayerOnResult) {
+                        player.sendSystemMessage(
+                            Component.literal(
+                                "[Suit Armory] 인벤토리 공간 부족으로 미반환 아이템 ${payload.items.size}개를 안전 보관했습니다. 공간 확보 후 `/suit claim`으로 수령하세요."
+                            ).withStyle(ChatFormatting.YELLOW)
+                        )
                     }
                 } else {
                     Suit.ioScope.launch {
-                        try {
+                        val persisted = try {
                             SuitArmoryService(handle).createRollbackEscrowDelivery(
                                 ownerUuid = ownerUuid,
                                 payload = payload,
                                 packageType = ArmoryDeliveryPackageType.ROLLBACK_ESCROW
                             )
+                            true
                         } catch (ex: Exception) {
                             Suit.logger.error(
                                 "CRITICAL: Failed to persist ROLLBACK_ESCROW overflow ({} items, json={}) for {}",
                                 payload.items.size, payload.toJson(), ownerUuid, ex
                             )
+                            false
+                        }
+                        if (persisted) {
+                            if (notifyPlayerOnResult) {
+                                BazaarCoordinator.runOnValidatedPlayer(server, ownerUuid, player) {
+                                    player.sendSystemMessage(
+                                        Component.literal(
+                                            "[Suit Armory] 인벤토리 공간 부족으로 미반환 아이템 ${payload.items.size}개를 안전 보관했습니다. 공간 확보 후 `/suit claim`으로 수령하세요."
+                                        ).withStyle(ChatFormatting.YELLOW)
+                                    )
+                                }
+                            }
+                        } else if (allowGroundDropFallback && overflowCopies.isNotEmpty()) {
+                            // H-8: DB persistence failed while player is live — drop at feet rather than silently evaporating.
+                            BazaarCoordinator.runOnValidatedPlayer(server, ownerUuid, player) {
+                                for (stack in overflowCopies) {
+                                    if (!stack.isEmpty) {
+                                        player.spawnAtLocation(player.level(), stack)
+                                    }
+                                }
+                                player.sendSystemMessage(
+                                    Component.literal(
+                                        "[Suit Armory] DB 보관에 실패하여 미반환 아이템 ${overflowCopies.size}개를 발밑에 드롭했습니다."
+                                    ).withStyle(ChatFormatting.RED)
+                                )
+                            }
+                        } else if (notifyPlayerOnResult) {
+                            BazaarCoordinator.runOnValidatedPlayer(server, ownerUuid, player) {
+                                player.sendSystemMessage(
+                                    Component.literal(
+                                        "[Suit Armory] 경고: 미반환 아이템 ${payload.items.size}개의 DB 보관에 실패했습니다. 관리자에게 문의하세요."
+                                    ).withStyle(ChatFormatting.RED)
+                                )
+                            }
                         }
                     }
                 }
@@ -734,6 +781,13 @@ class SuitArmoryGui private constructor(
                     if (!stack.isEmpty) {
                         player.spawnAtLocation(player.level(), stack)
                     }
+                }
+                if (notifyPlayerOnResult && overflow.isNotEmpty()) {
+                    player.sendSystemMessage(
+                        Component.literal(
+                            "[Suit Armory] DB 미연결 상태로 미반환 아이템 ${overflow.size}개를 발밑에 드롭했습니다."
+                        ).withStyle(ChatFormatting.YELLOW)
+                    )
                 }
             } else {
                 Suit.logger.error(
