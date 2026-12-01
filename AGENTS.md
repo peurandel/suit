@@ -68,13 +68,15 @@
 
 ---
 
-## 5. 작업 후 문서 동기화 의무
+## 5. 작업 후 문서 동기화 및 히스토리 보관 의무
 
 기능 추가, 버그 수정, 아키텍처 결정 또는 테스트 보강을 마치면 같은 작업 단위에서 아래 문서를 갱신합니다.
+매 작업 시작 시 읽는 활성 문서(`context.md`, `roadmap.md`, `decisions.md`)는 **현재 상태와 예정 작업만 간결하게 유지**하고, 완료된 Phase의 상세 이력·계획서·초기 ADR은 `.agent/history/`로 이관합니다.
 
-- 구현·검증 상태 변경 → `.agent/memory/context.md`
-- 완료/신규 태스크 반영 → `.agent/plans/roadmap.md`
-- 주요 아키텍처 결정 추가 → `.agent/memory/decisions.md`
+- 현재 구현·최근 검증 요약 변경 → `.agent/memory/context.md`
+- 진행 중/신규 태스크 반영 → `.agent/plans/roadmap.md`
+- 완료된 Phase 상세 이력·검증 내역 누적 → `.agent/history/phases.md` (완료된 단계별 계획서는 `.agent/history/plans/`로 이동)
+- 주요 아키텍처 결정 추가 → `.agent/memory/decisions.md` (오래된 ADR 전문은 `.agent/history/decisions_archive.md`로 분리하고 인덱스 표 유지)
 - 불변조건 및 테스트 상태 변경 → `.agent/invariants.md`
 
 ---

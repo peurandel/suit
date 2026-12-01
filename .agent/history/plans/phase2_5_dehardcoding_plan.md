@@ -1,4 +1,6 @@
-# Implementation Plan: Phase 2.5 데이터 주도 기반 개편 (하드코딩 제거·캐리어 `suit` 모델·암호화 키 기반)
+# [ARCHIVED] Implementation Plan: Phase 2.5 데이터 주도 기반 개편 (하드코딩 제거·캐리어 `suit` 모델·암호화 키 기반)
+
+> **[완료·보관 — COMPLETED]** 전 항목 구현 및 검증 완료(`48/48` 통과). 요약 이력은 [phases.md](../phases.md)를 참조하세요.
 
 - **관련 스펙**: `.agent/specs/phase2_5_data_driven_and_cipher_spec.md`
 - **브랜치**: `feature/phase2-5-data-driven-foundation`

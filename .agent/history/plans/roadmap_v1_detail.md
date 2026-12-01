@@ -1,4 +1,7 @@
-# [로드맵] 우주 SF 서버 개발 로드맵 및 착수 가이드 (v1.0)
+# [ARCHIVED] 우주 SF 서버 개발 로드맵 및 착수 가이드 (v1.0)
+
+> **[보관 문서 — ARCHIVED]** 이 문서는 초기 기획 단계(Fabric 1.21+ 기준)의 상세 로드맵 초안입니다.
+> 현재 활성 기준(Minecraft `26.3`, `ADR-006 ~ ADR-012`)은 [roadmap.md](../../plans/roadmap.md)와 [phases.md](../phases.md)를 따릅니다.
 
 # 1. 문서 체계 및 단일 진실 공급원 (Single Source of Truth)
 

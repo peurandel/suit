@@ -1,0 +1,65 @@
+# Completed Phase History
+
+완료된 Phase의 구현 요약, DB 마이그레이션, 주요 커밋 및 격리 테스트 검증 증거를 시간순으로 보존합니다.
+활성 상태와 다음 작업은 [context.md](../memory/context.md)와 [roadmap.md](../plans/roadmap.md)를 참조합니다.
+
+---
+
+## Phase 0: 개발 기반 완성
+- **핵심 구현**:
+  - Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar()`), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Fabric Loom `1.19.4`, Gradle `9.8.2` (Kotlin DSL), Java `25`, Kotlin `2.4.21`.
+  - `AGENTS.md` SSOT 및 `.agent/` 문서 체계, Git Flow(`main`/`develop`/`feature/*`) 구축.
+  - PostgreSQL 16 + HikariCP `6.2.1` + Flyway `11.20.3` + Exposed `1.6.1`, `SUIT_DB_*` / `SUIT_TEST_DB_*` 격리 구성(`ADR-005`, `ADR-007`).
+  - `V1__create_users_table.sql`(`CHECK (balance >= 0)`), `UsersTable`, `UserRepository`, `PlayerJoinListener`.
+  - 서버 사이드 UI/아이템(`eu.pb4:polymer-core:0.18.7+26.3`, `eu.pb4:sgui:2.2.1+26.3`) JiJ 통합.
+  - 환경 이식성·도구 정비(`2026-11-27 ~ 28`): Cloud Shell 영속 PostgreSQL 16 클러스터(`~/.local/share/suit/bin/suit-pg`), `org.gradle.java.home` 머신 로컬 분리(`0ce1deb`), KLS 호환 Java Agent 설정.
+
+---
+
+## Phase 1: 경제 원장 & 바자 코어
+- **핵심 구현**:
+  - `V2__create_bazaar_tables.sql`: `bazaar_items`, `bazaar_orders`, `bazaar_escrow_ledger`, `bazaar_trades`, `bazaar_settlements` + DB `CHECK` 제약(`A-02`), SELL 에스크로 원장(`A-03`), 정산 분할 추적 `initial_item_amount`/`parent_settlement_id`(`A-04`), 분석 복합 인덱스.
+  - `BazaarService` & `BazaarCoordinator`: PostgreSQL `FOR UPDATE` 기반 지정가 주문·즉시 거래·취소·정산함(`AVAILABLE -> DELIVERING -> DELIVERED`), 무잠금 지연 보관료 정산(`LazyStorageFeeCalculator`), stale `DELIVERING` 감시(`StaleDeliveryMonitor`) 및 수동 복구(`/bazaar admin stale`).
+  - `InventoryDelivery` & `BazaarItemResolver`: 36칸 메인 인벤토리 수용량 사전 검사, 컴포넌트 일치 삽입, 원자적 회수.
+  - 명령어(`/balance`, `/bazaar ...`) 및 `sgui` UI(`BazaarMarketGui`, `BazaarSettlementGui`).
+- **감사 기준선**: `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (`A-01 ~ A-04` 해결).
+
+---
+
+## Phase 2: 최소 플레이 루프 MVP & Pre-Phase 3 하드닝
+- **핵심 구현**:
+  - `V3__create_suits_table.sql`: `suits`(`ACTIVE`/`DESTROYED`, 3단계 지급 보존 `AVAILABLE -> DELIVERING -> DELIVERED` + `delivery_token` CHECK, 연료·발열 CHECK), `suit_events`, `bazaar_trades.trade_tax` 및 `(storage_fee + trade_tax) <= total_price` CHECK.
+  - Polymer 커스텀 슈트 Mk.1(`SuitItems`, `StandardSuitMk1Item`), `/suit buy|claim|impulse|info|admin`, `SuitService`, `ImpulseThrusterPhysics`, `SuitFlightController`, `SuitDeathListener`, `MothershipSafezone`, 바자 기본 거래세 2%.
+  - **Pre-Phase 3 하드닝 (`feature/pre-phase3-hardening`, `ADR-009`)**: `SuitEnvironmentMode.PROD` 명시 DB 설정 강제 + `redactJdbcUrl` 마스킹(`A-05` 해결), `ServerSessionGuard`(`INV-THR-001 ~ 003`) 도입.
+- **검증**: `41/41` 통과 (`23/23 INV VERIFIED`).
+
+---
+
+## Phase 2.5: 데이터 주도 기반 개편 & 암호화 키 (`ADR-010`)
+- **주요 커밋**: `171298a`, `d1cadf9`, `70f1eed`, `f4c2a66`, `8d2abb3` (`develop` 병합 완료)
+- **보관 계획서**: [phase2_5_dehardcoding_plan.md](plans/phase2_5_dehardcoding_plan.md)
+- **핵심 구현**:
+  - `V4__create_blueprints_and_system_parameters.sql` (+ 롤백 SQL): `suit_blueprints`, `system_parameters`(19종 시드), `parameter_audit_log`, `suits.blueprint_revision`.
+  - `DynamicParameterRegistry`(`AtomicReference<SystemParameterSnapshot>`), `SuitBlueprintCodec`(`SBP1:` + CRC32), `SuitBlueprintRegistry`.
+  - `SuitCarrierCodec` & `ExosuitCarrierItem`(`suit:exosuit_carrier`): `CUSTOM_DATA["suit"]` 자기완결 모델(불변 `baked_spec`, `runtime_state`, `cipher`, `destroyed`), 무복사 참조 캐시(`===`), `ActiveSuitOwnershipTracker`, `ServerPlayerDeathMixin`(`ServerPlayer.die` `HEAD`).
+  - `CipherKeyItem`(`suit:cipher_key`, `Items.TRIAL_KEY` 투영), `SuitCipherOperations`, 인게임 명령어(`/suit config`, `/suit blueprint`, `/suit cipher`).
+- **검증**: `13개 스위트 48/48 통과, skipped 0건`.
+
+---
+
+## Phase 3A-1: 물리 무기고·데이터 주도 부품·전투 모드·사망 드롭 (`ADR-011`)
+- **주요 커밋**: `6251604` (스펙 재설계), `b345286` (구현·검증 완료)
+- **핵심 구현**:
+  - `V5__create_suit_cores_and_armory.sql` (+ 롤백 SQL): `suit_part_definitions`(22종 시드), 거래 가능 물리 `suit_cores`, `suits` 스냅샷 컬럼(`core_uuid` + `uq_suits_core_uuid`, `deployment_mode`, `sealed`, `tuning_count`, `baked_spec_json`, `loadout_json`, `armor_snapshot_json`), `suit_events`(`ASSEMBLED`/`TUNED`/`SEALED`), `system_parameters` 3종 시드.
+  - `SuitPartRegistry`(DB 로드 + `AtomicReference`), `SuitCoreItem`, `SuitPartItem`(발급 시점 NBT 박제), `SuitArmorSnapshot` & `ArmorConstraintValidator`, `SuitAssemblyComposer`, `SuitArmoryService`.
+  - `ArmoryStationBlock`(`suit:armory_station`, Smithing Table 투영), `ArmoryWorkbenchSession`, `SuitArmoryGui`(개인별 트랜잭션 `sgui`, 탈부착 회수/소각·봉인·튜닝 수수료·프리셋 보유 부품 자동 배치, `/suit armory` OP 전용).
+  - `SuitCombatModeController` & `ServerGamePacketListenerCombatMixin` & `SuitWeaponController`(`웅크리기+F` Zero-Inventory-Mutation 가상 핫바 우클릭).
+  - `SuitDeathListener`: 확정 사망 시 코어(`suits`+`suit_cores`) 영구 파괴 + 4부위 갑옷 및 `RECOVERABLE` 부품 1회 드롭.
+- **검증 (`2026-11-30`, 격리 PostgreSQL 16 `SUIT_TEST_DB_*`)**: **16개 스위트 총 64/64 통과, skipped 0건, `28/28 INV VERIFIED`**:
+  - `SuitBootstrapTest` (1), `DatabaseConfigTest` (6), `DatabasePostgresIntegrationTest` (3), `LazyStorageFeeCalculatorTest` (2), `InventoryDeliveryTest` (4), `BazaarQueryIntegrationTest` (1), `BazaarPostgresConcurrencyIntegrationTest` (9), `ImpulseThrusterPhysicsTest` (4), `Phase25CarrierAndCipherTest` (5), `SuitCipherOperationsTest` (4), `SuitArmoryAndWeaponTest` (7), `SuitArmoryPostgresConcurrencyIntegrationTest` (4), `Phase25PostgresIntegrationTest` (3), `SuitPostgresConcurrencyIntegrationTest` (5), `ServerSessionGuardTest` (4), `ServerThreadSessionPostgresIntegrationTest` (2).
+
+---
+
+## ADR-012 마스터 비전·로드맵 문서 동기화 (`2026-12-01`)
+- **주요 커밋**: `4091919` (`feature/docs-master-vision-v3`)
+- **핵심 내용**: 대격변 방어전 계승형 소프트 시즌, 계층형 약탈 + 모선 소형 개인 락커, 수평 중심 발전·다목적 슈트 플랫폼, 3계층 함선(모선·길드 함선·소형 개인정) + 선체 영속/모듈 파손형 결투, 노-레드스톤 Polymer 산업 설비 & 공장 AI 경쟁/분업형, 등급별 외부 행성, 제한적 구조물 이설 & 오픈 설계도, 5대 비전투 전문직, 탄력 통화(Faucet/Sink), 길드와 의회 정치 분리, 이원화 언론 생태계를 상위 기획 문서에 반영.
