@@ -16,7 +16,11 @@ import prd.minecraft.suit.exosuit.SuitCombatModeController
 
 /**
  * Intercepts server-side player action / right-click / container-click packets for
- * Zero-Inventory-Mutation Combat Mode (`INV-COMBAT-HUD-SAFE`, `REQ-3A1-008`).
+ * Zero-Inventory-Mutation Combat Mode (`INV-COMBAT-HUD-SAFE`, `INV-THR-002`, `REQ-3A1-008`).
+ *
+ * Injects strictly AFTER `PacketUtils.ensureRunningOnSameThread(...)` so all combat,
+ * weapon raycast, entity damage, and inventory/hotbar operations execute once on the
+ * Minecraft server thread rather than on the Netty I/O thread.
  *
  * Strictly filters right-click triggers to [InteractionHand.MAIN_HAND] and suppresses
  * secondary [InteractionHand.OFF_HAND] packets while in Combat Mode to prevent double-firing.
@@ -26,7 +30,17 @@ abstract class ServerGamePacketListenerCombatMixin {
     @Shadow
     lateinit var player: ServerPlayer
 
-    @Inject(method = ["handlePlayerAction"], at = [At("HEAD")], cancellable = true)
+    @Inject(
+        method = ["handlePlayerAction"],
+        at = [
+            At(
+                value = "INVOKE",
+                target = "Lnet/minecraft/network/protocol/PacketUtils;ensureRunningOnSameThread(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;Lnet/minecraft/server/level/ServerLevel;)V",
+                shift = At.Shift.AFTER
+            )
+        ],
+        cancellable = true
+    )
     private fun suitOnPlayerAction(packet: ServerboundPlayerActionPacket, ci: CallbackInfo) {
         if (packet.action == ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND && player.isShiftKeyDown) {
             if (SuitCombatModeController.toggleCombatMode(player)) {
@@ -35,7 +49,17 @@ abstract class ServerGamePacketListenerCombatMixin {
         }
     }
 
-    @Inject(method = ["handleUseItem"], at = [At("HEAD")], cancellable = true)
+    @Inject(
+        method = ["handleUseItem"],
+        at = [
+            At(
+                value = "INVOKE",
+                target = "Lnet/minecraft/network/protocol/PacketUtils;ensureRunningOnSameThread(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;Lnet/minecraft/server/level/ServerLevel;)V",
+                shift = At.Shift.AFTER
+            )
+        ],
+        cancellable = true
+    )
     private fun suitOnUseItem(packet: ServerboundUseItemPacket, ci: CallbackInfo) {
         if (!SuitCombatModeController.isInCombatMode(player.uuid)) return
         if (packet.hand != InteractionHand.MAIN_HAND) {
@@ -47,7 +71,17 @@ abstract class ServerGamePacketListenerCombatMixin {
         }
     }
 
-    @Inject(method = ["handleUseItemOn"], at = [At("HEAD")], cancellable = true)
+    @Inject(
+        method = ["handleUseItemOn"],
+        at = [
+            At(
+                value = "INVOKE",
+                target = "Lnet/minecraft/network/protocol/PacketUtils;ensureRunningOnSameThread(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;Lnet/minecraft/server/level/ServerLevel;)V",
+                shift = At.Shift.AFTER
+            )
+        ],
+        cancellable = true
+    )
     private fun suitOnUseItemOn(packet: ServerboundUseItemOnPacket, ci: CallbackInfo) {
         if (!SuitCombatModeController.isInCombatMode(player.uuid)) return
         if (packet.hand != InteractionHand.MAIN_HAND) {
@@ -59,7 +93,16 @@ abstract class ServerGamePacketListenerCombatMixin {
         }
     }
 
-    @Inject(method = ["handleContainerClick"], at = [At("HEAD")])
+    @Inject(
+        method = ["handleContainerClick"],
+        at = [
+            At(
+                value = "INVOKE",
+                target = "Lnet/minecraft/network/protocol/PacketUtils;ensureRunningOnSameThread(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;Lnet/minecraft/server/level/ServerLevel;)V",
+                shift = At.Shift.AFTER
+            )
+        ]
+    )
     private fun suitOnContainerClick(packet: ServerboundContainerClickPacket, ci: CallbackInfo) {
         if (SuitCombatModeController.isInCombatMode(player.uuid)) {
             SuitCombatModeController.exitCombatMode(player, notify = false)

@@ -159,7 +159,7 @@ object SuitWeaponController {
             val targetInSafezone = target is ServerPlayer && MothershipSafezone.isInside(dimId, target.x, target.z)
             if (!targetInSafezone) {
                 val targetLoadout = (target as? ServerPlayer)
-                    ?.let { SuitCarrierCodec.readActiveFromStack(it.getItemBySlot(EquipmentSlot.CHEST))?.loadout }
+                    ?.let { SuitDefenseMitigation.resolveAuthorizedLoadout(it) }
                 when (behavior) {
                     BEHAVIOR_ACOUSTIC_PULSE -> {
                         // Acoustic cavitation explicitly bypasses spaced/ballistic armor mitigation (v1.1 design)

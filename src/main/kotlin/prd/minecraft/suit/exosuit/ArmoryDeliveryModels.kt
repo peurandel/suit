@@ -363,5 +363,6 @@ sealed class SuitTuneWithDeliveryResult {
 
     data object NotFoundOrDestroyed : SuitTuneWithDeliveryResult()
     data object Sealed : SuitTuneWithDeliveryResult()
+    data class StaleCarrierVersion(val expectedTuningCount: Int, val actualTuningCount: Int) : SuitTuneWithDeliveryResult()
     data class InsufficientFunds(val required: Long, val currentBalance: Long) : SuitTuneWithDeliveryResult()
 }

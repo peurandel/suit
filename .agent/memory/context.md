@@ -20,8 +20,8 @@
   - `gui`(`BazaarMarketGui`, `BazaarSettlementGui`, `SuitArmoryGui`) · `command`(`BalanceCommand`, `BazaarCommand`, `SuitCommand` 및 서브커맨드 4종)
 
 ## 최근 검증 상태 (`2026-12-01`, Phase 3A-1.5 기준)
-- **테스트 & 빌드**: 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `suit-pg gradle test build --offline --no-daemon --rerun-tasks` 통과 — **18개 스위트 총 77/77 통과, skipped 0건, `git diff --check` 통과** (스위트별 상세: [phases.md](../history/phases.md))
-- **불변조건**: [invariants.md](../invariants.md) 기준 **28/28 `VERIFIED`** (`A-01 ~ A-05` + `REQ-HARD-01 ~ 08` + `REQ-ALIGN-01 ~ 02` 검증 완료)
+- **테스트 & 빌드**: 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `suit-pg gradle test build --offline --no-daemon --rerun-tasks` 통과 — **18개 스위트 총 81/81 통과, skipped 0건, `git diff --check` 통과** (스위트별 상세: [phases.md](../history/phases.md))
+- **불변조건**: [invariants.md](../invariants.md) 기준 **28/28 `VERIFIED`** (`A-01 ~ A-05` + `REQ-HARD-01 ~ 08` + `REQ-ALIGN-01 ~ 02` + 코드 리뷰 P0~P3 수정 검증 완료)
 
 ## 활성 계획·스펙 인덱스
 - **활성 계획서**: [roadmap.md](../plans/roadmap.md) · [phase3a_redesign_plan.md](../plans/phase3a_redesign_plan.md)

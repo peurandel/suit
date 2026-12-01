@@ -261,7 +261,7 @@ object SuitCombatModeController {
         player.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY)
         InventoryDelivery.insertUpTo(player.inventory, toStore, 1)
         player.inventory.setChanged()
-        SuitFlightController.clearPlayerTriggerState(player.uuid)
+        SuitFlightController.onSuitUnequipped(player)
         exitCombatMode(player, notify = false)
         player.sendOverlayMessage(
             Component.literal("[Suit] ${carrier.identity.displayName} 해제 완료 (인벤토리 보관)").withStyle(ChatFormatting.YELLOW)

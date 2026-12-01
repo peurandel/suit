@@ -4,6 +4,7 @@ import net.minecraft.core.HolderLookup
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.item.ItemStack
+import java.util.UUID
 
 sealed class WorkbenchInsertResult {
     data class Accepted(val description: String) : WorkbenchInsertResult()
@@ -31,7 +32,7 @@ class WorkbenchInventory(
      * Inserts a physical core (`SuitCoreItem`) or an existing mutable suit (`ExosuitCarrierItem`).
      * Takes a single-item copy; caller must decrement source stack only when [WorkbenchInsertResult.Accepted].
      */
-    fun insertPrimary(rawStack: ItemStack): WorkbenchInsertResult {
+    fun insertPrimary(rawStack: ItemStack, heldKeyUuids: Set<UUID> = emptySet()): WorkbenchInsertResult {
         if (!escrow.isEditable) return WorkbenchInsertResult.Rejected("트랜잭션 처리 중이거나 이미 종료된 작업 세션입니다.")
         if (escrow.hasPrimaryLoaded()) {
             return WorkbenchInsertResult.Rejected("중앙 슬롯에 이미 코어 또는 슈트가 투입되어 있습니다. 먼저 회수하세요.")
@@ -45,7 +46,7 @@ class WorkbenchInventory(
 
         val carrier = SuitCarrierCodec.readActiveFromStack(single)
         if (carrier != null) {
-            return unpackExistingSuit(single, carrier, createVirtualStacks = true)
+            return unpackExistingSuit(single, carrier, createVirtualStacks = true, heldKeyUuids = heldKeyUuids)
         }
 
         return WorkbenchInsertResult.Rejected("물리 코어 또는 재튜닝 가능한 슈트 캐리어만 중앙 슬롯에 넣을 수 있습니다.")
@@ -65,12 +66,12 @@ class WorkbenchInventory(
     /**
      * Pure-data existing suit insertion for deterministic headless testing without bound `ItemStack` holders.
      */
-    fun insertExistingCarrierData(carrier: SuitCarrierData): WorkbenchInsertResult {
+    fun insertExistingCarrierData(carrier: SuitCarrierData, heldKeyUuids: Set<UUID> = emptySet()): WorkbenchInsertResult {
         if (!escrow.isEditable) return WorkbenchInsertResult.Rejected("트랜잭션 처리 중이거나 이미 종료된 작업 세션입니다.")
         if (escrow.hasPrimaryLoaded()) {
             return WorkbenchInsertResult.Rejected("중앙 슬롯에 이미 코어 또는 슈트가 투입되어 있습니다. 먼저 회수하세요.")
         }
-        return unpackExistingSuit(ItemStack.EMPTY, carrier, createVirtualStacks = false)
+        return unpackExistingSuit(ItemStack.EMPTY, carrier, createVirtualStacks = false, heldKeyUuids = heldKeyUuids)
     }
 
     private fun acceptPhysicalCore(single: ItemStack, coreData: PhysicalSuitCoreData): WorkbenchInsertResult {
@@ -100,10 +101,18 @@ class WorkbenchInventory(
     private fun unpackExistingSuit(
         single: ItemStack,
         carrier: SuitCarrierData,
-        createVirtualStacks: Boolean
+        createVirtualStacks: Boolean,
+        heldKeyUuids: Set<UUID> = emptySet()
     ): WorkbenchInsertResult {
         if (carrier.sealed) {
             return WorkbenchInsertResult.Rejected("영구 봉인(SEALED)된 슈트는 무기고에서 재튜닝할 수 없습니다.")
+        }
+        // INV-CIPHER-KEY: encrypted suits cannot be unpacked or stripped at an armory without holding the active key.
+        if (!CipherKeyAuthorization.canOperateSuit(carrier.cipher, heldKeyUuids)) {
+            val shortKey = carrier.cipher.encryptionUuid.toString().take(8)
+            return WorkbenchInsertResult.Rejected(
+                "암호화된 슈트(키 [$shortKey])는 활성 암호화 키를 소지해야 무기고에서 재튜닝할 수 있습니다."
+            )
         }
         val loadout = carrier.loadout
             ?: return WorkbenchInsertResult.Rejected("부품 로드아웃이 없는 레거시 슈트는 재튜닝할 수 없습니다.")
@@ -364,10 +373,10 @@ class WorkbenchInventory(
         return if (removed.fromExistingSuit) ItemStack.EMPTY else removed.stack
     }
 
-    fun autoInsertFromPlayerItem(stack: ItemStack): WorkbenchInsertResult {
+    fun autoInsertFromPlayerItem(stack: ItemStack, heldKeyUuids: Set<UUID> = emptySet()): WorkbenchInsertResult {
         if (stack.isEmpty) return WorkbenchInsertResult.Rejected("빈 슬롯입니다.")
         if (SuitItems.isCoreItemType(stack) || ExosuitCarrierItem.isActiveSuitStack(stack)) {
-            return insertPrimary(stack)
+            return insertPrimary(stack, heldKeyUuids)
         }
         if (SuitItems.isPartItemType(stack)) {
             return insertFunctionalPart(stack)

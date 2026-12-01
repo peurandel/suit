@@ -57,9 +57,9 @@ object Suit : ModInitializer {
 
         PlayerJoinListener.register()
         SuitDeathListener.register()
+        MothershipSafezone.register()
         SuitDefenseMitigation.register()
         SuitFlightController.register()
-        MothershipSafezone.register()
 
         CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
             BalanceCommand.register(dispatcher)

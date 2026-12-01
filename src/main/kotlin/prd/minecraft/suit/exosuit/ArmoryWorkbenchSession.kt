@@ -52,13 +52,14 @@ class ArmoryWorkbenchSession(
 
     fun softwareCapacity(): Int = escrow.softwareCapacity()
 
-    fun insertPrimary(rawStack: ItemStack): WorkbenchInsertResult = inventory.insertPrimary(rawStack)
+    fun insertPrimary(rawStack: ItemStack, heldKeyUuids: Set<UUID> = emptySet()): WorkbenchInsertResult =
+        inventory.insertPrimary(rawStack, heldKeyUuids)
 
     fun insertPhysicalCoreData(coreData: PhysicalSuitCoreData): WorkbenchInsertResult =
         inventory.insertPhysicalCoreData(coreData)
 
-    fun insertExistingCarrierData(carrier: SuitCarrierData): WorkbenchInsertResult =
-        inventory.insertExistingCarrierData(carrier)
+    fun insertExistingCarrierData(carrier: SuitCarrierData, heldKeyUuids: Set<UUID> = emptySet()): WorkbenchInsertResult =
+        inventory.insertExistingCarrierData(carrier, heldKeyUuids)
 
     fun insertPartDefinition(def: SuitPartDefinition): WorkbenchInsertResult =
         inventory.insertPartDefinition(def)
@@ -91,8 +92,8 @@ class ArmoryWorkbenchSession(
 
     fun removeSoftware(index: Int): ItemStack = inventory.removeSoftware(index)
 
-    fun autoInsertFromPlayerItem(stack: ItemStack): WorkbenchInsertResult =
-        inventory.autoInsertFromPlayerItem(stack)
+    fun autoInsertFromPlayerItem(stack: ItemStack, heldKeyUuids: Set<UUID> = emptySet()): WorkbenchInsertResult =
+        inventory.autoInsertFromPlayerItem(stack, heldKeyUuids)
 
     fun applyPresetFromInventory(preset: SuitArmoryPreset, playerInventory: Inventory): PresetAutoPlaceReport =
         inventory.applyPresetFromInventory(preset, playerInventory)

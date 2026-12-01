@@ -230,7 +230,8 @@ class ArmoryCommitCoordinator<S : Any>(
                 updatedAssembly = plan.assembly,
                 tuningFeeCoins = plan.tuningFeeCoins,
                 deliveryPayload = deliveryPayload,
-                idempotencyKey = plan.commitId
+                idempotencyKey = plan.commitId,
+                expectedTuningCount = plan.existingCarrier?.tuningCount
             )
         } catch (ex: Exception) {
             Suit.logger.error("Armory TUNE_EXISTING DB call failed (player={}, suit={}, commitId={})", playerUuid, suitUuid, plan.commitId, ex)
@@ -254,6 +255,15 @@ class ArmoryCommitCoordinator<S : Any>(
                     expectedSession = expectedSession,
                     workbench = workbench,
                     reasonMessage = "[Suit Armory] 영구 봉인된 슈트는 튜닝할 수 없습니다."
+                )
+                return
+            }
+            is SuitTuneWithDeliveryResult.StaleCarrierVersion -> {
+                handleDefinitiveRollback(
+                    playerUuid = playerUuid,
+                    expectedSession = expectedSession,
+                    workbench = workbench,
+                    reasonMessage = "[Suit Armory] 구버전 슈트 캐리어입니다 (기대 튜닝 #${tuneResult.expectedTuningCount}, 서버 #${tuneResult.actualTuningCount}). 최신 슈트로 다시 시도하세요."
                 )
                 return
             }

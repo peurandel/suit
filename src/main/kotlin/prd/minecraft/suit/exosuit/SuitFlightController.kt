@@ -311,6 +311,14 @@ object SuitFlightController {
     }
 
     /**
+     * Immediately clears transient armor scale and worn runtime state upon explicit unequip.
+     */
+    fun onSuitUnequipped(player: ServerPlayer) {
+        clearArmorScale(player)
+        evictPlayer(player.uuid)
+    }
+
+    /**
      * Enforces `INV-CORE-ONCE` duplicate `suit_uuid` exclusivity for weapon firing, combat mode,
      * and armor defense mitigation (not only flight).
      */

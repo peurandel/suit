@@ -12,6 +12,7 @@ sealed class SuitTuneResult {
     data class Success(val updatedSuit: SuitRecord, val feePaid: Long) : SuitTuneResult()
     data object NotFoundOrDestroyed : SuitTuneResult()
     data object Sealed : SuitTuneResult()
+    data class StaleCarrierVersion(val expectedTuningCount: Int, val actualTuningCount: Int) : SuitTuneResult()
     data class InsufficientFunds(val required: Long, val currentBalance: Long) : SuitTuneResult()
 }
 
@@ -318,11 +319,24 @@ class SuitArmoryService(
         actorUuid: UUID,
         suitUuid: UUID,
         updatedAssembly: ComposedSuitAssembly,
-        tuningFeeCoins: Long
+        tuningFeeCoins: Long,
+        expectedTuningCount: Int? = null
     ): SuitTuneResult = db.dbQuery {
-        when (val res = tuneExistingSuitInternal(jdbc(), actorUuid, suitUuid, updatedAssembly, tuningFeeCoins, null, null)) {
+        when (
+            val res = tuneExistingSuitInternal(
+                conn = jdbc(),
+                actorUuid = actorUuid,
+                suitUuid = suitUuid,
+                updatedAssembly = updatedAssembly,
+                tuningFeeCoins = tuningFeeCoins,
+                deliveryPayload = null,
+                idempotencyKey = null,
+                expectedTuningCount = expectedTuningCount
+            )
+        ) {
             is SuitTuneWithDeliveryResult.Success -> SuitTuneResult.Success(res.updatedSuit, res.feePaid)
             is SuitTuneWithDeliveryResult.InsufficientFunds -> SuitTuneResult.InsufficientFunds(res.required, res.currentBalance)
+            is SuitTuneWithDeliveryResult.StaleCarrierVersion -> SuitTuneResult.StaleCarrierVersion(res.expectedTuningCount, res.actualTuningCount)
             SuitTuneWithDeliveryResult.Sealed -> SuitTuneResult.Sealed
             SuitTuneWithDeliveryResult.NotFoundOrDestroyed -> SuitTuneResult.NotFoundOrDestroyed
         }
@@ -332,6 +346,8 @@ class SuitArmoryService(
      * Single-TX re-tuning + persisted `DELIVERING` `armory_deliveries` (`TUNED_OUTPUT`) creation (`REQ-HARD-02`).
      * Guarantees that if the player disconnects or inventory overflows right after DB commit, the updated suit
      * carrier, detached `RECOVERABLE` parts, and detached 4-piece armor are never lost or duplicated.
+     * When [expectedTuningCount] is provided, enforces optimistic CAS against `suits.tuning_count` under `FOR UPDATE`
+     * so stale or duplicated carrier items cannot replay re-tuning or double-extract `RECOVERABLE` parts.
      */
     suspend fun tuneExistingSuitWithDelivery(
         actorUuid: UUID,
@@ -339,7 +355,8 @@ class SuitArmoryService(
         updatedAssembly: ComposedSuitAssembly,
         tuningFeeCoins: Long,
         deliveryPayload: ArmoryDeliveryPayload,
-        idempotencyKey: UUID? = null
+        idempotencyKey: UUID? = null,
+        expectedTuningCount: Int? = null
     ): SuitTuneWithDeliveryResult = db.dbQuery {
         tuneExistingSuitInternal(
             conn = jdbc(),
@@ -348,7 +365,8 @@ class SuitArmoryService(
             updatedAssembly = updatedAssembly,
             tuningFeeCoins = tuningFeeCoins,
             deliveryPayload = deliveryPayload,
-            idempotencyKey = idempotencyKey
+            idempotencyKey = idempotencyKey,
+            expectedTuningCount = expectedTuningCount
         )
     }
 
@@ -359,7 +377,8 @@ class SuitArmoryService(
         updatedAssembly: ComposedSuitAssembly,
         tuningFeeCoins: Long,
         deliveryPayload: ArmoryDeliveryPayload?,
-        idempotencyKey: UUID?
+        idempotencyKey: UUID?,
+        expectedTuningCount: Int?
     ): SuitTuneWithDeliveryResult {
         require(tuningFeeCoins >= 0L) { "tuningFeeCoins must be non-negative" }
 
@@ -388,6 +407,12 @@ class SuitArmoryService(
         if (suitLockRow.second) {
             return SuitTuneWithDeliveryResult.Sealed
         }
+        if (expectedTuningCount != null && suitLockRow.third != expectedTuningCount) {
+            return SuitTuneWithDeliveryResult.StaleCarrierVersion(
+                expectedTuningCount = expectedTuningCount,
+                actualTuningCount = suitLockRow.third
+            )
+        }
 
         if (tuningFeeCoins > 0L) {
             val balance = lockUserBalance(conn, actorUuid)
@@ -403,7 +428,24 @@ class SuitArmoryService(
         val armorSnapshotJson = updatedAssembly.armorSnapshot?.takeIf { !it.isEmpty }?.toJson()
         val displayName = updatedAssembly.displayName.take(128)
 
-        val updatedSuit = conn.prepareStatement(
+        val updateSql = if (expectedTuningCount != null) {
+            """
+            UPDATE suits
+            SET max_fuel = ?,
+                fuel = LEAST(fuel, ?),
+                max_heat = ?,
+                heat = LEAST(heat, ?),
+                deployment_mode = ?,
+                sealed = ?,
+                tuning_count = tuning_count + 1,
+                baked_spec_json = ?::jsonb,
+                loadout_json = ?::jsonb,
+                armor_snapshot_json = ?::jsonb,
+                display_name = ?
+            WHERE suit_uuid = ? AND status = 'ACTIVE' AND sealed = FALSE AND tuning_count = ?
+            RETURNING *
+            """.trimIndent()
+        } else {
             """
             UPDATE suits
             SET max_fuel = ?,
@@ -420,7 +462,8 @@ class SuitArmoryService(
             WHERE suit_uuid = ? AND status = 'ACTIVE' AND sealed = FALSE
             RETURNING *
             """.trimIndent()
-        ).use { stmt ->
+        }
+        val updatedSuit = conn.prepareStatement(updateSql).use { stmt ->
             stmt.setInt(1, updatedAssembly.bakedSpec.maxFuel)
             stmt.setInt(2, updatedAssembly.bakedSpec.maxFuel)
             stmt.setDouble(3, updatedAssembly.bakedSpec.maxHeat)
@@ -432,6 +475,9 @@ class SuitArmoryService(
             stmt.setString(9, armorSnapshotJson)
             stmt.setString(10, displayName)
             stmt.setObject(11, suitUuid)
+            if (expectedTuningCount != null) {
+                stmt.setInt(12, expectedTuningCount)
+            }
             stmt.executeQuery().use { rs ->
                 check(rs.next()) { "Expected RETURNING row from suits tune update" }
                 rs.toSuitRecord()
@@ -451,12 +497,21 @@ class SuitArmoryService(
         }
 
         val reservation = if (deliveryPayload != null) {
+            val syncedPayload = ArmoryDeliveryPayload(
+                deliveryPayload.items.map { entry ->
+                    if (entry is ArmoryDeliveryItemEntry.TunedSuitCarrier && entry.suitUuid == suitUuid) {
+                        entry.copy(tuningCount = updatedSuit.tuningCount)
+                    } else {
+                        entry
+                    }
+                }
+            )
             val deliveryRow = insertArmoryDeliveryRow(
                 conn = conn,
                 ownerUuid = actorUuid,
                 suitUuid = suitUuid,
                 packageType = ArmoryDeliveryPackageType.TUNED_OUTPUT,
-                payload = deliveryPayload,
+                payload = syncedPayload,
                 initialStatus = SuitDeliveryStatus.DELIVERING,
                 idempotencyKey = idempotencyKey,
                 parentDeliveryId = null
@@ -466,7 +521,7 @@ class SuitArmoryService(
                 ownerUuid = actorUuid,
                 suitUuid = suitUuid,
                 packageType = ArmoryDeliveryPackageType.TUNED_OUTPUT,
-                payload = deliveryPayload,
+                payload = syncedPayload,
                 deliveryToken = requireNotNull(deliveryRow.deliveryToken)
             )
         } else {

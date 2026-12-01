@@ -363,9 +363,12 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         val cipher = SuitCipherSlot(encryptionUuid = UUID.randomUUID(), encryptionStrength = 200L, decryptionProgress = 50L)
         val existingCarrier = buildCarrierData(suit.suitUuid, initialAssembly, cipher)
 
-        // Load into workbench and swap ERA -> STF Nanomesh, ETC Rail -> Rotary Venturi
+        // Load into workbench with active cipher key and swap ERA -> STF Nanomesh, ETC Rail -> Rotary Venturi
         val wb = ArmoryWorkbenchSession()
-        assertTrue(wb.insertExistingCarrierData(existingCarrier) is WorkbenchInsertResult.Accepted)
+        assertTrue(
+            wb.insertExistingCarrierData(existingCarrier, heldKeyUuids = setOf(cipher.encryptionUuid!!))
+                is WorkbenchInsertResult.Accepted
+        )
         wb.removeFunctionalPart(SuitPartSlot.ARMOR)
         wb.removeFunctionalPart(SuitPartSlot.MUZZLE)
         assertTrue(wb.insertPartDefinition(SuitPartRegistry.findPart(SuitPartCatalog.ARMOR_STF_NANOMESH_ID)!!) is WorkbenchInsertResult.Accepted)
@@ -938,6 +941,121 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         awaitCondition {
             runBlocking { armory.getArmoryDelivery(purchased.delivery.deliveryId)?.deliveryStatus == SuitDeliveryStatus.DELIVERED }
         }
+    }
+
+    @Test
+    fun `INV-PART-CONSERVATION INV-CNC-001 concurrent stale carrier re-tune race succeeds once via tuning_count CAS`() = runBlocking {
+        val db = requireNotNull(handle)
+        val users = UserRepository(db)
+        val armory = SuitArmoryService(db)
+        val suits = SuitService(db)
+
+        val pilot = UUID.randomUUID()
+        users.upsertOnJoin(pilot, "StaleTuneRacePilot")
+        setBalance(db, pilot, 5_000L)
+
+        val core = armory.mintCore(pilot, SuitPartCatalog.CORE_STANDARD_MK1_ID)
+        val initialAssembly = SuitAssemblyComposer.composePreset(SuitPartCatalog.PRESET_MOBILITY)
+        val suit = armory.assembleSuitFromCore(pilot, core.coreUuid, initialAssembly)!!
+        assertEquals(0, suit.tuningCount)
+
+        val tunedAssembly = SuitAssemblyComposer.composePreset(SuitPartCatalog.PRESET_SUPPORT)
+            .copy(tuningCount = 1)
+        val detachedPart = SuitPartRegistry.findPart(SuitPartCatalog.MUZZLE_ROTARY_VENTURI_ID)!!
+        val carrierPayload = ArmoryDeliveryPayload(
+            items = listOf(
+                ArmoryDeliveryItemEntry.TunedSuitCarrier(
+                    suitUuid = suit.suitUuid,
+                    modelId = tunedAssembly.modelId,
+                    displayName = tunedAssembly.displayName,
+                    projectionItemId = tunedAssembly.projectionItemId,
+                    tintRgb = tunedAssembly.tintRgb,
+                    bakedSpec = tunedAssembly.bakedSpec,
+                    loadout = tunedAssembly.loadout,
+                    armorSnapshot = tunedAssembly.armorSnapshot,
+                    deploymentMode = tunedAssembly.deploymentMode,
+                    sealed = tunedAssembly.sealed,
+                    tuningCount = 999, // intentionally wrong; DB TX must sync to updatedSuit.tuningCount (1)
+                    cipher = SuitCipherSlot.UNENCRYPTED
+                ),
+                ArmoryDeliveryItemEntry.PhysicalPart(detachedPart, 1)
+            )
+        )
+
+        // 8 concurrent threads race to re-tune the same suit using stale/duplicated expectedTuningCount = 0
+        val threads = 8
+        val startLatch = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(threads)
+        val results = CopyOnWriteArrayList<SuitTuneWithDeliveryResult>()
+        try {
+            val futures = (1..threads).map {
+                pool.submit {
+                    startLatch.await(5, TimeUnit.SECONDS)
+                    val res = runBlocking {
+                        armory.tuneExistingSuitWithDelivery(
+                            actorUuid = pilot,
+                            suitUuid = suit.suitUuid,
+                            updatedAssembly = tunedAssembly,
+                            tuningFeeCoins = 500L,
+                            deliveryPayload = carrierPayload,
+                            idempotencyKey = UUID.randomUUID(),
+                            expectedTuningCount = 0
+                        )
+                    }
+                    results += res
+                }
+            }
+            startLatch.countDown()
+            futures.forEach { it.get(15, TimeUnit.SECONDS) }
+        } finally {
+            pool.shutdownNow()
+        }
+
+        val successes = results.filterIsInstance<SuitTuneWithDeliveryResult.Success>()
+        val staleRejects = results.filterIsInstance<SuitTuneWithDeliveryResult.StaleCarrierVersion>()
+        assertEquals(1, successes.size, "Exactly one re-tune must win expectedTuningCount=0 CAS")
+        assertEquals(threads - 1, staleRejects.size, "All other stale/duplicated re-tune attempts must fail with StaleCarrierVersion")
+        assertEquals(4_500L, users.findByUuid(pilot)?.balance, "Tuning fee must be debited exactly once")
+        assertEquals(1, suits.getSuit(suit.suitUuid)?.tuningCount)
+
+        val winner = successes.single()
+        val persistedDelivery = armory.getArmoryDelivery(winner.delivery.deliveryId)!!
+        val carrierEntry = persistedDelivery.decodePayload().items
+            .filterIsInstance<ArmoryDeliveryItemEntry.TunedSuitCarrier>()
+            .single()
+        assertEquals(1, carrierEntry.tuningCount, "Persisted TunedSuitCarrier.tuningCount must match DB updatedSuit.tuningCount")
+
+        // Verify ArmoryCommitCoordinator cleanly rolls back stale carrier (tuningCount=0 vs DB tuningCount=1) to EDITING
+        val session = TestPlayerSession(pilot)
+        runtime.sessions[pilot] = session
+        val staleCarrier = SuitCarrierData(
+            identity = SuitCarrierIdentity(suit.suitUuid, initialAssembly.modelId, 1, initialAssembly.displayName),
+            bakedSpec = initialAssembly.bakedSpec,
+            runtimeState = SuitFlightState.initial(initialAssembly.bakedSpec, 0L),
+            loadout = initialAssembly.loadout,
+            sealed = false,
+            tuningCount = 0
+        )
+        val workbench = ArmoryWorkbenchSession()
+        assertTrue(workbench.insertExistingCarrierData(staleCarrier) is WorkbenchInsertResult.Accepted)
+        val plan = workbench.buildCommitPlan(500L).getOrThrow()
+
+        val coordinator = ArmoryCommitCoordinator(
+            armoryService = armory,
+            suitService = suits,
+            runtime = runtime,
+            adapter = HarnessDeliveryAdapter(),
+            scope = ioScope
+        )
+        var launchedJob: kotlinx.coroutines.Job? = null
+        runOnServerBlocking {
+            launchedJob = coordinator.submitCommit(pilot, session, workbench, plan)
+        }
+        assertNotNull(launchedJob)
+        launchedJob!!.join()
+        awaitCondition { workbench.state == WorkbenchSessionState.EDITING }
+        assertEquals(4_500L, users.findByUuid(pilot)?.balance, "Rejected stale coordinator commit must not debit coins")
+        assertEquals(1, suits.getSuit(suit.suitUuid)?.tuningCount)
     }
 
     private suspend fun setBalance(db: DatabaseHandle, userUuid: UUID, amount: Long) {

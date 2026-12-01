@@ -24,6 +24,7 @@ import prd.minecraft.suit.exosuit.ArmoryDeliveryPackageType
 import prd.minecraft.suit.exosuit.ArmoryDeliveryPayload
 import prd.minecraft.suit.exosuit.ArmorySessionDeliveryAdapter
 import prd.minecraft.suit.exosuit.ArmoryWorkbenchSession
+import prd.minecraft.suit.exosuit.CipherKeyAuthorization
 import prd.minecraft.suit.exosuit.EscrowDrainResult
 import prd.minecraft.suit.exosuit.ExosuitCarrierItem
 import prd.minecraft.suit.exosuit.PayloadInsertOutcome
@@ -66,7 +67,8 @@ class SuitArmoryGui private constructor(
             val invSlot = mapScreenPlayerSlotToInventoryIndex(index) ?: return false
             val stack = viewer.inventory.getItem(invSlot)
             if (stack.isEmpty) return false
-            when (val res = session.autoInsertFromPlayerItem(stack)) {
+            val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(viewer)
+            when (val res = session.autoInsertFromPlayerItem(stack, heldKeys)) {
                 is WorkbenchInsertResult.Accepted -> {
                     stack.shrink(1)
                     viewer.inventory.setChanged()

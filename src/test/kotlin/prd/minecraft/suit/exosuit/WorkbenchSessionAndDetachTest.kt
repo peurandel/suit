@@ -8,12 +8,16 @@ import net.minecraft.world.item.Items
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import prd.minecraft.suit.config.DynamicParameterRegistry
+import java.lang.classfile.AnnotationValue
+import java.lang.classfile.Attributes
+import java.lang.classfile.ClassFile
 import java.util.UUID
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -263,5 +267,125 @@ class WorkbenchSessionAndDetachTest {
         assertEquals(9, partEntry.definition.revision)
         assertEquals(18.0f, partEntry.definition.weaponDamage, 1e-6f)
         assertEquals(2, partEntry.count)
+    }
+
+    @Test
+    fun `INV-CIPHER-KEY workbench rejects encrypted suit re-tuning without matching cipher key and accepts with active key`() {
+        val assembly = SuitAssemblyComposer.composePreset(SuitPartCatalog.PRESET_MOBILITY)
+        val keyUuid = UUID.randomUUID()
+        val wrongKeyUuid = UUID.randomUUID()
+        val encryptedCarrier = SuitCarrierData(
+            identity = SuitCarrierIdentity(UUID.randomUUID(), assembly.modelId, 1, assembly.displayName),
+            bakedSpec = assembly.bakedSpec,
+            runtimeState = SuitFlightState.initial(assembly.bakedSpec, 0L),
+            cipher = SuitCipherSlot(encryptionUuid = keyUuid, encryptionStrength = 100L, decryptionProgress = 0L),
+            loadout = assembly.loadout,
+            sealed = false,
+            tuningCount = 0
+        )
+
+        val blockedSession = ArmoryWorkbenchSession()
+        val noKeyRes = blockedSession.insertExistingCarrierData(encryptedCarrier, heldKeyUuids = emptySet())
+        assertTrue(noKeyRes is WorkbenchInsertResult.Rejected, "Encrypted suit must be rejected without key")
+        assertFalse(blockedSession.isEditingExistingSuit())
+
+        val wrongKeyRes = blockedSession.insertExistingCarrierData(encryptedCarrier, heldKeyUuids = setOf(wrongKeyUuid))
+        assertTrue(wrongKeyRes is WorkbenchInsertResult.Rejected, "Encrypted suit must be rejected with wrong key")
+        assertFalse(blockedSession.isEditingExistingSuit())
+
+        val authorizedSession = ArmoryWorkbenchSession()
+        val okRes = authorizedSession.insertExistingCarrierData(encryptedCarrier, heldKeyUuids = setOf(keyUuid))
+        assertTrue(okRes is WorkbenchInsertResult.Accepted, "Encrypted suit must be accepted when holding active key")
+        assertTrue(authorizedSession.isEditingExistingSuit())
+    }
+
+    @Test
+    fun `INV-CORE-ONCE INV-CIPHER-KEY SuitDefenseMitigation rejects mitigation for duplicate or cipher-locked carriers`() {
+        val heavy = SuitAssemblyComposer.composePreset(SuitPartCatalog.PRESET_HEAVY)
+        val keyUuid = UUID.randomUUID()
+        val encryptedCarrier = SuitCarrierData(
+            identity = SuitCarrierIdentity(UUID.randomUUID(), heavy.modelId, 1, heavy.displayName),
+            bakedSpec = heavy.bakedSpec,
+            runtimeState = SuitFlightState.initial(heavy.bakedSpec, 0L),
+            cipher = SuitCipherSlot(encryptionUuid = keyUuid, encryptionStrength = 100L, decryptionProgress = 0L),
+            loadout = heavy.loadout
+        )
+
+        // Unauthorized duplicate wearer receives zero mitigation
+        assertNull(
+            SuitDefenseMitigation.resolveMitigationLoadout(
+                carrier = encryptedCarrier,
+                isAuthorizedWearer = false,
+                heldKeyUuids = setOf(keyUuid)
+            )
+        )
+        // Authorized wearer without cipher key receives zero mitigation
+        assertNull(
+            SuitDefenseMitigation.resolveMitigationLoadout(
+                carrier = encryptedCarrier,
+                isAuthorizedWearer = true,
+                heldKeyUuids = emptySet()
+            )
+        )
+        // Authorized wearer holding matching cipher key receives full loadout mitigation
+        val resolved = SuitDefenseMitigation.resolveMitigationLoadout(
+            carrier = encryptedCarrier,
+            isAuthorizedWearer = true,
+            heldKeyUuids = setOf(keyUuid)
+        )
+        assertNotNull(resolved)
+        assertEquals(5.5f, SuitDefenseMitigation.applyBallisticMitigation(10.0f, resolved), 1e-4f)
+    }
+
+    @Test
+    fun `INV-THR-002 ServerGamePacketListenerCombatMixin injects strictly after ensureRunningOnSameThread on all 4 packet handlers`() {
+        val classBytes = javaClass.classLoader
+            .getResourceAsStream("prd/minecraft/suit/mixin/ServerGamePacketListenerCombatMixin.class")
+            ?.use { it.readAllBytes() }
+        assertNotNull(classBytes, "Compiled ServerGamePacketListenerCombatMixin.class must exist on test classpath")
+
+        val model = ClassFile.of().parse(classBytes!!)
+        val expectedHandlers = setOf(
+            "suitOnPlayerAction",
+            "suitOnUseItem",
+            "suitOnUseItemOn",
+            "suitOnContainerClick"
+        )
+        val verifiedHandlers = mutableSetOf<String>()
+
+        for (method in model.methods()) {
+            val name = method.methodName().stringValue()
+            if (name !in expectedHandlers) continue
+            val allAnns = buildList {
+                method.findAttribute(Attributes.runtimeVisibleAnnotations()).ifPresent { addAll(it.annotations()) }
+                method.findAttribute(Attributes.runtimeInvisibleAnnotations()).ifPresent { addAll(it.annotations()) }
+            }
+            val injectAnn = allAnns.firstOrNull {
+                it.className().stringValue() == "Lorg/spongepowered/asm/mixin/injection/Inject;"
+            }
+            assertNotNull(injectAnn, "$name must be annotated with @Inject")
+
+            val atArray = injectAnn!!.elements()
+                .first { it.name().stringValue() == "at" }
+                .value() as AnnotationValue.OfArray
+            assertTrue(atArray.values().isNotEmpty())
+            for (el in atArray.values()) {
+                val atAnn = (el as AnnotationValue.OfAnnotation).annotation()
+                val elements = atAnn.elements().associate { it.name().stringValue() to it.value() }
+                val atValue = (elements["value"] as AnnotationValue.OfString).stringValue()
+                val target = (elements["target"] as? AnnotationValue.OfString)?.stringValue() ?: ""
+                val shift = (elements["shift"] as? AnnotationValue.OfEnum)?.constantName()?.stringValue() ?: "NONE"
+
+                assertEquals("INVOKE", atValue, "$name must NOT inject at HEAD (Netty I/O thread)")
+                assertTrue(
+                    target.contains("PacketUtils;ensureRunningOnSameThread"),
+                    "$name must target PacketUtils.ensureRunningOnSameThread, got: $target"
+                )
+                assertEquals("AFTER", shift, "$name must inject AFTER ensureRunningOnSameThread")
+            }
+            verifiedHandlers += name
+        }
+
+        assertEquals(expectedHandlers, verifiedHandlers)
     }
 }

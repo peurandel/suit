@@ -5,6 +5,7 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.tags.DamageTypeTags
 import net.minecraft.world.entity.EquipmentSlot
 import prd.minecraft.suit.Suit
+import java.util.UUID
 
 /**
  * Runtime enforcement for `ADR-011` armor module mitigations (`ballisticMitigation`, `explosionMitigation`)
@@ -55,6 +56,33 @@ object SuitDefenseMitigation {
         return (baseRecoilImpulse * (1.0 - reduction)).coerceAtLeast(0.0)
     }
 
+    /**
+     * Pure deterministic gate determining whether a worn carrier is allowed to grant armor mitigation
+     * (`INV-CORE-ONCE` + `INV-CIPHER-KEY`). Returns null if missing, unauthorized/duplicate, or cipher-locked.
+     */
+    fun resolveMitigationLoadout(
+        carrier: SuitCarrierData?,
+        isAuthorizedWearer: Boolean,
+        heldKeyUuids: Set<UUID>
+    ): SuitPartLoadout? {
+        if (carrier == null || carrier.destroyed || !isAuthorizedWearer) return null
+        val loadout = carrier.loadout ?: return null
+        if (!CipherKeyAuthorization.canOperateSuit(carrier.cipher, heldKeyUuids)) return null
+        return loadout
+    }
+
+    /**
+     * Resolves an active, duplicate-free, cipher-unlocked exosuit loadout for [player], or null otherwise.
+     * Shared across vanilla `ALLOW_DAMAGE` mitigation and [SuitWeaponController] raycast hit mitigation.
+     */
+    fun resolveAuthorizedLoadout(player: ServerPlayer): SuitPartLoadout? {
+        val chest = player.getItemBySlot(EquipmentSlot.CHEST)
+        val carrier = SuitCarrierCodec.readActiveFromStack(chest) ?: return null
+        val isAuthorized = SuitFlightController.isActiveAuthorizedWearer(player, carrier.identity.suitUuid)
+        val heldKeys = if (carrier.cipher.isEncrypted) CipherKeyAuthorization.collectHeldKeyUuids(player) else emptySet()
+        return resolveMitigationLoadout(carrier, isAuthorized, heldKeys)
+    }
+
     fun register() {
         ServerLivingEntityEvents.ALLOW_DAMAGE.register { entity, damageSource, amount ->
             if (reenteringMitigation.get()) return@register true
@@ -64,18 +92,7 @@ object SuitDefenseMitigation {
             val isProjectile = damageSource.`is`(DamageTypeTags.IS_PROJECTILE)
             if (!isExplosion && !isProjectile) return@register true
 
-            val chest = entity.getItemBySlot(EquipmentSlot.CHEST)
-            val carrier = SuitCarrierCodec.readActiveFromStack(chest) ?: return@register true
-            val loadout = carrier.loadout ?: return@register true
-
-            // Do not grant armor mitigation to duplicate or cipher-locked suits
-            if (!SuitFlightController.isActiveAuthorizedWearer(entity, carrier.identity.suitUuid)) {
-                return@register true
-            }
-            val heldKeys = if (carrier.cipher.isEncrypted) CipherKeyAuthorization.collectHeldKeyUuids(entity) else emptySet()
-            if (!CipherKeyAuthorization.canOperateSuit(carrier.cipher, heldKeys)) {
-                return@register true
-            }
+            val loadout = resolveAuthorizedLoadout(entity) ?: return@register true
 
             val mitigated = if (isExplosion) {
                 applyExplosionMitigation(amount, loadout)
