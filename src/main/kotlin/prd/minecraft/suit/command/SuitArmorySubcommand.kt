@@ -14,16 +14,19 @@ import prd.minecraft.suit.Suit
 import prd.minecraft.suit.bazaar.BazaarCoordinator
 import prd.minecraft.suit.bazaar.InventoryDelivery
 import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.exosuit.ArmoryCommitCoordinator
 import prd.minecraft.suit.exosuit.SuitArmoryService
 import prd.minecraft.suit.exosuit.SuitCoreItem
 import prd.minecraft.suit.exosuit.SuitItems
 import prd.minecraft.suit.exosuit.SuitPartCatalog
-import prd.minecraft.suit.exosuit.SuitPartDefinition
 import prd.minecraft.suit.exosuit.SuitPartItem
 import prd.minecraft.suit.exosuit.SuitPartRegistry
 import prd.minecraft.suit.exosuit.SuitPartSlot
+import prd.minecraft.suit.exosuit.SuitService
+import prd.minecraft.suit.exosuit.SuitSlotLimits
 import prd.minecraft.suit.exosuit.SuitWeaponController
 import prd.minecraft.suit.gui.SuitArmoryGui
+import prd.minecraft.suit.thread.ServerSessionGuard
 
 /**
  * Phase 3A-1 `/suit` subcommands:
@@ -91,7 +94,7 @@ object SuitArmorySubcommand {
         Commands.literal("tactical")
             .requires(::isOperator)
             .then(
-                Commands.argument("slot", IntegerArgumentType.integer(1, SuitPartDefinition.MAX_VARIABLE_TACTICAL_SLOTS))
+                Commands.argument("slot", IntegerArgumentType.integer(1, SuitSlotLimits.MAX_TACTICAL_SLOTS))
                     .executes { ctx ->
                         val player = ctx.source.playerOrException
                         val slot = IntegerArgumentType.getInteger(ctx, "slot")
@@ -165,6 +168,12 @@ object SuitArmorySubcommand {
 
     private fun listCores(source: CommandSourceStack): Int {
         val player = source.playerOrException
+        if (SuitPartRegistry.isUsingFallbackDefaults()) {
+            player.sendSystemMessage(
+                Component.literal("[Suit Core] 주의: DB 부품 레지스트리 대신 기본 카탈로그 폴백 모드로 동작 중입니다.")
+                    .withStyle(ChatFormatting.YELLOW)
+            )
+        }
         val cores = SuitPartRegistry.activePartsBySlot(SuitPartSlot.CORE)
         player.sendSystemMessage(Component.literal("[Suit Core] 구매 가능한 물리 코어 (${cores.size}종):").withStyle(ChatFormatting.GOLD))
         for (core in cores) {
@@ -179,6 +188,12 @@ object SuitArmorySubcommand {
 
     private fun listParts(source: CommandSourceStack, rawSlot: String?): Int {
         val player = source.playerOrException
+        if (SuitPartRegistry.isUsingFallbackDefaults()) {
+            player.sendSystemMessage(
+                Component.literal("[Suit Part] 주의: DB 부품 레지스트리 대신 기본 카탈로그 폴백 모드로 동작 중입니다.")
+                    .withStyle(ChatFormatting.YELLOW)
+            )
+        }
         val slotFilter = rawSlot?.let {
             runCatching { SuitPartSlot.valueOf(it.uppercase()) }.getOrNull()
         }
@@ -223,24 +238,43 @@ object SuitArmorySubcommand {
         val playerUuid = player.uuid
         Suit.ioScope.launch {
             try {
-                val core = SuitArmoryService(handle).purchaseCore(playerUuid, coreDef.partId)
-                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                    if (core == null) {
+                val armoryService = SuitArmoryService(handle)
+                val purchased = armoryService.purchaseCoreAndReserve(playerUuid, coreDef.partId)
+                if (purchased == null) {
+                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                         player.sendSystemMessage(
                             Component.literal("[Suit Core] 잔고가 부족합니다. (${coreDef.displayName}: ${coreDef.costCoins} 코인)")
                                 .withStyle(ChatFormatting.RED)
                         )
-                    } else {
-                        val stack = SuitCoreItem.createCoreStackFromRecord(core)
-                        val inserted = InventoryDelivery.insertUpTo(player.inventory, stack, 1)
-                        if (inserted.remainder > 0) {
-                            player.spawnAtLocation(player.level(), stack.copyWithCount(inserted.remainder))
-                        }
-                        player.inventory.setChanged()
+                    }
+                    return@launch
+                }
+
+                // 3-step persisted delivery (REQ-ALIGN-01, INV-CNC-003): disconnect or full inventory reverts to AVAILABLE for /suit claim
+                val coordinator = ArmoryCommitCoordinator(
+                    armoryService = armoryService,
+                    suitService = SuitService(handle),
+                    runtime = ServerSessionGuard.minecraftRuntime(server),
+                    adapter = SuitArmoryGui.createPlayerDeliveryAdapter(null)
+                )
+                coordinator.deliverReservedArmoryPackage(
+                    playerUuid = playerUuid,
+                    expectedSession = player,
+                    reservation = purchased.delivery
+                ) { validSession, deliveredCount, _ ->
+                    if (!validSession) return@deliverReservedArmoryPackage
+                    val shortId = purchased.core.coreUuid.toString().take(8)
+                    if (deliveredCount > 0) {
                         player.sendSystemMessage(
                             Component.literal(
-                                "[Suit Core] 물리 코어 ${coreDef.displayName} 구매 완료! (-${coreDef.costCoins} 코인, UUID: ${core.coreUuid.toString().take(8)}) 무기고 설비 블록에 투입하세요."
+                                "[Suit Core] 물리 코어 ${coreDef.displayName} 구매 완료! (-${coreDef.costCoins} 코인, UUID: $shortId) 무기고 설비 블록에 투입하세요."
                             ).withStyle(ChatFormatting.GREEN)
+                        )
+                    } else {
+                        player.sendSystemMessage(
+                            Component.literal(
+                                "[Suit Core] 물리 코어 ${coreDef.displayName} 구매 완료(-${coreDef.costCoins} 코인). 인벤토리 부족으로 보관 중이니 `/suit claim`으로 수령하세요. (UUID: $shortId)"
+                            ).withStyle(ChatFormatting.YELLOW)
                         )
                     }
                 }

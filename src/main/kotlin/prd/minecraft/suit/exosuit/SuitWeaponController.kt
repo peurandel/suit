@@ -97,19 +97,22 @@ object SuitWeaponController {
             player.sendOverlayMessage(Component.literal("[Suit] 무기고에서 포구(Muzzle)가 조립된 슈트만 사격할 수 있습니다.").withStyle(ChatFormatting.YELLOW))
             return false
         }
+        if (!SuitFlightController.isActiveAuthorizedWearer(player, carrier.identity.suitUuid)) {
+            player.sendOverlayMessage(Component.literal("[Suit] 중복 식별자 슈트는 무장을 발사할 수 없습니다.").withStyle(ChatFormatting.RED))
+            return false
+        }
         if (!CipherKeyAuthorization.canOperateSuit(carrier.cipher, CipherKeyAuthorization.collectHeldKeyUuids(player))) {
             player.sendOverlayMessage(Component.literal("[Suit] 암호화 키가 없어 무장이 잠겨 있습니다.").withStyle(ChatFormatting.RED))
             return false
         }
 
+        val part = loadout.resolvePart(loadout.muzzlePartId) ?: return false
         val level = player.level()
         val dimId = level.dimension().identifier().toString()
-        if (MothershipSafezone.isInside(dimId, player.x, player.z)) {
-            player.sendOverlayMessage(Component.literal("[Mothership] 모선 안전구역 내에서는 무장을 발사할 수 없습니다.").withStyle(ChatFormatting.YELLOW))
+        if (SuitBehaviorRegistry.isOffensivePart(part) && MothershipSafezone.isInside(dimId, player.x, player.z)) {
+            player.sendOverlayMessage(Component.literal("[Mothership] 모선 안전구역 내에서는 공격형 무장을 발사할 수 없습니다.").withStyle(ChatFormatting.YELLOW))
             return false
         }
-
-        val part = loadout.resolvePart(loadout.muzzlePartId) ?: return false
         val eval = evaluateActivation(
             currentState = carrier.runtimeState,
             bakedSpec = carrier.bakedSpec,
@@ -136,13 +139,32 @@ object SuitWeaponController {
         val ray = traceRay(level, player, eyePos, look, range)
         spawnBeamParticles(level, eyePos, ray.hitPos, behavior)
 
+        // Apply frame/software recoilReduction on ballistic muzzle firing (ADR-011)
+        val baseRecoil = when (behavior) {
+            BEHAVIOR_RAYCAST_RAIL -> 0.45
+            BEHAVIOR_RAYCAST_ROTARY -> 0.14
+            else -> 0.0
+        }
+        if (baseRecoil > 0.0) {
+            val recoilMag = SuitDefenseMitigation.computeRecoilVelocityScale(baseRecoil, loadout)
+            if (recoilMag > 0.01) {
+                player.deltaMovement = player.deltaMovement.add(look.scale(-recoilMag))
+                player.needsSync = true
+                player.syncVelocity = true
+            }
+        }
+
         val target = ray.hitEntity
         if (target != null) {
             val targetInSafezone = target is ServerPlayer && MothershipSafezone.isInside(dimId, target.x, target.z)
             if (!targetInSafezone) {
+                val targetLoadout = (target as? ServerPlayer)
+                    ?.let { SuitCarrierCodec.readActiveFromStack(it.getItemBySlot(EquipmentSlot.CHEST))?.loadout }
                 when (behavior) {
                     BEHAVIOR_ACOUSTIC_PULSE -> {
-                        target.hurtServer(level, level.damageSources().magic(), baseDamage)
+                        // Acoustic cavitation explicitly bypasses spaced/ballistic armor mitigation (v1.1 design)
+                        val dmg = SuitDefenseMitigation.applyBallisticMitigation(baseDamage, targetLoadout, bypassArmor = true)
+                        target.hurtServer(level, level.damageSources().magic(), dmg)
                         target.addEffect(MobEffectInstance(MobEffects.SLOWNESS, 30, 1))
                     }
                     BEHAVIOR_NANO_CORROSIVE_BEAM -> {
@@ -158,10 +180,12 @@ object SuitWeaponController {
                             2 -> 2.0f
                             else -> 3.5f
                         }
-                        target.hurtServer(level, level.damageSources().playerAttack(player), baseDamage * mult)
+                        val dmg = SuitDefenseMitigation.applyBallisticMitigation(baseDamage * mult, targetLoadout, bypassArmor = false)
+                        target.hurtServer(level, level.damageSources().playerAttack(player), dmg)
                     }
                     else -> {
-                        target.hurtServer(level, level.damageSources().playerAttack(player), baseDamage)
+                        val dmg = SuitDefenseMitigation.applyBallisticMitigation(baseDamage, targetLoadout, bypassArmor = false)
+                        target.hurtServer(level, level.damageSources().playerAttack(player), dmg)
                     }
                 }
             }
@@ -198,6 +222,10 @@ object SuitWeaponController {
             player.sendOverlayMessage(Component.literal("[Suit] 전술 슬롯 #${slotIndex1Based}에 장착된 모듈이 없습니다.").withStyle(ChatFormatting.YELLOW))
             return false
         }
+        if (!SuitFlightController.isActiveAuthorizedWearer(player, carrier.identity.suitUuid)) {
+            player.sendOverlayMessage(Component.literal("[Suit] 중복 식별자 슈트는 전술 모듈을 발동할 수 없습니다.").withStyle(ChatFormatting.RED))
+            return false
+        }
         if (!CipherKeyAuthorization.canOperateSuit(carrier.cipher, CipherKeyAuthorization.collectHeldKeyUuids(player))) {
             player.sendOverlayMessage(Component.literal("[Suit] 암호화 키가 없어 전술 모듈이 잠겨 있습니다.").withStyle(ChatFormatting.RED))
             return false
@@ -206,7 +234,7 @@ object SuitWeaponController {
         val part = loadout.resolvePart(partId) ?: return false
         val level = player.level()
         val dimId = level.dimension().identifier().toString()
-        if (part.weaponOffensive && MothershipSafezone.isInside(dimId, player.x, player.z)) {
+        if (SuitBehaviorRegistry.isOffensivePart(part) && MothershipSafezone.isInside(dimId, player.x, player.z)) {
             player.sendOverlayMessage(Component.literal("[Mothership] 모선 안전구역 내에서는 공격형 전술 모듈을 사용할 수 없습니다.").withStyle(ChatFormatting.YELLOW))
             return false
         }

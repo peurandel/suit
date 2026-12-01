@@ -53,7 +53,7 @@
 
 ## Implementation and test traceability
 
-> 2026-11-30 MC 26.3 클린 베이스 기준 현행화 (Phase 0~3A-1 **28/28 `VERIFIED`**, 격리 PostgreSQL `16개 스위트 64/64 통과, 0 skipped`).
+> 2026-12-01 MC 26.3 클린 베이스 기준 현행화 (Phase 0~3A-1.5 **28/28 `VERIFIED`**, 격리 PostgreSQL `18개 스위트 77/77 통과, 0 skipped`).
 
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|
@@ -82,10 +82,10 @@
 | INV-THR-003 | `ServerSessionGuard` (`isSameActiveSession`, `runOnValidatedSession`, `runWithSessionCheck`), `PlayerJoinListener`, `BazaarCoordinator.runOnValidatedPlayer`, `SuitCommand.deliverReservedSuit` | 세션 객체 참조 동일성(`===`) | `ServerSessionGuardTest`, `ServerThreadSessionPostgresIntegrationTest` | VERIFIED |
 | INV-SPEC-IMMUTABLE | `SuitCarrierCodec`, `SuitBlueprintCodec`, `SuitBlueprintRegistry`, `ExosuitCarrierItem`, `SuitService` | `CUSTOM_DATA["suit"].baked_spec` 발급 박제, `suit_blueprints` 개정·단종 격리 | `Phase25CarrierAndCipherTest`, `Phase25PostgresIntegrationTest` | VERIFIED |
 | INV-CIPHER-KEY | `CipherKeyItem`, `CipherKeyAuthorization`, `SuitCipherSlot`, `SuitCipherOperations`, `SuitCipherSubcommand`, `SuitFlightController`, `SuitWeaponController` | 메인 36칸/오프핸드 `encryption_uuid` 일치 검증, 1회 해독 완료 중복 차단, Rekey 소유권·인벤토리 사전 검사 | `Phase25CarrierAndCipherTest`, `SuitCipherOperationsTest` | VERIFIED |
-| INV-CORE-ONCE | `SuitArmoryService`, `SuitCoreItem`, `V5` `suit_cores` + `uq_suits_core_uuid`, `ActiveSuitOwnershipTracker` | 거래 허용 물리 코어 + `suit_cores` `FOR UPDATE` + `suits.core_uuid` 부분 유니크 인덱스 + 사망 시 코어 `DESTROYED` | `SuitArmoryPostgresConcurrencyIntegrationTest` (거래된 코어 20스레드 동시 조립 1회 승격) | VERIFIED |
-| INV-PART-CONSERVATION | `ArmoryStationBlock`, `ArmoryWorkbenchSession`, `SuitArmoryGui`, `SuitArmoryService` | 개인별 트랜잭션 워크벤치 세션, 미적용 부품 반환, `MUTABLE`/`SEALED`·`RECOVERABLE`/`DESTROY_ON_REMOVE` 정책, 튜닝 수수료 `users` `FOR UPDATE` | `SuitArmoryAndWeaponTest`, `SuitArmoryPostgresConcurrencyIntegrationTest` (봉인 차단 + 10스레드 동시 튜닝 수수료 직렬화) | VERIFIED |
-| INV-COMBAT-HUD-SAFE | `SuitCombatModeController`, `ServerGamePacketListenerCombatMixin`, `SuitWeaponController` | `웅크리기+F` 서버사이드 가상 핫바 패킷 오버레이(실제 인벤토리 무변경), 해제·인벤토리 클릭·사망·로그아웃 즉시 재동기화 | `SuitArmoryAndWeaponTest` (가변 전술 슬롯 가상 핫바 액션 매핑 및 무변경 경계) | VERIFIED |
-| INV-DEATH-LOOT-ONCE | `ServerPlayerDeathMixin`, `SuitDeathListener`, `SuitService.destroySuitOnDeath` | `ServerPlayer.die` `HEAD` 1회 전이: `suits`+`suit_cores` `DESTROYED` + 4부위 갑옷/`RECOVERABLE` 부품 1회 드롭(이중 드롭 차단) | `SuitArmoryAndWeaponTest`, `SuitArmoryPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest` | VERIFIED |
+| INV-CORE-ONCE | `SuitArmoryService`, `SuitCoreItem`, `V5`/`V6` `suit_cores`↔`suits` 상호 `DEFERRABLE` 복합 FK + `uq_suits_core_uuid` + `uq_suit_cores_assembled_suit_uuid`, `ActiveSuitOwnershipTracker`(비행·무장·전투모드·방호) | 거래 허용 물리 코어 + `suit_cores` `FOR UPDATE` + 양방향 1:1 복합 FK + `DESTROYED` 엄격 CHECK | `SuitArmoryPostgresConcurrencyIntegrationTest`, `ArmoryCommitAtomicityPostgresIntegrationTest` (중복 코어 동시 조립·`V6` 양방향 FK 거부) | VERIFIED |
+| INV-PART-CONSERVATION | `ArmoryStationBlock`, `ArmoryWorkbenchSession`(`WorkbenchEscrow`/`Inventory`/`Assembler`/`DetachAccounting`), `ArmoryCommitCoordinator`, `SuitArmoryGui`, `SuitArmoryService`, `V6` `armory_deliveries` | 명시적 `EDITING→COMMITTING→COMMITTED/ABORTED` 상태 머신(`COMMITTING` 중 GUI 닫기 반환 차단), 단일 TX 조립/튜닝/코어구매 + 만석/로그아웃 `armory_deliveries` 분할 보존 | `SuitArmoryAndWeaponTest`, `SuitArmoryPostgresConcurrencyIntegrationTest`, `WorkbenchSessionAndDetachTest`, `ArmoryCommitAtomicityPostgresIntegrationTest` | VERIFIED |
+| INV-COMBAT-HUD-SAFE | `SuitCombatModeController`, `ServerGamePacketListenerCombatMixin`(`MAIN_HAND` 단일화), `SuitWeaponController`, `SuitAssemblyContract`(`SuitSlotLimits`) | `웅크리기+F` 서버사이드 가상 핫바 패킷 오버레이(실제 인벤토리 무변경, 전술 최대 6칸 전 계층 통일), 이중 발동 차단, 해제·사망·로그아웃 즉시 재동기화 | `SuitArmoryAndWeaponTest`, `WorkbenchSessionAndDetachTest` (전술 4~6칸 End-to-End 매핑) | VERIFIED |
+| INV-DEATH-LOOT-ONCE | `ServerPlayerDeathMixin`, `SuitDeathListener`, `SuitService.destroySuitOnDeath` (`suit_cores.destroyed_at`) | `ServerPlayer.die` `HEAD` 1회 전이: `suits`+`suit_cores` `DESTROYED`(`destroyed_at` CHECK) + 4부위 갑옷/`RECOVERABLE` 부품 1회 드롭 | `SuitArmoryAndWeaponTest`, `SuitArmoryPostgresConcurrencyIntegrationTest`, `SuitPostgresConcurrencyIntegrationTest`, `ArmoryCommitAtomicityPostgresIntegrationTest` | VERIFIED |
 
 `SUIT_TEST_DB_*`가 없으면 PostgreSQL 통합 테스트는 skip되며 그 실행에서는 미검증으로 보고한다.
 

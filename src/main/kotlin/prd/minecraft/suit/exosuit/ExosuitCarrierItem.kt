@@ -217,7 +217,8 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
                     ?: loadout.corePartId
                 val armorPart = loadout.resolvePart(loadout.armorPartId)
                 val armorName = armorPart?.displayName?.substringBefore(' ') ?: loadout.armorPartId
-                val displayName = "커스텀 슈트 [$coreName·$armorName]"
+                val displayName = reservation.displayName?.takeIf { it.isNotBlank() }
+                    ?: "커스텀 슈트 [$coreName·$armorName]"
                 val projectionItemId = armorPart?.projectionItemId ?: "minecraft:netherite_chestplate"
                 return SuitCarrierData(
                     identity = SuitCarrierIdentity(

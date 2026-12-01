@@ -14,38 +14,45 @@ import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import prd.minecraft.suit.Suit
-import prd.minecraft.suit.bazaar.BazaarCoordinator
 import prd.minecraft.suit.bazaar.InventoryDelivery
-import prd.minecraft.suit.command.SuitCommand
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.exosuit.ArmorConstraintValidator
+import prd.minecraft.suit.exosuit.ArmoryCommitCoordinator
+import prd.minecraft.suit.exosuit.ArmoryDeliveryItemEntry
+import prd.minecraft.suit.exosuit.ArmoryDeliveryPackageType
+import prd.minecraft.suit.exosuit.ArmoryDeliveryPayload
+import prd.minecraft.suit.exosuit.ArmorySessionDeliveryAdapter
 import prd.minecraft.suit.exosuit.ArmoryWorkbenchSession
+import prd.minecraft.suit.exosuit.EscrowDrainResult
 import prd.minecraft.suit.exosuit.ExosuitCarrierItem
+import prd.minecraft.suit.exosuit.PayloadInsertOutcome
 import prd.minecraft.suit.exosuit.SuitArmoryPreset
 import prd.minecraft.suit.exosuit.SuitArmoryService
+import prd.minecraft.suit.exosuit.SuitDeliveryReservation
 import prd.minecraft.suit.exosuit.SuitPartCatalog
 import prd.minecraft.suit.exosuit.SuitPartRegistry
 import prd.minecraft.suit.exosuit.SuitPartSlot
 import prd.minecraft.suit.exosuit.SuitService
-import prd.minecraft.suit.exosuit.SuitTuneResult
+import prd.minecraft.suit.exosuit.SuitSlotLimits
 import prd.minecraft.suit.exosuit.WorkbenchCommitPlan
 import prd.minecraft.suit.exosuit.WorkbenchInsertResult
+import prd.minecraft.suit.thread.ServerSessionGuard
 
 /**
- * Per-player transactional sgui Armory Workbench (`REQ-3A1-005`, `REQ-3A1-006`, `INV-PART-CONSERVATION`).
+ * Per-player transactional `sgui` Armory Workbench view (`REQ-3A1-005`, `REQ-3A1-006`, `INV-PART-CONSERVATION`).
  *
- * - Opened by right-clicking [prd.minecraft.suit.exosuit.ArmoryStationBlock] (or OP `/suit armory`).
- * - Clicking items in the player's own inventory auto-routes physical cores, mutable suits, 4-piece real armor,
- *   and physical parts into workbench slots; clicking a filled workbench slot returns the item.
- * - Closing or failing DB commit returns 100% of uncommitted player items without loss or duplication.
+ * - Pure UI view & click router: all domain escrow/validation lives in [ArmoryWorkbenchSession]
+ *   and all async DB/session/delivery orchestration lives in [ArmoryCommitCoordinator].
+ * - While a commit is in-flight (`session.isCommitting`), `onRemoved()` NEVER drains or returns
+ *   escrowed items (`REQ-HARD-03`); [ArmoryCommitCoordinator] finalizes either `COMMITTED`
+ *   (output delivered or preserved as `AVAILABLE` for `/suit claim`) or `ABORTED` (safe return).
  */
 class SuitArmoryGui private constructor(
     private val viewer: ServerPlayer
 ) : SimpleGui(MenuType.GENERIC_9x6, viewer, false) {
 
     private val session = ArmoryWorkbenchSession(viewer.level().registryAccess())
-    private var committing: Boolean = false
 
     init {
         title = Component.literal("Suit 무기고 워크벤치 (Armory Station)")
@@ -53,7 +60,7 @@ class SuitArmoryGui private constructor(
     }
 
     override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean {
-        if (committing) return false
+        if (session.isCommitting || session.committed) return false
         // Player inventory area starts at slot index 54 in GENERIC_9x6 (36 main slots: 54..89)
         if (index >= 54) {
             val invSlot = mapScreenPlayerSlotToInventoryIndex(index) ?: return false
@@ -76,13 +83,21 @@ class SuitArmoryGui private constructor(
     }
 
     override fun onRemoved() {
-        if (!session.committed) {
-            val returned = session.drainAllEscrowedItems()
-            returnItemsToPlayer(returned)
-            if (returned.isNotEmpty()) {
+        // State-machine guarded: returns items ONLY if in EDITING; returns emptyList() while COMMITTING!
+        val returned = session.onGuiRemoved()
+        if (returned.isNotEmpty()) {
+            val overflow = insertIntoInventoryReturningOverflow(viewer, returned)
+            if (overflow.isEmpty()) {
                 viewer.sendSystemMessage(
                     Component.literal("[Suit Armory] 미적용 투입 아이템 ${returned.size}개를 인벤토리로 반환했습니다.")
                         .withStyle(ChatFormatting.YELLOW)
+                )
+            } else {
+                persistOverflowOrDropLastResort(viewer, overflow)
+                viewer.sendSystemMessage(
+                    Component.literal(
+                        "[Suit Armory] 인벤토리 공간 부족으로 미반환 아이템 ${overflow.size}개를 안전 보관했습니다. 공간 확보 후 `/suit claim`으로 수령하세요."
+                    ).withStyle(ChatFormatting.YELLOW)
                 )
             }
         }
@@ -104,7 +119,7 @@ class SuitArmoryGui private constructor(
                 .setName(Component.literal("무기고 사용 안내").withStyle(ChatFormatting.AQUA))
                 .addLoreLine(Component.literal("1. 하단 인벤토리에서 코어(또는 기존 슈트), 갑옷, 부품을 클릭해 투입").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("2. 상단 슬롯을 다시 클릭하면 회수 가능").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("3. GUI를 닫으면 미확정 아이템은 100% 반환됩니다.").withStyle(ChatFormatting.GREEN))
+                .addLoreLine(Component.literal("3. GUI를 닫으면 미확정 아이템은 100% 안전 반환(만석 시 /suit claim 보관).").withStyle(ChatFormatting.GREEN))
                 .build()
         )
 
@@ -114,9 +129,9 @@ class SuitArmoryGui private constructor(
         renderFunctionalSlot(14, SuitPartSlot.FRAME, Items.PISTON)
         renderFunctionalSlot(16, SuitPartSlot.MUZZLE, Items.CROSSBOW)
 
-        // Row 2: Variable Tactical Active Slots (19..24, up to core.tacticalSlotCount)
+        // Row 2: Variable Tactical Active Slots (19..24, aligned with SuitSlotLimits.MAX_TACTICAL_SLOTS)
         val tacCap = session.tacticalCapacity()
-        for (i in 0 until 6) {
+        for (i in 0 until SuitSlotLimits.MAX_TACTICAL_SLOTS) {
             val guiSlot = 19 + i
             if (i >= tacCap) {
                 setSlot(
@@ -132,14 +147,21 @@ class SuitArmoryGui private constructor(
                         guiSlot,
                         GuiElementBuilder(Items.GLASS_PANE)
                             .setName(Component.literal("전술 슬롯 #${i + 1} (비어 있음)").withStyle(ChatFormatting.LIGHT_PURPLE))
-                            .addLoreLine(Component.literal("인벤토리에서 전술 부품 클릭 투입").withStyle(ChatFormatting.GRAY))
+                            .addLoreLine(Component.literal("인벤토리에서 전술/유틸 부품 클릭 투입").withStyle(ChatFormatting.GRAY))
                             .build()
                     )
                 } else {
                     setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
-                        if (!committing) {
+                        if (!session.isCommitting) {
+                            val removable = session.peekPlayerRemovableTactical(i)
+                            if (removable != null && !InventoryDelivery.canFitAll(viewer.inventory, removable, removable.count)) {
+                                viewer.sendOverlayMessage(
+                                    Component.literal("[Armory] 인벤토리 공간이 부족해 부품을 회수할 수 없습니다.").withStyle(ChatFormatting.RED)
+                                )
+                                return@setSlot
+                            }
                             val removed = session.removeTactical(i)
-                            if (!removed.isEmpty) returnItemsToPlayer(listOf(removed))
+                            if (!removed.isEmpty) insertIntoInventoryReturningOverflow(viewer, listOf(removed))
                             renderWorkbench()
                         }
                     }
@@ -147,9 +169,9 @@ class SuitArmoryGui private constructor(
             }
         }
 
-        // Row 3: Variable Software Chip Slots (28..31) + 3 Beginner Preset Guides (33, 34, 35)
+        // Row 3: Variable Software Chip Slots (28..31, aligned with SuitSlotLimits.MAX_SOFTWARE_SLOTS) + 3 Presets (33..35)
         val swCap = session.softwareCapacity()
-        for (i in 0 until 4) {
+        for (i in 0 until SuitSlotLimits.MAX_SOFTWARE_SLOTS) {
             val guiSlot = 28 + i
             if (i >= swCap) {
                 setSlot(
@@ -170,9 +192,16 @@ class SuitArmoryGui private constructor(
                     )
                 } else {
                     setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
-                        if (!committing) {
+                        if (!session.isCommitting) {
+                            val removable = session.peekPlayerRemovableSoftware(i)
+                            if (removable != null && !InventoryDelivery.canFitAll(viewer.inventory, removable, removable.count)) {
+                                viewer.sendOverlayMessage(
+                                    Component.literal("[Armory] 인벤토리 공간이 부족해 칩을 회수할 수 없습니다.").withStyle(ChatFormatting.RED)
+                                )
+                                return@setSlot
+                            }
                             val removed = session.removeSoftware(i)
-                            if (!removed.isEmpty) returnItemsToPlayer(listOf(removed))
+                            if (!removed.isEmpty) insertIntoInventoryReturningOverflow(viewer, listOf(removed))
                             renderWorkbench()
                         }
                     }
@@ -224,14 +253,14 @@ class SuitArmoryGui private constructor(
             GuiElementBuilder(Items.REDSTONE_BLOCK)
                 .setName(Component.literal("취소 및 투입 아이템 전체 반환").withStyle(ChatFormatting.RED))
                 .setCallback(Runnable {
-                    if (!committing) close()
+                    if (!session.isCommitting) close()
                 })
                 .build()
         )
 
-        val canCommit = plan != null && !committing
+        val canCommit = plan != null && !session.isCommitting
         val commitLabel = when {
-            committing -> "트랜잭션 처리 중..."
+            session.isCommitting -> "트랜잭션 처리 중..."
             plan?.mode == WorkbenchCommitPlan.Mode.TUNE_EXISTING -> "슈트 재튜닝 확정 (-${plan.tuningFeeCoins} 코인)"
             else -> "슈트 조립 출하 확정"
         }
@@ -242,12 +271,12 @@ class SuitArmoryGui private constructor(
                 .addLoreLine(
                     Component.literal(
                         if (plan == null) planResult.exceptionOrNull()?.message ?: "필수 슬롯을 채워주세요."
-                        else "클릭 시 PostgreSQL 트랜잭션으로 확정 및 출하합니다."
+                        else "클릭 시 PostgreSQL 단일 트랜잭션으로 확정 및 출하합니다."
                     ).withStyle(ChatFormatting.GRAY)
                 )
                 .setCallback(Runnable {
-                    if (plan != null && !committing) {
-                        executeCommit(plan)
+                    if (plan != null && !session.isCommitting) {
+                        submitCommit(plan)
                     }
                 })
                 .build()
@@ -266,9 +295,16 @@ class SuitArmoryGui private constructor(
             )
         } else {
             setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
-                if (!committing) {
+                if (!session.isCommitting) {
                     val returned = session.removePrimary()
-                    returnItemsToPlayer(returned)
+                    val overflow = insertIntoInventoryReturningOverflow(viewer, returned)
+                    if (overflow.isNotEmpty()) {
+                        persistOverflowOrDropLastResort(viewer, overflow)
+                        viewer.sendSystemMessage(
+                            Component.literal("[Suit Armory] 인벤토리 부족분 ${overflow.size}개를 `/suit claim`으로 보관했습니다.")
+                                .withStyle(ChatFormatting.YELLOW)
+                        )
+                    }
                     renderWorkbench()
                 }
             }
@@ -287,9 +323,16 @@ class SuitArmoryGui private constructor(
             )
         } else {
             setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
-                if (!committing) {
+                if (!session.isCommitting) {
+                    val removable = session.peekPlayerRemovableArmor(armorSlot)
+                    if (removable != null && !InventoryDelivery.canFitAll(viewer.inventory, removable, removable.count)) {
+                        viewer.sendOverlayMessage(
+                            Component.literal("[Armory] 인벤토리 공간이 부족해 갑옷을 회수할 수 없습니다.").withStyle(ChatFormatting.RED)
+                        )
+                        return@setSlot
+                    }
                     val removed = session.removeArmorPiece(armorSlot)
-                    if (!removed.isEmpty) returnItemsToPlayer(listOf(removed))
+                    if (!removed.isEmpty) insertIntoInventoryReturningOverflow(viewer, listOf(removed))
                     renderWorkbench()
                 }
             }
@@ -308,9 +351,16 @@ class SuitArmoryGui private constructor(
             )
         } else {
             setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
-                if (!committing) {
+                if (!session.isCommitting) {
+                    val removable = session.peekPlayerRemovableFunctionalPart(partSlot)
+                    if (removable != null && !InventoryDelivery.canFitAll(viewer.inventory, removable, removable.count)) {
+                        viewer.sendOverlayMessage(
+                            Component.literal("[Armory] 인벤토리 공간이 부족해 부품을 회수할 수 없습니다.").withStyle(ChatFormatting.RED)
+                        )
+                        return@setSlot
+                    }
                     val removed = session.removeFunctionalPart(partSlot)
-                    if (!removed.isEmpty) returnItemsToPlayer(listOf(removed))
+                    if (!removed.isEmpty) insertIntoInventoryReturningOverflow(viewer, listOf(removed))
                     renderWorkbench()
                 }
             }
@@ -331,7 +381,7 @@ class SuitArmoryGui private constructor(
             )
         }
         builder.setCallback(Runnable {
-            if (!committing) {
+            if (!session.isCommitting) {
                 val report = session.applyPresetFromInventory(preset, viewer.inventory)
                 if (report.missingPartIds.isEmpty()) {
                     viewer.sendOverlayMessage(
@@ -350,148 +400,28 @@ class SuitArmoryGui private constructor(
         setSlot(guiSlot, builder.build())
     }
 
-    private fun executeCommit(plan: WorkbenchCommitPlan) {
+    private fun submitCommit(plan: WorkbenchCommitPlan) {
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
             viewer.sendSystemMessage(Component.literal("[Suit Armory] 데이터베이스가 준비되지 않았습니다.").withStyle(ChatFormatting.RED))
             return
         }
-        committing = true
-        renderWorkbench()
-
         val server = viewer.level().server
-        val playerUuid = viewer.uuid
-        Suit.ioScope.launch {
-            try {
-                val armory = SuitArmoryService(handle)
-                when (plan.mode) {
-                    WorkbenchCommitPlan.Mode.NEW_ASSEMBLY -> {
-                        val coreUuid = requireNotNull(plan.coreUuid)
-                        val assembled = armory.assembleSuitFromCore(playerUuid, coreUuid, plan.assembly)
-                        if (assembled == null) {
-                            BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
-                                committing = false
-                                viewer.sendSystemMessage(
-                                    Component.literal("[Suit Armory] 코어가 이미 사용되었거나 조립할 수 없습니다. 투입 아이템을 보존했습니다.")
-                                        .withStyle(ChatFormatting.RED)
-                                )
-                                renderWorkbench()
-                            }
-                            return@launch
-                        }
-
-                        val reservation = SuitService(handle).reserveSuitDelivery(playerUuid, assembled.suitUuid)
-                        BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
-                            session.markCommitted()
-                            committing = false
-                            if (reservation == null) {
-                                viewer.sendSystemMessage(
-                                    Component.literal("[Suit Armory] 조립 완료! `/suit claim`으로 수령하세요. (UUID: ${assembled.suitUuid.toString().take(8)})")
-                                        .withStyle(ChatFormatting.YELLOW)
-                                )
-                                close()
-                            } else {
-                                SuitCommand.deliverReservedSuit(server, handle, viewer, playerUuid, reservation) { delivered ->
-                                    if (delivered) {
-                                        viewer.sendSystemMessage(
-                                            Component.literal(
-                                                "[Suit Armory] ${plan.assembly.displayName} 조립 및 지급 완료! (UUID: ${assembled.suitUuid.toString().take(8)})"
-                                            ).withStyle(ChatFormatting.GREEN)
-                                        )
-                                    } else {
-                                        viewer.sendSystemMessage(
-                                            Component.literal(
-                                                "[Suit Armory] 조립 완료! 인벤토리 부족으로 보관 중이니 `/suit claim`으로 수령하세요."
-                                            ).withStyle(ChatFormatting.YELLOW)
-                                        )
-                                    }
-                                    close()
-                                }
-                            }
-                        }
-                    }
-
-                    WorkbenchCommitPlan.Mode.TUNE_EXISTING -> {
-                        val suitUuid = requireNotNull(plan.existingSuitUuid)
-                        val existingCarrier = requireNotNull(plan.existingCarrier)
-                        when (val result = armory.tuneExistingSuit(playerUuid, suitUuid, plan.assembly, plan.tuningFeeCoins)) {
-                            is SuitTuneResult.Success -> {
-                                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
-                                    session.markCommitted()
-                                    committing = false
-                                    val updatedCarrier = ExosuitCarrierItem.createAssembledCarrierStack(
-                                        suitUuid = suitUuid,
-                                        assembly = plan.assembly,
-                                        cipher = existingCarrier.cipher
-                                    )
-                                    val toReturn = buildList {
-                                        add(updatedCarrier)
-                                        addAll(plan.returnedDetachedParts)
-                                        addAll(plan.returnedDetachedArmor)
-                                    }
-                                    returnItemsToPlayer(toReturn)
-                                    val destroyedMsg = if (plan.destroyedOnRemovePartIds.isNotEmpty()) {
-                                        " (탈착 소각: ${plan.destroyedOnRemovePartIds.joinToString(", ")})"
-                                    } else ""
-                                    viewer.sendSystemMessage(
-                                        Component.literal(
-                                            "[Suit Armory] 슈트 재튜닝 #${result.updatedSuit.tuningCount} 완료! (-${result.feePaid} 코인, 회수 부품 ${plan.returnedDetachedParts.size}개)$destroyedMsg"
-                                        ).withStyle(ChatFormatting.GREEN)
-                                    )
-                                    close()
-                                }
-                            }
-                            is SuitTuneResult.InsufficientFunds -> {
-                                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
-                                    committing = false
-                                    viewer.sendSystemMessage(
-                                        Component.literal("[Suit Armory] 튜닝 수수료가 부족합니다. (필요: ${result.required}, 보유: ${result.currentBalance})")
-                                            .withStyle(ChatFormatting.RED)
-                                    )
-                                    renderWorkbench()
-                                }
-                            }
-                            SuitTuneResult.Sealed -> {
-                                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
-                                    committing = false
-                                    viewer.sendSystemMessage(
-                                        Component.literal("[Suit Armory] 영구 봉인된 슈트는 튜닝할 수 없습니다.").withStyle(ChatFormatting.RED)
-                                    )
-                                    renderWorkbench()
-                                }
-                            }
-                            SuitTuneResult.NotFoundOrDestroyed -> {
-                                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
-                                    committing = false
-                                    viewer.sendSystemMessage(
-                                        Component.literal("[Suit Armory] 이미 파괴되었거나 존재하지 않는 슈트입니다.").withStyle(ChatFormatting.RED)
-                                    )
-                                    renderWorkbench()
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (ex: Exception) {
-                Suit.logger.error("Failed armory transaction for {}", playerUuid, ex)
-                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
-                    committing = false
-                    viewer.sendSystemMessage(Component.literal("[Suit Armory] 무기고 처리 중 오류가 발생했습니다. 투입 아이템을 보존했습니다.").withStyle(ChatFormatting.RED))
-                    renderWorkbench()
-                }
-            }
+        val coordinator = ArmoryCommitCoordinator(
+            armoryService = SuitArmoryService(handle),
+            suitService = SuitService(handle),
+            runtime = ServerSessionGuard.minecraftRuntime(server),
+            adapter = createPlayerDeliveryAdapter(this)
+        )
+        val launched = coordinator.submitCommit(
+            playerUuid = viewer.uuid,
+            expectedSession = viewer,
+            workbench = session,
+            plan = plan
+        )
+        if (launched != null) {
+            renderWorkbench()
         }
-    }
-
-    private fun returnItemsToPlayer(stacks: List<ItemStack>) {
-        for (stack in stacks) {
-            if (stack.isEmpty) continue
-            val res = InventoryDelivery.insertUpTo(viewer.inventory, stack, stack.count)
-            if (res.remainder > 0) {
-                viewer.spawnAtLocation(viewer.level(), stack.copyWithCount(res.remainder))
-            }
-        }
-        viewer.inventory.setChanged()
     }
 
     private fun mapScreenPlayerSlotToInventoryIndex(screenSlot: Int): Int? {
@@ -504,6 +434,113 @@ class SuitArmoryGui private constructor(
     companion object {
         fun open(player: ServerPlayer) {
             SuitArmoryGui(player).open()
+        }
+
+        internal fun insertIntoInventoryReturningOverflow(
+            player: ServerPlayer,
+            stacks: List<ItemStack>
+        ): List<ItemStack> {
+            val overflow = mutableListOf<ItemStack>()
+            for (stack in stacks) {
+                if (stack.isEmpty) continue
+                val res = InventoryDelivery.insertUpTo(player.inventory, stack, stack.count)
+                if (res.remainder > 0) {
+                    overflow += stack.copyWithCount(res.remainder)
+                }
+            }
+            player.inventory.setChanged()
+            return overflow
+        }
+
+        internal fun insertPayloadIntoPlayerInventory(
+            player: ServerPlayer,
+            payload: ArmoryDeliveryPayload
+        ): PayloadInsertOutcome {
+            val lookup = player.level().registryAccess()
+            var inserted = 0
+            val remaining = mutableListOf<ArmoryDeliveryItemEntry>()
+            for (entry in payload.items) {
+                val stack = entry.toItemStack(lookup)
+                if (stack.isEmpty) continue
+                val res = InventoryDelivery.insertUpTo(player.inventory, stack, stack.count)
+                if (res.inserted > 0) {
+                    inserted++
+                }
+                if (res.remainder > 0) {
+                    remaining += when (entry) {
+                        is ArmoryDeliveryItemEntry.PhysicalPart -> entry.copy(count = res.remainder)
+                        else -> entry
+                    }
+                }
+            }
+            player.inventory.setChanged()
+            return PayloadInsertOutcome(insertedEntries = inserted, remainingEntries = remaining)
+        }
+
+        internal fun createPlayerDeliveryAdapter(
+            gui: SuitArmoryGui? = null
+        ): ArmorySessionDeliveryAdapter<ServerPlayer> = object : ArmorySessionDeliveryAdapter<ServerPlayer> {
+            override fun insertSuitReservation(session: ServerPlayer, reservation: SuitDeliveryReservation): Boolean {
+                val stack = ExosuitCarrierItem.createFromReservationSnapshot(reservation)
+                val inserted = InventoryDelivery.insertUpTo(session.inventory, stack, 1).inserted == 1
+                session.inventory.setChanged()
+                return inserted
+            }
+
+            override fun insertDeliveryPayload(session: ServerPlayer, payload: ArmoryDeliveryPayload): PayloadInsertOutcome =
+                insertPayloadIntoPlayerInventory(session, payload)
+
+            override fun returnEscrowedItems(session: ServerPlayer, drained: EscrowDrainResult): ArmoryDeliveryPayload {
+                val overflowStacks = insertIntoInventoryReturningOverflow(session, drained.stacks)
+                return ArmoryDeliveryPayload.fromStacks(overflowStacks, session.level().registryAccess())
+            }
+
+            override fun onUiFeedback(session: ServerPlayer, message: String, isError: Boolean, isWarning: Boolean) {
+                val color = when {
+                    isError -> ChatFormatting.RED
+                    isWarning -> ChatFormatting.YELLOW
+                    else -> ChatFormatting.GREEN
+                }
+                session.sendSystemMessage(Component.literal(message).withStyle(color))
+            }
+
+            override fun onCommitFinished(session: ServerPlayer, shouldCloseGui: Boolean) {
+                if (gui == null) return
+                if (shouldCloseGui) {
+                    if (gui.isOpen) gui.close()
+                } else {
+                    if (gui.isOpen) gui.renderWorkbench()
+                }
+            }
+        }
+
+        private fun persistOverflowOrDropLastResort(player: ServerPlayer, overflow: List<ItemStack>) {
+            val handle = DatabaseManager.handleOrNull()
+            val payload = ArmoryDeliveryPayload.fromStacks(overflow, player.level().registryAccess())
+            if (handle != null && payload.items.isNotEmpty()) {
+                val ownerUuid = player.uuid
+                Suit.ioScope.launch {
+                    try {
+                        SuitArmoryService(handle).createRollbackEscrowDelivery(
+                            ownerUuid = ownerUuid,
+                            payload = payload,
+                            packageType = ArmoryDeliveryPackageType.ROLLBACK_ESCROW
+                        )
+                    } catch (ex: Exception) {
+                        Suit.logger.error(
+                            "Failed to persist ROLLBACK_ESCROW overflow ({} items) for {}",
+                            payload.items.size, ownerUuid, ex
+                        )
+                    }
+                }
+                return
+            }
+            // Last resort only when DB is offline: drop at player location
+            for (stack in overflow) {
+                if (!stack.isEmpty) {
+                    player.spawnAtLocation(player.level(), stack)
+                }
+            }
         }
     }
 }

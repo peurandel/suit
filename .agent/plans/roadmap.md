@@ -1,6 +1,6 @@
 # Suit Mod Roadmap & Tasks
 
-> 기준: Minecraft `26.3` (Unobfuscated) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-012`)
+> 기준: Minecraft `26.3` (Unobfuscated) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-013`)
 > 완료된 Phase의 상세 체크리스트와 검증 기록은 [phases.md](../history/phases.md)에 보관합니다.
 
 ## 완료된 단계 요약 (Archived in `.agent/history/phases.md`)
@@ -12,20 +12,14 @@
 | **Phase 2 & 하드닝** | 표준 슈트 Mk.1 MVP·Impulse 비행·안전구역·`PROD` DB 가드(`A-05`)·`ServerSessionGuard` | `V3` / `41/41` (`23/23 INV`) | [phases.md](../history/phases.md#phase-2-최소-플레이-루프-mvp--pre-phase-3-하드닝) |
 | **Phase 2.5** | 캐리어 `CUSTOM_DATA["suit"]` 자기완결, `SBP1:` 설계도, 동적 변수 엔진, 물리 암호화 키 & 명령어 | `V4` / `48/48` | [phases.md](../history/phases.md#phase-25-데이터-주도-기반-개편--암호화-키-adr-010) |
 | **Phase 3A-1** | 데이터 주도 부품 레지스트리, 물리 코어·부품·4부위 갑옷 무기고 설비, `웅크리기+F` 전투 핫바, 사망 드롭 | `V5` / `64/64` (`28/28 INV`) | [phases.md](../history/phases.md#phase-3a-1-물리-무기고데이터-주도-부품전투-모드사망-드롭-adr-011) |
-| **비전 정렬** | `ADR-012` 대격변 소프트 시즌·3계층 함선·Polymer 산업·정치 분리·이원화 언론 문서 동기화 | `4091919` | [phases.md](../history/phases.md#adr-012-마스터-비전로드맵-문서-동기화-2026-12-01) |
+| **비전 정렬** | `ADR-012` 마스터 비전 정렬 & `.agent/history/` 아카이브 체계 도입 | `4091919`, `db06aab` | [phases.md](../history/phases.md#adr-012-마스터-비전로드맵-문서-동기화-2026-12-01) |
+| **Phase 3A-1.5** | 무기고 DB↔GUI 원자성(`armory_deliveries`), `V6` 양방향 FK·`DESTROYED` CHECK, 워크벤치 4분할, `ADR-011/012` 방호/반동/코어지급 정합화 | `V6` / `77/77` (`28/28 INV`) | [phases.md](../history/phases.md#phase-3a-15-무기고-원자성-하드닝--책임-분리--v6-db-무결성--adr-011012-기획-정합화-adr-013-2026-12-01) |
 
 ---
 
 ## 진행 중 / 예정 단계
 
-### Phase 3A-1.5: 무기고 제작 시스템 원자성 하드닝 & 구조 정비 (다음 착수 — 검토 대기)
-> 상세 계획: [phase3a_hardening_plan.md](phase3a_hardening_plan.md)
-- [ ] Flyway `V6` (+ 롤백 SQL): `suit_cores.destroyed_at` 및 엄격한 `DESTROYED` CHECK, `suit_cores`↔`suits` 양방향 복합 `DEFERRABLE` FK, `suit_part_definitions` 슬롯 상한 CHECK, `armory_deliveries` 3단계 지급 테이블
-- [ ] DB↔인벤토리 원자성 확보: `assembleSuitFromCoreAndReserve` 단일 TX, `tuneExistingSuitWithDelivery` + `armory_deliveries` 통합(`/suit claim`·`StaleDeliveryMonitor` 연동), `WorkbenchEscrow` 상태 머신으로 `COMMITTING` 중 GUI 닫기 반환 차단 및 만석 잔여분 영속 보존
-- [ ] 책임 분리 & 데이터 주도 경계: `ArmoryWorkbenchSession` 4분할(`WorkbenchEscrow`·`WorkbenchInventory`·`WorkbenchAssembler`·`WorkbenchDetachAccounting`), `ArmoryCommitCoordinator` 분리, `SuitAssemblyContract`(`SuitSlotLimits`/`SuitAssemblyPolicy`/`SuitBehaviorRegistry`), `SuitPartRegistry` 장애 격리·폴백
-- [ ] 6대 장애/경합 시나리오(예약 실패·튜닝 후 로그아웃·GUI종료×DB커밋·만석 회수·중복 코어 동시 조립·DB 로드 실패 폴백) + `V6` 무결성 통합 테스트 통과
-
-### Phase 3A-2: 나노입자, 4대 전개 모드 & 비전투 유틸 모듈 기초 (슈트 축 완결)
+### Phase 3A-2: 나노입자, 4대 전개 모드 & 비전투 유틸 모듈 기초 (다음 구현 대상 — 슈트 축 완결)
 > 상세 스펙: [phase3_core_armory_and_parts_spec.md](../specs/phase3_core_armory_and_parts_spec.md) / 계획: [phase3a_redesign_plan.md](phase3a_redesign_plan.md)
 - [ ] 나노 코어 전용 제3 자원 **나노입자**(부위별 내구도↔나노 다이얼, 해제 시 잔여 내구도 환수, 현장 수복·형태 전환, 바자 카트리지)
 - [ ] 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK` 거치·암호키 노획, `ARMORY_GANTRY` 무기고 전용 착탈, `REMOTE_PARTS_SUMMON` Mk.42 파츠 호출)

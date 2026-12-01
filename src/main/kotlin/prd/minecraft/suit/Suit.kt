@@ -18,6 +18,7 @@ import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.event.PlayerJoinListener
 import prd.minecraft.suit.exosuit.SuitBlueprintRegistry
 import prd.minecraft.suit.exosuit.SuitDeathListener
+import prd.minecraft.suit.exosuit.SuitDefenseMitigation
 import prd.minecraft.suit.exosuit.SuitFlightController
 import prd.minecraft.suit.exosuit.SuitItems
 import prd.minecraft.suit.exosuit.SuitPartRegistry
@@ -41,22 +42,22 @@ object Suit : ModInitializer {
         SuitItems.register()
 
         // INV-THR-001: initialize PostgreSQL connection, Flyway migrations, and dynamic registries on ioScope.
+        // Each registry loads in its own fault-isolated guard so one failure never blocks the others (REQ-HARD-06).
         ioScope.launch {
             if (DatabaseManager.connectFromEnv()) {
                 DatabaseManager.handleOrNull()?.let { handle ->
-                    runCatching {
-                        DynamicParameterRegistry.loadFromDatabase(handle)
-                        SuitBlueprintRegistry.loadFromDatabase(handle)
-                        SuitPartRegistry.loadFromDatabase(handle)
-                    }.onFailure { ex ->
-                        logger.error("Failed to load initial Phase 2.5 registries from PostgreSQL", ex)
-                    }
+                    runCatching { DynamicParameterRegistry.loadFromDatabase(handle) }
+                        .onFailure { ex -> logger.error("Failed to load DynamicParameterRegistry from PostgreSQL; using defaults", ex) }
+                    runCatching { SuitBlueprintRegistry.loadFromDatabase(handle) }
+                        .onFailure { ex -> logger.error("Failed to load SuitBlueprintRegistry from PostgreSQL; using defaults", ex) }
+                    SuitPartRegistry.loadFromDatabaseOrFallback(handle)
                 }
             }
         }
 
         PlayerJoinListener.register()
         SuitDeathListener.register()
+        SuitDefenseMitigation.register()
         SuitFlightController.register()
         MothershipSafezone.register()
 

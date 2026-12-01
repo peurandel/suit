@@ -3,9 +3,9 @@
 - **관련 스펙**: `.agent/specs/phase3_core_armory_and_parts_spec.md`
 - **관련 ADR**: `ADR-011`, `ADR-012` (`.agent/memory/decisions.md`)
 - **선행 단계**:
-  - `Phase 3A-1` (물리 무기고·데이터 주도 부품·전투 모드·사망 드롭): **완료** (`b345286`, `64/64` 통과 — 상세 이력: [phases.md](../history/phases.md#phase-3a-1-물리-무기고데이터-주도-부품전투-모드사망-드롭-adr-011))
-  - `Phase 3A-1.5` (무기고 제작 시스템 원자성 하드닝 & `V6`): **선행 예정** ([phase3a_hardening_plan.md](phase3a_hardening_plan.md))
-- **상태**: `Phase 3A-1.5` 하드닝 완료 후 착수 대기
+  - `Phase 3A-1` (물리 무기고·데이터 주도 부품·전투 모드·사망 드롭): **완료** (`b345286`, `64/64` 통과)
+  - `Phase 3A-1.5` (무기고 원자성 하드닝 · `V6` · `ADR-011/012` 정합화): **완료** (`77/77` 통과, `ADR-013` — [phase3a_hardening_plan.md](../history/plans/phase3a_hardening_plan.md))
+- **상태**: **`Phase 3A-2` 착수 준비 완료**
 
 ---
 

@@ -160,7 +160,7 @@ class SuitService(
         val conn = jdbc()
         val selectSql = """
             SELECT model_id, blueprint_revision, deployment_mode, sealed, tuning_count,
-                   baked_spec_json, loadout_json, armor_snapshot_json
+                   baked_spec_json, loadout_json, armor_snapshot_json, display_name
             FROM suits
             WHERE suit_uuid = ? AND owner_uuid = ? AND status = 'ACTIVE' AND delivery_status = 'AVAILABLE'
             FOR UPDATE
@@ -182,7 +182,8 @@ class SuitService(
                     tuningCount = rs.getInt("tuning_count"),
                     bakedSpecJson = rs.getString("baked_spec_json"),
                     loadoutJson = rs.getString("loadout_json"),
-                    armorSnapshotJson = rs.getString("armor_snapshot_json")
+                    armorSnapshotJson = rs.getString("armor_snapshot_json"),
+                    displayName = rs.getString("display_name")
                 )
             }
         } ?: return@dbQuery null
@@ -384,12 +385,13 @@ class SuitService(
             return@dbQuery false
         }
 
-        // Also mark linked physical core as permanently DESTROYED (INV-CORE-ONCE, INV-DEATH-LOOT-ONCE)
+        // Also mark linked physical core as permanently DESTROYED with destroyed_at (V6 CHECK, INV-CORE-ONCE, INV-DEATH-LOOT-ONCE)
         currentRow.second?.let { linkedCoreUuid ->
             conn.prepareStatement(
-                "UPDATE suit_cores SET status = 'DESTROYED' WHERE core_uuid = ?"
+                "UPDATE suit_cores SET status = 'DESTROYED', destroyed_at = ? WHERE core_uuid = ?"
             ).use { stmt ->
-                stmt.setObject(1, linkedCoreUuid)
+                stmt.setTimestamp(1, now)
+                stmt.setObject(2, linkedCoreUuid)
                 stmt.executeUpdate()
             }
         }
@@ -545,6 +547,7 @@ class SuitService(
         tuningCount = getInt("tuning_count"),
         bakedSpecJson = getString("baked_spec_json"),
         loadoutJson = getString("loadout_json"),
-        armorSnapshotJson = getString("armor_snapshot_json")
+        armorSnapshotJson = getString("armor_snapshot_json"),
+        displayName = getString("display_name")
     )
 }

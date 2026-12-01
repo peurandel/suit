@@ -83,7 +83,9 @@ data class SystemParameterSnapshot(
     val staleCheckIntervalMs: Long = 15L * 60L * 1000L,
     val armoryDefaultTuningFeeCoins: Long = 500L,
     val armoryRequireZone: Boolean = false,
-    val deathPartDropRate: Double = 1.0
+    val deathPartDropRate: Double = 1.0,
+    val legacyDirectBuyEnabled: Boolean = false,
+    val safezoneProtectBlocks: Boolean = false
 ) {
     init {
         require(maxThrustDensityCap > 0.0 && maxThrustDensityCap.isFinite()) {
@@ -374,7 +376,9 @@ object DynamicParameterRegistry {
             staleCheckIntervalMs = longOr("monitor.stale.check_interval_ms", 15L * 60L * 1000L),
             armoryDefaultTuningFeeCoins = longOr("suit.armory.default_tuning_fee_coins", 500L),
             armoryRequireZone = boolOr("suit.armory.require_zone", false),
-            deathPartDropRate = doubleOr("suit.death.part_drop_rate", 1.0)
+            deathPartDropRate = doubleOr("suit.death.part_drop_rate", 1.0),
+            legacyDirectBuyEnabled = boolOr("suit.legacy_direct_buy_enabled", false),
+            safezoneProtectBlocks = boolOr("mothership.safezone.protect_blocks", false)
         )
     }
 

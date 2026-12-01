@@ -61,5 +61,18 @@
 ---
 
 ## ADR-012 마스터 비전·로드맵 문서 동기화 (`2026-12-01`)
-- **주요 커밋**: `4091919` (`feature/docs-master-vision-v3`)
+- **주요 커밋**: `4091919` (`feature/docs-master-vision-v3`), `db06aab` (`.agent/history/` 아카이브 도입)
 - **핵심 내용**: 대격변 방어전 계승형 소프트 시즌, 계층형 약탈 + 모선 소형 개인 락커, 수평 중심 발전·다목적 슈트 플랫폼, 3계층 함선(모선·길드 함선·소형 개인정) + 선체 영속/모듈 파손형 결투, 노-레드스톤 Polymer 산업 설비 & 공장 AI 경쟁/분업형, 등급별 외부 행성, 제한적 구조물 이설 & 오픈 설계도, 5대 비전투 전문직, 탄력 통화(Faucet/Sink), 길드와 의회 정치 분리, 이원화 언론 생태계를 상위 기획 문서에 반영.
+
+---
+
+## Phase 3A-1.5: 무기고 원자성 하드닝 · 책임 분리 · `V6` DB 무결성 & `ADR-011/012` 기획 정합화 (`ADR-013`, `2026-12-01`)
+- **작업 브랜치**: `fix/phase3a-armory-hardening`
+- **보관 계획서**: [phase3a_hardening_plan.md](plans/phase3a_hardening_plan.md)
+- **핵심 구현**:
+  - `V6__harden_armory_integrity_and_deliveries.sql` (+ 롤백 SQL): `suit_cores.destroyed_at` 및 엄격한 `DESTROYED` CHECK, `suit_cores(core_uuid, assembled_suit_uuid)`↔`suits(core_uuid, suit_uuid)` 상호 `DEFERRABLE INITIALLY DEFERRED` 복합 FK + `uq_suit_cores_assembled_suit_uuid`, `suits.assembly_idempotency_key`/`display_name`, `suit_part_definitions` 가변 슬롯 범위 CHECK(전술 0~6 / SW 0~4) 및 전투 포구 `weapon_offensive = true` 백필, `system_parameters` 대문자 정규화 및 `suit.legacy_direct_buy_enabled`/`mothership.safezone.protect_blocks` 시드, 3단계 지급 보존용 `armory_deliveries`(`parent_delivery_id`, `idempotency_key`) 테이블.
+  - DB↔인벤토리 원자성: `SuitArmoryService` 단일 TX(`assembleSuitFromCoreAndReserve`, `tuneExistingSuitWithDelivery`, `purchaseCoreAndReserve`), `WorkbenchEscrow` 명시적 상태 머신(`EDITING`/`COMMITTING`/`COMMITTED`/`ABORTED`, `COMMITTING` 중 `onRemoved()` 반환 차단), `ArmoryCommitCoordinator` + `/suit claim` & `StaleDeliveryMonitor` 통합.
+  - 책임 분리 & 데이터 주도 경계: `ArmoryWorkbenchSession` 4분할(`WorkbenchEscrow`·`WorkbenchInventory`·`WorkbenchAssembler`·`WorkbenchDetachAccounting`), `SuitPartDefinition`/`SuitPartLoadout` 분리, `SuitAssemblyContract`(`SuitSlotLimits`/`SuitAssemblyPolicy`/`SuitBehaviorRegistry`), `SuitPartRegistry.loadFromDatabaseOrFallback` 행 단위 장애 격리 + `Suit.kt` 개별 `runCatching`.
+  - `ADR-011/012` 기존 코드 정합화: `SuitDefenseMitigation`(실탄/폭발 방호·음파 관통·반동 저감 실제 런타임 적용), `ServerGamePacketListenerCombatMixin` `MAIN_HAND` 필터링(이중 발동 수정), `SuitWeaponController`/`SuitCombatModeController` 중복 `suit_uuid` 차단 및 `weapon_offensive` 기반 안전구역 분기, `/suit buy` 동적 게이트, `/suit info` 로드아웃 요약, `MothershipSafezone` 선택적 블록 보호.
+- **검증 (`2026-12-01`, 격리 PostgreSQL 16 `SUIT_TEST_DB_*`)**: **18개 스위트 총 77/77 통과, skipped 0건, `28/28 INV VERIFIED`**:
+  - 신규 `WorkbenchSessionAndDetachTest` (5/5), 신규 `ArmoryCommitAtomicityPostgresIntegrationTest` (8/8 — 6대 장애/경합 시나리오 + `V6` 제약·롤백→재적용 + `/suit core buy` 3단계 지급), 기존 16개 스위트 (64/64).

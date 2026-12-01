@@ -76,10 +76,10 @@ object SuitAssemblyComposer {
         }
 
         val allParts = listOf(core, armor, propulsion, frame, muzzle) + tacticals + softwares
-        val base = SuitBakedSpec.STANDARD_MK1
+        val base = SuitAssemblyPolicy.BASE_SPEC
 
-        val maxFuel = (base.maxFuel + allParts.sumOf { it.fuelDelta }).coerceAtLeast(200)
-        val maxHeat = (base.maxHeat + allParts.sumOf { it.heatCapacityDelta }).coerceAtLeast(40.0)
+        val maxFuel = (base.maxFuel + allParts.sumOf { it.fuelDelta }).coerceAtLeast(SuitAssemblyPolicy.MIN_MAX_FUEL)
+        val maxHeat = (base.maxHeat + allParts.sumOf { it.heatCapacityDelta }).coerceAtLeast(SuitAssemblyPolicy.MIN_MAX_HEAT)
 
         var coolingMult = 1.0
         var heatGainMult = 1.0
@@ -94,11 +94,11 @@ object SuitAssemblyComposer {
             liftMult *= part.verticalLiftMultiplier
         }
 
-        val impulseFuelCost = (base.impulseFuelCost * fuelCostMult).roundToInt().coerceAtLeast(5)
-        val impulseHeatGain = (base.impulseHeatGain * heatGainMult).coerceAtLeast(1.0)
-        val passiveCooling = (base.passiveCoolingPerSecond * coolingMult).coerceAtLeast(1.0)
-        val baseThrust = (base.baseThrustSpeed * thrustMult).coerceIn(0.45, 3.0)
-        val verticalLift = (base.verticalLift * liftMult).coerceIn(0.25, 2.0)
+        val impulseFuelCost = (base.impulseFuelCost * fuelCostMult).roundToInt().coerceAtLeast(SuitAssemblyPolicy.MIN_IMPULSE_FUEL_COST)
+        val impulseHeatGain = (base.impulseHeatGain * heatGainMult).coerceAtLeast(SuitAssemblyPolicy.MIN_IMPULSE_HEAT_GAIN)
+        val passiveCooling = (base.passiveCoolingPerSecond * coolingMult).coerceAtLeast(SuitAssemblyPolicy.MIN_PASSIVE_COOLING_PER_SEC)
+        val baseThrust = (base.baseThrustSpeed * thrustMult).coerceIn(SuitAssemblyPolicy.MIN_BASE_THRUST, SuitAssemblyPolicy.MAX_BASE_THRUST)
+        val verticalLift = (base.verticalLift * liftMult).coerceIn(SuitAssemblyPolicy.MIN_VERTICAL_LIFT, SuitAssemblyPolicy.MAX_VERTICAL_LIFT)
 
         val alpha = propulsion.alphaOverride ?: base.alpha
         val beta = propulsion.betaOverride ?: base.beta
@@ -118,10 +118,10 @@ object SuitAssemblyComposer {
             verticalLift = verticalLift
         )
 
-        val scaleModifier = armor.scaleModifier.coerceIn(0.5, 2.0)
-        val ballisticMitigation = allParts.sumOf { it.ballisticMitigation }.coerceIn(0.0, 0.85)
-        val explosionMitigation = allParts.sumOf { it.explosionMitigation }.coerceIn(0.0, 0.85)
-        val recoilReduction = allParts.sumOf { it.recoilReduction }.coerceIn(0.0, 0.95)
+        val scaleModifier = armor.scaleModifier.coerceIn(SuitAssemblyPolicy.MIN_SCALE_MODIFIER, SuitAssemblyPolicy.MAX_SCALE_MODIFIER)
+        val ballisticMitigation = allParts.sumOf { it.ballisticMitigation }.coerceIn(0.0, SuitAssemblyPolicy.MAX_BALLISTIC_MITIGATION)
+        val explosionMitigation = allParts.sumOf { it.explosionMitigation }.coerceIn(0.0, SuitAssemblyPolicy.MAX_EXPLOSION_MITIGATION)
+        val recoilReduction = allParts.sumOf { it.recoilReduction }.coerceIn(0.0, SuitAssemblyPolicy.MAX_RECOIL_REDUCTION)
 
         val bakedPartsMap = allParts.associateBy { it.partId }
         val loadout = SuitPartLoadout(

@@ -1,9 +1,22 @@
 package prd.minecraft.suit.exosuit
 
+import prd.minecraft.suit.Suit
 import prd.minecraft.suit.database.DatabaseHandle
 import java.sql.Connection
 import java.sql.ResultSet
 import java.util.concurrent.atomic.AtomicReference
+
+enum class RegistryLoadSource {
+    DATABASE,
+    DEFAULT_FALLBACK
+}
+
+data class PartRegistryLoadResult(
+    val snapshot: SuitPartRegistrySnapshot,
+    val source: RegistryLoadSource,
+    val skippedMalformedRows: Int = 0,
+    val failureCause: Throwable? = null
+)
 
 /**
  * Immutable lock-free snapshot of `suit_part_definitions` for O(1) 20 TPS server-thread reads (`INV-THR-001`).
@@ -28,16 +41,28 @@ data class SuitPartRegistrySnapshot(
  * - Server thread reads only lock-free [snapshot] via [AtomicReference].
  * - Updating or retiring a definition increments its `revision` / flips `active = false`,
  *   NEVER mutating already-minted physical items or assembled suits (`INV-SPEC-IMMUTABLE`).
+ * - [loadFromDatabaseOrFallback] isolates malformed DB rows and falls back to [defaultSnapshot]
+ *   on database outage without crashing the server (`REQ-HARD-06`).
  */
 object SuitPartRegistry {
     private val defaultParts: List<SuitPartDefinition> = buildDefaultSeeds()
     private val defaultSnapshot = SuitPartRegistrySnapshot(defaultParts.associateBy { it.partId })
     private val currentSnapshot = AtomicReference(defaultSnapshot)
+    private val currentLoadSource = AtomicReference(RegistryLoadSource.DEFAULT_FALLBACK)
+    private val lastErrorMessage = AtomicReference<String?>(null)
 
     fun snapshot(): SuitPartRegistrySnapshot = currentSnapshot.get()
 
+    fun loadSource(): RegistryLoadSource = currentLoadSource.get()
+
+    fun lastLoadError(): String? = lastErrorMessage.get()
+
+    fun isUsingFallbackDefaults(): Boolean = currentLoadSource.get() == RegistryLoadSource.DEFAULT_FALLBACK
+
     fun resetToDefaults() {
         currentSnapshot.set(defaultSnapshot)
+        currentLoadSource.set(RegistryLoadSource.DEFAULT_FALLBACK)
+        lastErrorMessage.set(null)
     }
 
     fun allActiveParts(): List<SuitPartDefinition> = currentSnapshot.get().allActive()
@@ -52,10 +77,69 @@ object SuitPartRegistry {
         findPart(corePartId)?.takeIf { it.slot == SuitPartSlot.CORE }
 
     suspend fun loadFromDatabase(db: DatabaseHandle): SuitPartRegistrySnapshot {
-        val loaded = db.dbQuery { loadAllRows(jdbc()) }
-        val snap = if (loaded.isEmpty()) defaultSnapshot else SuitPartRegistrySnapshot(loaded.associateBy { it.partId })
+        val (loaded, skipped) = db.dbQuery { loadAllRowsFaultIsolated(jdbc()) }
+        if (loaded.isEmpty()) {
+            currentSnapshot.set(defaultSnapshot)
+            currentLoadSource.set(RegistryLoadSource.DEFAULT_FALLBACK)
+            lastErrorMessage.set(
+                if (skipped > 0) "All $skipped DB part rows were malformed; using default catalog fallback"
+                else "suit_part_definitions table was empty; using default catalog fallback"
+            )
+            return defaultSnapshot
+        }
+        val snap = SuitPartRegistrySnapshot(loaded.associateBy { it.partId })
         currentSnapshot.set(snap)
+        currentLoadSource.set(RegistryLoadSource.DATABASE)
+        lastErrorMessage.set(
+            if (skipped > 0) "Skipped $skipped malformed suit_part_definitions row(s)" else null
+        )
         return snap
+    }
+
+    /**
+     * Loads part definitions from PostgreSQL with guaranteed fallback to the bundled default catalog
+     * if the DB query fails or yields zero valid rows (`REQ-HARD-06`).
+     */
+    suspend fun loadFromDatabaseOrFallback(db: DatabaseHandle): PartRegistryLoadResult {
+        return try {
+            val (loaded, skipped) = db.dbQuery { loadAllRowsFaultIsolated(jdbc()) }
+            if (loaded.isEmpty()) {
+                val msg = if (skipped > 0) {
+                    "All $skipped suit_part_definitions row(s) failed parsing; falling back to default catalog"
+                } else {
+                    "suit_part_definitions returned 0 rows; falling back to default catalog"
+                }
+                Suit.logger.warn(msg)
+                currentSnapshot.set(defaultSnapshot)
+                currentLoadSource.set(RegistryLoadSource.DEFAULT_FALLBACK)
+                lastErrorMessage.set(msg)
+                PartRegistryLoadResult(
+                    snapshot = defaultSnapshot,
+                    source = RegistryLoadSource.DEFAULT_FALLBACK,
+                    skippedMalformedRows = skipped
+                )
+            } else {
+                val snap = SuitPartRegistrySnapshot(loaded.associateBy { it.partId })
+                currentSnapshot.set(snap)
+                currentLoadSource.set(RegistryLoadSource.DATABASE)
+                lastErrorMessage.set(if (skipped > 0) "Skipped $skipped malformed row(s)" else null)
+                PartRegistryLoadResult(
+                    snapshot = snap,
+                    source = RegistryLoadSource.DATABASE,
+                    skippedMalformedRows = skipped
+                )
+            }
+        } catch (ex: Exception) {
+            Suit.logger.error("Failed to load suit_part_definitions from PostgreSQL; falling back to default catalog", ex)
+            currentSnapshot.set(defaultSnapshot)
+            currentLoadSource.set(RegistryLoadSource.DEFAULT_FALLBACK)
+            lastErrorMessage.set(ex.message ?: ex.javaClass.simpleName)
+            PartRegistryLoadResult(
+                snapshot = defaultSnapshot,
+                source = RegistryLoadSource.DEFAULT_FALLBACK,
+                failureCause = ex
+            )
+        }
     }
 
     suspend fun upsertPartDefinition(
@@ -97,10 +181,11 @@ object SuitPartRegistry {
                     rs.toPartDefinition()
                 }
             }
-            val all = loadAllRows(conn)
+            val (all, _) = loadAllRowsFaultIsolated(conn)
             savedRow to SuitPartRegistrySnapshot(all.associateBy { it.partId })
         }
         currentSnapshot.set(nextSnap)
+        currentLoadSource.set(RegistryLoadSource.DATABASE)
         return saved
     }
 
@@ -117,16 +202,20 @@ object SuitPartRegistry {
                 stmt.setString(1, partId)
                 stmt.executeUpdate() > 0
             }
-            val all = loadAllRows(conn)
+            val (all, _) = loadAllRowsFaultIsolated(conn)
             changed to SuitPartRegistrySnapshot(all.associateBy { it.partId })
         }
         currentSnapshot.set(nextSnap)
+        currentLoadSource.set(RegistryLoadSource.DATABASE)
         return retired
     }
 
     suspend fun importPartJson(db: DatabaseHandle, rawJson: String): SuitPartDefinition {
         val parsed = SuitPartDefinition.fromFullJson(rawJson)
             ?: throw IllegalArgumentException("Invalid suit part JSON definition")
+        require(SuitBehaviorRegistry.isRegisteredBehavior(parsed.behaviorKey)) {
+            "Unregistered behavior_key '${parsed.behaviorKey}'. Allowed: ${SuitBehaviorRegistry.ALL_REGISTERED_BEHAVIORS.sorted().joinToString(", ")}"
+        }
         return upsertPartDefinition(db, parsed)
     }
 
@@ -136,14 +225,27 @@ object SuitPartRegistry {
     private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection =
         connection.connection as Connection
 
-    private fun loadAllRows(conn: Connection): List<SuitPartDefinition> =
+    private fun loadAllRowsFaultIsolated(conn: Connection): Pair<List<SuitPartDefinition>, Int> {
+        val loaded = mutableListOf<SuitPartDefinition>()
+        var skipped = 0
         conn.prepareStatement("SELECT * FROM suit_part_definitions ORDER BY slot_type ASC, part_id ASC").use { stmt ->
             stmt.executeQuery().use { rs ->
-                buildList {
-                    while (rs.next()) add(rs.toPartDefinition())
+                while (rs.next()) {
+                    val rowId = runCatching { rs.getString("part_id") }.getOrDefault("<unknown>")
+                    runCatching { rs.toPartDefinition() }
+                        .onSuccess { loaded += it }
+                        .onFailure { ex ->
+                            skipped++
+                            Suit.logger.error(
+                                "Skipping malformed suit_part_definitions row '{}' during registry load",
+                                rowId, ex
+                            )
+                        }
                 }
             }
         }
+        return loaded to skipped
+    }
 
     private fun ResultSet.toPartDefinition(): SuitPartDefinition = SuitPartDefinition.fromDatabaseColumns(
         partId = getString("part_id"),
@@ -377,7 +479,8 @@ object SuitPartRegistry {
             weaponDamage = 10.0f,
             weaponFuelCost = 25,
             weaponHeatGain = 22.0,
-            weaponCooldownMs = 1_500L
+            weaponCooldownMs = 1_500L,
+            weaponOffensive = true
         ),
         SuitPartDefinition(
             partId = SuitPartCatalog.MUZZLE_ROTARY_VENTURI_ID,
@@ -391,7 +494,8 @@ object SuitPartRegistry {
             weaponDamage = 4.5f,
             weaponFuelCost = 8,
             weaponHeatGain = 7.0,
-            weaponCooldownMs = 250L
+            weaponCooldownMs = 250L,
+            weaponOffensive = true
         ),
         SuitPartDefinition(
             partId = SuitPartCatalog.MUZZLE_ACOUSTIC_CAVITATION_ID,
@@ -405,7 +509,8 @@ object SuitPartRegistry {
             weaponDamage = 7.0f,
             weaponFuelCost = 18,
             weaponHeatGain = 15.0,
-            weaponCooldownMs = 1_200L
+            weaponCooldownMs = 1_200L,
+            weaponOffensive = true
         ),
         SuitPartDefinition(
             partId = SuitPartCatalog.MUZZLE_NANO_CORROSIVE_ID,
@@ -419,7 +524,8 @@ object SuitPartRegistry {
             weaponDamage = 4.0f,
             weaponFuelCost = 15,
             weaponHeatGain = 14.0,
-            weaponCooldownMs = 600L
+            weaponCooldownMs = 600L,
+            weaponOffensive = true
         ),
 
         // TACTICALS

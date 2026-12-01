@@ -7,6 +7,8 @@ import kotlinx.coroutines.launch
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.exosuit.ArmoryDeliveryRecord
+import prd.minecraft.suit.exosuit.SuitArmoryService
 import prd.minecraft.suit.exosuit.SuitRecord
 import prd.minecraft.suit.exosuit.SuitService
 import java.util.concurrent.atomic.AtomicReference
@@ -72,6 +74,17 @@ object StaleDeliveryMonitor {
                     Suit.logger.warn("  -> {}", formatStaleSuitSummary(suit))
                 }
             }
+            val staleArmory = SuitArmoryService(handle).findStaleArmoryDeliveries(staleThresholdMinutes)
+            if (staleArmory.isNotEmpty()) {
+                Suit.logger.warn(
+                    "Detected {} stale DELIVERING armory package(s) older than {} minutes (INV-CNC-005: manual audit required; auto-reissue disabled):",
+                    staleArmory.size,
+                    staleThresholdMinutes
+                )
+                for (pkg in staleArmory) {
+                    Suit.logger.warn("  -> {}", formatStaleArmorySummary(pkg))
+                }
+            }
             stale
         } catch (ex: Exception) {
             Suit.logger.error("Failed to check stale DELIVERING settlements", ex)
@@ -84,4 +97,7 @@ object StaleDeliveryMonitor {
 
     fun formatStaleSuitSummary(record: SuitRecord): String =
         "suit=${record.suitUuid} | owner=${record.ownerUuid} | model=${record.modelId} | reservedAt=${record.deliveryReservedAt} | token=${record.deliveryToken}"
+
+    fun formatStaleArmorySummary(record: ArmoryDeliveryRecord): String =
+        "armory=${record.deliveryId} | type=${record.packageType} | owner=${record.ownerUuid} | reservedAt=${record.deliveryReservedAt} | token=${record.deliveryToken}"
 }

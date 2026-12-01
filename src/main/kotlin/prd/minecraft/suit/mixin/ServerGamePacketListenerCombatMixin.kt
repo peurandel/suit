@@ -6,6 +6,7 @@ import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.server.network.ServerGamePacketListenerImpl
+import net.minecraft.world.InteractionHand
 import org.spongepowered.asm.mixin.Mixin
 import org.spongepowered.asm.mixin.Shadow
 import org.spongepowered.asm.mixin.injection.At
@@ -16,6 +17,9 @@ import prd.minecraft.suit.exosuit.SuitCombatModeController
 /**
  * Intercepts server-side player action / right-click / container-click packets for
  * Zero-Inventory-Mutation Combat Mode (`INV-COMBAT-HUD-SAFE`, `REQ-3A1-008`).
+ *
+ * Strictly filters right-click triggers to [InteractionHand.MAIN_HAND] and suppresses
+ * secondary [InteractionHand.OFF_HAND] packets while in Combat Mode to prevent double-firing.
  */
 @Mixin(ServerGamePacketListenerImpl::class)
 abstract class ServerGamePacketListenerCombatMixin {
@@ -33,6 +37,11 @@ abstract class ServerGamePacketListenerCombatMixin {
 
     @Inject(method = ["handleUseItem"], at = [At("HEAD")], cancellable = true)
     private fun suitOnUseItem(packet: ServerboundUseItemPacket, ci: CallbackInfo) {
+        if (!SuitCombatModeController.isInCombatMode(player.uuid)) return
+        if (packet.hand != InteractionHand.MAIN_HAND) {
+            ci.cancel()
+            return
+        }
         if (SuitCombatModeController.handleCombatRightClick(player)) {
             ci.cancel()
         }
@@ -40,6 +49,11 @@ abstract class ServerGamePacketListenerCombatMixin {
 
     @Inject(method = ["handleUseItemOn"], at = [At("HEAD")], cancellable = true)
     private fun suitOnUseItemOn(packet: ServerboundUseItemOnPacket, ci: CallbackInfo) {
+        if (!SuitCombatModeController.isInCombatMode(player.uuid)) return
+        if (packet.hand != InteractionHand.MAIN_HAND) {
+            ci.cancel()
+            return
+        }
         if (SuitCombatModeController.handleCombatRightClick(player)) {
             ci.cancel()
         }

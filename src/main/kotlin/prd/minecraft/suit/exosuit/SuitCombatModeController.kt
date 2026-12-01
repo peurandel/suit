@@ -66,17 +66,23 @@ object SuitCombatModeController {
             iconStack = muzzleStack
         )
 
-        // Slots 1..7 (Hotbar 2..8): Variable Tactical Active slots (capped at 7 to reserve slot 8 for Unequip/Dock)
+        // Slots 1..MAX_TACTICAL_SLOTS (Hotbar 2..7): Variable Tactical/Utility Active slots
+        // Strictly aligned with SuitSlotLimits.MAX_TACTICAL_SLOTS (6) across DB, Armory GUI, and Combat HUD
         val tacticalIds = loadout?.tacticalPartIds ?: emptyList()
+        val tacticalCap = (loadout?.tacticalSlotCapacity ?: SuitSlotLimits.DEFAULT_TACTICAL_SLOTS)
+            .coerceIn(0, SuitSlotLimits.MAX_TACTICAL_SLOTS)
         for (hotbarIdx in 1 until UNEQUIP_HOTBAR_INDEX) {
             val tacIdx0 = hotbarIdx - 1
-            val tacId = tacticalIds.getOrNull(tacIdx0)
-            val tacDef = tacId?.let { loadout?.resolvePart(it) }
+            val tacDef = if (tacIdx0 < tacticalCap) {
+                tacticalIds.getOrNull(tacIdx0)?.let { loadout?.resolvePart(it) }
+            } else {
+                null
+            }
             if (tacDef != null) {
                 val tacStack = ItemStack(resolveItem(tacDef.projectionItemId, Items.AMETHYST_SHARD), 1).apply {
                     set(
                         DataComponents.CUSTOM_NAME,
-                        Component.literal("[${hotbarIdx + 1}] 전술: ${tacDef.displayName} (우클릭 발동)")
+                        Component.literal("[${hotbarIdx + 1}] 모듈: ${tacDef.displayName} (우클릭 발동)")
                             .withStyle(ChatFormatting.LIGHT_PURPLE)
                     )
                 }
@@ -89,7 +95,7 @@ object SuitCombatModeController {
                 val emptyStack = ItemStack(Items.GLASS_PANE, 1).apply {
                     set(
                         DataComponents.CUSTOM_NAME,
-                        Component.literal("[${hotbarIdx + 1}] 빈 전투 슬롯").withStyle(ChatFormatting.DARK_GRAY)
+                        Component.literal("[${hotbarIdx + 1}] 빈 슈트 슬롯").withStyle(ChatFormatting.DARK_GRAY)
                     )
                 }
                 slots += VirtualHotbarSlot(
@@ -128,12 +134,18 @@ object SuitCombatModeController {
         val loadout = carrier.loadout
         val muzzleDef = loadout?.resolvePart(loadout.muzzlePartId)
         val tacticalIds = loadout?.tacticalPartIds ?: emptyList()
+        val tacticalCap = (loadout?.tacticalSlotCapacity ?: SuitSlotLimits.DEFAULT_TACTICAL_SLOTS)
+            .coerceIn(0, SuitSlotLimits.MAX_TACTICAL_SLOTS)
         return (0..8).map { idx ->
             when {
                 idx == 0 -> if (muzzleDef != null) CombatHotbarAction.FireMuzzle else CombatHotbarAction.EmptySlot
                 idx in 1 until UNEQUIP_HOTBAR_INDEX -> {
                     val tacIdx0 = idx - 1
-                    val tacDef = tacticalIds.getOrNull(tacIdx0)?.let { loadout?.resolvePart(it) }
+                    val tacDef = if (tacIdx0 < tacticalCap) {
+                        tacticalIds.getOrNull(tacIdx0)?.let { loadout?.resolvePart(it) }
+                    } else {
+                        null
+                    }
                     if (tacDef != null) CombatHotbarAction.ActivateTactical(tacIdx0 + 1) else CombatHotbarAction.EmptySlot
                 }
                 idx == UNEQUIP_HOTBAR_INDEX -> CombatHotbarAction.UnequipOrDock
@@ -163,17 +175,24 @@ object SuitCombatModeController {
             )
             return true
         }
+        if (!SuitFlightController.isActiveAuthorizedWearer(player, carrier.identity.suitUuid)) {
+            player.sendOverlayMessage(
+                Component.literal("[Suit] 중복 식별자 슈트는 전투/운용 모드를 열 수 없습니다.").withStyle(ChatFormatting.RED)
+            )
+            return true
+        }
         if (!CipherKeyAuthorization.canOperateSuit(carrier.cipher, CipherKeyAuthorization.collectHeldKeyUuids(player))) {
             player.sendOverlayMessage(
-                Component.literal("[Suit] 암호화 키가 없어 전투 모드를 열 수 없습니다.").withStyle(ChatFormatting.RED)
+                Component.literal("[Suit] 암호화 키가 없어 전투/운용 모드를 열 수 없습니다.").withStyle(ChatFormatting.RED)
             )
             return true
         }
 
         activeCombatPlayers.add(player.uuid)
         sendVirtualHotbar(player, carrier)
+        val activeTacticals = minOf(carrier.loadout.tacticalPartIds.size, carrier.loadout.tacticalSlotCapacity, SuitSlotLimits.MAX_TACTICAL_SLOTS)
         player.sendOverlayMessage(
-            Component.literal("[Suit 전투 모드 ON] 1=포구 | 2..${1 + carrier.loadout.tacticalPartIds.size}=전술 | 9=해제 (웅크리기+F 해제)")
+            Component.literal("[Suit 운용 모드 ON] 1=주장비 | 2..${1 + activeTacticals}=모듈 | 9=해제 (웅크리기+F 해제)")
                 .withStyle(ChatFormatting.GOLD)
         )
         return true

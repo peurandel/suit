@@ -43,7 +43,8 @@ data class SuitCoreRecord(
     val assembledSuitUuid: UUID?,
     val purchasePrice: Long,
     val createdAt: Instant,
-    val assembledAt: Instant?
+    val assembledAt: Instant?,
+    val destroyedAt: Instant? = null
 )
 
 /**
@@ -312,7 +313,8 @@ data class SuitRecord(
     val tuningCount: Int = 0,
     val bakedSpecJson: String? = null,
     val loadoutJson: String? = null,
-    val armorSnapshotJson: String? = null
+    val armorSnapshotJson: String? = null,
+    val displayName: String? = null
 )
 
 data class SuitDeliveryReservation(
@@ -326,7 +328,8 @@ data class SuitDeliveryReservation(
     val tuningCount: Int = 0,
     val bakedSpecJson: String? = null,
     val loadoutJson: String? = null,
-    val armorSnapshotJson: String? = null
+    val armorSnapshotJson: String? = null,
+    val displayName: String? = null
 )
 
 data class SuitEventRecord(

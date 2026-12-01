@@ -186,6 +186,7 @@ object SuitFlightController {
     ): Boolean {
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
         if (chest.isEmpty || chest.item !is ExosuitCarrierItem) {
+            clearArmorScale(player)
             evictPlayer(player.uuid)
             player.sendSystemMessage(Component.literal("[Suit] 외골격 슈트를 흉갑 슬롯에 착용해야 합니다."))
             return false
@@ -198,6 +199,7 @@ object SuitFlightController {
             else SuitCarrierCodec.readFromCustomData(it)
         }
         if (rawCarrier == null || rawCarrier.destroyed) {
+            clearArmorScale(player)
             evictPlayer(player.uuid)
             val name = rawCarrier?.identity?.displayName ?: "Suit"
             player.sendOverlayMessage(
@@ -308,6 +310,15 @@ object SuitFlightController {
         evictPlayer(playerUuid)
     }
 
+    /**
+     * Enforces `INV-CORE-ONCE` duplicate `suit_uuid` exclusivity for weapon firing, combat mode,
+     * and armor defense mitigation (not only flight).
+     */
+    fun isActiveAuthorizedWearer(player: ServerPlayer, suitUuid: UUID): Boolean {
+        val server = activeServer ?: player.level().server
+        return acquireOwnership(server, player, suitUuid)
+    }
+
     private fun evictPlayer(playerUuid: UUID) {
         wornCache.remove(playerUuid)
         ownershipTracker.releaseWearer(playerUuid)
@@ -405,7 +416,7 @@ object SuitFlightController {
                 false
             } else {
                 val otherChest = otherPlayer.getItemBySlot(EquipmentSlot.CHEST)
-                resolveWornCarrier(otherPlayer, otherChest)?.identity?.suitUuid == targetSuitUuid
+                SuitCarrierCodec.readActiveFromStack(otherChest)?.identity?.suitUuid == targetSuitUuid
             }
         }
 

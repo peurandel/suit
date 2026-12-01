@@ -1,10 +1,11 @@
-# Implementation Plan: Phase 3A-1.5 무기고 제작 시스템 원자성 하드닝 · 책임 분리 · 데이터 주도 경계 & V6 DB 무결성 보강
+# [ARCHIVED] Implementation Plan: Phase 3A-1.5 무기고 제작 시스템 원자성 하드닝 · 책임 분리 · 데이터 주도 경계 & V6 DB 무결성 보강
+
+> **[완료·보관 — COMPLETED (`2026-12-01`)]** 전 항목 구현 및 격리 PostgreSQL 16 검증 완료(`18개 스위트 77/77 통과, skipped 0건`, `28/28 INV VERIFIED`, `ADR-013`). 상세 요약은 [phases.md](../phases.md)를 참조하세요.
 
 - **관련 스펙**: `.agent/specs/phase3_core_armory_and_parts_spec.md`, `.agent/architecture.md`, `.agent/invariants.md`
-- **선행 조건**: `Phase 3A-1` 완료 (`b345286`) — **`Phase 3A-2` 착수 전 필수 선행 하드닝**
-- **권장 브랜치**: `fix/phase3a-armory-hardening`
-- **작성일**: `2026-12-01`
-- **상태**: **계획 검토 및 승인 대기 (구현 미착수)**
+- **브랜치**: `fix/phase3a-armory-hardening`
+- **완료일**: `2026-12-01`
+- **상태**: **완료 (Archived)**
 
 ---
 
@@ -47,12 +48,12 @@
 ---
 
 ## 4. 단계별 구현 체크리스트
-- [ ] **Step 1 (`V6` 스키마·롤백 & `SuitService`)**: `V6` 마이그레이션/롤백 작성, `SuitCoreRecord.destroyedAt` 및 `SuitService.destroySuitOnDeath` `destroyed_at` 기록 반영.
-- [ ] **Step 2 (데이터 주도 경계 & 모델 분리)**: `SuitAssemblyContract`, `SuitPartDefinition`, `SuitPartLoadout` 분리, GUI/전투 HUD/명령어/DB 슬롯 상한 통일, `SuitPartRegistry.loadFromDatabaseOrFallback` 및 `Suit.kt` 부팅 장애 격리.
-- [ ] **Step 3 (워크벤치 책임 분리)**: `WorkbenchDetachAccounting`, `WorkbenchEscrow`, `WorkbenchInventory`, `WorkbenchAssembler` 분리 및 `ArmoryWorkbenchSession` 파사드화.
-- [ ] **Step 4 (단일 TX 커밋 & `ArmoryCommitCoordinator`)**: `assembleSuitFromCoreAndReserve`, `tuneExistingSuitWithDelivery`, `armory_deliveries` CRUD/부분 분할/stale 복구, `ArmoryCommitCoordinator` 구현 및 `SuitArmoryGui`·`SuitCommand`·`StaleDeliveryMonitor` 연동.
-- [ ] **Step 5 (단위·통합·동시성 테스트)**: 아래 추적표의 8개 항목(6대 핵심 시나리오 + `V6` DB 제약 + 데이터 주도 경계) 작성 및 격리 PostgreSQL(`SUIT_TEST_DB_*`) 전 스위트 실행.
-- [ ] **Step 6 (문서 동기화)**: `.agent/memory/context.md`, `.agent/plans/roadmap.md`, `.agent/memory/decisions.md`(`ADR-013`), `.agent/invariants.md`, `.agent/history/phases.md` 갱신.
+- [x] **Step 1 (`V6` 스키마·롤백 & `SuitService`)**: `V6` 마이그레이션/롤백 작성, `SuitCoreRecord.destroyedAt` 및 `SuitService.destroySuitOnDeath` `destroyed_at` 기록 반영.
+- [x] **Step 2 (데이터 주도 경계 & 모델 분리)**: `SuitAssemblyContract`, `SuitPartDefinition`, `SuitPartLoadout` 분리, GUI/전투 HUD/명령어/DB 슬롯 상한 통일, `SuitPartRegistry.loadFromDatabaseOrFallback` 및 `Suit.kt` 부팅 장애 격리.
+- [x] **Step 3 (워크벤치 책임 분리)**: `WorkbenchDetachAccounting`, `WorkbenchEscrow`, `WorkbenchInventory`, `WorkbenchAssembler` 분리 및 `ArmoryWorkbenchSession` 파사드화.
+- [x] **Step 4 (단일 TX 커밋 & `ArmoryCommitCoordinator`)**: `assembleSuitFromCoreAndReserve`, `tuneExistingSuitWithDelivery`, `purchaseCoreAndReserve`, `armory_deliveries` CRUD/부분 분할/stale 복구, `ArmoryCommitCoordinator` 구현 및 `SuitArmoryGui`·`SuitCommand`·`StaleDeliveryMonitor` 연동 + `ADR-011/012` 방호력·반동·이중발동·중복UUID·안전구역 정합화.
+- [x] **Step 5 (단위·통합·동시성 테스트)**: 아래 추적표의 전 항목 작성 및 격리 PostgreSQL(`SUIT_TEST_DB_*`) 전 스위트 실행(`18개 스위트 77/77 통과, 0 skipped`).
+- [x] **Step 6 (문서 동기화)**: `.agent/memory/context.md`, `.agent/plans/roadmap.md`, `.agent/memory/decisions.md`(`ADR-013`), `.agent/invariants.md`, `.agent/history/phases.md` 갱신.
 
 ---
 
@@ -72,6 +73,6 @@
 ---
 
 ## 6. 검증 계획 (Definition of Done)
-- [ ] 격리 PostgreSQL(`SUIT_TEST_DB_*`) 전체 테스트·빌드 통과 (`0 skipped`)
-- [ ] `V6` 마이그레이션 → 롤백 SQL → 재마이그레이션 검증
-- [ ] `git diff --check` 통과
+- [x] 격리 PostgreSQL(`SUIT_TEST_DB_*`) 전체 테스트·빌드 통과 (`18개 스위트 77/77, 0 skipped`)
+- [x] `V6` 마이그레이션 → 롤백 SQL → 재마이그레이션 검증
+- [x] `git diff --check` 통과
