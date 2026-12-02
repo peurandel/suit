@@ -12,12 +12,10 @@ import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.OwnableEntity
 import net.minecraft.world.entity.Pose
 import net.minecraft.world.entity.decoration.ArmorStand
-import net.minecraft.world.entity.monster.Enemy
 import net.minecraft.world.level.ClipContext
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
-import prd.minecraft.suit.world.MothershipSafezone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -143,11 +141,117 @@ object SuitWeaponController {
     }
 
     /**
-     * M-7: Protects players and non-hostile entities (villagers, pets, passive mobs) inside Mothership Safezone
-     * from off-perimeter sniper shots, corrosive AoE, and thermal feedback.
+     * Phase 3P Stage 2 (`ADR-016`, `INV-ZONE-001`): Blocks offensive Suit muzzle/tactical activation when the
+     * shooter stands inside ANY PvP-protected safezone (virtual Mothership, DB `MOTHERSHIP`, `ADMIN_PUBLIC`,
+     * or guild `SAFE_HARBOR` / `RESTRICTED`), while permitting Asymmetric Bunker Defense for authorized defenders
+     * firing outward from inside a `SHIELD_ENGAGED` Protoss dome.
      */
-    private fun isProtectedInSafezone(dimId: String, target: LivingEntity): Boolean =
-        (target is ServerPlayer || target !is Enemy) && MothershipSafezone.isInside(dimId, target.x, target.z)
+    private fun shooterSafezoneBlockReason(shooter: ServerPlayer, dimId: String): String? {
+        if (prd.minecraft.suit.world.ZoneEnforcementController.isZoneAdmin(shooter)) return null
+        val evaluator = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator
+        val snapshot = prd.minecraft.suit.zone.ZoneRuntime.snapshotCache.snapshot()
+        val now = java.time.Instant.now()
+        val primary = evaluator.primaryZoneAt(dimId, shooter.x, shooter.y, shooter.z) ?: return null
+        val state = evaluator.effectiveOperationalState(primary, snapshot, now)
+        if (state == prd.minecraft.suit.zone.ZoneOperationalState.BREACHED ||
+            state == prd.minecraft.suit.zone.ZoneOperationalState.DUEL_COMBAT ||
+            state == prd.minecraft.suit.zone.ZoneOperationalState.SHIELD_ENGAGED
+        ) {
+            // BREACHED/DUEL_COMBAT allow combat; SHIELD_ENGAGED allows authorized defenders to fire outward AND
+            // trapped raiders inside to fight lock-in CQB (unauthorized outward shots are rejected in evaluateEntityDamage).
+            return null
+        }
+        val pvpAllowed = evaluator.resolveFlag(primary, prd.minecraft.suit.zone.ZoneFlag.PVP_DAMAGE, snapshot)
+        return if (!pvpAllowed) {
+            "[${primary.displayName}] 안전구역 내에서는 공격형 무장/전술 모듈을 사용할 수 없습니다."
+        } else {
+            null
+        }
+    }
+
+    /**
+     * M-7 / Phase 3P Stage 2 (ADR-016): Protects players and non-hostile entities across ALL protected zones,
+     * and channels hostile Suit weapon fire into active Protoss Plasma Shields (`SHIELD_ENGAGED`).
+     */
+    private fun isProtectedInSafezone(
+        level: ServerLevel,
+        dimId: String,
+        shooter: ServerPlayer,
+        target: LivingEntity,
+        rawDamage: Double
+    ): Boolean {
+        val decision = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateEntityDamage(
+            attackerUuid = shooter.uuid,
+            victimUuid = (target as? ServerPlayer)?.uuid,
+            attackerDim = dimId,
+            attackerX = shooter.x,
+            attackerY = shooter.y,
+            attackerZ = shooter.z,
+            victimDim = dimId,
+            victimX = target.x,
+            victimY = target.y,
+            victimZ = target.z,
+            isVictimPlayer = target is ServerPlayer,
+            isVictimNonHostile = prd.minecraft.suit.world.ZoneEnforcementController.isNonHostileProtectedEntity(target),
+            victimTrespassZoneId = (target as? ServerPlayer)?.let { prd.minecraft.suit.world.ZoneEnforcementController.trespassZoneIdOf(it.uuid) },
+            isAdminBypass = prd.minecraft.suit.world.ZoneEnforcementController.isZoneAdmin(shooter)
+        )
+        if (!decision.allowed && decision.reason == "shield_absorbed" && decision.zone != null) {
+            prd.minecraft.suit.world.ZoneEnforcementController.handleShieldImpact(
+                level = level,
+                targetZone = decision.zone!!,
+                impactPos = target.boundingBox.center,
+                rawDamage = rawDamage,
+                kind = prd.minecraft.suit.zone.ZoneShieldDamageKind.SUIT_WEAPON,
+                attacker = shooter
+            )
+        }
+        return !decision.allowed
+    }
+
+    /**
+     * Channels hostile Suit weapon rays hitting blocks/hull inside a `SHIELD_ENGAGED` zone into its Protoss Plasma Shield.
+     */
+    private fun tryAbsorbShieldBlockHit(
+        level: ServerLevel,
+        dimId: String,
+        shooter: ServerPlayer,
+        hitPos: Vec3,
+        lookDir: Vec3,
+        rawDamage: Double
+    ) {
+        val evaluator = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator
+        val snapshot = prd.minecraft.suit.zone.ZoneRuntime.snapshotCache.snapshot()
+        val now = java.time.Instant.now()
+        // Probe both exact hit face and slightly inward along ray so +X/+Y/+Z boundary faces resolve into the block's zone
+        val inward = hitPos.add(lookDir.scale(0.05))
+        val hitZone = evaluator.primaryZoneAt(dimId, hitPos.x, hitPos.y, hitPos.z)
+            ?: evaluator.primaryZoneAt(dimId, inward.x, inward.y, inward.z)
+            ?: return
+        val state = evaluator.effectiveOperationalState(hitZone, snapshot, now)
+        if (state != prd.minecraft.suit.zone.ZoneOperationalState.SHIELD_ENGAGED) return
+
+        val hitRoot = prd.minecraft.suit.zone.ZoneRuntime.shieldCombatEngine.resolveShieldRoot(hitZone, snapshot)
+        val shooterPrimary = evaluator.primaryZoneAt(dimId, shooter.x, shooter.y, shooter.z)
+        val shooterRootId = shooterPrimary?.let {
+            prd.minecraft.suit.zone.ZoneRuntime.shieldCombatEngine.resolveShieldRoot(it, snapshot).zoneId
+        }
+        // Only exterior strikes drain the dome; also skip accidental self-guild friendly fire on own shield
+        if (shooterRootId == hitRoot.zoneId) return
+        if (hitRoot.ownerGuildId != null &&
+            prd.minecraft.suit.social.SocialRuntime.iffResolver.guildIdOf(shooter.uuid) == hitRoot.ownerGuildId
+        ) {
+            return
+        }
+        prd.minecraft.suit.world.ZoneEnforcementController.handleShieldImpact(
+            level = level,
+            targetZone = hitZone,
+            impactPos = hitPos,
+            rawDamage = rawDamage,
+            kind = prd.minecraft.suit.zone.ZoneShieldDamageKind.SUIT_WEAPON,
+            attacker = shooter
+        )
+    }
 
     private const val BLINK_STEP_BLOCKS: Double = 0.25
     private const val BLINK_SWEEP_INTERVAL_BLOCKS: Double = 0.5
@@ -274,9 +378,11 @@ object SuitWeaponController {
         val part = loadout.resolvePart(loadout.muzzlePartId) ?: return false
         val level = player.level()
         val dimId = level.dimension().identifier().toString()
-        if (SuitBehaviorRegistry.isOffensivePart(part) && MothershipSafezone.isInside(dimId, player.x, player.z)) {
-            player.sendOverlayMessage(Component.literal("[Mothership] 모선 안전구역 내에서는 공격형 무장을 발사할 수 없습니다.").withStyle(ChatFormatting.YELLOW))
-            return false
+        if (SuitBehaviorRegistry.isOffensivePart(part)) {
+            shooterSafezoneBlockReason(player, dimId)?.let { reason ->
+                player.sendOverlayMessage(Component.literal(reason).withStyle(ChatFormatting.YELLOW))
+                return false
+            }
         }
         val eval = evaluateActivation(
             currentState = carrier.runtimeState,
@@ -326,7 +432,7 @@ object SuitWeaponController {
 
         val target = ray.hitEntity
         if (target != null && canShooterHarm(player, target)) {
-            if (!isProtectedInSafezone(dimId, target)) {
+            if (!isProtectedInSafezone(level, dimId, player, target, baseDamage.toDouble())) {
                 val targetLoadout = (target as? ServerPlayer)
                     ?.let { SuitDefenseMitigation.resolveAuthorizedLoadout(it) }
                 when (behavior) {
@@ -360,6 +466,8 @@ object SuitWeaponController {
                     }
                 }
             }
+        } else if (target == null && SuitBehaviorRegistry.isOffensivePart(part)) {
+            tryAbsorbShieldBlockHit(level, dimId, player, ray.hitPos, look, baseDamage.toDouble())
         }
 
         player.sendOverlayMessage(
@@ -416,9 +524,11 @@ object SuitWeaponController {
         val part = loadout.resolvePart(partId) ?: return false
         val level = player.level()
         val dimId = level.dimension().identifier().toString()
-        if (SuitBehaviorRegistry.isOffensivePart(part) && MothershipSafezone.isInside(dimId, player.x, player.z)) {
-            player.sendOverlayMessage(Component.literal("[Mothership] 모선 안전구역 내에서는 공격형 전술 모듈을 사용할 수 없습니다.").withStyle(ChatFormatting.YELLOW))
-            return false
+        if (SuitBehaviorRegistry.isOffensivePart(part)) {
+            shooterSafezoneBlockReason(player, dimId)?.let { reason ->
+                player.sendOverlayMessage(Component.literal(reason).withStyle(ChatFormatting.YELLOW))
+                return false
+            }
         }
 
         val behaviorKey = part.behaviorKey?.uppercase()
@@ -468,6 +578,21 @@ object SuitWeaponController {
                 )
                 return false
             }
+            val blinkZoneCheck = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.isZoneProtectedAgainstTeleport(
+                playerUuid = player.uuid,
+                dimensionId = dimId,
+                toX = resolvedBlinkDest.x,
+                toY = resolvedBlinkDest.y,
+                toZ = resolvedBlinkDest.z,
+                isPvpCombatTagged = SuitFlightController.isPvpCombatTagged(player.uuid, nowMs),
+                isAdminBypass = prd.minecraft.suit.world.ZoneEnforcementController.isZoneAdmin(player)
+            )
+            if (!blinkZoneCheck.allowed) {
+                player.sendOverlayMessage(
+                    Component.literal("[Zone] ${blinkZoneCheck.reason} (자원 미소비)").withStyle(ChatFormatting.YELLOW)
+                )
+                return false
+            }
         }
 
         val cooldownKey = "${player.uuid}:$partId"
@@ -510,8 +635,12 @@ object SuitWeaponController {
                     canShooterHarm(player, entity)
                 }
                 var affectedCount = 0
+                var blockedByZone = false
                 for (target in candidates) {
-                    if (isProtectedInSafezone(dimId, target)) continue
+                    if (isProtectedInSafezone(level, dimId, player, target, dmg.toDouble())) {
+                        blockedByZone = true
+                        continue
+                    }
                     val targetCenter = target.boundingBox.center
                     val unobstructed = isWithinUnobstructedAoe(center, targetCenter, radius) { from, to ->
                         level.clip(ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
@@ -523,6 +652,9 @@ object SuitWeaponController {
                         target.addEffect(MobEffectInstance(MobEffects.WEAKNESS, 120, 0))
                         affectedCount++
                     }
+                }
+                if (!blockedByZone && affectedCount == 0) {
+                    tryAbsorbShieldBlockHit(level, dimId, player, ray.hitPos, look, dmg.toDouble())
                 }
                 level.sendParticles(ParticleTypes.FLAME, center.x, center.y, center.z, 24, 2.0, 1.0, 2.0, 0.02)
                 player.sendOverlayMessage(Component.literal("[${part.displayName}] 표식 적용 (${affectedCount}기)").withStyle(ChatFormatting.RED))
@@ -548,9 +680,10 @@ object SuitWeaponController {
             BEHAVIOR_THERMAL_FEEDBACK -> {
                 val range = if (part.weaponRange > 0.0) part.weaponRange else 32.0
                 val baseDmg = if (part.weaponDamage > 0.0f) part.weaponDamage else 5.0f
-                val ray = traceRay(level, player, player.eyePosition, player.lookAngle, range)
+                val look = player.lookAngle
+                val ray = traceRay(level, player, player.eyePosition, look, range)
                 val target = ray.hitEntity
-                if (target != null && canShooterHarm(player, target) && !isProtectedInSafezone(dimId, target)) {
+                if (target != null && canShooterHarm(player, target) && !isProtectedInSafezone(level, dimId, player, target, baseDmg.toDouble())) {
                     var feedbackDamage = baseDmg
                     var cooledTargetPair: Pair<net.minecraft.world.item.ItemStack, SuitFlightState>? = null
                     if (target is ServerPlayer) {

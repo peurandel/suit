@@ -247,6 +247,22 @@ object SuitCombatModeController {
             )
             return true
         }
+        val dimId = player.level().dimension().identifier().toString()
+        val suitZonePolicy = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateSuitPolicy(
+            playerUuid = player.uuid,
+            dimensionId = dimId,
+            x = player.x,
+            y = player.y,
+            z = player.z,
+            isAdminBypass = prd.minecraft.suit.world.ZoneEnforcementController.isZoneAdmin(player)
+        )
+        if (!suitZonePolicy.combatModeAllowed) {
+            player.sendOverlayMessage(
+                Component.literal("[${suitZonePolicy.primaryZone?.displayName ?: "Zone"}] 무장 해제 구역에서는 전투 모드를 켤 수 없습니다.")
+                    .withStyle(ChatFormatting.YELLOW)
+            )
+            return true
+        }
 
         activeCombatPlayers.add(player.uuid)
         sendVirtualHotbar(player, carrier)

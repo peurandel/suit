@@ -54,7 +54,6 @@ import prd.minecraft.suit.exosuit.SuitSlotLimits
 import prd.minecraft.suit.exosuit.WorkbenchCommitPlan
 import prd.minecraft.suit.exosuit.WorkbenchInsertResult
 import prd.minecraft.suit.thread.ServerSessionGuard
-import prd.minecraft.suit.world.MothershipSafezone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -100,7 +99,15 @@ class SuitArmoryGui private constructor(
         val params = DynamicParameterRegistry.snapshot()
         if (params.armoryRequireZone) {
             val dimId = level.dimension().identifier().toString()
-            if (!MothershipSafezone.isInside(dimId, pos.x + 0.5, pos.z + 0.5)) return false
+            val policy = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateSuitPolicy(
+                playerUuid = viewer.uuid,
+                dimensionId = dimId,
+                x = pos.x + 0.5,
+                y = pos.y + 0.5,
+                z = pos.z + 0.5,
+                isAdminBypass = prd.minecraft.suit.world.ZoneEnforcementController.isZoneAdmin(viewer)
+            )
+            if (!policy.armoryStationAllowed) return false
         }
         return true
     }

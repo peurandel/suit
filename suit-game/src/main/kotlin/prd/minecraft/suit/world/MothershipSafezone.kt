@@ -1,11 +1,5 @@
 package prd.minecraft.suit.world
 
-import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents
-import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents
-import net.minecraft.ChatFormatting
-import net.minecraft.network.chat.Component
-import net.minecraft.server.level.ServerPlayer
-import net.minecraft.server.permissions.Permissions
 import prd.minecraft.suit.config.DynamicParameterRegistry
 
 data class MothershipSafezoneConfig(
@@ -48,47 +42,9 @@ object MothershipSafezone {
     }
 
     fun register() {
-        ServerLivingEntityEvents.ALLOW_DAMAGE.register { entity, damageSource, _ ->
-            if (entity !is ServerPlayer) return@register true
-
-            val dimId = entity.level().dimension().identifier().toString()
-            if (!isInside(dimId, entity.x, entity.z)) {
-                return@register true
-            }
-
-            // Protect players inside Mothership safezone from PvP and hostile entity attacks (allow self-damage).
-            val attacker = damageSource.entity
-            if (attacker != null && attacker !== entity) {
-                if (attacker is ServerPlayer) {
-                    attacker.sendOverlayMessage(
-                        Component.literal("[Mothership] 모선 안전구역 내에서는 공격할 수 없습니다.")
-                            .withStyle(ChatFormatting.YELLOW)
-                    )
-                }
-                return@register false
-            }
-
-            true
-        }
-
-        // Optional dynamic safezone block-break protection (mothership.safezone.protect_blocks, default false)
-        PlayerBlockBreakEvents.BEFORE.register { level, player, pos, _, _ ->
-            if (player !is ServerPlayer) return@register true
-            val snapshot = DynamicParameterRegistry.snapshot()
-            if (!snapshot.safezoneProtectBlocks) return@register true
-            val perms = player.createCommandSourceStack().permissions()
-            if (perms.hasPermission(Permissions.COMMANDS_GAMEMASTER) || perms.hasPermission(Permissions.COMMANDS_ADMIN)) {
-                return@register true
-            }
-            val dimId = level.dimension().identifier().toString()
-            if (isInside(dimId, pos.x + 0.5, pos.z + 0.5, snapshot.safezone)) {
-                player.sendOverlayMessage(
-                    Component.literal("[Mothership] 모선 안전구역 내에서는 블록을 파괴할 수 없습니다.")
-                        .withStyle(ChatFormatting.YELLOW)
-                )
-                return@register false
-            }
-            true
-        }
+        // Phase 3P Stage 2 (ADR-016): MothershipSafezone rules are now enforced uniformly by
+        // ZoneEnforcementController + ZoneRuntime (including full C-2/H-10 boundary hardening),
+        // with automatic virtual fallback to `mothership.safezone.*` when no DB MOTHERSHIP zone exists.
+        ZoneEnforcementController.bindMothershipFallbackBridge()
     }
 }

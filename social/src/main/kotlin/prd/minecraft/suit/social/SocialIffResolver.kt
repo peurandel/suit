@@ -158,6 +158,11 @@ class SocialIffResolver(
     fun hasGuildPermission(playerUuid: UUID, guildId: UUID, permission: GuildPermission): Boolean =
         snapshotCache.snapshot().hasGuildPermission(playerUuid, guildId, permission)
 
+    fun hasGuildRole(playerUuid: UUID, guildId: UUID, roleId: UUID): Boolean {
+        val member = snapshotCache.snapshot().memberOf(playerUuid) ?: return false
+        return member.guildId == guildId && (member.isLeader || member.roleId == roleId)
+    }
+
     fun isInGuildOrActiveMercenary(playerUuid: UUID, guildId: UUID, now: Instant = Instant.now()): Boolean =
         snapshotCache.snapshot().isInGuildOrActiveMercenary(playerUuid, guildId, now)
 

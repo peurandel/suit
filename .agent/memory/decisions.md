@@ -22,6 +22,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-013 | 무기고 단일 TX 커밋·`armory_deliveries`·`V6` 양방향 복합 FK·워크벤치 책임 분리 & 기획 정합화 | Accepted | 본 문서 하단 |
 | ADR-014 | Gradle 멀티모듈 기반 통합 사회(`social`)·계층형 3D 보호구역(`zone-protection`)·TaCZ 서버사이드 전투(`combat-ballistics`) 플랫폼 전환 | Accepted | 본 문서 하단 |
 | ADR-015 | 행성 길드 거점 보호구역 허용(`ADR-012` 결정 2 개정)·길드 RBAC/외교 `Phase 3P` 이관·전투 핫바 표기 통일 | Accepted | 본 문서 하단 |
+| ADR-016 | Suit 특화 동적 보호구역 엔진(`:zone-protection`): 프로토스 플라즈마 방어막(`SHIELD_ENGAGED`)·실드 배터리·선체 보존형 약탈·검문소·정밀 `WITHDRAW_ONLY` 임대 | Accepted | 본 문서 하단 |
 
 ---
 
@@ -81,7 +82,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 - **결정**:
   1. **단일 저장소 Gradle 멀티모듈 DAG**: `core-design` ← `social` ← `zone-protection` ← `combat-ballistics` ← `suit-game` 단방향 의존성으로 경계를 강제 분리한다. (`core-design` 디자인 언어 상세는 후속 단계 보류)
   2. **`social` (4계층 + IFF 우선순위)**: 친구(1:1 소셜 편의 전용, IFF/구역 자동 우회 없음) · 파티/소대(임시 4~8인, 1순위 IFF) · 길드(커스텀 RBAC, 2순위 IFF) · 길드 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`/`MERCENARY`, 3순위 IFF)를 통합 제공한다.
-  3. **`zone-protection` (계층형 3D 구역 + 함선 상태 + 만료형 임대)**: 차원/3D AABB/다각형 부모-자식 상속·우선순위·청크 해시 O(1) 공간 인덱스를 구축하고, 함선 동적 상태(`SAFE_HARBOR`/`RESTRICTED`/`DUEL_COMBAT`/`BREACHED`), 경계 교차 방어(쌍방향 PvP·전투 태그 진입 차단·피스톤/폭발/유체/화재/NPC 보호), 만료형 임대/승선권(`zone_leases`)을 1급 모델로 내장해 `C-2`/`H-10`을 완전 종결한다.
+  3. **`zone-protection` (계층형 3D 구역 + 함선 상태 + 만료형 임대)**: 차원/3D AABB/다각형 부모-자식 상속·우선순위·청크 해시 O(1) 공간 인덱스를 구축하고, 함선 동적 상태(`SAFE_HARBOR`/`RESTRICTED`/`SHIELD_ENGAGED`/`DUEL_COMBAT`/`BREACHED`), 경계 교차 방어(쌍방향 PvP·전투 태그 진입 차단·피스톤/디스펜서/폭발/유체/용암/화재/NPC 보호), 만료형 임대/승선권(`zone_leases`)을 1급 모델로 내장해 `C-2`/`H-10`을 완전 종결한다.
   4. **`combat-ballistics` (바닐라+Polymer TaCZ 서버사이드 엔진)**: 엔티티 미스폰 가상 탄도체(탄속·낙차·항력·거리 감쇠·헤드/몸통/사지 히트박스·`armor_ignore`·엄폐물 관통·히트스캔 공존), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물 슬롯, 탄환 전용 i-frame 우회 및 최대 150ms 핑 보정(현재 월드 벽 차폐 강제)으로 슈트 포구·보병 총기·포탑·함선 무장을 단일 파이프라인에 통합한다.
   5. **구현 순서**: ① 멀티모듈 전환 + `social` → ② `zone-protection` → ③ `combat-ballistics` → 이후 `Phase 3A-2` 및 `core-design` 순으로 진행한다.
 
@@ -93,9 +94,30 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 - **배경**: `ADR-012`는 "야생·외부 행성 100% 무보호 약탈"을 정했으나, `ADR-014` 계획서는 보호구역 엔진 대상에 "행성 거점"을 포함해 충돌했다. 또한 길드 RBAC·외교·용병 계약이 `Phase 3B`와 `Phase 3P Stage 1`에 중복 배치되어 있었고, 전투 핫바 1번 슬롯 표기가 `1=포구`(`ADR-011`/3A-1)와 `1=주장비`(`ADR-012`)로 갈라져 있었다.
 - **결정**:
   1. **행성 길드 거점 보호 (`ADR-012` 결정 2 개정)**:
-     - 행성 위 **길드 소유 거점**은 `zone-protection`의 길드 소유 구역(`GUILD_OUTPOST`)으로 등록할 수 있으며, **길드 함선과 동일한 동적 상태 머신**을 적용한다: 평시 `SAFE_HARBOR`(물리 보호), 판돈 결투 또는 외교 `WAR` 선포 후 **유예 시간 종료 시 `BREACHED`로 전환되어 약탈 허용**.
+     - 행성 위 **길드 소유 거점**은 `zone-protection`의 길드 소유 구역(`GUILD_OUTPOST`)으로 등록할 수 있으며, **길드 함선과 동일한 동적 상태 머신**을 적용한다: 평시 `SAFE_HARBOR`(물리 보호), 판돈 결투 또는 외교 `WAR` 선포 후 유예 종료 + Shield Timer 창에서 **`SHIELD_ENGAGED` 프로토스 방어막 교전을 거쳐 실드 붕괴 시 `BREACHED`로 전환되어 약탈 허용**.
      - 길드 거점으로 등록되지 않은 야생/외부 행성의 기지·창고·시설은 기존대로 **무보호 약탈 대상**(`DIMENSION` 기본 규칙)으로 유지한다.
      - **보존 문화재**는 기존 `ADR-012`대로 물리 보호 없이 모선 차단·현상금 사후 응징만 적용한다.
-     - 거점 보호 유지비·행성 등급별 차등·거점 수/면적 상한·무소속 개인 거점 보호는 **현 시점 미채택**(필요 시 밸런스 단계에서 `system_parameters`로 재검토).
+     - 거점 보호 유지비·행성 등급별 차등·무소속 개인 거점 보호는 현 시점 미채택(길드당 루트 구역 8개 / 부모당 하위 구역 64개 DoS 상한만 적용).
   2. **길드 범위 재배치**: 길드 RBAC·외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`/`MERCENARY`)·용병 계약은 `Phase 3P Stage 1 (social)`에서 구현한다. `Phase 3B`에는 길드 공동 금고·3계층 함선 인스턴스·선체 영속 결투 등 경제·함선 측 기능만 남긴다. 의회 정치 분리(`ADR-012` 결정 6)는 그대로 유지한다.
   3. **전투 핫바 표기 통일**: 가상 핫바는 `1=주장비(포구 무장 또는 유틸 주모듈), 2..N=전술/유틸, 9=해제/도킹/나노 수납`으로 통일한다. `Phase 3A-1` 현재 구현에서 1번 주장비는 포구 무장이며, 유틸 주모듈 배치는 `Phase 3A-2` (`REQ-3A2-006`)에서 개통한다.
+
+---
+
+## ADR-016: Suit 특화 동적 보호구역 엔진(`:zone-protection`) — 프로토스 플라즈마 방어막(`SHIELD_ENGAGED`)·실드 배터리·선체 보존형 약탈·검문소·슈트 안전 전환·정밀 `WITHDRAW_ONLY` 임대 (`2026-12-02`)
+
+- **상태**: 채택 및 구현 완료 (`/grill-me` 1차 3라운드 + 2차 프로토스 실드 5라운드 합의, 상세 계획: [phase3p_stage2_zone_protection_plan.md](../plans/phase3p_stage2_zone_protection_plan.md))
+- **배경**: 기존 WorldGuard류의 정적 테러 방지 플러그인만으로는 Suit의 모선·길드 함선·행성 길드 거점(`ADR-015`)·임대 객실·슈트 무장/비행 정책·SF 공성/결투 루프를 포괄할 수 없다. 단순 "시간 되면 즉시 무방비" 대신 스타크래프트 프로토스 플라즈마 방어막처럼 **실제 HP·화력 배율·자원 소모형 실드 배터리·비대칭 벙커 방어·재가동 CQB 봉쇄**가 살아있는 SF 전술 방어막 체계로 승격하고, 글리치 감사 `C-2`/`H-10` 및 2차 바이트코드·악용 감사 12건을 완전 종결한다.
+- **결정**:
+  1. **2계층 DB/좌표 구역 모델 + 하위 호환 브릿지**: 모든 구역(`DIMENSION`, `MOTHERSHIP`, `ADMIN_PUBLIC`, `GUILD_SHIP`, `GUILD_OUTPOST`, `GUILD_SUBZONE`)은 PostgreSQL `V8` 3D 좌표(`AABB_3D`, `CYLINDER_Y`, `POLYGON_2D_WITH_Y`, `DIMENSION`)와 청크 해시 O(1) 무잠금 스냅샷(`INV-ZONE-003`)으로 관리한다. DB에 `MOTHERSHIP` 구역이 없을 때는 기존 `mothership.safezone.*` 동적 파라미터를 가상 `CYLINDER_Y` 구역으로 투영해 100% 하위 호환을 유지한다.
+  2. **프로토스 플라즈마 방어막 5상태 머신 & 자원 소모형 실드 배터리 (`INV-ZONE-004`, `INV-CNC-002`)**:
+     - 상태: `SAFE_HARBOR` / `RESTRICTED` / **`SHIELD_ENGAGED`** / `DUEL_COMBAT` / `BREACHED`.
+     - 평시에는 과충전 무적 유지. `WAR` 유예 종료 + 방어측 Shield Timer 취약 시간대(`zone_shield_schedules`, 변경 48시간 지연·`WAR` 중 잠금·만료 예약 자동 승격) 진입 시 `SHIELD_ENGAGED`로 전환되며 실드 HP가 0이 되기 전까지 `BREACHED` 직행이 차단된다.
+     - `ZoneShieldCombatEngine`(서버 스레드 무잠금 20 TPS `AtomicLong`)이 적대 공격을 흡수하며 **SF 무기군별 차등 배율**(`SIEGE_EXPLOSION=2.5x`, `SUIT_WEAPON/BALLISTIC_HEAVY=2.0x`, `BALLISTIC_LIGHT=1.0x`, `VANILLA_PROJECTILE=0.35x`, `MELEE_OR_BLOCK=0.2x`)·플라즈마 파동 파티클/사운드·실시간 `ServerBossEvent` BossBar/ActionBar를 제공한다.
+     - **무료 자동 재생 금지**: HP가 `0`에 도달하면 1회성 `BREACHED` 붕괴 + **30초 과부하 락아웃**(`shield_reboot_locked_until`)에 진입한다. 방어측은 `/zone shield recharge <key> <hp>`로 자원(`users.balance` `FOR UPDATE` 원자적 차감, `zone.shield.coin_per_hp` 기본 `10`, Phase 3B 길드 금고·Polymer 셀 확장용 `ShieldBatteryCostProvider` SPI)을 투입해 충전하며, `BREACHED` 재가동에는 30초 락아웃 경과 + `shield_max_hp`의 `25%` 이상 일괄 충전이 필요하다.
+     - **비대칭 벙커 방어 & Lock-in CQB**: `SHIELD_ENGAGED` 내부의 인가된 방어자는 외부로 사격할 수 있고, 실드 재가동 시 내부에 이미 잔류하던 적은 강제 추방되지 않고 돔 내부 CQB를 이어가는 반면 외부 증원은 방어막 경계에서 차단된다.
+     - **모선 대격변 대비 (`ADR-012`)**: `MOTHERSHIP`은 기본 `shield_invulnerable = TRUE` (`50,000 HP`)로 초기화되며 운영자 `/zone shield config`로 시즌 말 대격변 방어전 시 파괴 가능 실드로 전환할 수 있다.
+     - **선체 구조 보존형 약탈**: `BREACHED` 시에도 선체 외벽(`BLOCK_BREAK=DENY`)은 보존하고 브리칭 태그(유리·문·목재 등)·`MODULE_BAY`·컨테이너 개방만 허용한다.
+  3. **출입 통제 & 검문소 (경계 전용 PvP 태그)**: `isPvpCombatTagged`(실제 PvP 피격만 태그, PvE/낙하 제외)는 경계 외부→내부 도주만 차단하며 내부 잔류 방어자를 추방하지 않는다. 추방자·미인가 진입은 경계 차단, 내부 잔류자는 유예 카운트다운 후 `EVICT_TO_POINT` 또는 구역 ID 정밀 일치 `MARK_TRESPASSER`로 분기한다.
+  4. **슈트·설비 안전 전환 (Graceful Disarm)**: `SUIT_COMBAT_MODE=DENY` 구역 진입 시 전투 모드를 자동 해제하고, `SUIT_FLIGHT=DENY` 구역에서는 활성 슈트 착용자의 추진/활공(`isFallFlying || velY > 0.45`)만 감속·낙하피해 면제해 일반 점프를 방해하지 않는다. `ARMORY_STATION` 플래그로 `suit.armory.require_zone`을 통합한다.
+  5. **유저 자치 Sub-zone & Anti-Rugpull 정밀 `WITHDRAW_ONLY` 임대 (`INV-ZONE-002`, `INV-ZONE-005`)**: 길드 `ZONE_MANAGE` 권한자가 부모 경계 100% 내부·형제 비겹침·역할 일치(`CABIN_LEASE`→`CABIN`/`GENERAL`, `DOCK_LEASE`→`DOCK`, `MODULE_BAY`/`VAULT` 금지) 조건 하에 분할·임대한다. 임대인의 조기 `revokeLease`는 즉시 파기가 아닌 24h+ `EVICTION_GRACE`로 전환되며, 유예 중 재해지·임대인 수거·임대인 `banPlayer`·부모 `deleteZone`·하위 구역 직접 `BREACHED`·양쪽 더블체스트/호퍼/엔티티 컨테이너 침해가 모두 차단된다. 세입자는 `RESTRICTED` 부모 함선 통로 통과 및 `WITHDRAW_ONLY` 회수가 보장되며 최종 만료 시 1회성 `ZoneEvictionHandler` SPI를 발행한다.
+  6. **11종 경계 방어 Mixin & 풀 UX 패키지**: `Projectile.hitTargetOrDeflectSelf` 단일 훅(`ZoneProjectileMixin`), `LavaFluid.spreadTo`/`isFlammable`(`ZoneLavaMixin`), `DispenserBlock.dispenseFrom`(`ZoneDispenserMixin`), `pistonDirection` 기반 후퇴 스티키 피스톤 허용(`ZonePistonMixin`) 등 11종 Mixin + 실시간 실드 BossBar·ActionBar·`/zone view` 3D 파티클·`/zone shield status|recharge|config`·`/zone acl ... REMOVE`를 제공한다.

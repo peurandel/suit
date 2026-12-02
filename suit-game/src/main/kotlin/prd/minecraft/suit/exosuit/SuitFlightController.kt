@@ -148,6 +148,7 @@ object SuitFlightController {
     private val lastDuplicateWarnMs = ConcurrentHashMap<UUID, Long>()
     private val lastUnregisteredWarnMs = ConcurrentHashMap<UUID, Long>()
     private val lastCombatActivityMs = ConcurrentHashMap<UUID, Long>()
+    private val lastPvpCombatActivityMs = ConcurrentHashMap<UUID, Long>()
 
     /**
      * Pure deterministic DB verification gate (`M-5`, `INV-CORE-ONCE`):
@@ -159,6 +160,8 @@ object SuitFlightController {
         dbOnline: Boolean
     ): Boolean = !dbOnline || reconcileState == SuitReconcileState.VERIFIED_ACTIVE
 
+    fun isWearingActiveSuit(playerUuid: UUID): Boolean = wornCache.containsKey(playerUuid)
+
     /**
      * Returns true if [playerUuid] was observed holding a valid cipher key while wearing [suitUuid]
      * during the current session (`M-4`, blocks drop-key-before-death permadeath dodge).
@@ -169,10 +172,11 @@ object SuitFlightController {
     }
 
     /**
-     * Clears combat unequip tag on confirmed pilot death so respawned players are not locked (`L-4`).
+     * Clears combat unequip tag and PvP combat tag on confirmed pilot death so respawned players are not locked (`L-4`).
      */
     fun clearCombatTagOnDeath(playerUuid: UUID) {
         lastCombatActivityMs.remove(playerUuid)
+        lastPvpCombatActivityMs.remove(playerUuid)
     }
 
     /**
@@ -217,6 +221,25 @@ object SuitFlightController {
         if (lastCombatActivityMs.size > 512) {
             lastCombatActivityMs.entries.removeIf { (_, ts) -> (nowMs - ts) >= COMBAT_UNEQUIP_LOCK_MS }
         }
+    }
+
+    fun recordPvpCombatActivity(playerUuid: UUID, nowMs: Long = System.currentTimeMillis()) {
+        lastPvpCombatActivityMs[playerUuid] = nowMs
+        if (lastPvpCombatActivityMs.size > 512) {
+            lastPvpCombatActivityMs.entries.removeIf { (_, ts) -> (nowMs - ts) >= COMBAT_UNEQUIP_LOCK_MS }
+        }
+    }
+
+    fun isCombatTagged(playerUuid: UUID, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val last = lastCombatActivityMs[playerUuid] ?: return false
+        val elapsed = nowMs - last
+        return elapsed in 0L until COMBAT_UNEQUIP_LOCK_MS
+    }
+
+    fun isPvpCombatTagged(playerUuid: UUID, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val last = lastPvpCombatActivityMs[playerUuid] ?: return false
+        val elapsed = nowMs - last
+        return elapsed in 0L until COMBAT_UNEQUIP_LOCK_MS
     }
 
     fun checkUnequipAllowed(
@@ -317,6 +340,7 @@ object SuitFlightController {
             lastDuplicateWarnMs.clear()
             lastUnregisteredWarnMs.clear()
             lastCombatActivityMs.clear()
+            lastPvpCombatActivityMs.clear()
             SuitWeaponController.clearAllState()
             SuitCombatModeController.clearAll()
         }
@@ -454,6 +478,24 @@ object SuitFlightController {
                         .withStyle(ChatFormatting.YELLOW)
                 )
             }
+            return false
+        }
+
+        // Phase 3P Stage 2 (ADR-016): Enforce SUIT_FLIGHT zone policy (Graceful Disarm blocks new thrust ignition).
+        val flightDimId = player.level().dimension().identifier().toString()
+        val suitZonePolicy = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateSuitPolicy(
+            playerUuid = player.uuid,
+            dimensionId = flightDimId,
+            x = player.x,
+            y = player.y,
+            z = player.z,
+            isAdminBypass = prd.minecraft.suit.world.ZoneEnforcementController.isZoneAdmin(player)
+        )
+        if (!suitZonePolicy.flightAllowed) {
+            player.sendOverlayMessage(
+                Component.literal("[${suitZonePolicy.primaryZone?.displayName ?: "Zone"}] 비행 제한 구역에서는 추진기를 점화할 수 없습니다.")
+                    .withStyle(ChatFormatting.YELLOW)
+            )
             return false
         }
 

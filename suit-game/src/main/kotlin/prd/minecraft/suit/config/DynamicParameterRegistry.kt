@@ -87,7 +87,8 @@ data class SystemParameterSnapshot(
     val armoryRequireZone: Boolean = false,
     val deathPartDropRate: Double = 1.0,
     val legacyDirectBuyEnabled: Boolean = false,
-    val safezoneProtectBlocks: Boolean = false
+    val safezoneProtectBlocks: Boolean = false,
+    val shieldCoinPerHp: Long = 10L
 ) {
     init {
         require(maxThrustDensityCap > 0.0 && maxThrustDensityCap.isFinite()) {
@@ -104,6 +105,7 @@ data class SystemParameterSnapshot(
         require(deathPartDropRate in 0.0..1.0 && deathPartDropRate.isFinite()) {
             "deathPartDropRate must be in [0.0, 1.0]"
         }
+        require(shieldCoinPerHp >= 0L) { "shieldCoinPerHp must be non-negative" }
     }
 
     fun atmosphereForDimension(dimensionId: String): AtmosphereProfile =
@@ -408,7 +410,8 @@ object DynamicParameterRegistry {
             armoryRequireZone = boolOr("suit.armory.require_zone", false),
             deathPartDropRate = doubleOr("suit.death.part_drop_rate", 1.0),
             legacyDirectBuyEnabled = boolOr("suit.legacy_direct_buy_enabled", false),
-            safezoneProtectBlocks = boolOr("mothership.safezone.protect_blocks", false)
+            safezoneProtectBlocks = boolOr("mothership.safezone.protect_blocks", false),
+            shieldCoinPerHp = longOr("zone.shield.coin_per_hp", 10L)
         )
     }
 

@@ -51,9 +51,15 @@ abstract class LivingEntityHurtMixin {
         if (self is ServerPlayer) {
             SuitFlightController.recordCombatActivity(self.uuid, nowMs)
         }
-        val attacker = damageSource.entity
-        if (attacker is ServerPlayer) {
+        val attacker = (damageSource.entity as? ServerPlayer)
+            ?: ((damageSource.entity as? net.minecraft.world.entity.OwnableEntity)?.owner as? ServerPlayer)
+        if (attacker != null) {
             SuitFlightController.recordCombatActivity(attacker.uuid, nowMs)
+            // PvP-only combat tag for safezone flee prevention (never triggered by fall/hunger/drowning/PvE!)
+            if (self is ServerPlayer && self !== attacker) {
+                SuitFlightController.recordPvpCombatActivity(self.uuid, nowMs)
+                SuitFlightController.recordPvpCombatActivity(attacker.uuid, nowMs)
+            }
         }
     }
 }
