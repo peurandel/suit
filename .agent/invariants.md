@@ -53,7 +53,7 @@
 
 ## Implementation and test traceability
 
-> 2026-12-02 MC 26.3 클린 베이스 기준 현행화 (Phase 0~3A-1.5 + 보안 하드닝 + Phase 3P Stage 0/1 및 `:social` 리뷰 하드닝 **30/30 `VERIFIED`**, OpenJDK 25.0.5.1 + 격리 PostgreSQL 16 `31개 스위트 132/132 통과, 0 skipped, Kotlin 경고 0건`).
+> 2026-12-02 MC 26.3 클린 베이스 기준 현행화 (Phase 0~3A-1.5 + 보안 하드닝 + Phase 3P Stage 0/1 및 `:social` 리뷰 하드닝 **30/30 `VERIFIED`**, OpenJDK 25.0.5.1 + 격리 PostgreSQL 16 `31개 스위트 133/133 통과, 0 skipped, Kotlin 경고 0건`).
 
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|

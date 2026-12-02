@@ -310,6 +310,52 @@ class SocialPostgresConcurrencyIntegrationTest {
     }
 
     @Test
+    fun `WAR or addMember auto-revokes conflicting mercenary contracts, HOSTILE peace requires consent, and sub-second durations are rejected`() = runBlocking {
+        val leaderA = UUID.randomUUID()
+        val leaderB = UUID.randomUUID()
+        val memberB = UUID.randomUUID()
+        val nomad = UUID.randomUUID()
+        users.upsertOnJoin(leaderA, "LeaderA")
+        users.upsertOnJoin(leaderB, "LeaderB")
+        users.upsertOnJoin(memberB, "MemberB")
+        users.upsertOnJoin(nomad, "Nomad")
+
+        val guildA = service.createGuild(leaderA, "Solaris", "SOL").data!!
+        val guildB = service.createGuild(leaderB, "Obsidian", "OBS").data!!
+        assertTrue(service.addMember(leaderB, guildB.guildId, memberB).success)
+
+        // Sub-millisecond durations must be rejected cleanly before DB CHECK
+        assertFalse(service.proposeDiplomacy(leaderA, guildA.guildId, guildB.guildId, DiplomacyStatus.ALLY, Duration.ofNanos(1)).success)
+        assertFalse(service.offerMercenaryContract(leaderA, guildA.guildId, nomad, Duration.ofNanos(1)).success)
+
+        // Guild A hires memberB (currently NEUTRAL guild B) as mercenary -> SAME_GUILD_OR_MERC
+        val offerB = service.offerMercenaryContract(leaderA, guildA.guildId, memberB, Duration.ofMinutes(30)).data!!
+        assertTrue(service.acceptMercenaryContract(memberB, offerB.contractId).success)
+        assertEquals(IffRelation.SAME_GUILD_OR_MERC, iffResolver.resolve(leaderA, memberB).relation)
+
+        // Guild B declares HOSTILE on Guild A -> immediately revokes memberB's mercenary contract!
+        assertTrue(service.setDiplomacy(leaderB, guildB.guildId, guildA.guildId, DiplomacyStatus.HOSTILE).success)
+        assertEquals(IffRelation.HOSTILE, iffResolver.resolve(leaderA, memberB).relation)
+        assertFalse(iffResolver.isInGuildOrActiveMercenary(memberB, guildA.guildId))
+
+        // Unilateral HOSTILE -> NEUTRAL is REJECTED; mutual peace proposal succeeds
+        assertFalse(service.setDiplomacy(leaderA, guildA.guildId, guildB.guildId, DiplomacyStatus.NEUTRAL).success)
+        assertTrue(service.proposeDiplomacy(leaderA, guildA.guildId, guildB.guildId, DiplomacyStatus.NEUTRAL).success)
+        assertTrue(service.acceptDiplomacyProposal(leaderB, guildB.guildId, guildA.guildId).success)
+        assertEquals(DiplomacyStatus.NEUTRAL, iffResolver.diplomacyBetween(guildA.guildId, guildB.guildId))
+
+        // Nomad accepts merc contract for Guild A, then Guild A & B go to WAR, then Nomad joins Guild B -> auto-revoked!
+        val offerNomad = service.offerMercenaryContract(leaderA, guildA.guildId, nomad, Duration.ofMinutes(30)).data!!
+        assertTrue(service.acceptMercenaryContract(nomad, offerNomad.contractId).success)
+        assertEquals(IffRelation.SAME_GUILD_OR_MERC, iffResolver.resolve(leaderA, nomad).relation)
+
+        assertTrue(service.setDiplomacy(leaderA, guildA.guildId, guildB.guildId, DiplomacyStatus.WAR).success)
+        assertTrue(service.addMember(leaderB, guildB.guildId, nomad).success)
+        assertFalse(iffResolver.isInGuildOrActiveMercenary(nomad, guildA.guildId))
+        assertEquals(IffRelation.WAR, iffResolver.resolve(leaderA, nomad).relation)
+    }
+
+    @Test
     fun `V7 and V7_1 rollback SQL cleanly removes social tables and forward SQL re-applies without error`() = runBlocking {
         val handle = db!!
         val rollbackV71 = readClasspathResource("db/rollback/V7_1__rollback_social_consent_and_constraints.sql")

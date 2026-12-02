@@ -304,11 +304,14 @@ class SocialService(
         val result = try {
             db.dbQuery {
                 val jdbc = connection.connection as Connection
-                // Global lock order: users (FOR NO KEY UPDATE) -> guilds (FOR UPDATE)
+                // Global lock order: users (FOR NO KEY UPDATE) -> guilds (canonical FOR UPDATE) -> child tables
                 if (!lockUser(jdbc, targetUserUuid)) {
                     return@dbQuery SocialActionResult.fail("대상 플레이어 계정을 찾을 수 없습니다.")
                 }
-                val leaderUuid = lockGuildLeader(jdbc, guildId)
+                val employerGuildIds = findActiveMercenaryEmployerGuildIds(jdbc, targetUserUuid)
+                val guildsToLock = (employerGuildIds + guildId).distinct()
+                val leaders = lockGuildsCanonical(jdbc, guildsToLock)
+                val leaderUuid = leaders[guildId]
                     ?: return@dbQuery SocialActionResult.fail("존재하지 않는 길드입니다.")
                 if (!hasPermissionInGuild(jdbc, recruiterUuid, guildId, leaderUuid, GuildPermission.RECRUIT)) {
                     return@dbQuery SocialActionResult.fail("길드원 영입(RECRUIT) 권한이 없습니다.")
@@ -333,6 +336,17 @@ class SocialService(
                     stmt.executeQuery().use { rs ->
                         rs.next()
                         rs.getTimestamp("joined_at").toInstant()
+                    }
+                }
+
+                // Revoke any active/pending mercenary contracts with the joined guild itself or WAR/HOSTILE guilds.
+                for (employerId in employerGuildIds) {
+                    val conflicting = employerId == guildId || run {
+                        val dip = findDiplomacyStatusLocked(jdbc, CanonicalUuidPair.of(guildId, employerId))
+                        dip == DiplomacyStatus.WAR || dip == DiplomacyStatus.HOSTILE
+                    }
+                    if (conflicting) {
+                        revokeMercenaryContractsForUserAndGuild(jdbc, targetUserUuid, employerId)
                     }
                 }
 
@@ -652,9 +666,15 @@ class SocialService(
             if (currentStatus == DiplomacyStatus.WAR && status != DiplomacyStatus.WAR) {
                 return@dbQuery SocialActionResult.fail("전쟁(WAR) 종료는 양 길드의 상호 평화 제안 및 수락이 필요합니다.")
             }
+            if (currentStatus == DiplomacyStatus.HOSTILE && status == DiplomacyStatus.NEUTRAL) {
+                return@dbQuery SocialActionResult.fail("적대(HOSTILE) 해제는 양 길드의 상호 평화 제안 및 수락(proposeDiplomacy / acceptDiplomacyProposal)이 필요합니다.")
+            }
 
             deleteDiplomacyProposal(jdbc, pair)
             upsertDiplomacy(jdbc, pair, status, actorUuid)
+            if (status == DiplomacyStatus.WAR || status == DiplomacyStatus.HOSTILE) {
+                revokeCrossGuildMercenaryContracts(jdbc, pair.first, pair.second)
+            }
             SocialActionResult.ok("외교 상태를 ${status.name}(으)로 변경했습니다.", status)
         }
         if (result.success) {
@@ -680,8 +700,8 @@ class SocialService(
         if (proposedStatus != DiplomacyStatus.ALLY && proposedStatus != DiplomacyStatus.NEUTRAL) {
             return SocialActionResult.fail("상호 외교 제안은 ALLY 또는 NEUTRAL(종전/평화)만 가능합니다.")
         }
-        if (proposalTtl.isZero || proposalTtl.isNegative || proposalTtl > MAX_DIPLOMACY_PROPOSAL_TTL) {
-            return SocialActionResult.fail("외교 제안 유효시간이 올바르지 않습니다.")
+        if (proposalTtl < MIN_DIPLOMACY_PROPOSAL_TTL || proposalTtl > MAX_DIPLOMACY_PROPOSAL_TTL) {
+            return SocialActionResult.fail("외교 제안 유효시간은 1초 이상 ${MAX_DIPLOMACY_PROPOSAL_TTL.toDays()}일 이하여야 합니다.")
         }
         val pair = CanonicalUuidPair.of(actorGuildId, otherGuildId)
         val result = db.dbQuery {
@@ -828,7 +848,7 @@ class SocialService(
         mercenaryUuid: UUID,
         duration: Duration
     ): SocialActionResult<MercenaryContractRecord> {
-        if (duration.isZero || duration.isNegative || duration > MAX_MERCENARY_DURATION) {
+        if (duration < MIN_MERCENARY_DURATION || duration > MAX_MERCENARY_DURATION) {
             return SocialActionResult.fail("용병 계약 기간은 1초 이상 ${MAX_MERCENARY_DURATION.toDays()}일 이하여야 합니다.")
         }
         return db.dbQuery {
@@ -1210,20 +1230,84 @@ class SocialService(
             }
         }
 
-    private fun lockTwoGuildsCanonical(jdbc: Connection, first: UUID, second: UUID): Map<UUID, UUID> {
-        val result = HashMap<UUID, UUID>(2)
+    private fun lockTwoGuildsCanonical(jdbc: Connection, first: UUID, second: UUID): Map<UUID, UUID> =
+        lockGuildsCanonical(jdbc, listOf(first, second))
+
+    private fun lockGuildsCanonical(jdbc: Connection, guildIds: List<UUID>): Map<UUID, UUID> {
+        if (guildIds.isEmpty()) return emptyMap()
+        val result = HashMap<UUID, UUID>(guildIds.size)
+        val sqlArray = jdbc.createArrayOf("uuid", guildIds.toTypedArray())
+        try {
+            jdbc.prepareStatement(
+                "SELECT guild_id, leader_uuid FROM guilds WHERE guild_id = ANY(?) ORDER BY guild_id FOR UPDATE"
+            ).use { stmt ->
+                stmt.setArray(1, sqlArray)
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        result[rs.getObject("guild_id", UUID::class.java)] = rs.getObject("leader_uuid", UUID::class.java)
+                    }
+                }
+            }
+        } finally {
+            sqlArray.free()
+        }
+        return result
+    }
+
+    private fun findActiveMercenaryEmployerGuildIds(jdbc: Connection, userUuid: UUID): List<UUID> {
+        val list = ArrayList<UUID>()
         jdbc.prepareStatement(
-            "SELECT guild_id, leader_uuid FROM guilds WHERE guild_id IN (?, ?) ORDER BY guild_id FOR UPDATE"
+            """
+            SELECT DISTINCT employer_guild_id
+            FROM guild_mercenary_contracts
+            WHERE mercenary_uuid = ? AND revoked_at IS NULL AND expires_at > NOW()
+            """.trimIndent()
         ).use { stmt ->
-            stmt.setObject(1, first)
-            stmt.setObject(2, second)
+            stmt.setObject(1, userUuid)
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
-                    result[rs.getObject("guild_id", UUID::class.java)] = rs.getObject("leader_uuid", UUID::class.java)
+                    list.add(rs.getObject("employer_guild_id", UUID::class.java))
                 }
             }
         }
-        return result
+        return list
+    }
+
+    private fun revokeMercenaryContractsForUserAndGuild(jdbc: Connection, userUuid: UUID, employerGuildId: UUID) {
+        jdbc.prepareStatement(
+            """
+            UPDATE guild_mercenary_contracts
+            SET revoked_at = NOW()
+            WHERE mercenary_uuid = ? AND employer_guild_id = ? AND revoked_at IS NULL AND expires_at > NOW()
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, userUuid)
+            stmt.setObject(2, employerGuildId)
+            stmt.executeUpdate()
+        }
+    }
+
+    private fun revokeCrossGuildMercenaryContracts(jdbc: Connection, guildA: UUID, guildB: UUID) {
+        jdbc.prepareStatement(
+            """
+            UPDATE guild_mercenary_contracts gmc
+            SET revoked_at = NOW()
+            FROM guild_members gm
+            WHERE gmc.mercenary_uuid = gm.user_uuid
+              AND gmc.revoked_at IS NULL
+              AND gmc.expires_at > NOW()
+              AND (
+                  (gmc.employer_guild_id = ? AND gm.guild_id = ?) OR
+                  (gmc.employer_guild_id = ? AND gm.guild_id = ?)
+              )
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, guildA)
+            stmt.setObject(2, guildB)
+            stmt.setObject(3, guildB)
+            stmt.setObject(4, guildA)
+            stmt.executeUpdate()
+        }
     }
 
     private fun findDiplomacyStatusLocked(jdbc: Connection, pair: CanonicalUuidPair): DiplomacyStatus =
@@ -1401,8 +1485,10 @@ class SocialService(
         const val LEADER_ROLE_PRIORITY: Int = 100
         const val MIN_CUSTOM_ROLE_PRIORITY: Int = 0
         const val MAX_CUSTOM_ROLE_PRIORITY: Int = 99
+        val MIN_DIPLOMACY_PROPOSAL_TTL: Duration = Duration.ofSeconds(1)
         val DEFAULT_DIPLOMACY_PROPOSAL_TTL: Duration = Duration.ofHours(24)
         val MAX_DIPLOMACY_PROPOSAL_TTL: Duration = Duration.ofDays(7)
+        val MIN_MERCENARY_DURATION: Duration = Duration.ofSeconds(1)
         val MAX_MERCENARY_DURATION: Duration = Duration.ofDays(30)
     }
 }

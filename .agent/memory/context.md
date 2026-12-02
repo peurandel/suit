@@ -19,7 +19,7 @@
   - `:suit-game` (`prd.minecraft.suit`): `Suit`(파티 주기 정리·PROD fail-closed 프리로드), `event`(`PlayerJoinListener` 접속/종료 파티 연동), `world`, `mixin`, `config`, `bazaar`, `exosuit`, `gui`, `command`
 
 ## 최근 검증 상태 (`2026-12-02`, Phase 3P Stage 1 + 리뷰 하드닝 기준)
-- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16.15 (`SUIT_TEST_DB_*`)에서 `./gradlew test build --no-daemon --rerun-tasks` 통과 — **31개 스위트 총 132/132 통과, skipped 0건, Kotlin 경고 0건, `git diff --check` 통과** (`:social` `SocialIffAndPartyTest` 4/4, `SocialPostgresConcurrencyIntegrationTest` 7/7 포함)
+- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16.15 (`SUIT_TEST_DB_*`)에서 `./gradlew test build --no-daemon --rerun-tasks` 통과 — **31개 스위트 총 133/133 통과, skipped 0건, Kotlin 경고 0건, `git diff --check` 통과** (`:social` `SocialIffAndPartyTest` 4/4, `SocialPostgresConcurrencyIntegrationTest` 8/8 포함)
 - **불변조건**: [invariants.md](../invariants.md) 기준 **30/30 `VERIFIED`** (기존 28/28 + `INV-SOC-001`, `INV-SOC-002`; 모선 안전구역 `C-2`/`H-10 일부`는 `Phase 3P Stage 2` 이관)
 
 ## 활성 계획·스펙 인덱스

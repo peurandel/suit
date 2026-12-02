@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS guild_diplomacy_proposals (
     guild_b UUID NOT NULL REFERENCES guilds(guild_id) ON DELETE CASCADE,
     proposer_guild_id UUID NOT NULL REFERENCES guilds(guild_id) ON DELETE CASCADE,
     proposed_status VARCHAR(16) NOT NULL,
-    proposed_by UUID NOT NULL REFERENCES users(uuid),
+    proposed_by UUID REFERENCES users(uuid) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (guild_a, guild_b),
