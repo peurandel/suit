@@ -23,3 +23,7 @@ out/
 .DS_Store
 Thumbs.db
 
+# Python helper scripts
+__pycache__/
+*.py[cod]
+

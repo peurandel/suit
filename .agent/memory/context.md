@@ -18,6 +18,7 @@
   - `:zone-protection`: `V8`(+롤백), `ZoneModels`(5상태 머신·`ZoneShieldDamageKind`·`ShieldBatteryCostProvider`), `ZoneGeometry`(4종 형상·포함/비겹침·와이어프레임), `ZoneShieldEvaluator`(UTC 자정 래핑·48h 지연·무기군 배율·25% 재가동), `ZoneShieldCombatEngine`(무잠금 20 TPS 실드 HP 엔진), `ZoneSnapshotCache`(O(1) 청크 인덱스·가상 모선 브릿지), `ZonePolicyEvaluator`, `ZoneService`(원자적 실드 배터리 충전·Anti-Rugpull·`FOR UPDATE SKIP LOCKED` 퇴거 SPI), `ZoneRuntime`
   - `:combat-ballistics` (Stage 3 대기)
   - `:suit-game` (`prd.minecraft.suit`): `Suit`, `event`, `world`(`ZoneEnforcementController`·실시간 실드 `ServerBossEvent`·`MothershipSafezone` 브릿지), `mixin`(기존 5종 + 구역 방어 11종), `config`(`zone.shield.coin_per_hp` 포함), `bazaar`, `exosuit`, `gui`, `command`(`ZoneCommand` `/zone shield status|recharge|config`, `/zone acl ... REMOVE` 포함)
+- **에이전트 탐색 도구 (`ADR-017`)**: `scripts/code_map.py` (무의존 Python 3 CLI: `summary`/`outline`/`symbol`/`usages`/`invariants`) + `AGENTS.md` §2.5 저토큰 탐색 프로토콜 (`scripts/test_code_map.py` 단위 테스트 포함)
 
 ## 최근 검증 상태 (`2026-12-02`, Phase 3P Stage 2 프로토스 실드 고도화 + 2차 리뷰 하드닝 기준)
 - **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16.15 (`SUIT_TEST_DB_*`)에서 `./gradlew test build --no-daemon --rerun-tasks` 통과 — **34개 스위트 총 152/152 통과, skipped 0건, Kotlin 경고 0건, `git diff --check` 통과** (신규 `ZoneProtectionEngineTest` 8/8, `ZonePostgresConcurrencyIntegrationTest` 6/6, `ZoneMixinAndWithdrawGuardTest` 5/5 포함)

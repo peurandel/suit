@@ -23,6 +23,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-014 | Gradle 멀티모듈 기반 통합 사회(`social`)·계층형 3D 보호구역(`zone-protection`)·TaCZ 서버사이드 전투(`combat-ballistics`) 플랫폼 전환 | Accepted | 본 문서 하단 |
 | ADR-015 | 행성 길드 거점 보호구역 허용(`ADR-012` 결정 2 개정)·길드 RBAC/외교 `Phase 3P` 이관·전투 핫바 표기 통일 | Accepted | 본 문서 하단 |
 | ADR-016 | Suit 특화 동적 보호구역 엔진(`:zone-protection`): 프로토스 플라즈마 방어막(`SHIELD_ENGAGED`)·실드 배터리·선체 보존형 약탈·검문소·정밀 `WITHDRAW_ONLY` 임대 | Accepted | 본 문서 하단 |
+| ADR-017 | 원격/로컬 저토큰 코드 탐색 체계(`scripts/code_map.py` + `AGENTS.md` §2.5) 채택 (외부 Gortex MCP 미도입) | Accepted | 본 문서 하단 |
 
 ---
 
@@ -121,3 +122,14 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
   4. **슈트·설비 안전 전환 (Graceful Disarm)**: `SUIT_COMBAT_MODE=DENY` 구역 진입 시 전투 모드를 자동 해제하고, `SUIT_FLIGHT=DENY` 구역에서는 활성 슈트 착용자의 추진/활공(`isFallFlying || velY > 0.45`)만 감속·낙하피해 면제해 일반 점프를 방해하지 않는다. `ARMORY_STATION` 플래그로 `suit.armory.require_zone`을 통합한다.
   5. **유저 자치 Sub-zone & Anti-Rugpull 정밀 `WITHDRAW_ONLY` 임대 (`INV-ZONE-002`, `INV-ZONE-005`)**: 길드 `ZONE_MANAGE` 권한자가 부모 경계 100% 내부·형제 비겹침·역할 일치(`CABIN_LEASE`→`CABIN`/`GENERAL`, `DOCK_LEASE`→`DOCK`, `MODULE_BAY`/`VAULT` 금지) 조건 하에 분할·임대한다. 임대인의 조기 `revokeLease`는 즉시 파기가 아닌 24h+ `EVICTION_GRACE`로 전환되며, 유예 중 재해지·임대인 수거·임대인 `banPlayer`·부모 `deleteZone`·하위 구역 직접 `BREACHED`·양쪽 더블체스트/호퍼/엔티티 컨테이너 침해가 모두 차단된다. 세입자는 `RESTRICTED` 부모 함선 통로 통과 및 `WITHDRAW_ONLY` 회수가 보장되며 최종 만료 시 1회성 `ZoneEvictionHandler` SPI를 발행한다.
   6. **11종 경계 방어 Mixin & 풀 UX 패키지**: `Projectile.hitTargetOrDeflectSelf` 단일 훅(`ZoneProjectileMixin`), `LavaFluid.spreadTo`/`isFlammable`(`ZoneLavaMixin`), `DispenserBlock.dispenseFrom`(`ZoneDispenserMixin`), `pistonDirection` 기반 후퇴 스티키 피스톤 허용(`ZonePistonMixin`) 등 11종 Mixin + 실시간 실드 BossBar·ActionBar·`/zone view` 3D 파티클·`/zone shield status|recharge|config`·`/zone acl ... REMOVE`를 제공한다.
+
+---
+
+## ADR-017: 원격/로컬 저토큰 코드 탐색 체계(`scripts/code_map.py` + `AGENTS.md` §2.5) 채택 (`2026-12-02`)
+
+- **상태**: 채택 및 구현 완료
+- **배경**: 원격 클라우드 VM 기반 에이전트 세션에서 대형 Kotlin 파일(`ZoneService.kt` 2,186줄, `SocialService.kt` 1,494줄, `ZoneEnforcementController.kt` 1,492줄, `BazaarService.kt` 1,398줄 등)과 27KB `invariants.md`를 통째로 읽으면서 시간·토큰이 과도하게 소모되었다. 외부 코드 그래프 MCP(`gortex`)는 로컬 상주 데몬이 전제되어 원격 VM과 궁합이 낮고, 21개 MCP 툴 스키마 고정 오버헤드·Kotlin/Exposed/Flyway 정적 분석 한계·`AGENTS.md` 오염 위험이 있다.
+- **결정**:
+  - 외부 데몬·MCP 없이 저장소에 내장된 무의존 Python 3 CLI([`scripts/code_map.py`](../../scripts/code_map.py))를 도입해 `summary`, `outline`, `symbol [--body]`, `usages`(소속 함수별 그룹화), `invariants`(ID/키워드 필터) 5종 명령을 즉시 실행한다.
+  - `AGENTS.md` §2.5에 `>= 400줄` 대형 파일 전체 읽기 금지, 병렬 탐색, `invariants.md` 선택 조회 및 핵심 트랜잭션/락 경계 수정 시 안전 예외 규칙을 명시한다.
+  - 라이브 파일 직접 파싱으로 인덱스 노후화·머지 충돌·MCP 스키마 오버헤드를 모두 0으로 유지한다.

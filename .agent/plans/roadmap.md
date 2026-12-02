@@ -53,4 +53,5 @@
 - [x] 글리치 감사 `HIGH` 10건 수정 및 검증 (`H-1 ~ H-10`, 모선 안전구역 제외 — `fix/critical-glitch-hardening`, `22개 스위트 100/100 통과`)
 - [x] 글리치 감사 `MEDIUM` (`M-1 ~ M-9`) 및 `LOW` (`L-3`/`L-4`) 수정 및 검증 (`fix/critical-glitch-hardening`, `24개 스위트 116/116 통과, 0 skipped, Kotlin 경고 0건`)
 - [x] **함선·모선 보호 체계 (`C-2`, `H-10` 안전구역 항목)** → `Phase 3P Stage 2 (:zone-protection, ADR-016)` 통합 보호구역 엔진 및 9종 경계 방어 Mixin으로 완전 종결 (`34개 스위트 144/144 통과`)
-- [ ] 대형 파일 책임 분리 검토: `BazaarService.kt`(42K), `BazaarCoordinator.kt`(33K), `SuitCommand.kt`(28K) (바자 동시성 회귀 방지를 위해 별도 PR로 분리 수행)
+- [x] **원격/로컬 저토큰 코드 탐색 체계 (`ADR-017`)**: `scripts/code_map.py` + `AGENTS.md` §2.5 프로토콜 도입(외부 Gortex MCP 없이 대형 파일·`invariants.md` 탐색 토큰/시간 절감)
+- [ ] 대형 파일 책임 분리 검토: `ZoneService.kt`(2,186줄), `SocialService.kt`(1,494줄), `ZoneEnforcementController.kt`(1,492줄), `BazaarService.kt`(1,398줄), `BazaarCoordinator.kt`(1,107줄), `SuitCommand.kt`(794줄) (바자/구역 동시성 회귀 방지를 위해 별도 PR로 분리 수행)
