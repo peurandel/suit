@@ -15,6 +15,7 @@
 | **비전 정렬** | `ADR-012` 마스터 비전 정렬 & `.agent/history/` 아카이브 체계 도입 | `4091919`, `db06aab` | [phases.md](../history/phases.md#adr-012-마스터-비전로드맵-문서-동기화-2026-12-01) |
 | **Phase 3A-1.5** | 무기고 DB↔GUI 원자성(`armory_deliveries`), `V6` 양방향 FK·`DESTROYED` CHECK, 워크벤치 4분할, `ADR-011/012` 정합화 및 Mixin/암호키/CAS 하드닝 | `V6` / `81/81` (`28/28 INV`) | [phases.md](../history/phases.md#phase-3a-15-무기고-원자성-하드닝--책임-분리--v6-db-무결성--adr-011012-기획-정합화-adr-013-2026-12-01) |
 | **기획 최신화** | `Phase 3P` 착수 전 `ADR-015`(행성 길드 거점 보호·길드 RBAC/외교 이관·핫바 표기 통일) 및 기준선 `116/116` 반영 | 문서 전용 | [phases.md](../history/phases.md#adr-015-phase-3p-착수-전-기획-최신화-2026-12-02) |
+| **기획 최신화 (Stage 3 착수 전)** | Stage 0~2 완료 반영, Stage 3 착수 기준선·Stage 1/2 연동 계약·`INV-CMB-005` 추가, Stage 2 계획서 아카이브 | 문서 전용 | [phases.md](../history/phases.md#stage-3-착수-전-기획-최신화-2026-12-02) |
 
 ---
 
@@ -24,8 +25,8 @@
 > 상세 계획서: [platform_foundation_plan.md](platform_foundation_plan.md)
 - [x] **Stage 0 — Gradle 멀티모듈 전환**: `core-design` / `social` / `zone-protection` / `combat-ballistics` / `suit-game` 단방향 DAG 분리 및 Fabric JiJ 패키징 완료 (`feature/phase3p-stage0-multimodule`, OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 `SUIT_TEST_DB_*` 기준 **29개 스위트 121/121 통과, 0 skipped, Kotlin 경고 0건**)
 - [x] **Stage 1 — `social` (통합 사회적 관계 & IFF)**: `:core-design` 공용 DB/스레드/`V1` 추출 + `V7`/`V7_1`(+롤백) 친구·차단·파티/소대(4~8인)·길드 RBAC(8비트)·상호 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`)·용병 수락 계약(`ADR-015`), O(1) 결정론적 IFF 우선순위 리졸버 + 코드 리뷰 하드닝 (`feature/phase3p-stage1-social` → `fix/social-review-hardening`, **31개 스위트 133/133 통과, 0 skipped, `INV-SOC-001 ~ 002 VERIFIED`**)
-- [x] **Stage 2 — `zone-protection` (계층형 3D 보호구역 & 함선·행성 길드 거점 보호, `ADR-016`)**: `V8`(+롤백) 4종 형상·O(1) 청크 공간 인덱스·가상 모선 브릿지·Shield Timer 공성(48h 지연·`WAR` 잠금)·선체 보존형 약탈·유저 자치 Sub-zone & 정밀 `WITHDRAW_ONLY` 임대 유예·검문소·슈트 안전 전환·9종 경계 방어 Mixin·`/zone` 명령어 & 3D 파티클 UX 완료 (`feature/phase3p-stage2-zone-protection`, **34개 스위트 144/144 통과, 0 skipped, `INV-ZONE-001 ~ 005 VERIFIED`**, `C-2`/`H-10` 완전 종결)
-- [ ] **Stage 3 — `combat-ballistics` (TaCZ 기반 통합 서버사이드 전투)**: 순수 바닐라+Polymer 가상 탄도체(탄속·낙차·거리 감쇠·부위별 히트박스·`armor_ignore`·엄폐물 관통·히트스캔), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물, 탄환 전용 i-frame 우회 및 150ms 핑 보정, 슈트 포구/보병 총기/포탑/함선 무장 통합 (`V9`)
+- [x] **Stage 2 — `zone-protection` (계층형 3D 보호구역 & 함선·행성 길드 거점 보호, `ADR-016`)**: `V8`(+롤백) 4종 형상·O(1) 청크 공간 인덱스·가상 모선 브릿지·프로토스 플라즈마 방어막(`SHIELD_ENGAGED`·실드 배터리·30초 락아웃·25% 재가동)·Shield Timer 공성(48h 지연·`WAR` 잠금)·선체 보존형 약탈·유저 자치 Sub-zone & 정밀 `WITHDRAW_ONLY` 임대 유예·검문소·슈트 안전 전환·11종 경계 방어 Mixin·`/zone` 명령어 & 3D 파티클 UX 완료 (PR #4 `28b399a`, **34개 스위트 152/152 통과, 0 skipped, `INV-ZONE-001 ~ 005 VERIFIED`**, `C-2`/`H-10` 완전 종결)
+- [ ] **Stage 3 — `combat-ballistics` (TaCZ 기반 통합 서버사이드 전투)**: 순수 바닐라+Polymer 가상 탄도체(탄속·낙차·거리 감쇠·부위별 히트박스·`armor_ignore`·엄폐물 관통·히트스캔), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물, 탄환 전용 i-frame 우회 및 150ms 핑 보정, 슈트 포구/보병 총기/포탑/함선 무장 통합 (`V9`) — 착수 기준선·Stage 1/2 연동 계약(탄종→실드 배율 흡수)·예정 `INV-CMB-001 ~ 005`는 [platform_foundation_plan.md §5.0/5.4](platform_foundation_plan.md) 참조
 - [ ] **Stage 4 (후속 보류) — `core-design` (디자인 언어 & 텔레메트리 UX)**: 시각 톤·컬러 토큰·HUD 채널 규격·리소스팩 글리프(핵심 3축 구축 후 `/grill-me` 정렬)
 
 ### Phase 3A-2: 나노입자, 4대 전개 모드 & 비전투 유틸 모듈 기초 (`Phase 3P` 이후 — 슈트 축 완결)
@@ -52,5 +53,6 @@
 - [x] 글리치 감사 `CRITICAL` 8건 수정 및 검증 (`C-1`, `C-3 ~ C-9` — `fix/critical-glitch-hardening`, `20개 스위트 91/91 통과`)
 - [x] 글리치 감사 `HIGH` 10건 수정 및 검증 (`H-1 ~ H-10`, 모선 안전구역 제외 — `fix/critical-glitch-hardening`, `22개 스위트 100/100 통과`)
 - [x] 글리치 감사 `MEDIUM` (`M-1 ~ M-9`) 및 `LOW` (`L-3`/`L-4`) 수정 및 검증 (`fix/critical-glitch-hardening`, `24개 스위트 116/116 통과, 0 skipped, Kotlin 경고 0건`)
-- [x] **함선·모선 보호 체계 (`C-2`, `H-10` 안전구역 항목)** → `Phase 3P Stage 2 (:zone-protection, ADR-016)` 통합 보호구역 엔진 및 9종 경계 방어 Mixin으로 완전 종결 (`34개 스위트 144/144 통과`)
+- [x] **함선·모선 보호 체계 (`C-2`, `H-10` 안전구역 항목)** → `Phase 3P Stage 2 (:zone-protection, ADR-016)` 통합 보호구역 엔진 및 11종 경계 방어 Mixin으로 완전 종결 (`34개 스위트 152/152 통과`)
 - [ ] 대형 파일 책임 분리 검토: `BazaarService.kt`(42K), `BazaarCoordinator.kt`(33K), `SuitCommand.kt`(28K) (바자 동시성 회귀 방지를 위해 별도 PR로 분리 수행)
+- [ ] 코드 탐색 도구 `scripts/code_map.py`(summary/outline/symbol/usages/invariants) 추가 및 `AGENTS.md` §2.5 규칙 명문화 — `2026-12-02` 기준 저장소·`develop`에 스크립트와 해당 조항이 모두 부재

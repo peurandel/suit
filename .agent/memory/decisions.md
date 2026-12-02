@@ -105,7 +105,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 
 ## ADR-016: Suit 특화 동적 보호구역 엔진(`:zone-protection`) — 프로토스 플라즈마 방어막(`SHIELD_ENGAGED`)·실드 배터리·선체 보존형 약탈·검문소·슈트 안전 전환·정밀 `WITHDRAW_ONLY` 임대 (`2026-12-02`)
 
-- **상태**: 채택 및 구현 완료 (`/grill-me` 1차 3라운드 + 2차 프로토스 실드 5라운드 합의, 상세 계획: [phase3p_stage2_zone_protection_plan.md](../plans/phase3p_stage2_zone_protection_plan.md))
+- **상태**: 채택 및 구현 완료 (`/grill-me` 1차 3라운드 + 2차 프로토스 실드 5라운드 합의, 상세 계획: [phase3p_stage2_zone_protection_plan.md](../history/plans/phase3p_stage2_zone_protection_plan.md))
 - **배경**: 기존 WorldGuard류의 정적 테러 방지 플러그인만으로는 Suit의 모선·길드 함선·행성 길드 거점(`ADR-015`)·임대 객실·슈트 무장/비행 정책·SF 공성/결투 루프를 포괄할 수 없다. 단순 "시간 되면 즉시 무방비" 대신 스타크래프트 프로토스 플라즈마 방어막처럼 **실제 HP·화력 배율·자원 소모형 실드 배터리·비대칭 벙커 방어·재가동 CQB 봉쇄**가 살아있는 SF 전술 방어막 체계로 승격하고, 글리치 감사 `C-2`/`H-10` 및 2차 바이트코드·악용 감사 12건을 완전 종결한다.
 - **결정**:
   1. **2계층 DB/좌표 구역 모델 + 하위 호환 브릿지**: 모든 구역(`DIMENSION`, `MOTHERSHIP`, `ADMIN_PUBLIC`, `GUILD_SHIP`, `GUILD_OUTPOST`, `GUILD_SUBZONE`)은 PostgreSQL `V8` 3D 좌표(`AABB_3D`, `CYLINDER_Y`, `POLYGON_2D_WITH_Y`, `DIMENSION`)와 청크 해시 O(1) 무잠금 스냅샷(`INV-ZONE-003`)으로 관리한다. DB에 `MOTHERSHIP` 구역이 없을 때는 기존 `mothership.safezone.*` 동적 파라미터를 가상 `CYLINDER_Y` 구역으로 투영해 100% 하위 호환을 유지한다.
