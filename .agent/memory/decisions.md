@@ -22,6 +22,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-013 | 무기고 단일 TX 커밋·`armory_deliveries`·`V6` 양방향 복합 FK·워크벤치 책임 분리 & 기획 정합화 | Accepted | 본 문서 하단 |
 | ADR-014 | Gradle 멀티모듈 기반 통합 사회(`social`)·계층형 3D 보호구역(`zone-protection`)·TaCZ 서버사이드 전투(`combat-ballistics`) 플랫폼 전환 | Accepted | 본 문서 하단 |
 | ADR-015 | 행성 길드 거점 보호구역 허용(`ADR-012` 결정 2 개정)·길드 RBAC/외교 `Phase 3P` 이관·전투 핫바 표기 통일 | Accepted | 본 문서 하단 |
+| ADR-016 | Suit 특화 동적 보호구역 엔진(`:zone-protection`): Shield Timer 공성·선체 보존형 약탈·검문소·슈트 안전 전환·정밀 `WITHDRAW_ONLY` 임대 | Accepted | 본 문서 하단 |
 
 ---
 
@@ -99,3 +100,17 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
      - 거점 보호 유지비·행성 등급별 차등·거점 수/면적 상한·무소속 개인 거점 보호는 **현 시점 미채택**(필요 시 밸런스 단계에서 `system_parameters`로 재검토).
   2. **길드 범위 재배치**: 길드 RBAC·외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`/`MERCENARY`)·용병 계약은 `Phase 3P Stage 1 (social)`에서 구현한다. `Phase 3B`에는 길드 공동 금고·3계층 함선 인스턴스·선체 영속 결투 등 경제·함선 측 기능만 남긴다. 의회 정치 분리(`ADR-012` 결정 6)는 그대로 유지한다.
   3. **전투 핫바 표기 통일**: 가상 핫바는 `1=주장비(포구 무장 또는 유틸 주모듈), 2..N=전술/유틸, 9=해제/도킹/나노 수납`으로 통일한다. `Phase 3A-1` 현재 구현에서 1번 주장비는 포구 무장이며, 유틸 주모듈 배치는 `Phase 3A-2` (`REQ-3A2-006`)에서 개통한다.
+
+---
+
+## ADR-016: Suit 특화 동적 보호구역 엔진(`:zone-protection`) — Shield Timer 공성·선체 보존형 약탈·검문소·슈트 안전 전환·정밀 `WITHDRAW_ONLY` 임대 (`2026-12-02`)
+
+- **상태**: 채택 (Accepted — `/grill-me` 3라운드 합의, 상세 계획: [phase3p_stage2_zone_protection_plan.md](../plans/phase3p_stage2_zone_protection_plan.md))
+- **배경**: 기존 WorldGuard류의 정적 테러 방지 플러그인만으로는 Suit의 모선·길드 함선·행성 길드 거점(`ADR-015`)·임대 객실·슈트 무장/비행 정책·공성/결투 루프를 포괄할 수 없다. 또한 글리치 감사의 `C-2`(모선 안전구역 전면 보호)와 `H-10`(경계 캠핑·NPC 보호)을 단일 통합 엔진으로 완전 종결해야 한다.
+- **결정**:
+  1. **2계층 DB/좌표 구역 모델 + 하위 호환 브릿지**: 모든 구역(`DIMENSION`, `MOTHERSHIP`, `ADMIN_PUBLIC`, `GUILD_SHIP`, `GUILD_OUTPOST`, `GUILD_SUBZONE`)은 PostgreSQL `V8` 3D 좌표(`AABB_3D`, `CYLINDER_Y`, `POLYGON_2D_WITH_Y`, `DIMENSION`)와 청크 해시 O(1) 무잠금 스냅샷(`INV-ZONE-003`)으로 관리한다. DB에 `MOTHERSHIP` 구역이 없을 때는 기존 `mothership.safezone.*` 동적 파라미터를 가상 `CYLINDER_Y` 구역으로 투영해 100% 하위 호환을 유지하면서 전면 경계 방어를 즉시 활성화한다.
+  2. **Shield Timer 공성 & 선체 구조 보존형 약탈 (`INV-ZONE-004`)**: `GUILD_SHIP`/`GUILD_OUTPOST`의 `BREACHED` 전이는 판돈 결투(`DUEL_COMBAT`) 또는 `WAR` 유예 종료 + 방어측 지정 취약 시간대(`zone_shield_schedules`, 변경 시 48시간 지연·`WAR` 중 잠금)에서만 발생한다. 강습 시 선체/외벽(`BLOCK_BREAK=DENY`)은 보존하고 컨테이너·문·설비 상호작용 및 브리칭 태그(유리·목재·문 등)·`MODULE_BAY` 구획 파괴만 허용한다.
+  3. **출입 통제 & 검문소**: 미인가 진입(추방자·승선권 미소지·전투 태그)은 경계에서 즉시 차단(넉백/엔더진주·후렴과 차단)하고, 내부 잔류자는 유예 카운트다운 후 `EVICT_TO_POINT`(퇴거 좌표 이동) 또는 `MARK_TRESPASSER`(보호 해제·방어측 교전 허용)로 분기한다.
+  4. **슈트·설비 안전 전환 (Graceful Disarm)**: `SUIT_COMBAT_MODE=DENY` 구역 진입 시 전투 모드를 자동 해제하고, `SUIT_FLIGHT=DENY` 구역 진입 시 신규 추진 점화를 차단하며 비행 중 진입자는 짧은 감속·낙하피해 면제 후 안전 착륙시킨다. `ARMORY_STATION` 플래그로 기존 `suit.armory.require_zone`을 통합한다.
+  5. **유저 자치 Sub-zone & 정밀 `WITHDRAW_ONLY` 반출 유예 (`INV-ZONE-002`, `INV-ZONE-005`)**: 길드 `ZONE_MANAGE` 권한자가 부모 경계 100% 내부·형제 비겹침 조건 하에 하위 구역을 분할·임대한다. 만료 시 `EVICTION_GRACE` 유예 동안 세입자는 컨테이너→인벤토리 **꺼내기만 허용**(컨테이너 투입·스왑·드래그·블록 설치·호퍼 차단)하고 임대인의 무단 수거도 차단한다. 최종 만료 시 1회성 `ZoneEvictionHandler` SPI와 감사 이벤트를 발행해 Phase 3B 정산/에스크로 이관과 결합한다.
+  6. **풀 UX 패키지**: 구역 출입·상태·무단침입 카운트다운 ActionBar 배지, `/zone view` 3D 파티클 경계 시각화, 운영자·길드(`ZONE_MANAGE`)·유저용 `/zone` 명령어 세트를 Stage 2에 포함한다.

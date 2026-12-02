@@ -8,7 +8,16 @@
     "ServerGamePacketListenerCombatMixin",
     "ArmorSlotCipherMixin",
     "EquippableSwapMixin",
-    "LivingEntityHurtMixin"
+    "LivingEntityHurtMixin",
+    "ZonePistonMixin",
+    "ZoneExplosionMixin",
+    "ZoneFluidMixin",
+    "ZoneFireMixin",
+    "ZoneHopperMixin",
+    "ZoneProjectileMixin",
+    "ZoneTeleportMixin",
+    "ZoneChorusMixin",
+    "ZoneWithdrawOnlyContainerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

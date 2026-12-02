@@ -121,3 +121,14 @@
   - `V7_1__harden_social_consent_and_constraints.sql` (+ 롤백): `guild_diplomacy_proposals`(상호 `ALLY`/평화·종전 `NEUTRAL`, `HOSTILE`/`WAR` 일방 해제 차단), `guild_mercenary_contracts.status`(`PENDING`/`ACCEPTED` 본인 수락·적대 길드 차단·자기 해지·`WAR`/`HOSTILE` 선포 및 `addMember` 시 충돌 용병 계약 자동 해지·1초 미만 기간 차단), `guild_roles` 단일 기본 역할·대소문자 무시 이름 유니크, RBAC Leader 역할/비트마스크/우선순위·ASCII 태그/`§` 검증.
   - `SocialIffResolver` 파티 내 `guildZoneFriendly` 보존 및 전투/구역 컨텍스트 `WAR`/`HOSTILE` > `FRIEND` 교정, `SocialSnapshotCache` `REPEATABLE READ READ ONLY`, `PartyManager` 차단·만료 초대 정리 및 `PlayerJoinListener`/`Suit.kt` 라이프사이클 연동 + `PROD` fail-closed 프리로드.
   - 재검증 (`OpenJDK 25.0.5.1` + 격리 PostgreSQL `16.15`): **31개 스위트 133/133 통과, 0 skipped, Kotlin 경고 0건, `git diff --check` 통과** (`SocialIffAndPartyTest` 4/4, `SocialPostgresConcurrencyIntegrationTest` 8/8).
+
+---
+
+## Phase 3P Stage 2: `:zone-protection` Suit 특화 동적 보호구역 엔진 (`ADR-014`/`ADR-015`/`ADR-016`, `2026-12-02`)
+- **작업 브랜치**: `feature/phase3p-stage2-zone-protection`
+- **핵심 구현**:
+  - `V8__create_zone_protection_tables.sql` (+ `rollback/V8__rollback_zone_protection_tables.sql`): `zones`(4종 형상 `DIMENSION`/`AABB_3D`/`CYLINDER_Y`/`POLYGON_2D_WITH_Y`, 6종 타입, `SubzoneRole`, 상태 머신, 퇴거/침입 정책), `zone_flags`, `zone_acls`(`UNIQUE NULLS NOT DISTINCT`), `zone_leases`(`expires_at` + `grace_ends_at` + 1회성 `eviction_dispatched_at`), `zone_bans`, `zone_shield_schedules`(48h 지연·`WAR` 중 잠금), `zone_audit_events`.
+  - `:zone-protection` 코어: `ZoneModels`, `ZoneGeometry`(3D 포함·형제 비겹침·청크 해시·와이어프레임 샘플링), `ZoneShieldEvaluator`(UTC 자정 래핑·48h 지연), `ZoneSnapshotCache`(`REPEATABLE READ READ ONLY` + `Mutex` + `AtomicReference` O(1) 청크 인덱스 + 가상 모선 브릿지), `ZonePolicyEvaluator`, `ZoneService`(전역 락 DAG 확장·`FOR UPDATE SKIP LOCKED` 퇴거 SPI), `ZoneRuntime`.
+  - `:suit-game` 런타임·Mixin·UX: 9종 경계 방어 Mixin(`ZonePistonMixin`, `ZoneExplosionMixin`, `ZoneFluidMixin`, `ZoneFireMixin`, `ZoneHopperMixin`, `ZoneProjectileMixin`, `ZoneTeleportMixin`, `ZoneChorusMixin`, `ZoneWithdrawOnlyContainerMixin`), `ZoneEnforcementController`(전투태그 진입 차단·추방/무단침입 유예 카운트다운→`EVICT_TO_POINT`/`MARK_TRESPASSER`·Graceful Disarm 슈트 안전 전환·ActionBar 배지·`/zone view` 3D 파티클 시각화), `MothershipSafezone`/`ArmoryStationBlock`/`SuitArmoryGui`/`SuitWeaponController`/`SuitFlightController`/`SuitCombatModeController` 통합, `/zone` 명령어 세트(`ZoneCommand`), `Suit.kt` 기동 프리로드(`PROD` fail-closed)·종료 정리.
+- **검증 (`2026-12-02`, OpenJDK `25.0.5.1` + 격리 PostgreSQL `16.15` `SUIT_TEST_DB_*`)**:
+  - `./gradlew test build --no-daemon --rerun-tasks` & `git diff --check` 통과: **34개 스위트 144/144 통과, 0 skipped, Kotlin 경고 0건, `35/35 INV VERIFIED`** (`ZoneProtectionEngineTest` 5/5, `ZonePostgresConcurrencyIntegrationTest` 4/4 — 8스레드 겹침 Subzone·8스레드 단독 임대·8스레드 퇴거 SPI 1회성·Shield Timer `WAR` 잠금/`BREACHED`·`V8` 롤백→재적용, `ZoneMixinAndWithdrawGuardTest` 2/2). 글리치 감사 `C-2`/`H-10` 안전구역 항목 완전 종결.

@@ -143,11 +143,30 @@ object SuitWeaponController {
     }
 
     /**
-     * M-7: Protects players and non-hostile entities (villagers, pets, passive mobs) inside Mothership Safezone
-     * from off-perimeter sniper shots, corrosive AoE, and thermal feedback.
+     * M-7 / Phase 3P Stage 2 (ADR-016): Protects players and non-hostile entities (villagers, pets, passive mobs)
+     * across ALL protected zones (Mothership, guild ships/outposts, subzones) from sniper shots & AoE.
      */
-    private fun isProtectedInSafezone(dimId: String, target: LivingEntity): Boolean =
-        (target is ServerPlayer || target !is Enemy) && MothershipSafezone.isInside(dimId, target.x, target.z)
+    private fun isProtectedInSafezone(dimId: String, target: LivingEntity): Boolean {
+        if ((target is ServerPlayer || target !is Enemy) && MothershipSafezone.isInside(dimId, target.x, target.z)) {
+            return true
+        }
+        val decision = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateEntityDamage(
+            attackerUuid = null,
+            victimUuid = (target as? ServerPlayer)?.uuid,
+            attackerDim = null,
+            attackerX = null,
+            attackerY = null,
+            attackerZ = null,
+            victimDim = dimId,
+            victimX = target.x,
+            victimY = target.y,
+            victimZ = target.z,
+            isVictimPlayer = target is ServerPlayer,
+            isVictimNonHostile = prd.minecraft.suit.world.ZoneEnforcementController.isNonHostileProtectedEntity(target),
+            isVictimActiveTrespasser = (target as? ServerPlayer)?.let { prd.minecraft.suit.world.ZoneEnforcementController.isMarkedTrespasser(it.uuid) } == true
+        )
+        return !decision.allowed
+    }
 
     private const val BLINK_STEP_BLOCKS: Double = 0.25
     private const val BLINK_SWEEP_INTERVAL_BLOCKS: Double = 0.5
@@ -465,6 +484,21 @@ object SuitWeaponController {
             if (resolvedBlinkDest == null) {
                 player.sendOverlayMessage(
                     Component.literal("[${part.displayName}] 점멸 가능한 안전 공간이 없습니다. (자원 미소비)").withStyle(ChatFormatting.YELLOW)
+                )
+                return false
+            }
+            val blinkZoneCheck = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.isZoneProtectedAgainstTeleport(
+                playerUuid = player.uuid,
+                dimensionId = dimId,
+                toX = resolvedBlinkDest.x,
+                toY = resolvedBlinkDest.y,
+                toZ = resolvedBlinkDest.z,
+                isCombatTagged = SuitFlightController.isCombatTagged(player.uuid, nowMs),
+                isAdminBypass = prd.minecraft.suit.world.ZoneEnforcementController.isZoneAdmin(player)
+            )
+            if (!blinkZoneCheck.allowed) {
+                player.sendOverlayMessage(
+                    Component.literal("[Zone] ${blinkZoneCheck.reason} (자원 미소비)").withStyle(ChatFormatting.YELLOW)
                 )
                 return false
             }

@@ -1,0 +1,92 @@
+package prd.minecraft.suit.zone
+
+import java.time.DayOfWeek
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
+
+/**
+ * Pure deterministic Shield Timer & siege window evaluator (`ADR-015`, `ADR-016`, `INV-ZONE-004`).
+ *
+ * Rules:
+ * - Guild ship / planet guild outpost vulnerability windows are evaluated in UTC (`dayMask` bit 0=Mon..bit 6=Sun,
+ *   `startMinuteUtc` 0..1439, `durationMinutes` 30..360), including windows that wrap past UTC midnight.
+ * - Schedule edits require a 48-hour maturation delay (`pendingEffectiveAt`) and are strictly locked while the
+ *   owning guild has any active `WAR` diplomacy (anti-Timer-Dodge).
+ * - `BREACHED` operational state is valid ONLY under an active `DUEL_COMBAT` stake or an active `WAR` whose
+ *   grace period (`warGraceHours`) has elapsed AND whose owning guild zone is inside its active Shield Timer window.
+ */
+object ZoneShieldEvaluator {
+    val SCHEDULE_CHANGE_DELAY: Duration = Duration.ofHours(48)
+    const val MIN_DURATION_MINUTES: Int = 30
+    const val MAX_DURATION_MINUTES: Int = 360
+    const val ALL_DAYS_MASK: Int = 0x7F
+
+    data class EffectiveShieldWindow(
+        val dayMask: Int,
+        val startMinuteUtc: Int,
+        val durationMinutes: Int,
+        val warGraceHours: Int
+    )
+
+    fun effectiveWindowAt(schedule: ZoneShieldScheduleRecord, now: Instant): EffectiveShieldWindow {
+        val pendingEffective = schedule.pendingEffectiveAt
+        if (pendingEffective != null && !now.isBefore(pendingEffective) &&
+            schedule.pendingDayMask != null &&
+            schedule.pendingStartMinuteUtc != null &&
+            schedule.pendingDurationMinutes != null
+        ) {
+            return EffectiveShieldWindow(
+                dayMask = schedule.pendingDayMask,
+                startMinuteUtc = schedule.pendingStartMinuteUtc,
+                durationMinutes = schedule.pendingDurationMinutes,
+                warGraceHours = schedule.warGraceHours
+            )
+        }
+        return EffectiveShieldWindow(
+            dayMask = schedule.activeDayMask,
+            startMinuteUtc = schedule.activeStartMinuteUtc,
+            durationMinutes = schedule.activeDurationMinutes,
+            warGraceHours = schedule.warGraceHours
+        )
+    }
+
+    /**
+     * Returns true if [now] falls inside the guild's active Shield Timer vulnerability window,
+     * properly handling windows that cross UTC midnight (e.g. 23:00..01:00).
+     */
+    fun isInsideVulnerabilityWindow(schedule: ZoneShieldScheduleRecord, now: Instant): Boolean {
+        val win = effectiveWindowAt(schedule, now)
+        val zdt = now.atZone(ZoneOffset.UTC)
+        val todayBit = dayOfWeekBit(zdt.dayOfWeek)
+        val minuteOfDay = zdt.hour * 60 + zdt.minute
+
+        val endMinute = win.startMinuteUtc + win.durationMinutes
+        if ((win.dayMask and todayBit) != 0) {
+            if (endMinute <= 1440) {
+                if (minuteOfDay in win.startMinuteUtc until endMinute) return true
+            } else {
+                // Window starts today and wraps into tomorrow
+                if (minuteOfDay >= win.startMinuteUtc) return true
+            }
+        }
+
+        // Check spillover from yesterday's window past UTC midnight
+        if (endMinute > 1440) {
+            val yesterdayBit = dayOfWeekBit(zdt.dayOfWeek.minus(1))
+            val spilloverEnd = endMinute - 1440
+            if ((win.dayMask and yesterdayBit) != 0 && minuteOfDay < spilloverEnd) {
+                return true
+            }
+        }
+
+        return false
+    }
+
+    fun isWarPastGrace(warUpdatedAt: Instant, warGraceHours: Int, now: Instant): Boolean {
+        val graceDeadline = warUpdatedAt.plus(Duration.ofHours(warGraceHours.toLong()))
+        return !now.isBefore(graceDeadline)
+    }
+
+    fun dayOfWeekBit(day: DayOfWeek): Int = 1 shl (day.value - 1) // MON=1->bit0 .. SUN=7->bit6
+}

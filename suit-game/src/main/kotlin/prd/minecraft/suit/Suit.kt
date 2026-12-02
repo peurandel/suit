@@ -18,6 +18,7 @@ import prd.minecraft.suit.bazaar.StaleDeliveryMonitor
 import prd.minecraft.suit.command.BalanceCommand
 import prd.minecraft.suit.command.BazaarCommand
 import prd.minecraft.suit.command.SuitCommand
+import prd.minecraft.suit.command.ZoneCommand
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.event.PlayerJoinListener
@@ -31,6 +32,8 @@ import prd.minecraft.suit.gui.SuitArmoryGui
 import prd.minecraft.suit.social.SocialRuntime
 import prd.minecraft.suit.thread.ServerSessionGuard
 import prd.minecraft.suit.world.MothershipSafezone
+import prd.minecraft.suit.world.ZoneEnforcementController
+import prd.minecraft.suit.zone.ZoneRuntime
 
 object Suit : ModInitializer {
     const val MOD_ID: String = "suit"
@@ -86,6 +89,14 @@ object Suit : ModInitializer {
                     handle.close()
                     return@launch
                 }
+                val zonesLoaded = runCatching { ZoneRuntime.preloadFromDatabase(handle) }
+                    .onFailure { ex -> logger.error("Failed to preload ZoneRuntime snapshot from PostgreSQL", ex) }
+                    .isSuccess
+                if (!zonesLoaded && prodMode) {
+                    logger.error("Aborting DB handle publication in PROD mode because ZoneRuntime preload failed (fail-closed zones)")
+                    handle.close()
+                    return@launch
+                }
                 DatabaseManager.publishHandle(handle, config)
             }
         }
@@ -94,6 +105,7 @@ object Suit : ModInitializer {
         SuitDeathListener.register()
         SuitArmoryGui.register()
         MothershipSafezone.register()
+        ZoneEnforcementController.register()
         SuitDefenseMitigation.register()
         SuitFlightController.register()
 
@@ -110,6 +122,7 @@ object Suit : ModInitializer {
             BalanceCommand.register(dispatcher)
             BazaarCommand.register(dispatcher)
             SuitCommand.register(dispatcher)
+            ZoneCommand.register(dispatcher)
         }
 
         ServerLifecycleEvents.SERVER_STARTED.register {
@@ -151,6 +164,7 @@ object Suit : ModInitializer {
             }
             ServerSessionGuard.clearServerThread()
             ioScope.cancel("Minecraft server stopping")
+            ZoneRuntime.resetForShutdown()
             SocialRuntime.resetForShutdown()
             DatabaseManager.shutdown()
         }

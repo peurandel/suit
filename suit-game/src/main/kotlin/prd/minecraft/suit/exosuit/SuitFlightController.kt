@@ -219,6 +219,12 @@ object SuitFlightController {
         }
     }
 
+    fun isCombatTagged(playerUuid: UUID, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val last = lastCombatActivityMs[playerUuid] ?: return false
+        val elapsed = nowMs - last
+        return elapsed in 0L until COMBAT_UNEQUIP_LOCK_MS
+    }
+
     fun checkUnequipAllowed(
         player: ServerPlayer,
         notify: Boolean = true,
@@ -454,6 +460,24 @@ object SuitFlightController {
                         .withStyle(ChatFormatting.YELLOW)
                 )
             }
+            return false
+        }
+
+        // Phase 3P Stage 2 (ADR-016): Enforce SUIT_FLIGHT zone policy (Graceful Disarm blocks new thrust ignition).
+        val flightDimId = player.level().dimension().identifier().toString()
+        val suitZonePolicy = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateSuitPolicy(
+            playerUuid = player.uuid,
+            dimensionId = flightDimId,
+            x = player.x,
+            y = player.y,
+            z = player.z,
+            isAdminBypass = prd.minecraft.suit.world.ZoneEnforcementController.isZoneAdmin(player)
+        )
+        if (!suitZonePolicy.flightAllowed) {
+            player.sendOverlayMessage(
+                Component.literal("[${suitZonePolicy.primaryZone?.displayName ?: "Zone"}] 비행 제한 구역에서는 추진기를 점화할 수 없습니다.")
+                    .withStyle(ChatFormatting.YELLOW)
+            )
             return false
         }
 

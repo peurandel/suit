@@ -22,7 +22,6 @@ import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.BlockHitResult
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.gui.SuitArmoryGui
-import prd.minecraft.suit.world.MothershipSafezone
 
 /**
  * Server-side Polymer Armory Station block (`suit:armory_station`, `REQ-3A1-005`).
@@ -48,9 +47,17 @@ class ArmoryStationBlock(properties: Properties) : Block(properties), PolymerBlo
         val params = DynamicParameterRegistry.snapshot()
         if (params.armoryRequireZone) {
             val dimId = level.dimension().identifier().toString()
-            if (!MothershipSafezone.isInside(dimId, pos.x + 0.5, pos.z + 0.5)) {
+            val policy = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateSuitPolicy(
+                playerUuid = serverPlayer.uuid,
+                dimensionId = dimId,
+                x = pos.x + 0.5,
+                y = pos.y + 0.5,
+                z = pos.z + 0.5,
+                isAdminBypass = prd.minecraft.suit.world.ZoneEnforcementController.isZoneAdmin(serverPlayer)
+            )
+            if (!policy.armoryStationAllowed) {
                 serverPlayer.sendSystemMessage(
-                    Component.literal("[Suit Armory] 이 무기고 설비는 허가된 안전구역/함선 구역 내에서만 가동할 수 있습니다.")
+                    Component.literal("[Suit Armory] 이 무기고 설비는 허가된 안전구역/함선 구역(ARMORY_STATION) 내에서만 가동할 수 있습니다.")
                         .withStyle(ChatFormatting.RED)
                 )
                 return InteractionResult.CONSUME
