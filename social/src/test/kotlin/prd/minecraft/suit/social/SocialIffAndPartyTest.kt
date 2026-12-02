@@ -25,7 +25,38 @@ class SocialIffAndPartyTest {
     }
 
     @Test
-    fun `INV-SOC-002 deterministic IFF priority order enforces party over guild war and blocks friend bypass`() {
+    fun `CanonicalUuidPair matches PostgreSQL unsigned UUID ordering across signed-MSB boundary`() {
+        val low = UUID.fromString("00000000-0000-4000-8000-000000000001")
+        val high = UUID.fromString("80000000-0000-4000-8000-000000000001")
+        // Java signed UUID.compareTo disagrees with PostgreSQL unsigned ordering here
+        assertTrue(low.compareTo(high) > 0)
+
+        val pair1 = CanonicalUuidPair.of(low, high)
+        val pair2 = CanonicalUuidPair.of(high, low)
+        assertEquals(low, pair1.first)
+        assertEquals(high, pair1.second)
+        assertEquals(pair1, pair2)
+
+        // LSB signed-bit boundary check
+        val lsbLow = UUID.fromString("12345678-1234-4000-0000-000000000001")
+        val lsbHigh = UUID.fromString("12345678-1234-4000-8000-000000000001")
+        val lsbPair = CanonicalUuidPair.of(lsbHigh, lsbLow)
+        assertEquals(lsbLow, lsbPair.first)
+        assertEquals(lsbHigh, lsbPair.second)
+
+        // Fuzz 500 random v4 UUID pairs against canonical lowercase hex (identical to PG uuid < uuid)
+        repeat(500) {
+            val a = UUID.randomUUID()
+            val b = UUID.randomUUID()
+            if (a != b) {
+                val p = CanonicalUuidPair.of(a, b)
+                assertTrue(p.first.toString() < p.second.toString(), "Unsigned order mismatch for ${p.first} vs ${p.second}")
+            }
+        }
+    }
+
+    @Test
+    fun `INV-SOC-002 deterministic IFF priority order preserves guild zone friendliness in parties and never masks WAR with FRIEND`() {
         val clock = MutableClock(Instant.parse("2026-12-02T00:00:00Z"))
         val partyManager = PartyManager(clock = clock)
         val cache = SocialSnapshotCache()
@@ -103,19 +134,39 @@ class SocialIffAndPartyTest {
             assertFalse(friendRes.friendlyFireBlocked)
             assertFalse(friendRes.guildZoneFriendly)
 
-            // 5. WAR (even if accepted friend, friendly fire is NEVER blocked)
-            val friendInWarGuild = resolver.resolve(alice, carol, now = now)
-            assertFalse(friendInWarGuild.friendlyFireBlocked)
-            assertFalse(friendInWarGuild.guildZoneFriendly)
+            // 5. WAR — NEVER masked by FRIEND in COMBAT_DAMAGE / ZONE_ACCESS
+            val warCombat = resolver.resolve(alice, carol, context = IffContext.COMBAT_DAMAGE, now = now)
+            assertEquals(IffRelation.WAR, warCombat.relation)
+            assertFalse(warCombat.friendlyFireBlocked)
+            assertFalse(warCombat.guildZoneFriendly)
 
-            // 1. SAME_PARTY overrides WAR guild!
+            val warZone = resolver.resolve(alice, carol, context = IffContext.ZONE_ACCESS, now = now)
+            assertEquals(IffRelation.WAR, warZone.relation)
+            assertFalse(warZone.guildZoneFriendly)
+
+            // In SOCIAL_INTERACTION, FRIEND is recognized while still granting zero combat/zone bypass
+            val warSocial = resolver.resolve(alice, carol, context = IffContext.SOCIAL_INTERACTION, now = now)
+            assertEquals(IffRelation.FRIEND, warSocial.relation)
+            assertFalse(warSocial.friendlyFireBlocked)
+            assertFalse(warSocial.guildZoneFriendly)
+
+            // 1. SAME_PARTY overrides WAR guild for friendly fire, while keeping guildZoneFriendly = false for enemies
+            //    and PRESERVING guildZoneFriendly = true for same-guild squadmates!
             val party = partyManager.createParty(alice).data!!
             assertTrue(partyManager.invite(alice, carol).success)
             assertTrue(partyManager.acceptInvite(carol, party.partyId).success)
+            assertTrue(partyManager.invite(alice, bob).success)
+            assertTrue(partyManager.acceptInvite(bob, party.partyId).success)
 
-            val partyOverride = resolver.resolve(alice, carol, now = now)
-            assertEquals(IffRelation.SAME_PARTY, partyOverride.relation)
-            assertTrue(partyOverride.friendlyFireBlocked)
+            val partyEnemy = resolver.resolve(alice, carol, now = now)
+            assertEquals(IffRelation.SAME_PARTY, partyEnemy.relation)
+            assertTrue(partyEnemy.friendlyFireBlocked)
+            assertFalse(partyEnemy.guildZoneFriendly)
+
+            val partySameGuild = resolver.resolve(alice, bob, now = now)
+            assertEquals(IffRelation.SAME_PARTY, partySameGuild.relation)
+            assertTrue(partySameGuild.friendlyFireBlocked)
+            assertTrue(partySameGuild.guildZoneFriendly)
 
             // Party leader toggles friendly fire allowed
             assertTrue(partyManager.setFriendlyFireAllowed(alice, true).success)
@@ -128,17 +179,30 @@ class SocialIffAndPartyTest {
     }
 
     @Test
-    fun `PartyManager enforces max size cap, leader promotion, and reconnect grace expiry`() {
+    fun `PartyManager enforces max size cap, block checks, invite cleanup, leader promotion, and reconnect grace expiry`() {
         val clock = MutableClock(Instant.parse("2026-12-02T01:00:00Z"))
-        val manager = PartyManager(maxPartySize = 4, reconnectGrace = Duration.ofSeconds(30), clock = clock)
+        val blockedPairs = mutableSetOf<Pair<UUID, UUID>>()
+        val manager = PartyManager(
+            maxPartySize = 4,
+            reconnectGrace = Duration.ofSeconds(30),
+            clock = clock,
+            isBlockedPredicate = { a, b -> (a to b) in blockedPairs || (b to a) in blockedPairs }
+        )
 
         val p1 = UUID.randomUUID()
         val p2 = UUID.randomUUID()
         val p3 = UUID.randomUUID()
         val p4 = UUID.randomUUID()
         val p5 = UUID.randomUUID()
+        val blockedUser = UUID.randomUUID()
+        blockedPairs.add(p1 to blockedUser)
 
         val party = manager.createParty(p1).data!!
+        // Blocked player cannot be invited; invalid TTL rejected
+        assertFalse(manager.invite(p1, blockedUser).success)
+        assertFalse(manager.invite(p1, p2, inviteTtl = Duration.ZERO).success)
+        assertFalse(manager.invite(p1, p2, inviteTtl = Duration.ofHours(1)).success)
+
         for (member in listOf(p2, p3, p4)) {
             assertTrue(manager.invite(p1, member).success)
             assertTrue(manager.acceptInvite(member, party.partyId).success)
@@ -156,17 +220,32 @@ class SocialIffAndPartyTest {
         assertEquals(setOf(p2), manager.pruneExpiredDisconnects())
         assertNull(manager.partyOf(p2))
 
-        // Leader leaves -> leadership auto-transfers to next member (p3)
+        // Invite p5 with 10s TTL, verify pruneExpiredDisconnects cleans expired invites
+        assertTrue(manager.invite(p1, p5, inviteTtl = Duration.ofSeconds(10)).success)
+        assertEquals(1, manager.pendingInviteCountForTest())
+        clock.advance(Duration.ofSeconds(10))
+        manager.pruneExpiredDisconnects()
+        assertEquals(0, manager.pendingInviteCountForTest())
+
+        // Re-invite p5, then disband after leader leaves -> pending invites cleared cleanly
         assertTrue(manager.leaveParty(p1).success)
         assertEquals(p3, manager.partyOf(p3)?.leaderUuid)
+        assertTrue(manager.invite(p3, p5).success)
+        assertEquals(1, manager.pendingInviteCountForTest())
+        assertTrue(manager.disbandParty(p3).success)
+        assertEquals(0, manager.pendingInviteCountForTest())
     }
 
     @Test
-    fun `GuildPermission bitmask helpers evaluate flags accurately`() {
+    fun `GuildPermission bitmask helpers evaluate flags and reject unknown bits accurately`() {
         val mask = GuildPermission.maskOf(GuildPermission.ZONE_BUILD, GuildPermission.DIPLOMACY)
         assertTrue(GuildPermission.hasPermission(mask, GuildPermission.ZONE_BUILD))
         assertTrue(GuildPermission.hasPermission(mask, GuildPermission.DIPLOMACY))
         assertFalse(GuildPermission.hasPermission(mask, GuildPermission.TREASURY))
         assertTrue(GuildPermission.hasPermission(GuildPermission.ALL_MASK, GuildPermission.KICK))
+        assertTrue(GuildPermission.isValidMask(mask))
+        assertTrue(GuildPermission.isValidMask(GuildPermission.ALL_MASK))
+        assertFalse(GuildPermission.isValidMask(-1L))
+        assertFalse(GuildPermission.isValidMask(1L shl 8))
     }
 }

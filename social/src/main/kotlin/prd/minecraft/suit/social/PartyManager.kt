@@ -37,7 +37,8 @@ data class PartySnapshot(
 class PartyManager(
     val maxPartySize: Int = DEFAULT_MAX_PARTY_SIZE,
     val reconnectGrace: Duration = DEFAULT_RECONNECT_GRACE,
-    private val clock: Clock = Clock.systemUTC()
+    private val clock: Clock = Clock.systemUTC(),
+    private val isBlockedPredicate: (UUID, UUID) -> Boolean = { _, _ -> false }
 ) {
     init {
         require(maxPartySize in 2..8) { "maxPartySize must be between 2 and 8 (ADR-014 §3.1)" }
@@ -71,6 +72,10 @@ class PartyManager(
 
     fun partyOf(playerUuid: UUID): PartyState? = publishedSnapshot.get().partyOf(playerUuid)
 
+    internal fun pendingInviteCountForTest(): Int = lock.withLock {
+        pendingInvites.values.sumOf { it.size }
+    }
+
     fun createParty(leaderUuid: UUID): SocialActionResult<PartyState> = lock.withLock {
         if (partyIdByMember.containsKey(leaderUuid)) {
             return SocialActionResult.fail("이미 파티에 소속되어 있습니다.")
@@ -97,15 +102,23 @@ class PartyManager(
         if (leaderUuid == targetUuid) {
             return SocialActionResult.fail("자기 자신을 초대할 수 없습니다.")
         }
+        if (inviteTtl.isZero || inviteTtl.isNegative || inviteTtl > MAX_INVITE_TTL) {
+            return SocialActionResult.fail("파티 초대 유효시간이 올바르지 않습니다.")
+        }
         val party = partyForLeaderLocked(leaderUuid)
             ?: return SocialActionResult.fail("파티장만 멤버를 초대할 수 있습니다.")
+        if (isBlockedPredicate(leaderUuid, targetUuid)) {
+            return SocialActionResult.fail("차단 상태에서는 파티 초대를 보낼 수 없습니다.")
+        }
         if (party.members.size >= maxPartySize) {
             return SocialActionResult.fail("파티 정원(${maxPartySize}명)이 가득 찼습니다.")
         }
         if (partyIdByMember.containsKey(targetUuid)) {
             return SocialActionResult.fail("대상 플레이어가 이미 다른 파티에 소속되어 있습니다.")
         }
-        val expiresAt = clock.instant().plus(inviteTtl)
+        val now = clock.instant()
+        pruneExpiredInvitesForTargetLocked(targetUuid, now)
+        val expiresAt = now.plus(inviteTtl)
         pendingInvites.computeIfAbsent(targetUuid) { HashMap() }[party.partyId] = expiresAt
         SocialActionResult.ok("파티 초대를 보냈습니다.", party.partyId)
     }
@@ -124,6 +137,9 @@ class PartyManager(
         }
         val party = partiesById[partyId]
             ?: return SocialActionResult.fail("파티가 이미 해산되었습니다.")
+        if (isBlockedPredicate(party.leaderUuid, playerUuid)) {
+            return SocialActionResult.fail("차단 상태에서는 파티에 합류할 수 없습니다.")
+        }
         if (party.members.size >= maxPartySize) {
             return SocialActionResult.fail("파티 정원(${maxPartySize}명)이 가득 찼습니다.")
         }
@@ -187,6 +203,7 @@ class PartyManager(
             partyIdByMember.remove(member)
             disconnectedDeadlines.remove(member)
         }
+        removeInvitesForPartyLocked(party.partyId)
         publishLocked()
         SocialActionResult.ok("파티를 해산했습니다.")
     }
@@ -202,10 +219,12 @@ class PartyManager(
     }
 
     /**
-     * Removes members whose reconnect grace window has expired.
+     * Removes members whose reconnect grace window has expired AND purges expired pending invites.
      * Returns the set of evicted member UUIDs.
      */
     fun pruneExpiredDisconnects(now: Instant = clock.instant()): Set<UUID> = lock.withLock {
+        pruneAllExpiredInvitesLocked(now)
+
         val expired = disconnectedDeadlines.entries
             .filter { (_, deadline) -> !now.isBefore(deadline) }
             .map { it.key }
@@ -246,10 +265,45 @@ class PartyManager(
         party.members.remove(playerUuid)
         if (party.members.isEmpty()) {
             partiesById.remove(partyId)
+            removeInvitesForPartyLocked(partyId)
         } else if (party.leaderUuid == playerUuid) {
             party.leaderUuid = party.members.first()
         }
         return true
+    }
+
+    private fun removeInvitesForPartyLocked(partyId: UUID) {
+        val iter = pendingInvites.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            entry.value.remove(partyId)
+            if (entry.value.isEmpty()) {
+                iter.remove()
+            }
+        }
+    }
+
+    private fun pruneExpiredInvitesForTargetLocked(targetUuid: UUID, now: Instant) {
+        val invites = pendingInvites[targetUuid] ?: return
+        invites.entries.removeIf { (partyId, expiresAt) ->
+            !now.isBefore(expiresAt) || !partiesById.containsKey(partyId)
+        }
+        if (invites.isEmpty()) {
+            pendingInvites.remove(targetUuid)
+        }
+    }
+
+    private fun pruneAllExpiredInvitesLocked(now: Instant) {
+        val iter = pendingInvites.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            entry.value.entries.removeIf { (partyId, expiresAt) ->
+                !now.isBefore(expiresAt) || !partiesById.containsKey(partyId)
+            }
+            if (entry.value.isEmpty()) {
+                iter.remove()
+            }
+        }
     }
 
     private fun publishLocked() {
@@ -269,5 +323,6 @@ class PartyManager(
         const val DEFAULT_MAX_PARTY_SIZE: Int = 8
         val DEFAULT_RECONNECT_GRACE: Duration = Duration.ofSeconds(120)
         val DEFAULT_INVITE_TTL: Duration = Duration.ofSeconds(60)
+        val MAX_INVITE_TTL: Duration = Duration.ofMinutes(15)
     }
 }

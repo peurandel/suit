@@ -27,6 +27,9 @@ enum class GuildPermission(val bit: Long) {
 
         fun hasPermission(mask: Long, permission: GuildPermission): Boolean =
             (mask and permission.bit) != 0L
+
+        fun isValidMask(mask: Long): Boolean =
+            mask >= 0L && (mask and ALL_MASK.inv()) == 0L
     }
 }
 
@@ -42,13 +45,25 @@ enum class DiplomacyStatus {
     WAR
 }
 
+data class DiplomacyProposalResult(
+    val status: DiplomacyStatus,
+    val accepted: Boolean,
+    val expiresAt: Instant? = null
+)
+
+enum class MercenaryContractStatus {
+    PENDING,
+    ACCEPTED
+}
+
 /**
  * Deterministic IFF relation priority classes (`ADR-014` §3.2):
  * 1. SAME_PARTY
  * 2. SAME_GUILD_OR_MERC
  * 3. ALLIED_GUILD
- * 4. FRIEND (social convenience ONLY — never bypasses combat IFF or zone protection)
- * 5. WAR / HOSTILE / NEUTRAL
+ * 4. WAR / HOSTILE (never masked by FRIEND in combat/zone contexts)
+ * 5. FRIEND (social convenience ONLY — never bypasses combat IFF or zone protection)
+ * 6. NEUTRAL
  */
 enum class IffRelation {
     SELF,
@@ -74,15 +89,27 @@ data class IffResolution(
     val detail: String
 )
 
+/**
+ * Canonical unordered UUID pair ordered by **unsigned** 128-bit big-endian comparison so
+ * Kotlin ordering matches PostgreSQL `uuid < uuid` (`CHECK (user_a < user_b)` / `CHECK (guild_a < guild_b)`).
+ */
 data class CanonicalUuidPair(val first: UUID, val second: UUID) {
     init {
-        require(first < second) { "CanonicalUuidPair requires first < second" }
+        require(compareUnsigned(first, second) < 0) {
+            "CanonicalUuidPair requires first < second in unsigned PostgreSQL UUID order"
+        }
     }
 
     companion object {
+        fun compareUnsigned(a: UUID, b: UUID): Int {
+            val msb = java.lang.Long.compareUnsigned(a.mostSignificantBits, b.mostSignificantBits)
+            if (msb != 0) return msb
+            return java.lang.Long.compareUnsigned(a.leastSignificantBits, b.leastSignificantBits)
+        }
+
         fun of(a: UUID, b: UUID): CanonicalUuidPair {
             require(a != b) { "CanonicalUuidPair requires two distinct UUIDs" }
-            return if (a < b) CanonicalUuidPair(a, b) else CanonicalUuidPair(b, a)
+            return if (compareUnsigned(a, b) < 0) CanonicalUuidPair(a, b) else CanonicalUuidPair(b, a)
         }
     }
 }
@@ -119,11 +146,14 @@ data class MercenaryContractRecord(
     val employerGuildId: UUID,
     val mercenaryUuid: UUID,
     val createdBy: UUID,
+    val status: MercenaryContractStatus,
     val createdAt: Instant,
+    val acceptedAt: Instant?,
     val expiresAt: Instant,
     val revokedAt: Instant?
 ) {
-    fun isActiveAt(now: Instant): Boolean = revokedAt == null && now.isBefore(expiresAt)
+    fun isActiveAt(now: Instant): Boolean =
+        status == MercenaryContractStatus.ACCEPTED && revokedAt == null && now.isBefore(expiresAt)
 }
 
 data class SocialActionResult<T>(

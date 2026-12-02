@@ -7,6 +7,7 @@ import prd.minecraft.suit.Suit
 import prd.minecraft.suit.bazaar.BazaarCoordinator
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.database.UserRepository
+import prd.minecraft.suit.social.SocialRuntime
 
 object PlayerJoinListener {
     fun register() {
@@ -15,6 +16,8 @@ object PlayerJoinListener {
             // INV-IDN-001: derive actor UUID solely from authenticated server-side player.
             val playerUuid = player.uuid
             val username = player.name.string
+
+            SocialRuntime.partyManager.onPlayerReconnect(playerUuid)
 
             val handle = DatabaseManager.handleOrNull()
             if (handle == null) {
@@ -39,6 +42,10 @@ object PlayerJoinListener {
                     Suit.logger.error("Failed to sync user join record for {} ({})", username, playerUuid, ex)
                 }
             }
+        }
+
+        ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
+            SocialRuntime.partyManager.onPlayerDisconnect(handler.player.uuid)
         }
     }
 }

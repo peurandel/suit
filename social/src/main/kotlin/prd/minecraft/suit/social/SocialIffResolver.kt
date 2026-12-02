@@ -39,83 +39,103 @@ class SocialIffResolver(
         val partySnapshot = partyManager.snapshot()
         val socialSnapshot = snapshotCache.snapshot()
 
+        val actorGuilds = socialSnapshot.affiliatedGuildIds(actorUuid, now)
+        val targetGuilds = socialSnapshot.affiliatedGuildIds(targetUuid, now)
+
+        var sameGuildOrMerc = false
+        var sawAlly = false
+        var sawWar = false
+        var sawHostile = false
+
+        if (actorGuilds.isNotEmpty() && targetGuilds.isNotEmpty()) {
+            for (ag in actorGuilds) {
+                if (ag in targetGuilds) {
+                    sameGuildOrMerc = true
+                    break
+                }
+            }
+            if (!sameGuildOrMerc) {
+                for (ag in actorGuilds) {
+                    for (tg in targetGuilds) {
+                        when (socialSnapshot.diplomacyBetween(ag, tg)) {
+                            DiplomacyStatus.ALLY -> sawAlly = true
+                            DiplomacyStatus.WAR -> sawWar = true
+                            DiplomacyStatus.HOSTILE -> sawHostile = true
+                            DiplomacyStatus.NEUTRAL -> Unit
+                        }
+                    }
+                }
+            }
+        }
+
+        // Guild/mercenary/allied zone friendliness is independent of temporary party membership.
+        // If dual affiliation introduces a WAR conflict, ALLY protection is withheld.
+        val isAllied = !sameGuildOrMerc && sawAlly && !sawWar
+        val guildZoneFriendly = sameGuildOrMerc || isAllied
+
         // Priority 1: Same party / squad (even across different or hostile guilds)
         val sharedParty = partySnapshot.sameParty(actorUuid, targetUuid)
         if (sharedParty != null) {
             return IffResolution(
                 relation = IffRelation.SAME_PARTY,
                 friendlyFireBlocked = !sharedParty.friendlyFireAllowed,
-                guildZoneFriendly = false,
+                guildZoneFriendly = guildZoneFriendly,
                 detail = if (sharedParty.friendlyFireAllowed) "same_party_ff_allowed" else "same_party_ff_blocked"
             )
         }
 
-        val actorGuilds = socialSnapshot.affiliatedGuildIds(actorUuid, now)
-        val targetGuilds = socialSnapshot.affiliatedGuildIds(targetUuid, now)
-
         // Priority 2: Same guild or active mercenary contract linking actor and target
-        if (actorGuilds.isNotEmpty() && targetGuilds.isNotEmpty()) {
-            for (g in actorGuilds) {
-                if (g in targetGuilds) {
-                    return IffResolution(
-                        relation = IffRelation.SAME_GUILD_OR_MERC,
-                        friendlyFireBlocked = true,
-                        guildZoneFriendly = true,
-                        detail = "same_guild_or_mercenary"
-                    )
-                }
-            }
+        if (sameGuildOrMerc) {
+            return IffResolution(
+                relation = IffRelation.SAME_GUILD_OR_MERC,
+                friendlyFireBlocked = true,
+                guildZoneFriendly = true,
+                detail = "same_guild_or_mercenary"
+            )
+        }
 
-            // Priority 3: Allied guild (ALLY diplomacy)
-            var sawWar = false
-            var sawHostile = false
-            for (ag in actorGuilds) {
-                for (tg in targetGuilds) {
-                    when (socialSnapshot.diplomacyBetween(ag, tg)) {
-                        DiplomacyStatus.ALLY -> {
-                            return IffResolution(
-                                relation = IffRelation.ALLIED_GUILD,
-                                friendlyFireBlocked = true,
-                                guildZoneFriendly = true,
-                                detail = "allied_guild"
-                            )
-                        }
-                        DiplomacyStatus.WAR -> sawWar = true
-                        DiplomacyStatus.HOSTILE -> sawHostile = true
-                        DiplomacyStatus.NEUTRAL -> Unit
-                    }
-                }
-            }
+        // Priority 3: Allied guild (ALLY diplomacy without WAR conflict)
+        if (isAllied) {
+            return IffResolution(
+                relation = IffRelation.ALLIED_GUILD,
+                friendlyFireBlocked = true,
+                guildZoneFriendly = true,
+                detail = "allied_guild"
+            )
+        }
 
-            // Priority 4: Friend (social convenience ONLY — never bypasses combat IFF or zone ACL!)
-            if (socialSnapshot.areFriends(actorUuid, targetUuid)) {
-                return IffResolution(
-                    relation = IffRelation.FRIEND,
-                    friendlyFireBlocked = false,
-                    guildZoneFriendly = false,
-                    detail = "friend_social_only"
-                )
-            }
+        val areFriends = socialSnapshot.areFriends(actorUuid, targetUuid)
 
-            // Priority 5: WAR / HOSTILE / NEUTRAL
-            if (sawWar) {
-                return IffResolution(
-                    relation = IffRelation.WAR,
-                    friendlyFireBlocked = false,
-                    guildZoneFriendly = false,
-                    detail = "guild_war"
-                )
-            }
-            if (sawHostile) {
-                return IffResolution(
-                    relation = IffRelation.HOSTILE,
-                    friendlyFireBlocked = false,
-                    guildZoneFriendly = false,
-                    detail = "guild_hostile"
-                )
-            }
-        } else if (socialSnapshot.areFriends(actorUuid, targetUuid)) {
-            // Priority 4: Friend when either side has no guild (still NEVER bypasses combat/zone!)
+        // In SOCIAL_INTERACTION, report FRIEND before WAR/HOSTILE (still zero combat/zone bypass).
+        if (context == IffContext.SOCIAL_INTERACTION && areFriends) {
+            return IffResolution(
+                relation = IffRelation.FRIEND,
+                friendlyFireBlocked = false,
+                guildZoneFriendly = false,
+                detail = "friend_social_only"
+            )
+        }
+
+        // In COMBAT_DAMAGE and ZONE_ACCESS, WAR / HOSTILE are NEVER masked by FRIEND.
+        if (sawWar) {
+            return IffResolution(
+                relation = IffRelation.WAR,
+                friendlyFireBlocked = false,
+                guildZoneFriendly = false,
+                detail = "guild_war"
+            )
+        }
+        if (sawHostile) {
+            return IffResolution(
+                relation = IffRelation.HOSTILE,
+                friendlyFireBlocked = false,
+                guildZoneFriendly = false,
+                detail = "guild_hostile"
+            )
+        }
+
+        // FRIEND — social convenience ONLY, NEVER bypasses combat IFF or zone ACL!
+        if (areFriends) {
             return IffResolution(
                 relation = IffRelation.FRIEND,
                 friendlyFireBlocked = false,

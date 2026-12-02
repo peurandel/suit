@@ -123,6 +123,11 @@ class SocialSnapshotCache {
 
     companion object {
         internal fun loadSnapshotFromConnection(jdbc: Connection): SocialSnapshot {
+            // Guarantee point-in-time consistency across all 5 social tables in a single snapshot.
+            jdbc.createStatement().use { stmt ->
+                stmt.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            }
+
             val friends = HashMap<UUID, MutableSet<UUID>>()
             jdbc.prepareStatement(
                 "SELECT user_a, user_b FROM social_friends WHERE status = 'ACCEPTED'"
@@ -193,7 +198,7 @@ class SocialSnapshotCache {
                 """
                 SELECT employer_guild_id, mercenary_uuid, expires_at
                 FROM guild_mercenary_contracts
-                WHERE revoked_at IS NULL AND expires_at > NOW()
+                WHERE status = 'ACCEPTED' AND revoked_at IS NULL AND expires_at > NOW()
                 """.trimIndent()
             ).use { stmt ->
                 stmt.executeQuery().use { rs ->
