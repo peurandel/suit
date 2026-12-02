@@ -83,6 +83,42 @@ object ZoneShieldEvaluator {
         return false
     }
 
+    /**
+     * Returns the remaining [Duration] until the currently active Shield Timer vulnerability window closes,
+     * or `null` if [now] is outside the window. Guarantees finite `BREACHED` durations (`INV-ZONE-004`).
+     */
+    fun remainingVulnerabilityDuration(schedule: ZoneShieldScheduleRecord, now: Instant): Duration? {
+        val win = effectiveWindowAt(schedule, now)
+        val zdt = now.atZone(ZoneOffset.UTC)
+        val todayBit = dayOfWeekBit(zdt.dayOfWeek)
+        val secondsOfDay = zdt.hour * 3600L + zdt.minute * 60L + zdt.second.toLong()
+        val startSec = win.startMinuteUtc * 60L
+        val durationSec = win.durationMinutes * 60L
+        val endSec = startSec + durationSec
+
+        var maxRemainingSec = -1L
+
+        if ((win.dayMask and todayBit) != 0) {
+            if (endSec <= 86400L) {
+                if (secondsOfDay in startSec until endSec) {
+                    maxRemainingSec = maxOf(maxRemainingSec, endSec - secondsOfDay)
+                }
+            } else if (secondsOfDay >= startSec) {
+                maxRemainingSec = maxOf(maxRemainingSec, endSec - secondsOfDay)
+            }
+        }
+
+        if (endSec > 86400L) {
+            val yesterdayBit = dayOfWeekBit(zdt.dayOfWeek.minus(1))
+            val spilloverEndSec = endSec - 86400L
+            if ((win.dayMask and yesterdayBit) != 0 && secondsOfDay < spilloverEndSec) {
+                maxRemainingSec = maxOf(maxRemainingSec, spilloverEndSec - secondsOfDay)
+            }
+        }
+
+        return if (maxRemainingSec > 0L) Duration.ofSeconds(maxRemainingSec) else null
+    }
+
     fun isWarPastGrace(warUpdatedAt: Instant, warGraceHours: Int, now: Instant): Boolean {
         val graceDeadline = warUpdatedAt.plus(Duration.ofHours(warGraceHours.toLong()))
         return !now.isBefore(graceDeadline)

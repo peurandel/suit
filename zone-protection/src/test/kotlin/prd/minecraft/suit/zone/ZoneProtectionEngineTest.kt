@@ -396,5 +396,57 @@ class ZoneProtectionEngineTest {
         assertFalse(parent.fullyContains(outside))
         assertTrue(inside.overlaps(siblingOverlap))
         assertFalse(inside.overlaps(siblingDisjoint))
+
+        // Concave U-shaped polygon: all 4 corners of bridgeRect are inside the left/right arms,
+        // yet the concave notch cuts strictly through the rectangle interior -> must return false!
+        val concaveU = ZoneBounds.Polygon2DWithY(
+            vertices = listOf(
+                Point2D(0.0, 0.0),
+                Point2D(100.0, 0.0),
+                Point2D(100.0, 100.0),
+                Point2D(70.0, 100.0),
+                Point2D(70.0, 30.0),
+                Point2D(30.0, 30.0),
+                Point2D(30.0, 100.0),
+                Point2D(0.0, 100.0)
+            ),
+            minY = 0,
+            maxY = 100
+        )
+        val bridgeRect = ZoneBounds.Aabb3D(10, 10, 50, 89, 50, 89)
+        assertFalse(concaveU.fullyContains(bridgeRect), "Concave polygon notch crossing AABB interior must be rejected")
+
+        val safeArmRect = ZoneBounds.Aabb3D(5, 10, 10, 24, 50, 89)
+        assertTrue(concaveU.fullyContains(safeArmRect), "AABB strictly inside one arm of concave polygon must be accepted")
+    }
+
+    @Test
+    fun `ZoneShieldEvaluator remainingVulnerabilityDuration returns exact bounded duration including UTC midnight wrap`() {
+        val schedule = ZoneShieldScheduleRecord(
+            zoneId = UUID.randomUUID(),
+            activeDayMask = ZoneShieldEvaluator.dayOfWeekBit(java.time.DayOfWeek.WEDNESDAY),
+            activeStartMinuteUtc = 23 * 60, // 23:00 UTC Wed
+            activeDurationMinutes = 120,    // 23:00 Wed .. 01:00 Thu
+            pendingDayMask = null,
+            pendingStartMinuteUtc = null,
+            pendingDurationMinutes = null,
+            pendingEffectiveAt = null,
+            warGraceHours = 24
+        )
+        // 23:30 UTC Wed -> 90 minutes remaining
+        assertEquals(
+            Duration.ofMinutes(90),
+            ZoneShieldEvaluator.remainingVulnerabilityDuration(schedule, Instant.parse("2026-12-02T23:30:00Z"))
+        )
+        // 00:45 UTC Thu (post-midnight spillover) -> 15 minutes remaining
+        assertEquals(
+            Duration.ofMinutes(15),
+            ZoneShieldEvaluator.remainingVulnerabilityDuration(schedule, Instant.parse("2026-12-03T00:45:00Z"))
+        )
+        // Outside window -> null
+        assertEquals(
+            null,
+            ZoneShieldEvaluator.remainingVulnerabilityDuration(schedule, Instant.parse("2026-12-03T01:00:00Z"))
+        )
     }
 }

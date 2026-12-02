@@ -7,6 +7,7 @@ import net.fabricmc.fabric.api.event.player.AttackEntityCallback
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents
 import net.fabricmc.fabric.api.event.player.UseBlockCallback
 import net.fabricmc.fabric.api.event.player.UseEntityCallback
+import net.fabricmc.fabric.api.event.player.UseItemCallback
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
@@ -21,6 +22,7 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.server.permissions.Permissions
 import net.minecraft.tags.BlockTags
 import net.minecraft.tags.DamageTypeTags
+import net.minecraft.tags.ItemTags
 import net.minecraft.world.Container
 import net.minecraft.world.InteractionResult
 import net.minecraft.world.MenuProvider
@@ -35,7 +37,31 @@ import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.entity.projectile.Projectile
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ContainerInput
+import net.minecraft.world.item.ArmorStandItem
 import net.minecraft.world.item.BlockItem
+import net.minecraft.world.item.BoatItem
+import net.minecraft.world.item.BoneMealItem
+import net.minecraft.world.item.BrushItem
+import net.minecraft.world.item.BucketItem
+import net.minecraft.world.item.DyeItem
+import net.minecraft.world.item.EndCrystalItem
+import net.minecraft.world.item.FireChargeItem
+import net.minecraft.world.item.FireworkRocketItem
+import net.minecraft.world.item.FlintAndSteelItem
+import net.minecraft.world.item.GlowInkSacItem
+import net.minecraft.world.item.HangingEntityItem
+import net.minecraft.world.item.HoneycombItem
+import net.minecraft.world.item.InkSacItem
+import net.minecraft.world.item.ItemFrameItem
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.MinecartItem
+import net.minecraft.world.item.MobBucketItem
+import net.minecraft.world.item.PlaceOnWaterBlockItem
+import net.minecraft.world.item.ShearsItem
+import net.minecraft.world.item.SolidBucketItem
+import net.minecraft.world.item.SpawnEggItem
+import net.minecraft.world.item.WindChargeItem
+import net.minecraft.world.level.ClipContext
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.LevelAccessor
 import net.minecraft.world.level.block.Blocks
@@ -45,6 +71,7 @@ import net.minecraft.world.level.block.StainedGlassBlock
 import net.minecraft.world.level.block.StainedGlassPaneBlock
 import net.minecraft.world.level.block.TrapDoorBlock
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.config.DynamicParameterRegistry
@@ -64,10 +91,26 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Pure deterministic click filter enforcing `WITHDRAW_ONLY` container access during
- * `LeasePhase.EVICTION_GRACE` (`INV-ZONE-005`, `ADR-016`).
+ * Pure deterministic click & expiry filter enforcing `WITHDRAW_ONLY` container access during
+ * `LeasePhase.EVICTION_GRACE` (`INV-ZONE-002`, `INV-ZONE-005`, `ADR-016`).
  */
 object ZoneWithdrawOnlyGuard {
+    /**
+     * Returns `true` ONLY while the eviction-grace session has not yet reached [graceEndsAt] (`INV-ZONE-002`).
+     */
+    fun isSessionActive(graceEndsAt: Instant, now: Instant): Boolean = now.isBefore(graceEndsAt)
+
+    /**
+     * Exact vanilla Minecraft sneak-bypass rule for block interactions:
+     * Sneaking only suppresses `BlockState.useWithoutItem` when at least one hand holds a non-empty item.
+     * Sneaking with BOTH hands empty STILL opens containers (`ServerPlayerGameMode.useItemOn`).
+     */
+    fun shouldSkipBlockUseWhenSneaking(
+        isSecondaryUseActive: Boolean,
+        isMainHandEmpty: Boolean,
+        isOffHandEmpty: Boolean
+    ): Boolean = isSecondaryUseActive && (!isMainHandEmpty || !isOffHandEmpty)
+
     /**
      * Returns `true` ONLY when a container click cannot deposit/insert/swap items INTO a container slot.
      *
@@ -113,6 +156,12 @@ object ZoneBoundaryGuard {
         val px = pistonPos.x + 0.5
         val py = pistonPos.y + 0.5
         val pz = pistonPos.z + 0.5
+
+        // Always guard piston head extension into the immediate destination block (even when pushing air!)
+        val headDest = pistonPos.relative(pushDir)
+        if (!evaluator.evaluateBoundaryCross(dimId, px, py, pz, headDest.x + 0.5, headDest.y + 0.5, headDest.z + 0.5, BoundaryActionKind.PISTON).allowed) {
+            return false
+        }
 
         for (pos in toPush) {
             val dest = pos.relative(pushDir)
@@ -273,6 +322,16 @@ object ZoneBoundaryGuard {
             ZoneEnforcementController.clearWithdrawOnlySession(player.uuid)
             return true
         }
+        // Immediately terminate open WITHDRAW_ONLY container when grace period elapses (INV-ZONE-002)
+        if (!ZoneWithdrawOnlyGuard.isSessionActive(session.graceEndsAt, Instant.now())) {
+            ZoneEnforcementController.clearWithdrawOnlySession(player.uuid)
+            player.closeContainer()
+            player.sendOverlayMessage(
+                Component.literal("[Zone] 반출 유예 기간이 만료되어 컨테이너가 닫혔습니다.")
+                    .withStyle(ChatFormatting.RED)
+            )
+            return false
+        }
         val slot = menu.slots.getOrNull(slotIndex)
         val isContainerSlot = slot != null && slot.container !is Inventory
         val isCarriedNonEmpty = !menu.carried.isEmpty
@@ -410,7 +469,7 @@ object ZoneEnforcementController {
             true
         }
 
-        // 2. Container access (WITHDRAW_ONLY + mutual landlord guard), block placement, and general interaction
+        // 2. Container access (WITHDRAW_ONLY + mutual landlord guard), block/world modification, and general interaction
         UseBlockCallback.EVENT.register { player, level, hand, hitResult ->
             if (level.isClientSide || player !is ServerPlayer) return@register InteractionResult.PASS
             val pos = hitResult.blockPos
@@ -419,11 +478,17 @@ object ZoneEnforcementController {
             val blockEntity = level.getBlockEntity(pos)
             val state = level.getBlockState(pos)
 
-            val isContainerBlock = blockEntity is Container ||
-                blockEntity is MenuProvider ||
-                state.block == Blocks.ENDER_CHEST
+            // Personal Ender Chest is player-private (not lootable guild storage); still subject to INTERACT below.
+            val isContainerBlock = (blockEntity is Container || blockEntity is MenuProvider) &&
+                state.block != Blocks.ENDER_CHEST
 
-            if (isContainerBlock && !player.isShiftKeyDown) {
+            val skipsBlockUse = ZoneWithdrawOnlyGuard.shouldSkipBlockUseWhenSneaking(
+                isSecondaryUseActive = player.isSecondaryUseActive,
+                isMainHandEmpty = player.mainHandItem.isEmpty,
+                isOffHandEmpty = player.offhandItem.isEmpty
+            )
+
+            if (isContainerBlock && !skipsBlockUse) {
                 when (val decision = ZoneRuntime.policyEvaluator.evaluateContainerAccess(
                     actorUuid = player.uuid,
                     dimensionId = dimId,
@@ -455,10 +520,22 @@ object ZoneEnforcementController {
                 }
             }
 
-            // Block placement check if holding a BlockItem
+            // World-modifying item check (BlockItem, buckets, flint & steel, crystals, armor stands, boats, minecarts, tools, etc. — C-2)
             val heldStack = player.getItemInHand(hand)
-            if (!heldStack.isEmpty && heldStack.item is BlockItem) {
+            if (isWorldModifyingItem(heldStack)) {
                 val placePos = pos.relative(hitResult.direction)
+                val targetDecision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
+                    actorUuid = player.uuid,
+                    dimensionId = dimId,
+                    bx = pos.x,
+                    by = pos.y,
+                    bz = pos.z,
+                    isAdminBypass = isAdmin
+                )
+                if (!targetDecision.allowed) {
+                    warnPlayer(player, targetDecision.reason)
+                    return@register InteractionResult.FAIL
+                }
                 val placeDecision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
                     actorUuid = player.uuid,
                     dimensionId = dimId,
@@ -473,7 +550,7 @@ object ZoneEnforcementController {
                 }
             }
 
-            // General block interaction (doors, levers, buttons, etc.)
+            // General block interaction (doors, levers, buttons, ender chest, etc.)
             val interactDecision = ZoneRuntime.policyEvaluator.evaluateInteract(
                 actorUuid = player.uuid,
                 dimensionId = dimId,
@@ -485,6 +562,59 @@ object ZoneEnforcementController {
             if (!interactDecision.allowed) {
                 warnPlayer(player, interactDecision.reason)
                 return@register InteractionResult.FAIL
+            }
+            InteractionResult.PASS
+        }
+
+        // 2b. Fluid / raycast world-modifying item use (BucketItem, BoatItem, PlaceOnWaterBlockItem — C-2)
+        UseItemCallback.EVENT.register { player, level, hand ->
+            if (level.isClientSide || player !is ServerPlayer) return@register InteractionResult.PASS
+            val heldStack = player.getItemInHand(hand)
+            if (heldStack.isEmpty) return@register InteractionResult.PASS
+            val item = heldStack.item
+            if (item !is BucketItem &&
+                item !is MobBucketItem &&
+                item !is SolidBucketItem &&
+                item !is BoatItem &&
+                item !is PlaceOnWaterBlockItem
+            ) {
+                return@register InteractionResult.PASS
+            }
+            val isAdmin = isZoneAdmin(player)
+            if (isAdmin) return@register InteractionResult.PASS
+
+            val reach = player.blockInteractionRange().coerceAtLeast(5.0)
+            val eye = player.eyePosition
+            val end = eye.add(player.lookAngle.scale(reach))
+            val hit = level.clip(ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player))
+            if (hit.type == HitResult.Type.BLOCK) {
+                val dimId = level.dimension().identifier().toString()
+                val hitPos = hit.blockPos
+                val adjPos = hitPos.relative(hit.direction)
+                val hitDecision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
+                    actorUuid = player.uuid,
+                    dimensionId = dimId,
+                    bx = hitPos.x,
+                    by = hitPos.y,
+                    bz = hitPos.z,
+                    isAdminBypass = false
+                )
+                if (!hitDecision.allowed) {
+                    warnPlayer(player, hitDecision.reason)
+                    return@register InteractionResult.FAIL
+                }
+                val adjDecision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
+                    actorUuid = player.uuid,
+                    dimensionId = dimId,
+                    bx = adjPos.x,
+                    by = adjPos.y,
+                    bz = adjPos.z,
+                    isAdminBypass = false
+                )
+                if (!adjDecision.allowed) {
+                    warnPlayer(player, adjDecision.reason)
+                    return@register InteractionResult.FAIL
+                }
             }
             InteractionResult.PASS
         }
@@ -582,11 +712,11 @@ object ZoneEnforcementController {
             InteractionResult.PASS
         }
 
-        // 5. Periodic server tick: checkpoints, Graceful Disarm, ActionBar badges, /zone view particles, and eviction worker
+        // 5. Periodic server tick: checkpoints (2 ticks), Graceful Disarm, ActionBar badges, /zone view particles, and eviction worker
         var tickCounter = 0
         ServerTickEvents.END_SERVER_TICK.register { server ->
             tickCounter++
-            if (tickCounter % 4 == 0) {
+            if (tickCounter % 2 == 0) {
                 tickPlayerCheckpointsAndSuitPolicies(server)
             }
             if (tickCounter % 10 == 0) {
@@ -610,6 +740,40 @@ object ZoneEnforcementController {
         }
     }
 
+    /**
+     * Classifies items whose right-click block/fluid action mutates world blocks or spawns entities
+     * (prevents non-BlockItem griefing inside zones where `INTERACT=ALLOW` — `C-2`).
+     */
+    fun isWorldModifyingItem(stack: ItemStack): Boolean {
+        if (stack.isEmpty) return false
+        if (isWorldModifyingItemClass(stack.item.javaClass)) return true
+        return stack.`is`(ItemTags.AXES) || stack.`is`(ItemTags.SHOVELS) || stack.`is`(ItemTags.HOES)
+    }
+
+    fun isWorldModifyingItemClass(itemClass: Class<*>): Boolean =
+        BlockItem::class.java.isAssignableFrom(itemClass) ||
+            BucketItem::class.java.isAssignableFrom(itemClass) ||
+            MobBucketItem::class.java.isAssignableFrom(itemClass) ||
+            SolidBucketItem::class.java.isAssignableFrom(itemClass) ||
+            FlintAndSteelItem::class.java.isAssignableFrom(itemClass) ||
+            FireChargeItem::class.java.isAssignableFrom(itemClass) ||
+            EndCrystalItem::class.java.isAssignableFrom(itemClass) ||
+            ArmorStandItem::class.java.isAssignableFrom(itemClass) ||
+            HangingEntityItem::class.java.isAssignableFrom(itemClass) ||
+            ItemFrameItem::class.java.isAssignableFrom(itemClass) ||
+            MinecartItem::class.java.isAssignableFrom(itemClass) ||
+            BoatItem::class.java.isAssignableFrom(itemClass) ||
+            BoneMealItem::class.java.isAssignableFrom(itemClass) ||
+            SpawnEggItem::class.java.isAssignableFrom(itemClass) ||
+            ShearsItem::class.java.isAssignableFrom(itemClass) ||
+            BrushItem::class.java.isAssignableFrom(itemClass) ||
+            HoneycombItem::class.java.isAssignableFrom(itemClass) ||
+            InkSacItem::class.java.isAssignableFrom(itemClass) ||
+            GlowInkSacItem::class.java.isAssignableFrom(itemClass) ||
+            DyeItem::class.java.isAssignableFrom(itemClass) ||
+            FireworkRocketItem::class.java.isAssignableFrom(itemClass) ||
+            WindChargeItem::class.java.isAssignableFrom(itemClass)
+
     private fun tickPlayerCheckpointsAndSuitPolicies(server: MinecraftServer) {
         val now = Instant.now()
         val nowMs = now.toEpochMilli()
@@ -623,9 +787,19 @@ object ZoneEnforcementController {
             val isAdmin = isZoneAdmin(player)
             val combatTagged = SuitFlightController.isCombatTagged(uuid, nowMs)
 
-            // Clean up WITHDRAW_ONLY session if player returned to own inventory menu
-            if (withdrawOnlySessions.containsKey(uuid) && player.containerMenu === player.inventoryMenu) {
-                withdrawOnlySessions.remove(uuid)
+            // Clean up or force-close expired WITHDRAW_ONLY container sessions (INV-ZONE-002)
+            val withdrawSession = withdrawOnlySessions[uuid]
+            if (withdrawSession != null) {
+                if (player.containerMenu === player.inventoryMenu) {
+                    withdrawOnlySessions.remove(uuid)
+                } else if (!ZoneWithdrawOnlyGuard.isSessionActive(withdrawSession.graceEndsAt, now)) {
+                    withdrawOnlySessions.remove(uuid)
+                    player.closeContainer()
+                    player.sendOverlayMessage(
+                        Component.literal("[Zone] 반출 유예 기간이 만료되어 컨테이너가 닫혔습니다.")
+                            .withStyle(ChatFormatting.RED)
+                    )
+                }
             }
 
             val entry = evaluator.evaluateEntry(uuid, dimId, player.x, player.y, player.z, combatTagged, isAdmin, now)
@@ -693,6 +867,7 @@ object ZoneEnforcementController {
 
         // If player just crossed from a known safe position outside this zone, push back immediately at the border
         if (safe != null && safe.dimId == dimId && !zone.bounds.contains(safe.x, safe.y, safe.z)) {
+            if (player.isPassenger) player.stopRiding()
             player.teleportTo(safe.x, safe.y, safe.z)
             warnPlayer(player, message)
             return
@@ -721,6 +896,7 @@ object ZoneEnforcementController {
                 val target = zone.evictionPoint
                 if (target != null) {
                     val targetLevel = resolveLevel(server, target.dimensionId) ?: player.level()
+                    if (player.isPassenger) player.stopRiding()
                     player.teleportTo(targetLevel, target.x, target.y, target.z, emptySet(), player.yRot, player.xRot, false)
                     trespassTrackers.remove(uuid)
                     warnPlayer(player, "[${zone.displayName}] 무단 체류로 지정 퇴거 좌표로 이동되었습니다.")
@@ -747,11 +923,13 @@ object ZoneEnforcementController {
         val safe = lastSafePos[player.uuid]
         val dimId = player.level().dimension().identifier().toString()
         if (safe != null && safe.dimId == dimId && !zone.bounds.contains(safe.x, safe.y, safe.z)) {
+            if (player.isPassenger) player.stopRiding()
             player.teleportTo(safe.x, safe.y, safe.z)
         } else {
             val evict = zone.evictionPoint
             if (evict != null) {
                 val targetLevel = resolveLevel(server, evict.dimensionId) ?: player.level()
+                if (player.isPassenger) player.stopRiding()
                 player.teleportTo(targetLevel, evict.x, evict.y, evict.z, emptySet(), player.yRot, player.xRot, false)
             } else {
                 // Radial knockback away from zone center
@@ -760,6 +938,7 @@ object ZoneEnforcementController {
                 val dx = (player.x - cx).let { if (kotlin.math.abs(it) < 0.01) 1.0 else it }
                 val dz = (player.z - cz).let { if (kotlin.math.abs(it) < 0.01) 0.0 else it }
                 val norm = kotlin.math.sqrt(dx * dx + dz * dz).coerceAtLeast(0.01)
+                if (player.isPassenger) player.stopRiding()
                 player.setDeltaMovement((dx / norm) * 0.8, 0.2, (dz / norm) * 0.8)
                 player.needsSync = true
             }

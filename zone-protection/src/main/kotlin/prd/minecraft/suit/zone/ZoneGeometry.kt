@@ -64,6 +64,21 @@ sealed class ZoneBounds {
         return !(cMaxX < minBlockX || cMinX > maxBlockX || cMaxZ < minBlockZ || cMinZ > maxBlockZ)
     }
 
+    fun spanX(): Long = if (this is Dimension) 0L else (maxBlockX.toLong() - minBlockX.toLong() + 1L).coerceAtLeast(0L)
+    fun spanY(): Long = if (this is Dimension) 0L else (maxBlockY.toLong() - minBlockY.toLong() + 1L).coerceAtLeast(0L)
+    fun spanZ(): Long = if (this is Dimension) 0L else (maxBlockZ.toLong() - minBlockZ.toLong() + 1L).coerceAtLeast(0L)
+
+    /**
+     * Fast upper-bound chunk count (axis-aligned bounding chunk grid) used for DoS/size caps before indexing.
+     */
+    fun boundingChunkCount(): Long {
+        if (this is Dimension) return 0L
+        val cxCount = (Math.floorDiv(maxBlockX, 16).toLong() - Math.floorDiv(minBlockX, 16).toLong() + 1L).coerceAtLeast(0L)
+        val czCount = (Math.floorDiv(maxBlockZ, 16).toLong() - Math.floorDiv(minBlockZ, 16).toLong() + 1L).coerceAtLeast(0L)
+        if (cxCount == 0L || czCount == 0L) return 0L
+        return if (cxCount > Long.MAX_VALUE / czCount) Long.MAX_VALUE else cxCount * czCount
+    }
+
     /**
      * Exact/conservative check that `this` completely encloses [child] (`INV-ZONE-005`).
      */
@@ -86,19 +101,24 @@ sealed class ZoneBounds {
                     corners.all { (cx, cz) -> containsHorizontal(cx, cz) }
                 }
                 is Polygon2DWithY -> {
-                    // All 4 corners must be inside AND no polygon edge may cut strictly inside the AABB
-                    val corners = listOf(
-                        Point2D(child.minX.toDouble(), child.minZ.toDouble()),
-                        Point2D(child.maxX + 1.0, child.minZ.toDouble()),
-                        Point2D(child.minX.toDouble(), child.maxZ + 1.0),
-                        Point2D(child.maxX + 1.0, child.maxZ + 1.0)
+                    // All 4 corners + center must be inside AND no polygon edge may cut strictly through the AABB interior
+                    val minXd = child.minX.toDouble()
+                    val minZd = child.minZ.toDouble()
+                    val maxXd = child.maxX + 1.0
+                    val maxZd = child.maxZ + 1.0
+                    val samplePoints = listOf(
+                        Point2D(minXd, minZd),
+                        Point2D(maxXd, minZd),
+                        Point2D(minXd, maxZd),
+                        Point2D(maxXd, maxZd),
+                        Point2D((minXd + maxXd) * 0.5, (minZd + maxZd) * 0.5)
                     )
-                    corners.all { containsHorizontal(it.x, it.z) } && !polygonEdgesIntersectRectInterior(
+                    samplePoints.all { containsHorizontal(it.x, it.z) } && !polygonEdgesIntersectRectInterior(
                         vertices,
-                        child.minX.toDouble(),
-                        child.minZ.toDouble(),
-                        child.maxX + 1.0,
-                        child.maxZ + 1.0
+                        minXd,
+                        minZd,
+                        maxXd,
+                        maxZd
                     )
                 }
                 is Dimension -> true
@@ -434,13 +454,65 @@ sealed class ZoneBounds {
             maxX: Double,
             maxZ: Double
         ): Boolean {
+            val eps = 1e-6
             for (i in poly.indices) {
-                val v = poly[i]
-                if (v.x > minX + 1e-6 && v.x < maxX - 1e-6 && v.z > minZ + 1e-6 && v.z < maxZ - 1e-6) {
+                val a = poly[i]
+                val b = poly[(i + 1) % poly.size]
+                if (a.x > minX + eps && a.x < maxX - eps && a.z > minZ + eps && a.z < maxZ - eps) {
+                    return true
+                }
+                if (segmentEntersRectInterior(a.x, a.z, b.x, b.z, minX, minZ, maxX, maxZ, eps)) {
                     return true
                 }
             }
             return false
+        }
+
+        /**
+         * Liang-Barsky segment-to-AABB clipping: returns true if any point along the segment (a -> b)
+         * passes strictly inside `(minX, maxX) x (minZ, maxZ)`. Coincident boundary edges return false.
+         */
+        private fun segmentEntersRectInterior(
+            x0: Double,
+            z0: Double,
+            x1: Double,
+            z1: Double,
+            minX: Double,
+            minZ: Double,
+            maxX: Double,
+            maxZ: Double,
+            eps: Double
+        ): Boolean {
+            val dx = x1 - x0
+            val dz = z1 - z0
+            var t0 = 0.0
+            var t1 = 1.0
+
+            fun clip(p: Double, q: Double): Boolean {
+                if (kotlin.math.abs(p) <= 1e-12) {
+                    return q >= 0.0
+                }
+                val r = q / p
+                if (p < 0.0) {
+                    if (r > t1) return false
+                    if (r > t0) t0 = r
+                } else {
+                    if (r < t0) return false
+                    if (r < t1) t1 = r
+                }
+                return true
+            }
+
+            if (!clip(-dx, x0 - minX)) return false
+            if (!clip(dx, maxX - x0)) return false
+            if (!clip(-dz, z0 - minZ)) return false
+            if (!clip(dz, maxZ - z0)) return false
+            if (t1 < t0) return false
+
+            val tm = (t0 + t1) * 0.5
+            val mx = x0 + dx * tm
+            val mz = z0 + dz * tm
+            return mx > minX + eps && mx < maxX - eps && mz > minZ + eps && mz < maxZ - eps
         }
 
         private fun sampleSegment(a: Point3D, b: Point3D, steps: Int, out: MutableList<Point3D>, limit: Int) {

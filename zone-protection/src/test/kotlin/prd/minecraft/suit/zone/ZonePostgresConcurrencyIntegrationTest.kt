@@ -256,15 +256,136 @@ class ZonePostgresConcurrencyIntegrationTest {
             ).success
         )
 
-        // Inside matured pending window (18:30 UTC, > 48h after schedule) -> BREACHED succeeds!
+        // Third-party non-warring guild CANNOT trigger WAR_SHIELD_TIMER BREACHED!
+        val leaderC = UUID.randomUUID()
+        users.upsertOnJoin(leaderC, "ThirdParty")
+        socialService.createGuild(leaderC, "Neutrals", "NEUT")
         val insideWindow = futureDate.atTime(18, 30).toInstant(java.time.ZoneOffset.UTC)
+        assertFalse(
+            zoneService.transitionOperationalState(
+                leaderC, false, outpost.zoneId, ZoneOperationalState.BREACHED, ZoneStateReason.WAR_SHIELD_TIMER,
+                duration = Duration.ofHours(1),
+                evaluationNow = insideWindow
+            ).success,
+            "Non-warring third-party player must not trigger WAR_SHIELD_TIMER BREACHED"
+        )
+
+        // Inside matured pending window (18:30 UTC, > 48h after schedule) with duration=null:
+        // BREACHED succeeds AND state_expires_at is strictly bounded to remaining window (90m), never permanent NULL!
         val breached = zoneService.transitionOperationalState(
             leaderB, false, outpost.zoneId, ZoneOperationalState.BREACHED, ZoneStateReason.WAR_SHIELD_TIMER,
-            duration = Duration.ofHours(2),
+            duration = null,
             evaluationNow = insideWindow
         )
         assertTrue(breached.success)
-        assertEquals(ZoneOperationalState.BREACHED, zoneCache.snapshot().zoneByKey("citadel_outpost")?.operationalState)
+        val breachedZone = zoneCache.snapshot().zoneByKey("citadel_outpost")!!
+        assertEquals(ZoneOperationalState.BREACHED, breachedZone.operationalState)
+        assertNotNull(breachedZone.stateExpiresAt, "WAR_SHIELD_TIMER BREACHED must always have a finite stateExpiresAt")
+        assertEquals(insideWindow.plus(Duration.ofMinutes(90)), breachedZone.stateExpiresAt)
+
+        // Defender CANNOT manually cancel active BREACHED mid-siege back to SAFE_HARBOR!
+        assertFalse(
+            zoneService.transitionOperationalState(
+                leaderA, false, outpost.zoneId, ZoneOperationalState.SAFE_HARBOR, ZoneStateReason.MANUAL,
+                evaluationNow = insideWindow.plus(Duration.ofMinutes(10))
+            ).success,
+            "Defender must not cancel active BREACHED siege via MANUAL transition"
+        )
+
+        // Admin ADMIN_OVERRIDE can still intervene cleanly
+        val admin = UUID.randomUUID()
+        users.upsertOnJoin(admin, "SiegeAdmin")
+        assertTrue(
+            zoneService.transitionOperationalState(
+                admin, true, outpost.zoneId, ZoneOperationalState.SAFE_HARBOR, ZoneStateReason.ADMIN_OVERRIDE,
+                evaluationNow = insideWindow.plus(Duration.ofMinutes(10))
+            ).success
+        )
+    }
+
+    @Test
+    fun `INV-ZONE-005 root-zone creation serializes overlaps, blocks Mothership hijacking, enforces size caps, and blocks parent delete over child leases`() = runBlocking {
+        val admin = UUID.randomUUID()
+        val leaderA = UUID.randomUUID()
+        val leaderB = UUID.randomUUID()
+        val tenant = UUID.randomUUID()
+        users.upsertOnJoin(admin, "RootAdmin")
+        users.upsertOnJoin(leaderA, "GuildAlpha")
+        users.upsertOnJoin(leaderB, "GuildBeta")
+        users.upsertOnJoin(tenant, "CabinTenant")
+
+        val guildA = socialService.createGuild(leaderA, "Alpha Fleet", "ALPH").data!!
+        val guildB = socialService.createGuild(leaderB, "Beta Fleet", "BETA").data!!
+
+        // 1. Virtual Mothership fallback blocks guild overlap even before explicit DB MOTHERSHIP exists
+        zoneCache.setVirtualMothershipProvider {
+            VirtualMothershipFallback(
+                enabled = true,
+                dimensionId = "minecraft:overworld",
+                centerX = 0.0,
+                centerZ = 0.0,
+                radius = 64.0,
+                protectBlocks = true
+            )
+        }
+        val overlapVirtualMs = zoneService.createRootZone(
+            actorUuid = leaderA, isAdmin = false, rawZoneKey = "hijack_ms", rawDisplayName = "Hijack MS",
+            zoneType = ZoneType.GUILD_OUTPOST, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(-20, 50, -20, 20, 90, 20), ownerGuildId = guildA.guildId, priority = 9999
+        )
+        assertFalse(overlapVirtualMs.success, "Guild must not create a root zone overlapping virtual Mothership")
+
+        // 2. Oversized guild bounds (DoS prevention) rejected before DB write
+        val oversized = zoneService.createRootZone(
+            actorUuid = leaderA, isAdmin = false, rawZoneKey = "dos_giant", rawDisplayName = "Giant",
+            zoneType = ZoneType.GUILD_OUTPOST, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(1000, 0, 1000, 2000, 100, 2000), ownerGuildId = guildA.guildId
+        )
+        assertFalse(oversized.success, "Oversized non-admin guild zone must be rejected")
+
+        // 3. Concurrent overlapping root-zone creations across guilds -> advisory lock lets strictly 1 win!
+        val raceResults = (1..8).map { idx ->
+            val isA = idx % 2 == 0
+            async(Dispatchers.IO) {
+                zoneService.createRootZone(
+                    actorUuid = if (isA) leaderA else leaderB,
+                    isAdmin = false,
+                    rawZoneKey = "contested_sector_$idx",
+                    rawDisplayName = "Contested $idx",
+                    zoneType = ZoneType.GUILD_OUTPOST,
+                    dimensionId = "minecraft:overworld",
+                    bounds = ZoneBounds.Aabb3D(500 + idx, 50, 500, 540 + idx, 90, 540),
+                    ownerGuildId = if (isA) guildA.guildId else guildB.guildId,
+                    priority = 999 // non-admin custom priority must be clamped to default!
+                )
+            }
+        }.awaitAll()
+
+        assertEquals(1, raceResults.count { it.success })
+        assertEquals(7, raceResults.count { !it.success })
+        val winner = raceResults.first { it.success }.data!!
+        assertEquals(ZoneService.defaultPriorityFor(ZoneType.GUILD_OUTPOST), winner.priority)
+
+        // 4. Parent deletion MUST be blocked while a child subzone has an active/grace lease!
+        val winnerLeader = if (winner.ownerGuildId == guildA.guildId) leaderA else leaderB
+        val childCabin = zoneService.createSubzone(
+            actorUuid = winnerLeader, isAdmin = false, parentZoneId = winner.zoneId,
+            rawZoneKey = "contested_cabin", rawDisplayName = "Cabin",
+            subzoneRole = SubzoneRole.CABIN,
+            bounds = ZoneBounds.Aabb3D(winner.bounds.minBlockX + 2, 55, 502, winner.bounds.minBlockX + 10, 65, 510)
+        ).data!!
+        val lease = zoneService.grantLease(
+            actorUuid = winnerLeader, isAdmin = false, zoneId = childCabin.zoneId,
+            tenantUuid = tenant, leaseType = LeaseType.CABIN_LEASE,
+            duration = Duration.ofMinutes(5), graceDuration = Duration.ofMinutes(5)
+        ).data!!
+
+        val deleteBlocked = zoneService.deleteZone(winnerLeader, false, winner.zoneId)
+        assertFalse(deleteBlocked.success, "Deleting parent zone while child cabin has active/grace lease must be blocked")
+
+        // After lease is revoked, parent deletion succeeds cleanly
+        assertTrue(zoneService.revokeLease(winnerLeader, false, lease.leaseId).success)
+        assertTrue(zoneService.deleteZone(winnerLeader, false, winner.zoneId).success)
     }
 
     @Test

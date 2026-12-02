@@ -158,7 +158,7 @@ data class ZoneSnapshot(
                 minY = -2048,
                 maxY = 2048
             ),
-            priority = 10,
+            priority = 50,
             operationalState = ZoneOperationalState.SAFE_HARBOR,
             stateReason = ZoneStateReason.MANUAL,
             stateExpiresAt = null,

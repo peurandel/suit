@@ -15,12 +15,15 @@ import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.social.SocialRuntime
 import prd.minecraft.suit.thread.ServerSessionGuard
 import prd.minecraft.suit.world.ZoneEnforcementController
+import prd.minecraft.suit.zone.AclEffect
 import prd.minecraft.suit.zone.FlagValue
 import prd.minecraft.suit.zone.LeaseType
 import prd.minecraft.suit.zone.SubzoneRole
+import prd.minecraft.suit.zone.ZoneAclSubjectType
 import prd.minecraft.suit.zone.ZoneBounds
 import prd.minecraft.suit.zone.ZoneFlag
 import prd.minecraft.suit.zone.ZoneOperationalState
+import prd.minecraft.suit.zone.ZonePermission
 import prd.minecraft.suit.zone.ZoneRuntime
 import prd.minecraft.suit.zone.ZoneStateReason
 import prd.minecraft.suit.zone.ZoneType
@@ -153,6 +156,44 @@ object ZoneCommand {
                                                     StringArgumentType.getString(ctx, "value")
                                                 )
                                             }
+                                    )
+                            )
+                    )
+            )
+            .then(
+                Commands.literal("acl")
+                    .then(
+                        Commands.argument("key", StringArgumentType.word())
+                            .then(
+                                Commands.argument("subjectType", StringArgumentType.word())
+                                    .then(
+                                        Commands.argument("target", StringArgumentType.word())
+                                            .then(
+                                                Commands.argument("permissions", StringArgumentType.word())
+                                                    .executes { ctx ->
+                                                        handleAcl(
+                                                            ctx.source,
+                                                            StringArgumentType.getString(ctx, "key"),
+                                                            StringArgumentType.getString(ctx, "subjectType"),
+                                                            StringArgumentType.getString(ctx, "target"),
+                                                            StringArgumentType.getString(ctx, "permissions"),
+                                                            "ALLOW"
+                                                        )
+                                                    }
+                                                    .then(
+                                                        Commands.argument("effect", StringArgumentType.word())
+                                                            .executes { ctx ->
+                                                                handleAcl(
+                                                                    ctx.source,
+                                                                    StringArgumentType.getString(ctx, "key"),
+                                                                    StringArgumentType.getString(ctx, "subjectType"),
+                                                                    StringArgumentType.getString(ctx, "target"),
+                                                                    StringArgumentType.getString(ctx, "permissions"),
+                                                                    StringArgumentType.getString(ctx, "effect")
+                                                                )
+                                                            }
+                                                    )
+                                            )
                                     )
                             )
                     )
@@ -508,6 +549,84 @@ object ZoneCommand {
         Suit.ioScope.launch {
             val res = runCatching { ZoneRuntime.createService(handle).setFlag(actorUuid, isAdmin, zone.zoneId, flag, value) }
                 .getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("플래그 설정 중 오류가 발생했습니다.") }
+            sendValidatedMessage(server, player, res.success, res.message)
+        }
+        return 1
+    }
+
+    internal fun parsePermissionMask(rawPermissions: String): Long? {
+        val tokens = rawPermissions.split(',').map { it.trim().uppercase() }.filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return null
+        var mask = 0L
+        for (token in tokens) {
+            if (token == "ALL") {
+                mask = ZonePermission.ALL_MASK
+                continue
+            }
+            val perm = runCatching { ZonePermission.valueOf(token) }.getOrNull() ?: return null
+            mask = mask or perm.bit
+        }
+        return mask.takeIf { it != 0L && ZonePermission.isValidMask(it) }
+    }
+
+    private fun handleAcl(
+        source: CommandSourceStack,
+        key: String,
+        rawSubjectType: String,
+        rawTarget: String,
+        rawPermissions: String,
+        rawEffect: String
+    ): Int {
+        val player = source.playerOrException
+        val zone = ZoneRuntime.snapshotCache.snapshot().zoneByKey(key)
+            ?: return failSync(player, "구역 '$key'을(를) 찾을 수 없습니다.")
+        val subjectType = runCatching { ZoneAclSubjectType.valueOf(rawSubjectType.uppercase()) }.getOrNull()
+            ?: return failSync(player, "유효하지 않은 주체 유형입니다 (PLAYER, GUILD, PARTY_OF, ALLIED_GUILDS, EVERYONE).")
+        if (subjectType == ZoneAclSubjectType.GUILD_ROLE) {
+            return failSync(player, "GUILD_ROLE ACL은 길드 역할 ID 지정이 필요하여 API/GUI로 관리합니다.")
+        }
+        val mask = parsePermissionMask(rawPermissions)
+            ?: return failSync(player, "유효한 권한 목록을 콤마로 입력하세요 (ENTRY,BUILD,CONTAINER,INTERACT,COMBAT_BYPASS,MANAGE,ARMORY,ALL).")
+        val effect = runCatching { AclEffect.valueOf(rawEffect.uppercase()) }.getOrNull()
+            ?: return failSync(player, "효과는 ALLOW 또는 DENY여야 합니다.")
+
+        val subjectId: UUID? = when (subjectType) {
+            ZoneAclSubjectType.EVERYONE -> null
+            ZoneAclSubjectType.PLAYER, ZoneAclSubjectType.PARTY_OF -> {
+                source.server.playerList.getPlayerByName(rawTarget)?.uuid
+                    ?: runCatching { UUID.fromString(rawTarget) }.getOrNull()
+                    ?: return failSync(player, "대상 플레이어('$rawTarget')를 찾을 수 없습니다 (온라인 닉네임 또는 UUID).")
+            }
+            ZoneAclSubjectType.GUILD, ZoneAclSubjectType.ALLIED_GUILDS -> {
+                if (rawTarget.equals("self", ignoreCase = true)) {
+                    zone.ownerGuildId ?: SocialRuntime.iffResolver.guildIdOf(player.uuid)
+                        ?: return failSync(player, "본인 길드 ID를 확인할 수 없습니다.")
+                } else {
+                    runCatching { UUID.fromString(rawTarget) }.getOrNull()
+                        ?: return failSync(player, "대상 길드 UUID 또는 'self'를 입력하세요.")
+                }
+            }
+            ZoneAclSubjectType.GUILD_ROLE -> null
+        }
+
+        val handle = DatabaseManager.handleOrNull() ?: return failSync(player, "데이터베이스가 준비되지 않았습니다.")
+        val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
+        val server = source.server
+        val actorUuid = player.uuid
+
+        Suit.ioScope.launch {
+            val res = runCatching {
+                ZoneRuntime.createService(handle).setAcl(
+                    actorUuid = actorUuid,
+                    isAdmin = isAdmin,
+                    zoneId = zone.zoneId,
+                    subjectType = subjectType,
+                    subjectId = subjectId,
+                    subjectSubId = null,
+                    permissionsMask = mask,
+                    effect = effect
+                )
+            }.getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("구역 ACL 설정 중 오류가 발생했습니다.") }
             sendValidatedMessage(server, player, res.success, res.message)
         }
         return 1

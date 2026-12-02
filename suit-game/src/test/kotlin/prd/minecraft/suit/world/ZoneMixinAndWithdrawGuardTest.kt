@@ -1,9 +1,29 @@
 package prd.minecraft.suit.world
 
 import net.minecraft.world.inventory.ContainerInput
+import net.minecraft.world.item.ArmorStandItem
+import net.minecraft.world.item.BlockItem
+import net.minecraft.world.item.BoatItem
+import net.minecraft.world.item.BoneMealItem
+import net.minecraft.world.item.BrushItem
+import net.minecraft.world.item.BucketItem
+import net.minecraft.world.item.EndCrystalItem
+import net.minecraft.world.item.FireChargeItem
+import net.minecraft.world.item.FlintAndSteelItem
+import net.minecraft.world.item.HangingEntityItem
+import net.minecraft.world.item.Item
+import net.minecraft.world.item.MinecartItem
+import net.minecraft.world.item.ShearsItem
+import net.minecraft.world.item.SpawnEggItem
+import net.minecraft.world.item.WindChargeItem
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import prd.minecraft.suit.command.ZoneCommand
+import prd.minecraft.suit.zone.ZonePermission
+import java.time.Instant
 
 class ZoneMixinAndWithdrawGuardTest {
 
@@ -30,6 +50,80 @@ class ZoneMixinAndWithdrawGuardTest {
 
         // THROW: allowed (never inserts into container)
         assertTrue(ZoneWithdrawOnlyGuard.isClickAllowed(ContainerInput.THROW, isContainerSlot = true, isCarriedNonEmpty = false))
+    }
+
+    @Test
+    fun `INV-ZONE-002 empty-hand sneak never bypasses container access and WITHDRAW_ONLY expires strictly at graceEndsAt`() {
+        // Sneaking with BOTH hands empty still opens containers in vanilla -> must NOT skip container check!
+        assertFalse(
+            ZoneWithdrawOnlyGuard.shouldSkipBlockUseWhenSneaking(
+                isSecondaryUseActive = true,
+                isMainHandEmpty = true,
+                isOffHandEmpty = true
+            )
+        )
+        // Sneaking with at least one non-empty hand skips block use (places block / uses item instead)
+        assertTrue(
+            ZoneWithdrawOnlyGuard.shouldSkipBlockUseWhenSneaking(
+                isSecondaryUseActive = true,
+                isMainHandEmpty = false,
+                isOffHandEmpty = true
+            )
+        )
+        assertTrue(
+            ZoneWithdrawOnlyGuard.shouldSkipBlockUseWhenSneaking(
+                isSecondaryUseActive = true,
+                isMainHandEmpty = true,
+                isOffHandEmpty = false
+            )
+        )
+        assertFalse(
+            ZoneWithdrawOnlyGuard.shouldSkipBlockUseWhenSneaking(
+                isSecondaryUseActive = false,
+                isMainHandEmpty = false,
+                isOffHandEmpty = false
+            )
+        )
+
+        val graceEnds = Instant.parse("2026-12-02T12:00:00Z")
+        assertTrue(ZoneWithdrawOnlyGuard.isSessionActive(graceEnds, graceEnds.minusMillis(1)))
+        assertFalse(ZoneWithdrawOnlyGuard.isSessionActive(graceEnds, graceEnds))
+        assertFalse(ZoneWithdrawOnlyGuard.isSessionActive(graceEnds, graceEnds.plusSeconds(1)))
+    }
+
+    @Test
+    fun `C-2 non-BlockItem world-modifying items are classified for evaluateBlockPlace enforcement and ACL mask parses cleanly`() {
+        val protectedClasses = listOf(
+            BlockItem::class.java,
+            BucketItem::class.java,
+            FlintAndSteelItem::class.java,
+            FireChargeItem::class.java,
+            EndCrystalItem::class.java,
+            ArmorStandItem::class.java,
+            HangingEntityItem::class.java,
+            MinecartItem::class.java,
+            BoatItem::class.java,
+            BoneMealItem::class.java,
+            SpawnEggItem::class.java,
+            ShearsItem::class.java,
+            BrushItem::class.java,
+            WindChargeItem::class.java
+        )
+        for (cls in protectedClasses) {
+            assertTrue(
+                ZoneEnforcementController.isWorldModifyingItemClass(cls),
+                "Expected ${cls.simpleName} to be classified as world-modifying"
+            )
+        }
+        assertFalse(ZoneEnforcementController.isWorldModifyingItemClass(Item::class.java))
+
+        assertEquals(
+            ZonePermission.ENTRY.bit or ZonePermission.CONTAINER.bit,
+            ZoneCommand.parsePermissionMask("entry,container")
+        )
+        assertEquals(ZonePermission.ALL_MASK, ZoneCommand.parsePermissionMask("ALL"))
+        assertNull(ZoneCommand.parsePermissionMask("INVALID_PERM"))
+        assertNull(ZoneCommand.parsePermissionMask(" , "))
     }
 
     @Test

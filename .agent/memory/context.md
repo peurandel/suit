@@ -19,8 +19,8 @@
   - `:combat-ballistics` (Stage 3 대기)
   - `:suit-game` (`prd.minecraft.suit`): `Suit`, `event`, `world`(`ZoneEnforcementController`·`MothershipSafezone` 브릿지), `mixin`(기존 5종 + 구역 방어 9종), `config`, `bazaar`, `exosuit`, `gui`, `command`(`ZoneCommand` 포함)
 
-## 최근 검증 상태 (`2026-12-02`, Phase 3P Stage 2 완료 기준)
-- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16.15 (`SUIT_TEST_DB_*`)에서 `./gradlew test build --no-daemon --rerun-tasks` 통과 — **34개 스위트 총 144/144 통과, skipped 0건, Kotlin 경고 0건, `git diff --check` 통과** (신규 `ZoneProtectionEngineTest` 5/5, `ZonePostgresConcurrencyIntegrationTest` 4/4, `ZoneMixinAndWithdrawGuardTest` 2/2 포함)
+## 최근 검증 상태 (`2026-12-02`, Phase 3P Stage 2 완료 + 리뷰 하드닝 기준)
+- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16.15 (`SUIT_TEST_DB_*`)에서 `./gradlew test build --no-daemon --rerun-tasks` 통과 — **34개 스위트 총 148/148 통과, skipped 0건, Kotlin 경고 0건, `git diff --check` 통과** (신규 `ZoneProtectionEngineTest` 6/6, `ZonePostgresConcurrencyIntegrationTest` 5/5, `ZoneMixinAndWithdrawGuardTest` 4/4 포함)
 - **불변조건**: [invariants.md](../invariants.md) 기준 **35/35 `VERIFIED`** (기존 30/30 + `INV-ZONE-001 ~ 005`; 글리치 감사 `C-2`/`H-10` 안전구역 항목 완전 종결)
 
 ## 활성 계획·스펙 인덱스

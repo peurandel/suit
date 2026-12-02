@@ -67,6 +67,9 @@ class ZoneService(
         if (!zoneType.isGuildOwned() && !isAdmin) {
             return ZoneActionResult.fail("행정/모선/차원 구역은 관리자만 생성할 수 있습니다.")
         }
+        validateBoundsLimits(bounds, isAdmin)?.let { return ZoneActionResult.fail(it) }
+
+        val effectivePriority = if (isAdmin) priority else defaultPriorityFor(zoneType)
 
         val result = try {
             db.dbQuery {
@@ -76,6 +79,41 @@ class ZoneService(
                         ?: return@dbQuery ZoneActionResult.fail("소유 길드가 존재하지 않습니다.")
                     if (!isAdmin && (actorUuid == null || !hasGuildPermission(jdbc, actorUuid, ownerGuildId, leaderUuid, GuildPermission.ZONE_MANAGE))) {
                         return@dbQuery ZoneActionResult.fail("길드 구역 관리(ZONE_MANAGE) 권한이 없습니다.")
+                    }
+                }
+
+                // Serialize bounded root-zone creation per dimension and forbid 3D overlap across root zones (INV-ZONE-005)
+                if (zoneType != ZoneType.DIMENSION) {
+                    acquireDimensionRootLock(jdbc, dimensionId)
+                    val existingRoots = loadBoundedRootZonesInDimension(jdbc, dimensionId)
+                    var hasExplicitMothership = false
+                    for (existing in existingRoots) {
+                        if (existing.zoneType == ZoneType.MOTHERSHIP) {
+                            hasExplicitMothership = true
+                        }
+                        if (existing.bounds.overlaps(bounds)) {
+                            return@dbQuery ZoneActionResult.fail(
+                                "새 구역이 기존 루트 구역('${existing.zoneKey}')과 3D 공간에서 겹칩니다 (INV-ZONE-005)."
+                            )
+                        }
+                    }
+                    // Guard virtual Mothership fallback when no explicit DB MOTHERSHIP exists yet
+                    if (!isAdmin && !hasExplicitMothership) {
+                        val virtualMs = snapshotCache.currentVirtualMothership()
+                        if (virtualMs != null && virtualMs.enabled && virtualMs.radius > 0.0 && virtualMs.dimensionId == dimensionId) {
+                            val virtualBounds = ZoneBounds.CylinderY(
+                                centerX = virtualMs.centerX,
+                                centerZ = virtualMs.centerZ,
+                                radius = virtualMs.radius,
+                                minY = -2048,
+                                maxY = 2048
+                            )
+                            if (virtualBounds.overlaps(bounds)) {
+                                return@dbQuery ZoneActionResult.fail(
+                                    "모선 안전구역(Mothership) 영역과 겹쳐서 길드 구역을 생성할 수 없습니다 (INV-ZONE-005)."
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -92,7 +130,7 @@ class ZoneService(
                     ownerUserUuid = ownerUserUuid,
                     dimensionId = dimensionId,
                     bounds = bounds,
-                    priority = priority,
+                    priority = effectivePriority,
                     trespassPolicy = trespassPolicy,
                     trespassGraceSeconds = trespassGraceSeconds,
                     evictionPoint = evictionPoint,
@@ -129,7 +167,7 @@ class ZoneService(
                         ownerUserUuid = ownerUserUuid,
                         dimensionId = dimensionId,
                         bounds = bounds,
-                        priority = priority,
+                        priority = effectivePriority,
                         operationalState = ZoneOperationalState.SAFE_HARBOR,
                         stateReason = null,
                         stateExpiresAt = null,
@@ -183,6 +221,7 @@ class ZoneService(
         if (trespassGraceSeconds !in 0..300) {
             return ZoneActionResult.fail("무단 침입 유예 시간은 0~300초 사이여야 합니다.")
         }
+        validateBoundsLimits(bounds, isAdmin)?.let { return ZoneActionResult.fail(it) }
 
         val result = try {
             db.dbQuery {
@@ -223,7 +262,7 @@ class ZoneService(
                     }
                 }
 
-                val effectivePriority = priority ?: (parent.priority + 50)
+                val effectivePriority = if (isAdmin) (priority ?: (parent.priority + 50)) else (parent.priority + 50)
                 val effectiveEvict = evictionPoint ?: parent.evictionPoint
                 val zoneId = UUID.randomUUID()
 
@@ -913,6 +952,31 @@ class ZoneService(
             val zone = lockZoneForUpdate(jdbc, zoneId)
                 ?: return@dbQuery ZoneActionResult.fail("존재하지 않는 구역입니다.")
 
+            val now = evaluationNow ?: fetchDbNow(jdbc)
+            val currentEffectiveState = if (zone.stateExpiresAt != null && !now.isBefore(zone.stateExpiresAt)) {
+                ZoneOperationalState.SAFE_HARBOR
+            } else {
+                zone.operationalState
+            }
+
+            // Prevent defenders from canceling an active BREACHED or DUEL_COMBAT state early via MANUAL override (INV-ZONE-004)
+            if ((currentEffectiveState == ZoneOperationalState.BREACHED || currentEffectiveState == ZoneOperationalState.DUEL_COMBAT) &&
+                targetState != currentEffectiveState &&
+                !(isAdmin && reason == ZoneStateReason.ADMIN_OVERRIDE)
+            ) {
+                val warAlreadyEnded = currentEffectiveState == ZoneOperationalState.BREACHED &&
+                    zone.stateReason == ZoneStateReason.WAR_SHIELD_TIMER &&
+                    zone.ownerGuildId != null &&
+                    !hasAnyActiveWar(jdbc, zone.ownerGuildId)
+                if (!warAlreadyEnded) {
+                    return@dbQuery ZoneActionResult.fail(
+                        "진행 중인 ${currentEffectiveState.name} 상태는 종료 시각 이전에 수동으로 해제할 수 없습니다 (INV-ZONE-004)."
+                    )
+                }
+            }
+
+            var effectiveDuration: Duration? = duration
+
             if (targetState == ZoneOperationalState.BREACHED && zone.zoneType.isSiegeableGuildRoot()) {
                 when (reason) {
                     ZoneStateReason.ADMIN_OVERRIDE -> {
@@ -922,20 +986,34 @@ class ZoneService(
                         if (!isAdmin && (actorUuid == null || !canManageZone(jdbc, actorUuid, false, zone, leaderUuid))) {
                             return@dbQuery ZoneActionResult.fail("결투 상태 전환 권한이 없습니다.")
                         }
+                        effectiveDuration = duration ?: DEFAULT_DUEL_DURATION
                     }
                     ZoneStateReason.WAR_SHIELD_TIMER -> {
                         val ownerGuildId = zone.ownerGuildId
                             ?: return@dbQuery ZoneActionResult.fail("길드 소유 구역이 아닙니다.")
                         val schedule = loadShieldSchedule(jdbc, zoneId)
                             ?: return@dbQuery ZoneActionResult.fail("방어막 취약 시간대 스케줄이 설정되지 않았습니다.")
-                        val now = evaluationNow ?: fetchDbNow(jdbc)
-                        val oldestWar = findOldestActiveWarUpdatedAt(jdbc, ownerGuildId)
-                            ?: return@dbQuery ZoneActionResult.fail("활성 전쟁(WAR)이 없어 BREACHED로 전환할 수 없습니다 (INV-ZONE-004).")
-                        if (!ZoneShieldEvaluator.isWarPastGrace(oldestWar, schedule.warGraceHours, now)) {
+                        val relevantWarUpdatedAt = if (isAdmin) {
+                            findOldestActiveWarUpdatedAt(jdbc, ownerGuildId)
+                                ?: return@dbQuery ZoneActionResult.fail("활성 전쟁(WAR)이 없어 BREACHED로 전환할 수 없습니다 (INV-ZONE-004).")
+                        } else {
+                            val caller = actorUuid
+                                ?: return@dbQuery ZoneActionResult.fail("전쟁 공성 전환에는 인증된 공격측 길드원 신원이 필요합니다.")
+                            findActiveWarUpdatedAtForActor(jdbc, caller, ownerGuildId)
+                                ?: return@dbQuery ZoneActionResult.fail("대상 길드와 활성 전쟁(WAR) 중인 적대 길드원만 BREACHED 공성을 개시할 수 있습니다 (INV-ZONE-004).")
+                        }
+                        if (!ZoneShieldEvaluator.isWarPastGrace(relevantWarUpdatedAt, schedule.warGraceHours, now)) {
                             return@dbQuery ZoneActionResult.fail("전쟁 유예 시간(${schedule.warGraceHours}시간)이 아직 종료되지 않았습니다 (INV-ZONE-004).")
                         }
-                        if (!ZoneShieldEvaluator.isInsideVulnerabilityWindow(schedule, now)) {
-                            return@dbQuery ZoneActionResult.fail("현재 시각은 방어측 방어막 취약 시간대(Shield Timer)가 아닙니다 (INV-ZONE-004).")
+                        val remainingWindow = ZoneShieldEvaluator.remainingVulnerabilityDuration(schedule, now)
+                            ?: return@dbQuery ZoneActionResult.fail("현재 시각은 방어측 방어막 취약 시간대(Shield Timer)가 아닙니다 (INV-ZONE-004).")
+                        // Strictly bound BREACHED duration to the remaining Shield Timer window (never permanent NULL!)
+                        effectiveDuration = if (duration == null) {
+                            remainingWindow
+                        } else if (duration > remainingWindow) {
+                            remainingWindow
+                        } else {
+                            duration
                         }
                     }
                     ZoneStateReason.MANUAL -> {
@@ -946,9 +1024,12 @@ class ZoneService(
                 if (!isAdmin && (actorUuid == null || !canManageZone(jdbc, actorUuid, false, zone, leaderUuid))) {
                     return@dbQuery ZoneActionResult.fail("구역 운용 상태를 변경할 권한이 없습니다.")
                 }
+                if (targetState == ZoneOperationalState.DUEL_COMBAT && effectiveDuration == null && !isAdmin) {
+                    effectiveDuration = DEFAULT_DUEL_DURATION
+                }
             }
 
-            if (duration == null) {
+            if (effectiveDuration == null) {
                 jdbc.prepareStatement(
                     """
                     UPDATE zones
@@ -961,6 +1042,20 @@ class ZoneService(
                     stmt.setObject(3, zoneId)
                     stmt.executeUpdate()
                 }
+            } else if (evaluationNow != null) {
+                jdbc.prepareStatement(
+                    """
+                    UPDATE zones
+                    SET operational_state = ?, state_reason = ?, state_expires_at = ?, updated_at = NOW()
+                    WHERE zone_id = ?
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setString(1, targetState.name)
+                    stmt.setString(2, reason.name)
+                    stmt.setTimestamp(3, Timestamp.from(evaluationNow.plus(effectiveDuration)))
+                    stmt.setObject(4, zoneId)
+                    stmt.executeUpdate()
+                }
             } else {
                 jdbc.prepareStatement(
                     """
@@ -971,7 +1066,7 @@ class ZoneService(
                 ).use { stmt ->
                     stmt.setString(1, targetState.name)
                     stmt.setString(2, reason.name)
-                    stmt.setLong(3, duration.toMillis())
+                    stmt.setLong(3, effectiveDuration.toMillis())
                     stmt.setObject(4, zoneId)
                     stmt.executeUpdate()
                 }
@@ -1255,15 +1350,75 @@ class ZoneService(
         }
     }
 
+    private fun validateBoundsLimits(bounds: ZoneBounds, isAdmin: Boolean): String? {
+        if (bounds is ZoneBounds.Dimension) return null
+        val maxHorizontal = if (isAdmin) ADMIN_MAX_HORIZONTAL_SPAN else GUILD_MAX_HORIZONTAL_SPAN
+        val maxVertical = if (isAdmin) ADMIN_MAX_VERTICAL_SPAN else GUILD_MAX_VERTICAL_SPAN
+        val maxChunks = if (isAdmin) ADMIN_MAX_BOUNDING_CHUNKS else GUILD_MAX_BOUNDING_CHUNKS
+        val maxRadius = if (isAdmin) ADMIN_MAX_CYLINDER_RADIUS else GUILD_MAX_CYLINDER_RADIUS
+
+        if (bounds is ZoneBounds.CylinderY && bounds.radius > maxRadius) {
+            return "원통 구역 반지름은 최대 ${maxRadius.toInt()}블록을 초과할 수 없습니다."
+        }
+        if (bounds is ZoneBounds.Polygon2DWithY && bounds.vertices.size > MAX_POLYGON_VERTICES) {
+            return "다각형 구역 꼭짓점은 최대 ${MAX_POLYGON_VERTICES}개 이하여야 합니다."
+        }
+        if (bounds.spanX() > maxHorizontal || bounds.spanZ() > maxHorizontal) {
+            return "구역의 수평(X/Z) 크기는 최대 ${maxHorizontal}블록을 초과할 수 없습니다."
+        }
+        if (bounds.spanY() > maxVertical) {
+            return "구역의 수직(Y) 높이는 최대 ${maxVertical}블록을 초과할 수 없습니다."
+        }
+        if (bounds.boundingChunkCount() > maxChunks) {
+            return "구역이 점유하는 청크 면적(${bounds.boundingChunkCount()})이 허용 상한(${maxChunks}청크)을 초과합니다."
+        }
+        return null
+    }
+
+    private fun acquireDimensionRootLock(jdbc: Connection, dimensionId: String) {
+        jdbc.prepareStatement("SELECT pg_advisory_xact_lock(hashtext(?))").use { stmt ->
+            stmt.setString(1, "suit:zone:root:$dimensionId")
+            stmt.executeQuery().use { it.next() }
+        }
+    }
+
+    private fun loadBoundedRootZonesInDimension(jdbc: Connection, dimensionId: String): List<ZoneRecord> {
+        val list = ArrayList<ZoneRecord>()
+        jdbc.prepareStatement(
+            """
+            SELECT zone_id, zone_key, display_name, zone_type, subzone_role, parent_zone_id,
+                   owner_guild_id, owner_user_uuid, dimension_id, shape_type,
+                   min_x, min_y, min_z, max_x, max_y, max_z,
+                   center_x, center_z, radius, polygon_points_json,
+                   priority, operational_state, state_reason, state_expires_at,
+                   trespass_policy, trespass_grace_seconds,
+                   evict_dimension_id, evict_x, evict_y, evict_z
+            FROM zones
+            WHERE dimension_id = ?
+              AND parent_zone_id IS NULL
+              AND zone_type <> 'DIMENSION'
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setString(1, dimensionId)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) list.add(readZoneRecord(rs))
+            }
+        }
+        return list
+    }
+
     private fun hasActiveOrGraceLease(jdbc: Connection, zoneId: UUID): Boolean =
         jdbc.prepareStatement(
             """
             SELECT 1 FROM zone_leases
-            WHERE zone_id = ? AND revoked_at IS NULL AND grace_ends_at > NOW()
+            WHERE revoked_at IS NULL
+              AND grace_ends_at > NOW()
+              AND (zone_id = ? OR zone_id IN (SELECT zone_id FROM zones WHERE parent_zone_id = ?))
             LIMIT 1
             """.trimIndent()
         ).use { stmt ->
             stmt.setObject(1, zoneId)
+            stmt.setObject(2, zoneId)
             stmt.executeQuery().use { it.next() }
         }
 
@@ -1292,6 +1447,29 @@ class ZoneService(
             stmt.setObject(2, guildId)
             stmt.executeQuery().use { rs ->
                 if (rs.next()) rs.getTimestamp("oldest_war")?.toInstant() else null
+            }
+        }
+
+    private fun findActiveWarUpdatedAtForActor(jdbc: Connection, actorUuid: UUID, defenderGuildId: UUID): Instant? =
+        jdbc.prepareStatement(
+            """
+            SELECT gd.updated_at
+            FROM guild_members gm
+            JOIN guild_diplomacy gd
+              ON gd.status = 'WAR'
+             AND (
+                 (gd.guild_a = gm.guild_id AND gd.guild_b = ?)
+                 OR (gd.guild_b = gm.guild_id AND gd.guild_a = ?)
+             )
+            WHERE gm.user_uuid = ?
+            LIMIT 1
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, defenderGuildId)
+            stmt.setObject(2, defenderGuildId)
+            stmt.setObject(3, actorUuid)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) rs.getTimestamp("updated_at")?.toInstant() else null
             }
         }
 
@@ -1374,11 +1552,23 @@ class ZoneService(
         val MAX_GRACE_DURATION: Duration = Duration.ofDays(7)
         val MAX_BAN_DURATION: Duration = Duration.ofDays(365)
         val MAX_STATE_DURATION: Duration = Duration.ofDays(7)
+        val DEFAULT_DUEL_DURATION: Duration = Duration.ofMinutes(30)
+
+        const val GUILD_MAX_HORIZONTAL_SPAN: Long = 256L
+        const val GUILD_MAX_VERTICAL_SPAN: Long = 384L
+        const val GUILD_MAX_BOUNDING_CHUNKS: Long = 512L
+        const val GUILD_MAX_CYLINDER_RADIUS: Double = 128.0
+
+        const val ADMIN_MAX_HORIZONTAL_SPAN: Long = 2048L
+        const val ADMIN_MAX_VERTICAL_SPAN: Long = 4096L
+        const val ADMIN_MAX_BOUNDING_CHUNKS: Long = 16384L
+        const val ADMIN_MAX_CYLINDER_RADIUS: Double = 1024.0
+        const val MAX_POLYGON_VERTICES: Int = 64
 
         fun defaultPriorityFor(zoneType: ZoneType): Int = when (zoneType) {
             ZoneType.DIMENSION -> 0
-            ZoneType.MOTHERSHIP -> 10
-            ZoneType.ADMIN_PUBLIC -> 20
+            ZoneType.MOTHERSHIP -> 50
+            ZoneType.ADMIN_PUBLIC -> 40
             ZoneType.GUILD_SHIP -> 20
             ZoneType.GUILD_OUTPOST -> 30
             ZoneType.GUILD_SUBZONE -> 80
