@@ -76,3 +76,20 @@
   - `ADR-011/012` 기존 코드 정합화 및 후속 리뷰 하드닝: `SuitDefenseMitigation`(실탄/폭발 방호·음파 관통·반동 저감 및 `resolveAuthorizedLoadout` 중복·암호키 권한 검증 통일), `ServerGamePacketListenerCombatMixin` 4개 패킷 핸들러 `PacketUtils.ensureRunningOnSameThread` 직후(`At.Shift.AFTER`) 서버 스레드 주입 및 `MAIN_HAND` 단일화, `WorkbenchInventory`/`SuitArmoryGui` 암호화 슈트 키 미보유 시 재튜닝 차단(`INV-CIPHER-KEY`), `SuitArmoryService.tuneExistingSuitInternal` `expectedTuningCount` 낙관적 락(CAS) 및 페이로드 `tuningCount` 동기화, `MothershipSafezone` 우선 등록 및 전투 모드 해제 시 `onSuitUnequipped` 즉시 스케일 초기화.
 - **검증 (`2026-12-01`, 격리 PostgreSQL 16 `SUIT_TEST_DB_*`)**: **18개 스위트 총 81/81 통과, skipped 0건, `28/28 INV VERIFIED`**:
   - 신규 `WorkbenchSessionAndDetachTest` (8/8 — 분리 컴포넌트·암호화 키 재튜닝·방호 권한·Mixin 바이트코드 주입 지점 검증), 신규 `ArmoryCommitAtomicityPostgresIntegrationTest` (9/9 — 6대 장애/경합 시나리오 + `V6` 제약·롤백→재적용 + `/suit core buy` 3단계 지급 + 8스레드 구버전 캐리어 `tuning_count` CAS 경합), 기존 16개 스위트 (64/64).
+
+---
+
+## 글리치 감사 보안 하드닝 `CRITICAL` · `HIGH` · `MEDIUM` · `LOW` 일부 (`2026-12-01 ~ 02`, PR #1)
+- **작업 브랜치**: `fix/critical-glitch-hardening` → `develop` 머지 (`736284c`, PR #1)
+- **주요 커밋**: `b996d6c` (`CRITICAL` `C-1`, `C-3 ~ C-9`), `cc0af0a` (`HIGH` `H-1 ~ H-10`, 모선 안전구역 항목 제외), `80bdc27` (`MEDIUM` `M-1 ~ M-9`, `LOW` `L-3`/`L-4`)
+- **이관 항목**: 모선 안전구역 전면 보호 `C-2` 및 `H-10` 안전구역 부분 → `Phase 3P Stage 2 (zone-protection)`
+- **검증 (`2026-12-01`, 격리 PostgreSQL 16 `SUIT_TEST_DB_*`)**: `CRITICAL` 후 20개 스위트 91/91 → `HIGH` 후 22개 스위트 100/100 → `MEDIUM` 후 **24개 스위트 116/116 통과, skipped 0건, Kotlin 경고 0건, `28/28 INV VERIFIED`** (신규 `HighSecurityHardeningTest`, `HighSecurityBazaarPostgresIntegrationTest`, `MediumSecurityHardeningTest` 9/9, `MediumSecurityPostgresIntegrationTest` 7/7 포함)
+
+---
+
+## ADR-015 `Phase 3P` 착수 전 기획 최신화 (`2026-12-02`)
+- **작업 브랜치**: `feature/docs-sync-phase3p`
+- **핵심 내용**:
+  - `ADR-015` 채택: 행성 길드 거점(`GUILD_OUTPOST`)에 길드 함선과 동일한 보호 상태 머신 적용(`ADR-012` 결정 2 개정, 미등록 야생·보존 문화재는 기존 정책 유지), 길드 RBAC·외교·용병 계약을 `Phase 3B` → `Phase 3P Stage 1`로 이관, 전투 핫바 `1=주장비, 2..N=전술/유틸, 9=해제` 표기 통일.
+  - [platform_foundation_plan.md](../plans/platform_foundation_plan.md)에 `GUILD_OUTPOST` 계층·`INV-ZONE-004` 추가, Stage 0 회귀 기준선을 `116/116`으로 갱신, 잔여 감사 항목 문구 정정.
+  - `context.md` 작업 브랜치(PR #1 머지 후 `develop`) 및 상위 기획 스펙(`system_design_v2`, `feature_space_and_suit`, `phase3_core_armory_and_parts_spec`, `suit_and_weapon_design_v1.1`) 동기화.

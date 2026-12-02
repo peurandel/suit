@@ -1,6 +1,6 @@
 # Suit Mod Roadmap & Tasks
 
-> 기준: Minecraft `26.3` (Unobfuscated) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-013`)
+> 기준: Minecraft `26.3` (Unobfuscated) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-015`)
 > 완료된 Phase의 상세 체크리스트와 검증 기록은 [phases.md](../history/phases.md)에 보관합니다.
 
 ## 완료된 단계 요약 (Archived in `.agent/history/phases.md`)
@@ -14,6 +14,7 @@
 | **Phase 3A-1** | 데이터 주도 부품 레지스트리, 물리 코어·부품·4부위 갑옷 무기고 설비, `웅크리기+F` 전투 핫바, 사망 드롭 | `V5` / `64/64` (`28/28 INV`) | [phases.md](../history/phases.md#phase-3a-1-물리-무기고데이터-주도-부품전투-모드사망-드롭-adr-011) |
 | **비전 정렬** | `ADR-012` 마스터 비전 정렬 & `.agent/history/` 아카이브 체계 도입 | `4091919`, `db06aab` | [phases.md](../history/phases.md#adr-012-마스터-비전로드맵-문서-동기화-2026-12-01) |
 | **Phase 3A-1.5** | 무기고 DB↔GUI 원자성(`armory_deliveries`), `V6` 양방향 FK·`DESTROYED` CHECK, 워크벤치 4분할, `ADR-011/012` 정합화 및 Mixin/암호키/CAS 하드닝 | `V6` / `81/81` (`28/28 INV`) | [phases.md](../history/phases.md#phase-3a-15-무기고-원자성-하드닝--책임-분리--v6-db-무결성--adr-011012-기획-정합화-adr-013-2026-12-01) |
+| **기획 최신화** | `Phase 3P` 착수 전 `ADR-015`(행성 길드 거점 보호·길드 RBAC/외교 이관·핫바 표기 통일) 및 기준선 `116/116` 반영 | 문서 전용 | [phases.md](../history/phases.md#adr-015-phase-3p-착수-전-기획-최신화-2026-12-02) |
 
 ---
 
@@ -21,9 +22,9 @@
 
 ### Phase 3P (Platform Foundation): 멀티모듈 · 통합 사회 · 보호구역 · TaCZ 전투 플랫폼 (최우선 다음 구현 대상 — `ADR-014`)
 > 상세 계획서: [platform_foundation_plan.md](platform_foundation_plan.md)
-- [ ] **Stage 0 — Gradle 멀티모듈 전환**: `core-design` / `social` / `zone-protection` / `combat-ballistics` / `suit-game` 단방향 DAG 분리 및 기존 100/100 회귀 검증
-- [ ] **Stage 1 — `social` (통합 사회적 관계 & IFF)**: 친구·차단·파티/소대(4~8인)·길드 RBAC·길드 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`/`MERCENARY`), O(1) 결정론적 IFF 우선순위 리졸버 (`V7`)
-- [ ] **Stage 2 — `zone-protection` (계층형 3D 보호구역 & 함선 보호)**: 부모-자식 상속·우선순위·청크 해시 공간 인덱스, 함선 상태 머신(`SAFE_HARBOR`/`RESTRICTED`/`DUEL_COMBAT`/`BREACHED`), 만료형 임대/승선권 ACL, 경계 교차 방어(쌍방향 PvP·전투 태그 진입 차단·피스톤/폭발/유체/화재/NPC 보호)로 `C-2` 및 `H-10` 안전구역 항목 완전 종결 (`V8`)
+- [ ] **Stage 0 — Gradle 멀티모듈 전환**: `core-design` / `social` / `zone-protection` / `combat-ballistics` / `suit-game` 단방향 DAG 분리 및 기존 116/116 (24개 스위트) 회귀 검증
+- [ ] **Stage 1 — `social` (통합 사회적 관계 & IFF)**: 친구·차단·파티/소대(4~8인)·길드 RBAC·길드 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`/`MERCENARY`)·용병 계약(`ADR-015`: 구 `Phase 3B` 범위 이관), O(1) 결정론적 IFF 우선순위 리졸버 (`V7`)
+- [ ] **Stage 2 — `zone-protection` (계층형 3D 보호구역 & 함선·행성 길드 거점 보호)**: 부모-자식 상속·우선순위·청크 해시 공간 인덱스, 함선·행성 길드 거점(`GUILD_OUTPOST`, `ADR-015`) 공통 상태 머신(`SAFE_HARBOR`/`RESTRICTED`/`DUEL_COMBAT`/`BREACHED`), 만료형 임대/승선권 ACL, 경계 교차 방어(쌍방향 PvP·전투 태그 진입 차단·피스톤/폭발/유체/화재/NPC 보호)로 `C-2` 및 `H-10` 안전구역 항목 완전 종결 (`V8`)
 - [ ] **Stage 3 — `combat-ballistics` (TaCZ 기반 통합 서버사이드 전투)**: 순수 바닐라+Polymer 가상 탄도체(탄속·낙차·거리 감쇠·부위별 히트박스·`armor_ignore`·엄폐물 관통·히트스캔), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물, 탄환 전용 i-frame 우회 및 150ms 핑 보정, 슈트 포구/보병 총기/포탑/함선 무장 통합 (`V9`)
 - [ ] **Stage 4 (후속 보류) — `core-design` (디자인 언어 & 텔레메트리 UX)**: 시각 톤·컬러 토큰·HUD 채널 규격·리소스팩 글리프(핵심 3축 구축 후 `/grill-me` 정렬)
 
@@ -36,7 +37,7 @@
 ### Phase 3B: 사회·3계층 함선·노-레드스톤 산업 기반 (`ADR-012`)
 - [ ] 모선 소형 개인 락커 및 길드 슈트 복호화/Rekey 전용 GUI·월드 설비 블록
 - [ ] 무법자 누더기 리그 4슬롯 비트마스크 및 비정형 경매장(Auction House)
-- [ ] 길드 조직(공동 금고·RBAC·외교/용병 계약 — 의회 정치 분리) 및 3계층 함선 인스턴스(길드 함선·승선권/객실 임대·소형 개인정) + 선체 영속·모듈 파손형 결투
+- [ ] 길드 공동 금고 및 3계층 함선 인스턴스(길드 함선·승선권/객실 임대·소형 개인정) + 선체 영속·모듈 파손형 결투 (길드 RBAC·외교·용병 계약은 `Phase 3P Stage 1`로 이관 — `ADR-015`, 의회 정치 분리 유지)
 - [ ] 노-레드스톤 Polymer 산업 설비 블록 기초(수경 농장·정련기·조립기 시간차 지연 연산)
 
 ### Phase 4: 등급별 행성·AI 경제·의회·언론·건축 이설 & 대격변 소프트 시즌 (`ADR-012`)
