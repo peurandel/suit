@@ -105,3 +105,14 @@
 - **검증 (`2026-12-02`, OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 `SUIT_TEST_DB_*`)**:
   - `./gradlew clean test build --no-daemon --rerun-tasks` 통과: **29개 스위트 121/121 통과, 0 skipped, Kotlin 경고 0건** (`core-design` 1/1, `social` 1/1, `zone-protection` 1/1, `combat-ballistics` 1/1, `suit-game` 117/117).
   - `jar tf suit-game/build/libs/suit-0.1.0-SNAPSHOT.jar`에서 `META-INF/jars/` 내 4개 플랫폼 모듈 JAR + `sgui` + `polymer-core` 포함 확인.
+
+---
+
+## Phase 3P Stage 1: `:social` 통합 사회적 관계 & O(1) 결정론적 IFF (`ADR-014`/`ADR-015`, `2026-12-02`)
+- **작업 브랜치**: `feature/phase3p-stage1-social`
+- **핵심 구현**:
+  - 공용 DB/스레드 기반(`DatabaseConfig`, `DatabaseManager`, `UsersTable`, `UserRepository`, `ServerSessionGuard`, `V1__create_users_table.sql`)을 패키지명 유지 상태로 `:core-design`으로 추출(`api` 노출).
+  - `V7__create_social_tables.sql` (+ `rollback/V7__rollback_social_tables.sql`): `social_friends`(정규화 `user_a < user_b`), `social_blocks`, `guilds`, `guild_roles`, `guild_members`(PK `user_uuid` + `(guild_id, role_id)` 복합 FK), `guild_diplomacy`(`guild_a < guild_b`), `guild_mercenary_contracts`.
+  - `SocialModels`(`GuildPermission` 8종 RBAC 비트마스크), `PartyManager`(4~8인, 재접속 유예, 친선 사격 토글, `AtomicReference<PartySnapshot>`), `SocialSnapshotCache`(`Mutex` 직렬 갱신 + `AtomicReference` 무잠금 O(1) 조회), `SocialIffResolver`(우선순위 `SAME_PARTY` > `SAME_GUILD_OR_MERC` > `ALLIED_GUILD` > `FRIEND` [전투/구역 비우회] > `WAR`/`HOSTILE`/`NEUTRAL`), `SocialService`(`SELECT ... FOR UPDATE` 기반 `INV-SOC-001` 원자성), `SocialRuntime` 및 `Suit.kt` 기동 프리로드/종료 정리 연동.
+- **검증 (`2026-12-02`, OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 `SUIT_TEST_DB_*`)**:
+  - `./gradlew test build --no-daemon --rerun-tasks` 통과: **31개 스위트 129/129 통과, 0 skipped, Kotlin 경고 0건, `30/30 INV VERIFIED`** (`SocialIffAndPartyTest` 3/3, `SocialPostgresConcurrencyIntegrationTest` 5/5 — 8스레드 동시 창설·가입, 위임 vs 해산 `FOR UPDATE` 경합, 양방향 외교 데드락 회피, `V7` 롤백→재적용 포함).

@@ -27,6 +27,7 @@ import prd.minecraft.suit.exosuit.SuitFlightController
 import prd.minecraft.suit.exosuit.SuitItems
 import prd.minecraft.suit.exosuit.SuitPartRegistry
 import prd.minecraft.suit.gui.SuitArmoryGui
+import prd.minecraft.suit.social.SocialRuntime
 import prd.minecraft.suit.thread.ServerSessionGuard
 import prd.minecraft.suit.world.MothershipSafezone
 
@@ -76,6 +77,8 @@ object Suit : ModInitializer {
                 runCatching { SuitBlueprintRegistry.loadFromDatabase(handle) }
                     .onFailure { ex -> logger.error("Failed to load SuitBlueprintRegistry from PostgreSQL; using defaults", ex) }
                 SuitPartRegistry.loadFromDatabaseOrFallback(handle)
+                runCatching { SocialRuntime.preloadFromDatabase(handle) }
+                    .onFailure { ex -> logger.error("Failed to preload SocialRuntime snapshot from PostgreSQL; using empty snapshot", ex) }
                 DatabaseManager.publishHandle(handle, config)
             }
         }
@@ -132,6 +135,7 @@ object Suit : ModInitializer {
             }
             ServerSessionGuard.clearServerThread()
             ioScope.cancel("Minecraft server stopping")
+            SocialRuntime.resetForShutdown()
             DatabaseManager.shutdown()
         }
     }
