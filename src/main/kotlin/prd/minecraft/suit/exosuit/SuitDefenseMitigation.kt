@@ -26,7 +26,9 @@ object SuitDefenseMitigation {
         loadout: SuitPartLoadout?,
         bypassArmor: Boolean = false
     ): Float {
-        if (rawDamage <= 0.0f || bypassArmor || loadout == null) return rawDamage.coerceAtLeast(0.0f)
+        if (!rawDamage.isFinite() || rawDamage <= 0.0f || bypassArmor || loadout == null) {
+            return if (rawDamage.isFinite()) rawDamage.coerceAtLeast(0.0f) else rawDamage
+        }
         val mitigation = loadout.ballisticMitigation.coerceIn(0.0, SuitAssemblyPolicy.MAX_BALLISTIC_MITIGATION)
         return (rawDamage * (1.0 - mitigation)).toFloat().coerceAtLeast(0.0f)
     }
@@ -38,7 +40,9 @@ object SuitDefenseMitigation {
         rawDamage: Float,
         loadout: SuitPartLoadout?
     ): Float {
-        if (rawDamage <= 0.0f || loadout == null) return rawDamage.coerceAtLeast(0.0f)
+        if (!rawDamage.isFinite() || rawDamage <= 0.0f || loadout == null) {
+            return if (rawDamage.isFinite()) rawDamage.coerceAtLeast(0.0f) else rawDamage
+        }
         val mitigation = loadout.explosionMitigation.coerceIn(0.0, SuitAssemblyPolicy.MAX_EXPLOSION_MITIGATION)
         return (rawDamage * (1.0 - mitigation)).toFloat().coerceAtLeast(0.0f)
     }
@@ -50,36 +54,40 @@ object SuitDefenseMitigation {
         baseRecoilImpulse: Double,
         loadout: SuitPartLoadout?
     ): Double {
-        if (baseRecoilImpulse <= 0.0) return 0.0
+        if (!baseRecoilImpulse.isFinite() || baseRecoilImpulse <= 0.0) return 0.0
         val reduction = loadout?.recoilReduction?.coerceIn(0.0, SuitAssemblyPolicy.MAX_RECOIL_REDUCTION) ?: 0.0
         return (baseRecoilImpulse * (1.0 - reduction)).coerceAtLeast(0.0)
     }
 
     /**
      * Pure deterministic gate determining whether a worn carrier is allowed to grant armor mitigation
-     * (`INV-CORE-ONCE` + `INV-CIPHER-KEY`). Returns null if missing, unauthorized/duplicate, or cipher-locked.
+     * (`INV-CORE-ONCE` + `INV-CIPHER-KEY` + `M-5` equip warmup).
+     * Returns null if missing, unauthorized/duplicate, cipher-locked, or still warming up.
      */
     fun resolveMitigationLoadout(
         carrier: SuitCarrierData?,
         isAuthorizedWearer: Boolean,
-        heldKeyUuids: Set<UUID>
+        heldKeyUuids: Set<UUID>,
+        warmupRemainingMs: Long = 0L
     ): SuitPartLoadout? {
         if (carrier == null || carrier.destroyed || !isAuthorizedWearer) return null
+        if (warmupRemainingMs > 0L) return null
         val loadout = carrier.loadout ?: return null
         if (!CipherKeyAuthorization.canOperateSuit(carrier.cipher, heldKeyUuids)) return null
         return loadout
     }
 
     /**
-     * Resolves an active, duplicate-free, cipher-unlocked exosuit loadout for [player], or null otherwise.
+     * Resolves an active, duplicate-free, cipher-unlocked, warmed-up exosuit loadout for [player], or null otherwise.
      * Shared across `LivingEntityHurtMixin` mitigation and [SuitWeaponController] raycast hit mitigation.
      */
     fun resolveAuthorizedLoadout(player: ServerPlayer): SuitPartLoadout? {
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
         val carrier = SuitCarrierCodec.readActiveFromStack(chest) ?: return null
         val isAuthorized = SuitFlightController.isActiveAuthorizedWearer(player, carrier.identity.suitUuid)
+        val warmupRemaining = SuitFlightController.getRemainingEquipWarmupMs(player)
         val heldKeys = if (carrier.cipher.isEncrypted) CipherKeyAuthorization.collectHeldKeyUuids(player) else emptySet()
-        return resolveMitigationLoadout(carrier, isAuthorized, heldKeys)
+        return resolveMitigationLoadout(carrier, isAuthorized, heldKeys, warmupRemaining)
     }
 
     /**
@@ -90,7 +98,7 @@ object SuitDefenseMitigation {
         damageSource: DamageSource,
         amount: Float
     ): Float {
-        if (amount <= 0.0f) return amount
+        if (!amount.isFinite() || amount <= 0.0f) return amount
         val isExplosion = damageSource.`is`(DamageTypeTags.IS_EXPLOSION)
         val isProjectile = damageSource.`is`(DamageTypeTags.IS_PROJECTILE)
         if (!isExplosion && !isProjectile) return amount

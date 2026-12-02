@@ -3,6 +3,7 @@ package prd.minecraft.suit.command
 import com.mojang.brigadier.arguments.IntegerArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
@@ -219,6 +220,10 @@ object SuitArmorySubcommand {
 
     private fun buyCore(source: CommandSourceStack, corePartId: String): Int {
         val player = source.playerOrException
+        if (Suit.isShuttingDown) {
+            source.sendFailure(Component.literal("[Suit Core] 서버 종료 중에는 물리 코어를 구매할 수 없습니다."))
+            return 0
+        }
         if (!ServerSessionGuard.isLivePlayer(player)) {
             source.sendFailure(Component.literal("[Suit Core] 사망 상태에서는 코어를 구매할 수 없습니다. 리스폰 후 다시 시도하세요."))
             return 0
@@ -282,6 +287,8 @@ object SuitArmorySubcommand {
                         )
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to purchase core {} for {}", corePartId, playerUuid, ex)
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
@@ -294,6 +301,10 @@ object SuitArmorySubcommand {
 
     private fun adminGiveArmoryStation(source: CommandSourceStack): Int {
         val player = source.playerOrException
+        if (!ServerSessionGuard.isLivePlayer(player)) {
+            source.sendFailure(Component.literal("[Suit Admin] 사망 상태에서는 아이템을 지급받을 수 없습니다."))
+            return 0
+        }
         val stack = ItemStack(SuitItems.ARMORY_STATION_ITEM, 1)
         val result = InventoryDelivery.insertUpTo(player.inventory, stack, 1)
         if (result.inserted == 0) {
@@ -309,6 +320,14 @@ object SuitArmorySubcommand {
 
     private fun adminMintCore(source: CommandSourceStack, corePartId: String): Int {
         val player = source.playerOrException
+        if (Suit.isShuttingDown) {
+            source.sendFailure(Component.literal("[Suit Admin] 서버 종료 중에는 코어를 발급할 수 없습니다."))
+            return 0
+        }
+        if (!ServerSessionGuard.isLivePlayer(player)) {
+            source.sendFailure(Component.literal("[Suit Admin] 사망 상태에서는 코어를 발급받을 수 없습니다."))
+            return 0
+        }
         val coreDef = SuitPartRegistry.findCore(corePartId)
         if (coreDef == null) {
             source.sendFailure(Component.literal("[Suit Admin] 알 수 없는 코어 ID입니다: $corePartId"))
@@ -334,6 +353,8 @@ object SuitArmorySubcommand {
                             .withStyle(ChatFormatting.GREEN)
                     )
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed admin mint core {} for {}", corePartId, playerUuid, ex)
             }
@@ -343,6 +364,10 @@ object SuitArmorySubcommand {
 
     private fun adminGivePart(source: CommandSourceStack, partId: String, count: Int): Int {
         val player = source.playerOrException
+        if (!ServerSessionGuard.isLivePlayer(player)) {
+            source.sendFailure(Component.literal("[Suit Admin] 사망 상태에서는 부품을 지급받을 수 없습니다."))
+            return 0
+        }
         val partDef = SuitPartRegistry.findPart(partId)
         if (partDef == null) {
             source.sendFailure(Component.literal("[Suit Admin] 알 수 없는 부품 ID입니다: $partId"))
@@ -382,6 +407,8 @@ object SuitArmorySubcommand {
                         true
                     )
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to reload suit_part_definitions", ex)
                 server.execute {
@@ -403,6 +430,10 @@ object SuitArmorySubcommand {
     }
 
     private fun adminImportPart(source: CommandSourceStack, rawJson: String): Int {
+        if (Suit.isShuttingDown) {
+            source.sendFailure(Component.literal("[Suit Admin] 서버 종료 중에는 부품 정의를 임포트할 수 없습니다."))
+            return 0
+        }
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
             source.sendFailure(Component.literal("[Suit Admin] 데이터베이스가 준비되지 않았습니다."))
@@ -422,6 +453,8 @@ object SuitArmorySubcommand {
                         true
                     )
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 server.execute {
                     source.sendFailure(Component.literal("[Suit Admin] 부품 JSON 임포트 실패: ${ex.message}"))

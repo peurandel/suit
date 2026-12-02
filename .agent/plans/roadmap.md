@@ -50,6 +50,6 @@
 ### 별도 백로그 (보안 하드닝 · 기술 부채)
 - [x] 글리치 감사 `CRITICAL` 8건 수정 및 검증 (`C-1`, `C-3 ~ C-9` — `fix/critical-glitch-hardening`, `20개 스위트 91/91 통과`)
 - [x] 글리치 감사 `HIGH` 10건 수정 및 검증 (`H-1 ~ H-10`, 모선 안전구역 제외 — `fix/critical-glitch-hardening`, `22개 스위트 100/100 통과`)
+- [x] 글리치 감사 `MEDIUM` (`M-1 ~ M-9`) 및 `LOW` (`L-3`/`L-4`) 수정 및 검증 (`fix/critical-glitch-hardening`, `24개 스위트 116/116 통과, 0 skipped, Kotlin 경고 0건`)
 - [ ] **함선·모선 보호 체계 (`C-2`, `H-10` 안전구역 항목)** → `Phase 3P Stage 2 (zone-protection)` 통합 보호구역 엔진에서 일괄 해결 ([platform_foundation_plan.md](platform_foundation_plan.md))
-- [ ] 글리치 감사 잔여 `MEDIUM` (11건) / `LOW` (6건) 사실 검증 및 순차 패치 (플랫폼 착수 전 또는 관련 모듈 이관 시 병행 정리)
 - [ ] 대형 파일 책임 분리 검토: `BazaarService.kt`(42K), `BazaarCoordinator.kt`(33K), `SuitCommand.kt`(28K) (바자 동시성 회귀 방지를 위해 별도 PR로 분리 수행)

@@ -2,6 +2,7 @@ package prd.minecraft.suit.command
 
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.StringArgumentType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
@@ -28,11 +29,11 @@ import prd.minecraft.suit.exosuit.SuitBlueprintRegistry
 import prd.minecraft.suit.exosuit.SuitCarrierCodec
 import prd.minecraft.suit.exosuit.SuitDeliveryReservation
 import prd.minecraft.suit.exosuit.SuitFlightController
-import prd.minecraft.suit.exosuit.SuitMk1Spec
 import prd.minecraft.suit.exosuit.SuitService
 import prd.minecraft.suit.gui.SuitArmoryGui
 import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * `/suit` command tree:
@@ -48,6 +49,8 @@ import java.util.UUID
  * - `/suit admin stale list|resolve` -> read-only stale DELIVERING audit & manual resolution (INV-CNC-005)
  */
 object SuitCommand {
+    private val activeSuitClaimPlayers = ConcurrentHashMap.newKeySet<UUID>()
+
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         dispatcher.register(
             Commands.literal("suit")
@@ -55,6 +58,10 @@ object SuitCommand {
                     Commands.literal("buy")
                         .executes { ctx ->
                             val player = ctx.source.playerOrException
+                            if (Suit.isShuttingDown) {
+                                ctx.source.sendFailure(Component.literal("[Suit] 서버 종료 중에는 슈트를 구매할 수 없습니다."))
+                                return@executes 0
+                            }
                             if (!ServerSessionGuard.isLivePlayer(player)) {
                                 ctx.source.sendFailure(Component.literal("[Suit] 사망 상태에서는 슈트를 구매할 수 없습니다. 리스폰 후 다시 시도하세요."))
                                 return@executes 0
@@ -68,7 +75,12 @@ object SuitCommand {
                                 )
                                 return@executes 0
                             }
-                            val spec = SuitMk1Spec.DEFAULT
+                            val blueprint = SuitBlueprintRegistry.defaultStandardBlueprint()
+                            if (!blueprint.active) {
+                                ctx.source.sendFailure(Component.literal("[Suit] 기본 슈트 설계도가 단종되어 직구매할 수 없습니다."))
+                                return@executes 0
+                            }
+                            val spec = blueprint.toMk1CompatibilitySpec()
                             val template = StandardSuitMk1Item.createBoundStack(player.uuid, spec.modelId)
 
                             // Require 1 free main inventory slot before debiting PostgreSQL balance (INV-INST-001).
@@ -90,7 +102,7 @@ object SuitCommand {
                             Suit.ioScope.launch {
                                 try {
                                     val service = SuitService(handle)
-                                    val suit = service.purchaseSuit(playerUuid, spec)
+                                    val suit = service.purchaseSuitFromBlueprint(playerUuid, blueprint)
                                     if (suit == null) {
                                         BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                                             player.sendSystemMessage(
@@ -129,6 +141,8 @@ object SuitCommand {
                                             )
                                         }
                                     }
+                                } catch (ex: CancellationException) {
+                                    throw ex
                                 } catch (ex: Exception) {
                                     Suit.logger.error("Failed to purchase suit for {}", playerUuid, ex)
                                     BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
@@ -143,6 +157,10 @@ object SuitCommand {
                     Commands.literal("claim")
                         .executes { ctx ->
                             val player = ctx.source.playerOrException
+                            if (Suit.isShuttingDown) {
+                                ctx.source.sendFailure(Component.literal("[Suit] 서버 종료 중에는 대기 물품을 수령할 수 없습니다."))
+                                return@executes 0
+                            }
                             if (!ServerSessionGuard.isLivePlayer(player)) {
                                 ctx.source.sendFailure(Component.literal("[Suit] 사망 상태에서는 물품을 수령할 수 없습니다. 리스폰 후 다시 시도하세요."))
                                 return@executes 0
@@ -155,7 +173,16 @@ object SuitCommand {
 
                             val server = ctx.source.server
                             val playerUuid = player.uuid
+                            if (!activeSuitClaimPlayers.add(playerUuid)) {
+                                player.sendSystemMessage(
+                                    Component.literal("[Suit] 이미 대기 물품 수령이 진행 중입니다. 잠시 후 다시 시도하세요.")
+                                        .withStyle(ChatFormatting.YELLOW)
+                                )
+                                return@executes 0
+                            }
+
                             Suit.ioScope.launch {
+                                var handoffToChain = false
                                 try {
                                     val suitService = SuitService(handle)
                                     val armoryService = SuitArmoryService(handle)
@@ -168,6 +195,7 @@ object SuitCommand {
                                         return@launch
                                     }
 
+                                    handoffToChain = true
                                     claimSuitsSequentially(
                                         server = server,
                                         handle = handle,
@@ -179,10 +207,16 @@ object SuitCommand {
                                         deliveredCount = 0,
                                         deferredCount = 0
                                     )
+                                } catch (ex: CancellationException) {
+                                    throw ex
                                 } catch (ex: Exception) {
                                     Suit.logger.error("Failed to claim suits for {}", playerUuid, ex)
                                     BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                                         player.sendSystemMessage(Component.literal("[Suit] 슈트 수령 중 오류가 발생했습니다."))
+                                    }
+                                } finally {
+                                    if (!handoffToChain) {
+                                        activeSuitClaimPlayers.remove(playerUuid)
                                     }
                                 }
                             }
@@ -246,7 +280,7 @@ object SuitCommand {
                             val playerUuid = player.uuid
                             Suit.ioScope.launch {
                                 try {
-                                    val records = SuitService(handle).listSuitsForOwner(playerUuid).take(5)
+                                    val records = SuitService(handle).listSuitsForOwner(playerUuid, limit = 5)
                                     BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                                         if (records.isNotEmpty()) {
                                             player.sendSystemMessage(Component.literal("[Suit] 최근 슈트 이력 (${records.size}건):"))
@@ -260,6 +294,8 @@ object SuitCommand {
                                             }
                                         }
                                     }
+                                } catch (ex: CancellationException) {
+                                    throw ex
                                 } catch (ex: Exception) {
                                     Suit.logger.error("Failed to list suits for {}", playerUuid, ex)
                                 }
@@ -334,6 +370,14 @@ object SuitCommand {
 
     private fun mintSuitFromBlueprintCommand(source: CommandSourceStack, blueprintId: String): Int {
         val player = source.playerOrException
+        if (Suit.isShuttingDown) {
+            source.sendFailure(Component.literal("[Suit Admin] 서버 종료 중에는 슈트를 발급할 수 없습니다."))
+            return 0
+        }
+        if (!ServerSessionGuard.isLivePlayer(player)) {
+            source.sendFailure(Component.literal("[Suit Admin] 사망 상태에서는 슈트를 발급받을 수 없습니다."))
+            return 0
+        }
         val blueprint = SuitBlueprintRegistry.resolve(blueprintId)
         if (blueprint == null) {
             source.sendFailure(Component.literal("[Suit Admin] 등록되지 않은 설계도 ID입니다: $blueprintId"))
@@ -369,6 +413,8 @@ object SuitCommand {
                         ).withStyle(if (delivered) ChatFormatting.GREEN else ChatFormatting.YELLOW)
                     )
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to mint suit {} for {}", blueprintId, playerUuid, ex)
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
@@ -387,6 +433,7 @@ object SuitCommand {
         player: ServerPlayer,
         playerUuid: UUID,
         reservation: SuitDeliveryReservation,
+        onDisconnected: () -> Unit = {},
         onValidatedResult: (delivered: Boolean) -> Unit
     ) {
         ServerSessionGuard.runWithSessionCheck(
@@ -394,8 +441,12 @@ object SuitCommand {
             playerUuid = playerUuid,
             expectedSession = player,
             onValidSession = { activePlayer ->
-                val boundStack = buildCarrierStackForReservation(reservation)
-                InventoryDelivery.insertUpTo(activePlayer.inventory, boundStack, 1).inserted == 1
+                if (Suit.isShuttingDown) {
+                    false
+                } else {
+                    val boundStack = buildCarrierStackForReservation(reservation)
+                    InventoryDelivery.insertUpTo(activePlayer.inventory, boundStack, 1).inserted == 1
+                }
             },
             onInvalidSession = { false }
         ) { stillSameSession, delivered ->
@@ -406,6 +457,8 @@ object SuitCommand {
                         deliveryToken = reservation.deliveryToken,
                         delivered = delivered
                     )
+                } catch (ex: CancellationException) {
+                    throw ex
                 } catch (ex: Exception) {
                     Suit.logger.error(
                         "CRITICAL: finishSuitDelivery failed after insert={} (suitUuid={}, token={})",
@@ -413,10 +466,12 @@ object SuitCommand {
                     )
                 }
 
-                if (stillSameSession) {
+                if (stillSameSession && !Suit.isShuttingDown) {
                     BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                         onValidatedResult(delivered)
                     }
+                } else {
+                    onDisconnected()
                 }
             }
         }
@@ -436,6 +491,10 @@ object SuitCommand {
         deliveredCount: Int,
         deferredCount: Int
     ) {
+        if (Suit.isShuttingDown) {
+            activeSuitClaimPlayers.remove(playerUuid)
+            return
+        }
         if (index >= suitUuids.size) {
             claimArmoryDeliveriesSequentially(
                 server = server,
@@ -456,6 +515,9 @@ object SuitCommand {
         Suit.ioScope.launch {
             val reservation = try {
                 SuitService(handle).reserveSuitDelivery(playerUuid, suitUuid)
+            } catch (ex: CancellationException) {
+                activeSuitClaimPlayers.remove(playerUuid)
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to reserve suit {} for {}", suitUuid, playerUuid, ex)
                 null
@@ -469,13 +531,35 @@ object SuitCommand {
                 return@launch
             }
 
-            deliverReservedSuit(server, handle, player, playerUuid, reservation) { delivered ->
-                val nextDelivered = if (delivered) deliveredCount + 1 else deliveredCount
-                val nextDeferred = if (delivered) deferredCount else deferredCount + 1
-                claimSuitsSequentially(
-                    server, handle, player, playerUuid, suitUuids, armoryDeliveryIds, index + 1,
-                    nextDelivered, nextDeferred
-                )
+            deliverReservedSuit(
+                server = server,
+                handle = handle,
+                player = player,
+                playerUuid = playerUuid,
+                reservation = reservation,
+                onDisconnected = { activeSuitClaimPlayers.remove(playerUuid) }
+            ) { delivered ->
+                if (!delivered) {
+                    // Inventory has no empty slot for remaining suits; stop reserving further suits immediately.
+                    val remainingSuits = suitUuids.size - index
+                    claimArmoryDeliveriesSequentially(
+                        server = server,
+                        handle = handle,
+                        player = player,
+                        playerUuid = playerUuid,
+                        deliveryIds = armoryDeliveryIds,
+                        index = 0,
+                        suitsDelivered = deliveredCount,
+                        suitsDeferred = deferredCount + remainingSuits,
+                        armoryItemsDelivered = 0,
+                        armoryItemsDeferred = 0
+                    )
+                } else {
+                    claimSuitsSequentially(
+                        server, handle, player, playerUuid, suitUuids, armoryDeliveryIds, index + 1,
+                        deliveredCount + 1, deferredCount
+                    )
+                }
             }
         }
     }
@@ -492,7 +576,12 @@ object SuitCommand {
         armoryItemsDelivered: Int,
         armoryItemsDeferred: Int
     ) {
+        if (Suit.isShuttingDown) {
+            activeSuitClaimPlayers.remove(playerUuid)
+            return
+        }
         if (index >= deliveryIds.size) {
+            activeSuitClaimPlayers.remove(playerUuid)
             BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                 val totalDelivered = suitsDelivered + armoryItemsDelivered
                 val totalDeferred = suitsDeferred + armoryItemsDeferred
@@ -518,6 +607,9 @@ object SuitCommand {
             val armoryService = SuitArmoryService(handle)
             val reservation = try {
                 armoryService.reserveArmoryDelivery(playerUuid, deliveryId)
+            } catch (ex: CancellationException) {
+                activeSuitClaimPlayers.remove(playerUuid)
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to reserve armory delivery {} for {}", deliveryId, playerUuid, ex)
                 null
@@ -537,7 +629,27 @@ object SuitCommand {
                 adapter = SuitArmoryGui.createPlayerDeliveryAdapter(null)
             )
             coordinator.deliverReservedArmoryPackage(playerUuid, player, reservation) { validSession, delivered, remaining ->
-                if (!validSession) return@deliverReservedArmoryPackage
+                if (!validSession || Suit.isShuttingDown) {
+                    activeSuitClaimPlayers.remove(playerUuid)
+                    return@deliverReservedArmoryPackage
+                }
+                if (delivered == 0 && remaining > 0) {
+                    // Inventory could not fit any entry of this package; stop reserving further packages.
+                    val remainingPackages = (deliveryIds.size - index - 1).coerceAtLeast(0)
+                    claimArmoryDeliveriesSequentially(
+                        server = server,
+                        handle = handle,
+                        player = player,
+                        playerUuid = playerUuid,
+                        deliveryIds = deliveryIds,
+                        index = deliveryIds.size,
+                        suitsDelivered = suitsDelivered,
+                        suitsDeferred = suitsDeferred,
+                        armoryItemsDelivered = armoryItemsDelivered,
+                        armoryItemsDeferred = armoryItemsDeferred + remaining + remainingPackages
+                    )
+                    return@deliverReservedArmoryPackage
+                }
                 claimArmoryDeliveriesSequentially(
                     server, handle, player, playerUuid, deliveryIds, index + 1,
                     suitsDelivered, suitsDeferred,
@@ -555,6 +667,7 @@ object SuitCommand {
             return 0
         }
         val minutes = DynamicParameterRegistry.snapshot().staleThresholdMinutes
+            .coerceIn(0L, SuitService.MAX_STALE_MINUTES)
         val server = source.server
         Suit.ioScope.launch {
             try {
@@ -593,6 +706,8 @@ object SuitCommand {
                         }
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to list stale suit deliveries", ex)
                 server.execute {
@@ -623,14 +738,32 @@ object SuitCommand {
             return 0
         }
 
+        val minAgeMinutes = DynamicParameterRegistry.snapshot().staleThresholdMinutes
+            .coerceIn(1L, SuitService.MAX_STALE_MINUTES)
+        val operatorUuid = source.player?.uuid
         val server = source.server
         Suit.ioScope.launch {
             try {
-                val resolvedSuit = SuitService(handle).resolveStaleSuitDelivery(targetUuid, action)
+                val resolvedSuit = SuitService(handle).resolveStaleSuitDelivery(
+                    suitUuid = targetUuid,
+                    action = action,
+                    minAgeMinutes = minAgeMinutes,
+                    operatorUuid = operatorUuid
+                )
                 val resolvedArmory = if (!resolvedSuit) {
-                    SuitArmoryService(handle).resolveStaleArmoryDelivery(targetUuid, action)
+                    SuitArmoryService(handle).resolveStaleArmoryDelivery(
+                        deliveryId = targetUuid,
+                        action = action,
+                        minAgeMinutes = minAgeMinutes
+                    )
                 } else {
                     false
+                }
+                if (resolvedArmory) {
+                    Suit.logger.warn(
+                        "Operator {} manually resolved stale armory delivery {} with {}",
+                        operatorUuid ?: "CONSOLE/SYSTEM", targetUuid, action
+                    )
                 }
                 server.execute {
                     if (resolvedSuit || resolvedArmory) {
@@ -641,10 +774,14 @@ object SuitCommand {
                         )
                     } else {
                         source.sendFailure(
-                            Component.literal("[Suit Admin] $targetUuid 을(를) 처리할 수 없습니다. (DELIVERING 상태가 아니거나 없음)")
+                            Component.literal(
+                                "[Suit Admin] $targetUuid 을(를) 처리할 수 없습니다. (DELIVERING 상태가 아니거나 최소 대기 시간 ${minAgeMinutes}분 미경과 또는 없음)"
+                            )
                         )
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to resolve stale suit/armory delivery {}", targetUuid, ex)
                 server.execute {

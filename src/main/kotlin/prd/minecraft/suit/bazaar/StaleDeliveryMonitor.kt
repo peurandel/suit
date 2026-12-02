@@ -86,6 +86,8 @@ object StaleDeliveryMonitor {
                 }
             }
             stale
+        } catch (ex: kotlinx.coroutines.CancellationException) {
+            throw ex
         } catch (ex: Exception) {
             Suit.logger.error("Failed to check stale DELIVERING settlements", ex)
             emptyList()

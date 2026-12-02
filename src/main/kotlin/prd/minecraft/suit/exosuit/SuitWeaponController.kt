@@ -9,6 +9,10 @@ import net.minecraft.world.effect.MobEffectInstance
 import net.minecraft.world.effect.MobEffects
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.entity.OwnableEntity
+import net.minecraft.world.entity.Pose
+import net.minecraft.world.entity.decoration.ArmorStand
+import net.minecraft.world.entity.monster.Enemy
 import net.minecraft.world.level.ClipContext
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.HitResult
@@ -120,6 +124,13 @@ object SuitWeaponController {
     }
 
     private fun canShooterHarm(shooter: ServerPlayer, target: LivingEntity): Boolean {
+        // M-7: Exclude armor stands, non-pickable/marker entities, invulnerable entities, and own/allied pets.
+        if (target is ArmorStand || !target.isPickable || target.isInvulnerable) return false
+        if (target is OwnableEntity) {
+            val owner = target.owner
+            if (owner === shooter) return false
+            if (owner is ServerPlayer && !shooter.canHarmPlayer(owner)) return false
+        }
         val targetPlayer = target as? ServerPlayer
         return canTargetEntity(
             isSelf = target === shooter,
@@ -131,16 +142,25 @@ object SuitWeaponController {
         )
     }
 
+    /**
+     * M-7: Protects players and non-hostile entities (villagers, pets, passive mobs) inside Mothership Safezone
+     * from off-perimeter sniper shots, corrosive AoE, and thermal feedback.
+     */
+    private fun isProtectedInSafezone(dimId: String, target: LivingEntity): Boolean =
+        (target is ServerPlayer || target !is Enemy) && MothershipSafezone.isInside(dimId, target.x, target.z)
+
     private const val BLINK_STEP_BLOCKS: Double = 0.25
+    private const val BLINK_SWEEP_INTERVAL_BLOCKS: Double = 0.5
     private const val BLINK_MIN_TRAVEL_BLOCKS: Double = 0.5
 
     /**
-     * Pure deterministic safe blink destination solver (`C-9`).
+     * Pure deterministic safe blink destination solver (`C-9`, `M-7`).
      *
      * Maps ray samples along `[eyePos, eyePos + lookDir * effectiveDist]` back to candidate player
      * feet positions (preventing upward ceiling/Nether-bedrock clipping where feet would jump to `eyePos`),
-     * then verifies world-border bounds, vertical world limits (`[minY, maxY]`), full bounding-box
-     * collision (`hasNoCollision`), and unobstructed eye-to-destination line-of-sight (`hasClearPath`).
+     * verifies world-border bounds, vertical world limits (`[minY, maxY]`), full bounding-box collision
+     * (`hasNoCollision`) swept along the entire trajectory `[feetPos, candidate]` (preventing 1x1 peephole,
+     * slab slit, and stair corner clipping), and unobstructed eye-to-destination line-of-sight (`hasClearPath`).
      * Returns `null` when no safe landing spot exists so the caller aborts without spending resources.
      */
     fun resolveSafeBlinkDestination(
@@ -164,21 +184,35 @@ object SuitWeaponController {
         val maxReach = minOf(maxDist, rayHitDistance).coerceAtLeast(0.0)
         if (maxReach < BLINK_MIN_TRAVEL_BLOCKS) return null
 
+        fun aabbAtFeet(pos: Vec3): AABB = AABB(
+            pos.x - halfW,
+            pos.y,
+            pos.z - halfW,
+            pos.x + halfW,
+            pos.y + height,
+            pos.z + halfW
+        )
+
         fun isValidFeet(candidate: Vec3): Boolean {
-            if (candidate.distanceTo(feetPos) < BLINK_MIN_TRAVEL_BLOCKS) return false
-            val box = AABB(
-                candidate.x - halfW,
-                candidate.y,
-                candidate.z - halfW,
-                candidate.x + halfW,
-                candidate.y + height,
-                candidate.z + halfW
-            )
+            val travelDist = candidate.distanceTo(feetPos)
+            if (travelDist < BLINK_MIN_TRAVEL_BLOCKS) return false
+            val box = aabbAtFeet(candidate)
             if (box.minY < minY || box.maxY > maxY) return false
             if (!isWithinWorldBorder(box)) return false
             if (!hasNoCollision(box)) return false
             val targetCenter = Vec3(candidate.x, candidate.y + (height * 0.5), candidate.z)
             if (!hasClearPath(eyePos, targetCenter)) return false
+
+            // M-7: Sweep standing AABB along the trajectory at 0.5-block intervals so players cannot
+            // phase through 1x1 peepholes, slab slits, or stair corners where only a ray fits.
+            val sweepSteps = kotlin.math.ceil(travelDist / BLINK_SWEEP_INTERVAL_BLOCKS).toInt().coerceAtLeast(1)
+            for (i in 1 until sweepSteps) {
+                val t = i.toDouble() / sweepSteps.toDouble()
+                val stepBox = aabbAtFeet(feetPos.lerp(candidate, t))
+                if (stepBox.minY < minY || stepBox.maxY > maxY) return false
+                if (!isWithinWorldBorder(stepBox)) return false
+                if (!hasNoCollision(stepBox)) return false
+            }
             return true
         }
 
@@ -259,6 +293,7 @@ object SuitWeaponController {
         }
 
         lastMuzzleFireMs[player.uuid] = nowMs
+        pruneExpiredCooldowns(nowMs)
         if (SuitBehaviorRegistry.isOffensivePart(part)) {
             SuitFlightController.recordCombatActivity(player.uuid, nowMs)
         }
@@ -291,8 +326,7 @@ object SuitWeaponController {
 
         val target = ray.hitEntity
         if (target != null && canShooterHarm(player, target)) {
-            val targetInSafezone = target is ServerPlayer && MothershipSafezone.isInside(dimId, target.x, target.z)
-            if (!targetInSafezone) {
+            if (!isProtectedInSafezone(dimId, target)) {
                 val targetLoadout = (target as? ServerPlayer)
                     ?.let { SuitDefenseMitigation.resolveAuthorizedLoadout(it) }
                 when (behavior) {
@@ -389,9 +423,15 @@ object SuitWeaponController {
 
         val behaviorKey = part.behaviorKey?.uppercase()
 
-        // C-9: pre-validate PHASE_BLINK safe landing destination BEFORE spending fuel, heat, or cooldown.
+        // C-9 / M-7: pre-validate PHASE_BLINK safe landing destination BEFORE spending fuel, heat, or cooldown.
         var resolvedBlinkDest: Vec3? = null
         if (behaviorKey == BEHAVIOR_PHASE_BLINK) {
+            if (player.isPassenger || player.isSleeping) {
+                player.sendOverlayMessage(
+                    Component.literal("[${part.displayName}] 탑승 또는 수면 중에는 점멸할 수 없습니다.").withStyle(ChatFormatting.YELLOW)
+                )
+                return false
+            }
             val eye = player.eyePosition
             val feet = player.position()
             val look = player.lookAngle
@@ -399,7 +439,12 @@ object SuitWeaponController {
             val end = eye.add(look.scale(maxDist))
             val clip = level.clip(ClipContext(eye, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
             val rayHitDistance = if (clip.type == HitResult.Type.MISS) maxDist else clip.location.distanceTo(eye)
-            val dims = player.getDimensions(player.pose)
+            // Always validate with STANDING dimensions and dimension logicalHeight (blocks Nether roof > 128).
+            val dims = player.getDimensions(Pose.STANDING)
+            val logicalMaxY = minOf(
+                level.maxY.toDouble(),
+                (level.minY + level.dimensionType().logicalHeight()).toDouble()
+            )
             resolvedBlinkDest = resolveSafeBlinkDestination(
                 eyePos = eye,
                 feetPos = feet,
@@ -407,7 +452,7 @@ object SuitWeaponController {
                 maxDist = maxDist,
                 rayHitDistance = rayHitDistance,
                 minY = level.minY.toDouble(),
-                maxY = level.maxY.toDouble(),
+                maxY = logicalMaxY,
                 bboxWidth = dims.width.toDouble(),
                 bboxHeight = dims.height.toDouble(),
                 isWithinWorldBorder = { box -> level.worldBorder.isWithinBounds(box) },
@@ -441,6 +486,7 @@ object SuitWeaponController {
         }
 
         lastTacticalUseMs[cooldownKey] = nowMs
+        pruneExpiredCooldowns(nowMs)
         if (SuitBehaviorRegistry.isOffensivePart(part)) {
             SuitFlightController.recordCombatActivity(player.uuid, nowMs)
         }
@@ -465,7 +511,7 @@ object SuitWeaponController {
                 }
                 var affectedCount = 0
                 for (target in candidates) {
-                    if (target is ServerPlayer && MothershipSafezone.isInside(dimId, target.x, target.z)) continue
+                    if (isProtectedInSafezone(dimId, target)) continue
                     val targetCenter = target.boundingBox.center
                     val unobstructed = isWithinUnobstructedAoe(center, targetCenter, radius) { from, to ->
                         level.clip(ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
@@ -504,7 +550,7 @@ object SuitWeaponController {
                 val baseDmg = if (part.weaponDamage > 0.0f) part.weaponDamage else 5.0f
                 val ray = traceRay(level, player, player.eyePosition, player.lookAngle, range)
                 val target = ray.hitEntity
-                if (target != null && canShooterHarm(player, target) && !(target is ServerPlayer && MothershipSafezone.isInside(dimId, target.x, target.z))) {
+                if (target != null && canShooterHarm(player, target) && !isProtectedInSafezone(dimId, target)) {
                     var feedbackDamage = baseDmg
                     var cooledTargetPair: Pair<net.minecraft.world.item.ItemStack, SuitFlightState>? = null
                     if (target is ServerPlayer) {
@@ -521,9 +567,10 @@ object SuitWeaponController {
                         }
                     }
                     if (target.hurtServer(level, level.damageSources().indirectMagic(player, player), feedbackDamage)) {
-                        if (target is ServerPlayer && cooledTargetPair != null) {
-                            SuitCarrierCodec.updateRuntimeState(cooledTargetPair.first, cooledTargetPair.second)
-                            SuitFlightController.notifyCarrierRuntimeUpdated(target, cooledTargetPair.first, cooledTargetPair.second)
+                        if (target is ServerPlayer && target.isAlive && cooledTargetPair != null) {
+                            if (SuitCarrierCodec.updateRuntimeState(cooledTargetPair.first, cooledTargetPair.second)) {
+                                SuitFlightController.notifyCarrierRuntimeUpdated(target, cooledTargetPair.first, cooledTargetPair.second)
+                            }
                         }
                         level.sendParticles(ParticleTypes.CRIT, target.x, target.y + 1.0, target.z, 18, 0.5, 0.8, 0.5, 0.1)
                         player.sendOverlayMessage(
@@ -601,7 +648,7 @@ object SuitWeaponController {
 
         val searchBox = shooter.boundingBox.expandTowards(direction.scale(maxDistance)).inflate(1.5)
         val candidates = level.getEntitiesOfClass(LivingEntity::class.java, searchBox) { entity ->
-            entity != shooter && entity.isAlive && !entity.isSpectator
+            canShooterHarm(shooter, entity)
         }
         for (candidate in candidates) {
             val hitOpt = candidate.boundingBox.inflate(0.3).clip(start, bestPos)

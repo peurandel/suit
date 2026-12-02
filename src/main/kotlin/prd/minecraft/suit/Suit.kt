@@ -37,8 +37,13 @@ object Suit : ModInitializer {
 
     /**
      * Application-level I/O coroutine scope for PostgreSQL and blocking I/O (INV-THR-001).
+     * Re-initialized cleanly if a Minecraft server restarts within the same JVM (M-1).
      */
-    val ioScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    var ioScope: CoroutineScope = newIoScope()
+        private set
+
+    private fun newIoScope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
      * Set to `true` at the start of `SERVER_STOPPING` to reject new financial/armory mutations
@@ -54,17 +59,24 @@ object Suit : ModInitializer {
         // Phase 2: Register server-side Polymer items on mod init before registries freeze.
         SuitItems.register()
 
+        // Audit A-05 / M-9: Validate environment profile eagerly on startup so misconfigured PROD halts immediately.
+        val prodMode = prd.minecraft.suit.database.SuitEnvironmentMode.fromEnv() == prd.minecraft.suit.database.SuitEnvironmentMode.PROD
+        if (prodMode) {
+            prd.minecraft.suit.database.DatabaseConfig.fromEnv()
+        }
+
         // INV-THR-001: initialize PostgreSQL connection, Flyway migrations, and dynamic registries on ioScope.
-        // Each registry loads in its own fault-isolated guard so one failure never blocks the others (REQ-HARD-06).
+        // Preload registries BEFORE publishing the active DB handle so runtime commands never observe default rates (M-9).
         ioScope.launch {
-            if (DatabaseManager.connectFromEnv()) {
-                DatabaseManager.handleOrNull()?.let { handle ->
-                    runCatching { DynamicParameterRegistry.loadFromDatabase(handle) }
-                        .onFailure { ex -> logger.error("Failed to load DynamicParameterRegistry from PostgreSQL; using defaults", ex) }
-                    runCatching { SuitBlueprintRegistry.loadFromDatabase(handle) }
-                        .onFailure { ex -> logger.error("Failed to load SuitBlueprintRegistry from PostgreSQL; using defaults", ex) }
-                    SuitPartRegistry.loadFromDatabaseOrFallback(handle)
-                }
+            val opened = DatabaseManager.openHandleFromEnv(failFastOnProd = prodMode)
+            if (opened != null) {
+                val (handle, config) = opened
+                runCatching { DynamicParameterRegistry.loadFromDatabase(handle) }
+                    .onFailure { ex -> logger.error("Failed to load DynamicParameterRegistry from PostgreSQL; using defaults", ex) }
+                runCatching { SuitBlueprintRegistry.loadFromDatabase(handle) }
+                    .onFailure { ex -> logger.error("Failed to load SuitBlueprintRegistry from PostgreSQL; using defaults", ex) }
+                SuitPartRegistry.loadFromDatabaseOrFallback(handle)
+                DatabaseManager.publishHandle(handle, config)
             }
         }
 
@@ -83,6 +95,9 @@ object Suit : ModInitializer {
 
         ServerLifecycleEvents.SERVER_STARTED.register {
             isShuttingDown = false
+            if (ioScope.coroutineContext[Job]?.isCancelled == true) {
+                ioScope = newIoScope()
+            }
             ServerSessionGuard.bindServerThread(Thread.currentThread())
             StaleDeliveryMonitor.start()
         }
@@ -93,16 +108,25 @@ object Suit : ModInitializer {
             StaleDeliveryMonitor.stop()
             // C-5: Flush open Armory GUI escrows BEFORE playerList.saveAll() and BEFORE shutting down DB/ioScope.
             SuitArmoryGui.flushAllOpenGuisOnShutdown()
-            // Drain active DB coroutines up to 5 seconds so in-flight commits/escrow writes persist cleanly.
+            // M-1: Iteratively drain active AND chained DB coroutines up to 5 seconds total so
+            // in-flight commits, fallback settlements, and rollback escrows persist cleanly.
             runBlocking {
-                val activeChildren = ioScope.coroutineContext[Job]?.children?.toList().orEmpty()
-                if (activeChildren.isNotEmpty()) {
-                    val finished = withTimeoutOrNull(5_000L) {
+                val deadlineMs = System.currentTimeMillis() + 5_000L
+                while (true) {
+                    val activeChildren = ioScope.coroutineContext[Job]?.children?.filter { it.isActive }?.toList().orEmpty()
+                    if (activeChildren.isEmpty()) break
+                    val remainingMs = deadlineMs - System.currentTimeMillis()
+                    if (remainingMs <= 0L) {
+                        logger.warn("Timed out waiting 5s for {} in-flight Suit IO jobs during shutdown", activeChildren.size)
+                        break
+                    }
+                    val finished = withTimeoutOrNull(remainingMs) {
                         activeChildren.joinAll()
                         true
                     }
                     if (finished == null) {
                         logger.warn("Timed out waiting 5s for {} in-flight Suit IO jobs during shutdown", activeChildren.size)
+                        break
                     }
                 }
             }

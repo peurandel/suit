@@ -3,7 +3,6 @@ package prd.minecraft.suit.exosuit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import net.minecraft.world.item.ItemStack
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.thread.ServerSessionGuard
 import prd.minecraft.suit.thread.ServerSessionRuntime
@@ -432,8 +431,8 @@ class ArmoryCommitCoordinator<S : Any>(
     ) {
         val committedSuit = runCatching { armoryService.findAssemblyByIdempotencyKey(plan.commitId) }.getOrElse { probeEx ->
             Suit.logger.error(
-                "CRITICAL (INV-CNC-005): DB unreachable while probing commitId={} for player={}; withholding automatic escrow return",
-                plan.commitId, playerUuid, probeEx
+                "CRITICAL (INV-CNC-005): DB unreachable while probing commitId={} for player={} (mode={}, coreUuid={}, modelId={}); withholding automatic escrow return",
+                plan.commitId, playerUuid, plan.mode, coreUuid, plan.assembly.modelId, probeEx
             )
             notifyAmbiguousHold(playerUuid, expectedSession)
             return
@@ -476,8 +475,8 @@ class ArmoryCommitCoordinator<S : Any>(
     ) {
         val committedDelivery = runCatching { armoryService.findArmoryDeliveryByIdempotencyKey(plan.commitId) }.getOrElse { probeEx ->
             Suit.logger.error(
-                "CRITICAL (INV-CNC-005): DB unreachable while probing tune commitId={} for player={}; withholding automatic escrow return",
-                plan.commitId, playerUuid, probeEx
+                "CRITICAL (INV-CNC-005): DB unreachable while probing tune commitId={} for player={} (mode={}, suitUuid={}); withholding automatic escrow return",
+                plan.commitId, playerUuid, plan.mode, plan.existingSuitUuid, probeEx
             )
             notifyAmbiguousHold(playerUuid, expectedSession)
             return
@@ -525,15 +524,38 @@ class ArmoryCommitCoordinator<S : Any>(
                 "[Suit Armory] DB 응답이 불명확하여 복사 방지를 위해 에스크로를 보류했습니다. 관리자에게 문의하세요.",
                 isError = true
             )
+            adapter.onCommitFinished(active, shouldCloseGui = true)
         }
     }
 
-    private fun handleDefinitiveRollback(
+    private suspend fun handleDefinitiveRollback(
         playerUuid: UUID,
         expectedSession: S,
         workbench: ArmoryWorkbenchSession,
         reasonMessage: String
     ) {
+        // M-1/M-3: During SERVER_STOPPING, the server thread is blocked inside runBlocking(joinAll),
+        // so hopping to server.execute would deadlock and drop ROLLBACK_ESCROW. Persist directly on IO!
+        if (Suit.isShuttingDown) {
+            val drained = workbench.rollbackCommitAndDrainDetailed()
+            val payload = ArmoryDeliveryPayload(drained.entries)
+            if (payload.items.isNotEmpty()) {
+                try {
+                    armoryService.createRollbackEscrowDelivery(
+                        ownerUuid = playerUuid,
+                        payload = payload,
+                        packageType = ArmoryDeliveryPackageType.ROLLBACK_ESCROW
+                    )
+                } catch (ex: Exception) {
+                    Suit.logger.error(
+                        "CRITICAL: failed to persist ROLLBACK_ESCROW during shutdown ({} items, json={}) for {}",
+                        payload.items.size, payload.toJson(), playerUuid, ex
+                    )
+                }
+            }
+            return
+        }
+
         ServerSessionGuard.runWithSessionCheck(
             runtime = runtime,
             playerUuid = playerUuid,
@@ -553,8 +575,15 @@ class ArmoryCommitCoordinator<S : Any>(
                 }
             },
             onInvalidSession = {
+                val deathCtx = workbench.escrow.deathDuringCommit
                 val drained = workbench.rollbackCommitAndDrainDetailed()
-                ArmoryDeliveryPayload(drained.entries)
+                // M-3: If player died while COMMITTING on keepInventory=false, drop at death site instead of hiding in DB!
+                if (deathCtx != null && !deathCtx.keepInventory && deathCtx.dropCallback != null) {
+                    deathCtx.dropCallback.invoke(drained)
+                    ArmoryDeliveryPayload(emptyList())
+                } else {
+                    ArmoryDeliveryPayload(drained.entries)
+                }
             }
         ) { validSession, payloadToPersist ->
             if (payloadToPersist.items.isNotEmpty()) {

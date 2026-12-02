@@ -80,6 +80,7 @@ object CipherKeyAuthorization {
             CipherKeyItem.readEncryptionUuid(inventory.getItem(slot))?.let { uuids.add(it) }
         }
         CipherKeyItem.readEncryptionUuid(player.getItemBySlot(EquipmentSlot.OFFHAND))?.let { uuids.add(it) }
+        CipherKeyItem.readEncryptionUuid(player.containerMenu.carried)?.let { uuids.add(it) }
         return uuids
     }
 }

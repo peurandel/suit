@@ -160,12 +160,18 @@ object BazaarCommand {
                                     if (orders.isEmpty()) {
                                         player.sendSystemMessage(Component.literal("[Bazaar] 진행 중인 주문이 없습니다."))
                                     } else {
-                                        player.sendSystemMessage(Component.literal("[Bazaar] 활성 주문 (${orders.size}건):"))
-                                        for (o in orders) {
+                                        val displayed = orders.take(20)
+                                        player.sendSystemMessage(Component.literal("[Bazaar] 활성 주문 (${orders.size}건, 최근 ${displayed.size}건 표시):"))
+                                        for (o in displayed) {
                                             player.sendSystemMessage(
                                                 Component.literal(
                                                     "  #${o.id} [${o.side}] ${o.itemId} ${o.filledAmount}/${o.initialAmount} @ ${o.unitPrice} 코인"
                                                 )
+                                            )
+                                        }
+                                        if (orders.size > displayed.size) {
+                                            player.sendSystemMessage(
+                                                Component.literal("  ... 외 ${orders.size - displayed.size}건 더 있음")
                                             )
                                         }
                                     }
@@ -264,7 +270,7 @@ object BazaarCommand {
                                 listStaleDeliveries(ctx.source, StaleDeliveryMonitor.DEFAULT_STALE_THRESHOLD_MINUTES)
                             }
                             .then(
-                                Commands.argument("minutes", LongArgumentType.longArg(0L))
+                                Commands.argument("minutes", LongArgumentType.longArg(0L, prd.minecraft.suit.bazaar.BazaarService.MAX_STALE_MINUTES))
                                     .executes { ctx ->
                                         listStaleDeliveries(ctx.source, LongArgumentType.getLong(ctx, "minutes"))
                                     }
@@ -305,8 +311,14 @@ object BazaarCommand {
         category: String
     ): Int {
         val itemId = BazaarItemResolver.normalizeItemId(rawItem)
+        val trimmedName = displayName.trim()
+        val trimmedCategory = category.trim()
+        if (itemId.length > 128 || trimmedName.isBlank() || trimmedName.length > 128 || trimmedCategory.isBlank() || trimmedCategory.length > 64) {
+            source.sendFailure(Component.literal("[Bazaar Admin] itemId/displayName(<=128자), category(<=64자)가 비어 있거나 길이를 초과했습니다."))
+            return 0
+        }
         if (BazaarItemResolver.resolveItem(itemId) == null) {
-            source.sendFailure(Component.literal("[Bazaar Admin] 유효하지 않은 Minecraft 아이템입니다: $itemId"))
+            source.sendFailure(Component.literal("[Bazaar Admin] 바자에 등록할 수 없는 아이템입니다 (air 및 상태형 슈트 아이템 제외): $itemId"))
             return 0
         }
         val service = BazaarCoordinator.serviceOrNull()
@@ -317,10 +329,10 @@ object BazaarCommand {
         val server = source.server
         Suit.ioScope.launch {
             try {
-                service.registerItem(itemId, displayName, category, active = true)
+                service.registerItem(itemId, trimmedName, trimmedCategory, active = true)
                 server.execute {
                     source.sendSuccess(
-                        { Component.literal("[Bazaar Admin] 품목 등록 완료: $itemId ($displayName / $category)") },
+                        { Component.literal("[Bazaar Admin] 품목 등록 완료: $itemId ($trimmedName / $trimmedCategory)") },
                         true
                     )
                 }
@@ -383,19 +395,25 @@ object BazaarCommand {
             source.sendFailure(Component.literal("[Bazaar Admin] 데이터베이스가 아직 준비되지 않았습니다."))
             return 0
         }
+        val minAgeMinutes = StaleDeliveryMonitor.DEFAULT_STALE_THRESHOLD_MINUTES
+        val operator = source.textName
         val server = source.server
         Suit.ioScope.launch {
             try {
-                val updated = service.resolveStaleDelivery(settlementId, action)
+                val updated = service.resolveStaleDelivery(settlementId, action, minAgeMinutes = minAgeMinutes)
                 server.execute {
                     if (updated) {
+                        Suit.logger.warn(
+                            "Operator {} manually resolved stale bazaar settlement #{} with action={} (minAgeMinutes={})",
+                            operator, settlementId, action, minAgeMinutes
+                        )
                         source.sendSuccess(
                             { Component.literal("[Bazaar Admin] 정산 #$settlementId 수동 복구 완료: $action") },
                             true
                         )
                     } else {
                         source.sendFailure(
-                            Component.literal("[Bazaar Admin] 정산 #$settlementId 을(를) 처리할 수 없습니다. (DELIVERING 상태가 아님)")
+                            Component.literal("[Bazaar Admin] 정산 #$settlementId 을(를) 처리할 수 없습니다. (DELIVERING 상태가 아니거나 ${minAgeMinutes}분 미만 진행 중)")
                         )
                     }
                 }

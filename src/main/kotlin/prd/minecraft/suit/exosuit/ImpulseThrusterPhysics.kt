@@ -124,26 +124,28 @@ object ImpulseThrusterPhysics {
      */
     fun advanceState(state: SuitFlightState, nowMs: Long, bakedSpec: SuitBakedSpec): SuitFlightState {
         val elapsedMs = max(0L, nowMs - state.lastUpdatedMs)
-        val cooledHeat = max(0.0, state.heat - (elapsedMs / 1000.0) * bakedSpec.passiveCoolingPerSecond)
+        val sanitizedHeat = if (state.heat.isFinite()) state.heat.coerceIn(0.0, bakedSpec.maxHeat) else bakedSpec.maxHeat
+        val cooledHeat = max(0.0, sanitizedHeat - (elapsedMs / 1000.0) * bakedSpec.passiveCoolingPerSecond)
 
-        var charges = state.charges
+        var charges = state.charges.coerceIn(0, bakedSpec.maxImpulseCharges)
         var lastRegen = state.lastChargeRegenMs
         if (charges < bakedSpec.maxImpulseCharges && nowMs > lastRegen) {
             val regenElapsed = nowMs - lastRegen
-            val gained = (regenElapsed / bakedSpec.chargeRegenMs).toInt()
-            if (gained > 0) {
-                charges = min(bakedSpec.maxImpulseCharges, charges + gained)
+            val needed = (bakedSpec.maxImpulseCharges - charges).toLong()
+            val gainedLong = minOf(needed, regenElapsed / bakedSpec.chargeRegenMs)
+            if (gainedLong > 0L) {
+                charges = min(bakedSpec.maxImpulseCharges, charges + gainedLong.toInt())
                 lastRegen = if (charges >= bakedSpec.maxImpulseCharges) {
                     nowMs
                 } else {
-                    lastRegen + gained.toLong() * bakedSpec.chargeRegenMs
+                    lastRegen + gainedLong * bakedSpec.chargeRegenMs
                 }
             }
         } else if (charges >= bakedSpec.maxImpulseCharges) {
             lastRegen = nowMs
         }
 
-        val wasOverheated = state.overheated || state.heat >= bakedSpec.maxHeat - 1e-6
+        val wasOverheated = state.overheated || !state.heat.isFinite() || sanitizedHeat >= bakedSpec.maxHeat - 1e-6
         val recoveryThreshold = bakedSpec.maxHeat * OVERHEAT_RECOVERY_RATIO
         val nextOverheated = if (wasOverheated) {
             cooledHeat > recoveryThreshold

@@ -22,6 +22,7 @@ data class MothershipSafezoneConfig(
         require(centerX.isFinite()) { "centerX must be finite" }
         require(centerZ.isFinite()) { "centerZ must be finite" }
         require(radius >= 0.0 && radius.isFinite()) { "radius must be finite and non-negative" }
+        require(radiusSquared.isFinite()) { "radiusSquared must be finite" }
     }
 }
 
@@ -55,9 +56,9 @@ object MothershipSafezone {
                 return@register true
             }
 
-            // Protect players inside Mothership safezone from PvP and hostile entity attacks.
+            // Protect players inside Mothership safezone from PvP and hostile entity attacks (allow self-damage).
             val attacker = damageSource.entity
-            if (attacker != null) {
+            if (attacker != null && attacker !== entity) {
                 if (attacker is ServerPlayer) {
                     attacker.sendOverlayMessage(
                         Component.literal("[Mothership] 모선 안전구역 내에서는 공격할 수 없습니다.")
@@ -80,7 +81,7 @@ object MothershipSafezone {
                 return@register true
             }
             val dimId = level.dimension().identifier().toString()
-            if (isInside(dimId, pos.x.toDouble(), pos.z.toDouble(), snapshot.safezone)) {
+            if (isInside(dimId, pos.x + 0.5, pos.z + 0.5, snapshot.safezone)) {
                 player.sendOverlayMessage(
                     Component.literal("[Mothership] 모선 안전구역 내에서는 블록을 파괴할 수 없습니다.")
                         .withStyle(ChatFormatting.YELLOW)

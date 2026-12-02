@@ -1,5 +1,7 @@
 package prd.minecraft.suit.config
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import prd.minecraft.suit.bazaar.BazaarPricingConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.world.MothershipSafezoneConfig
@@ -116,24 +118,33 @@ data class SystemParameterSnapshot(
  * PostgreSQL-backed dynamic system & governance parameter registry (Phase 2.5).
  *
  * Threading & Safety:
- * - Server thread reads only lock-free [snapshot] via [AtomicReference] (INV-THR-001).
+ * - Server thread reads only lock-free [snapshot] and [listCachedParameters] via [AtomicReference] (INV-THR-001).
  * - All DB reads/writes run on [DatabaseHandle.dbQuery] (`Dispatchers.IO`).
- * - Updates validate types and `[min_value, max_value]` bounds before committing and writing [parameter_audit_log].
+ * - Concurrent mutations serialize DB commit + snapshot reload via [snapshotRefreshMutex] so out-of-order
+ *   snapshot publication can never silently revert a concurrent parameter update (`M-9`).
+ * - Updates validate access tier, types, and `[min_value, max_value]` bounds before committing and writing
+ *   `parameter_audit_log`.
  */
 object DynamicParameterRegistry {
     private val currentSnapshot = AtomicReference(SystemParameterSnapshot.DEFAULT)
+    private val cachedParametersRef = AtomicReference<List<SystemParameterRecord>>(emptyList())
+    private val snapshotRefreshMutex = Mutex()
 
     fun snapshot(): SystemParameterSnapshot = currentSnapshot.get()
 
+    fun listCachedParameters(): List<SystemParameterRecord> = cachedParametersRef.get()
+
     fun resetToDefaults() {
         currentSnapshot.set(SystemParameterSnapshot.DEFAULT)
+        cachedParametersRef.set(emptyList())
     }
 
-    suspend fun loadFromDatabase(db: DatabaseHandle): SystemParameterSnapshot {
+    suspend fun loadFromDatabase(db: DatabaseHandle): SystemParameterSnapshot = snapshotRefreshMutex.withLock {
         val rows = db.dbQuery { loadAllRows(jdbc()) }
         val built = buildSnapshot(rows)
         currentSnapshot.set(built)
-        return built
+        cachedParametersRef.set(rows)
+        built
     }
 
     suspend fun listParameters(db: DatabaseHandle): List<SystemParameterRecord> = db.dbQuery {
@@ -142,17 +153,22 @@ object DynamicParameterRegistry {
 
     suspend fun listAuditLogs(
         db: DatabaseHandle,
-        paramKey: String? = null
+        paramKey: String? = null,
+        limit: Int = 100
     ): List<ParameterAuditRecord> = db.dbQuery {
+        val boundedLimit = limit.coerceIn(1, 500)
         val conn = jdbc()
         val sql = if (paramKey == null) {
-            "SELECT * FROM parameter_audit_log ORDER BY changed_at DESC, id DESC"
+            "SELECT * FROM parameter_audit_log ORDER BY changed_at DESC, id DESC LIMIT ?"
         } else {
-            "SELECT * FROM parameter_audit_log WHERE param_key = ? ORDER BY changed_at DESC, id DESC"
+            "SELECT * FROM parameter_audit_log WHERE param_key = ? ORDER BY changed_at DESC, id DESC LIMIT ?"
         }
         conn.prepareStatement(sql).use { stmt ->
             if (paramKey != null) {
                 stmt.setString(1, paramKey)
+                stmt.setInt(2, boundedLimit)
+            } else {
+                stmt.setInt(1, boundedLimit)
             }
             stmt.executeQuery().use { rs ->
                 buildList {
@@ -167,12 +183,19 @@ object DynamicParameterRegistry {
         paramKey: String,
         newValue: String,
         actorUuid: UUID? = null,
-        reason: String = "manual update"
-    ): SystemParameterRecord {
-        val (updatedRecord, nextSnapshot) = db.dbQuery {
+        reason: String = "manual update",
+        allowedTiers: Set<ParameterAccessTier>? = null
+    ): SystemParameterRecord = snapshotRefreshMutex.withLock {
+        val (updatedRecord, allRows, nextSnapshot) = db.dbQuery {
             val conn = jdbc()
             val existing = lockParameterRow(conn, paramKey)
                 ?: throw IllegalArgumentException("Unknown system parameter: $paramKey")
+
+            if (allowedTiers != null && existing.accessTier !in allowedTiers) {
+                throw IllegalArgumentException(
+                    "Insufficient permission to modify ${existing.accessTier} parameter '$paramKey'"
+                )
+            }
 
             validateValueAgainstConstraints(
                 paramKey = paramKey,
@@ -182,10 +205,9 @@ object DynamicParameterRegistry {
                 maxValue = existing.maxValue
             )
 
-            val allRows = loadAllRows(conn).associateBy { it.paramKey }.toMutableMap()
-            val candidateRecord = existing.copy(paramValue = newValue, updatedBy = actorUuid)
-            allRows[paramKey] = candidateRecord
-            val candidateSnapshot = buildSnapshot(allRows.values.toList())
+            if (actorUuid != null) {
+                ensureUserRow(conn, actorUuid)
+            }
 
             val updated = conn.prepareStatement(
                 """
@@ -204,20 +226,24 @@ object DynamicParameterRegistry {
                 }
             }
 
+            val latestRows = loadAllRows(conn)
+            val candidateSnapshot = buildSnapshot(latestRows)
+
             insertAuditLog(
                 conn = conn,
                 paramKey = paramKey,
                 oldValue = existing.paramValue,
                 newValue = newValue,
                 actorUuid = actorUuid,
-                reason = reason.ifBlank { "manual update" }
+                reason = reason.ifBlank { "manual update" }.take(256)
             )
 
-            updated to candidateSnapshot
+            Triple(updated, latestRows, candidateSnapshot)
         }
 
         currentSnapshot.set(nextSnapshot)
-        return updatedRecord
+        cachedParametersRef.set(allRows)
+        updatedRecord
     }
 
     suspend fun upsertParameter(
@@ -232,13 +258,16 @@ object DynamicParameterRegistry {
         description: String = "",
         actorUuid: UUID? = null,
         reason: String = "upsert"
-    ): SystemParameterRecord {
+    ): SystemParameterRecord = snapshotRefreshMutex.withLock {
         require(paramKey.isNotBlank()) { "paramKey must not be blank" }
         validateValueAgainstConstraints(paramKey, valueType, paramValue, minValue, maxValue)
 
-        val (saved, nextSnapshot) = db.dbQuery {
+        val (saved, allRows, nextSnapshot) = db.dbQuery {
             val conn = jdbc()
             val existing = lockParameterRow(conn, paramKey)
+            if (actorUuid != null) {
+                ensureUserRow(conn, actorUuid)
+            }
 
             val savedRecord = conn.prepareStatement(
                 """
@@ -275,8 +304,8 @@ object DynamicParameterRegistry {
                 }
             }
 
-            val allRows = loadAllRows(conn)
-            val candidateSnapshot = buildSnapshot(allRows)
+            val latestRows = loadAllRows(conn)
+            val candidateSnapshot = buildSnapshot(latestRows)
 
             insertAuditLog(
                 conn = conn,
@@ -284,14 +313,15 @@ object DynamicParameterRegistry {
                 oldValue = existing?.paramValue,
                 newValue = paramValue,
                 actorUuid = actorUuid,
-                reason = reason.ifBlank { "upsert" }
+                reason = reason.ifBlank { "upsert" }.take(256)
             )
 
-            savedRecord to candidateSnapshot
+            Triple(savedRecord, latestRows, candidateSnapshot)
         }
 
         currentSnapshot.set(nextSnapshot)
-        return saved
+        cachedParametersRef.set(allRows)
+        saved
     }
 
     internal fun buildSnapshot(records: List<SystemParameterRecord>): SystemParameterSnapshot {
@@ -394,34 +424,55 @@ object DynamicParameterRegistry {
                 val v = rawValue.toDoubleOrNull()
                     ?: throw IllegalArgumentException("$paramKey expects DOUBLE, got '$rawValue'")
                 require(v.isFinite()) { "$paramKey must be finite" }
-                minValue?.toDoubleOrNull()?.let { min ->
-                    require(v >= min) { "$paramKey=$v is below minimum $min" }
+                val min = minValue?.let {
+                    val parsed = it.toDoubleOrNull()
+                        ?: throw IllegalArgumentException("Malformed DOUBLE min_value '$it' for $paramKey")
+                    require(parsed.isFinite()) { "min_value for $paramKey must be finite" }
+                    parsed
                 }
-                maxValue?.toDoubleOrNull()?.let { max ->
-                    require(v <= max) { "$paramKey=$v exceeds maximum $max" }
+                val max = maxValue?.let {
+                    val parsed = it.toDoubleOrNull()
+                        ?: throw IllegalArgumentException("Malformed DOUBLE max_value '$it' for $paramKey")
+                    require(parsed.isFinite()) { "max_value for $paramKey must be finite" }
+                    parsed
                 }
+                if (min != null && max != null) {
+                    require(min <= max) { "Inverted bounds for $paramKey: min=$min > max=$max" }
+                }
+                min?.let { require(v >= it) { "$paramKey=$v is below minimum $it" } }
+                max?.let { require(v <= it) { "$paramKey=$v exceeds maximum $it" } }
             }
 
             ParameterValueType.LONG -> {
                 val v = rawValue.toLongOrNull()
                     ?: throw IllegalArgumentException("$paramKey expects LONG, got '$rawValue'")
-                minValue?.toLongOrNull()?.let { min ->
-                    require(v >= min) { "$paramKey=$v is below minimum $min" }
+                val min = minValue?.let {
+                    it.toLongOrNull() ?: throw IllegalArgumentException("Malformed LONG min_value '$it' for $paramKey")
                 }
-                maxValue?.toLongOrNull()?.let { max ->
-                    require(v <= max) { "$paramKey=$v exceeds maximum $max" }
+                val max = maxValue?.let {
+                    it.toLongOrNull() ?: throw IllegalArgumentException("Malformed LONG max_value '$it' for $paramKey")
                 }
+                if (min != null && max != null) {
+                    require(min <= max) { "Inverted bounds for $paramKey: min=$min > max=$max" }
+                }
+                min?.let { require(v >= it) { "$paramKey=$v is below minimum $it" } }
+                max?.let { require(v <= it) { "$paramKey=$v exceeds maximum $it" } }
             }
 
             ParameterValueType.INT -> {
                 val v = rawValue.toIntOrNull()
                     ?: throw IllegalArgumentException("$paramKey expects INT, got '$rawValue'")
-                minValue?.toIntOrNull()?.let { min ->
-                    require(v >= min) { "$paramKey=$v is below minimum $min" }
+                val min = minValue?.let {
+                    it.toIntOrNull() ?: throw IllegalArgumentException("Malformed INT min_value '$it' for $paramKey")
                 }
-                maxValue?.toIntOrNull()?.let { max ->
-                    require(v <= max) { "$paramKey=$v exceeds maximum $max" }
+                val max = maxValue?.let {
+                    it.toIntOrNull() ?: throw IllegalArgumentException("Malformed INT max_value '$it' for $paramKey")
                 }
+                if (min != null && max != null) {
+                    require(min <= max) { "Inverted bounds for $paramKey: min=$min > max=$max" }
+                }
+                min?.let { require(v >= it) { "$paramKey=$v is below minimum $it" } }
+                max?.let { require(v <= it) { "$paramKey=$v exceeds maximum $it" } }
             }
 
             ParameterValueType.BOOLEAN -> {
@@ -432,13 +483,30 @@ object DynamicParameterRegistry {
             }
 
             ParameterValueType.STRING -> {
-                require(rawValue.isNotBlank()) { "$paramKey STRING value must not be blank" }
+                require(rawValue.isNotBlank() && rawValue.length <= 256) {
+                    "$paramKey STRING value must be non-blank and <= 256 characters"
+                }
             }
         }
     }
 
     private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection =
         connection.connection as Connection
+
+    private fun ensureUserRow(conn: Connection, userUuid: UUID) {
+        val fallbackName = "u_${userUuid.toString().replace("-", "").take(16)}"
+        conn.prepareStatement(
+            """
+            INSERT INTO users (uuid, username, balance, first_joined_at, last_seen_at)
+            VALUES (?, ?, 0, NOW(), NOW())
+            ON CONFLICT (uuid) DO NOTHING
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, userUuid)
+            stmt.setString(2, fallbackName)
+            stmt.executeUpdate()
+        }
+    }
 
     private fun loadAllRows(conn: Connection): List<SystemParameterRecord> =
         conn.prepareStatement("SELECT * FROM system_parameters ORDER BY param_key ASC").use { stmt ->

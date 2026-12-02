@@ -53,6 +53,21 @@ abstract class ServerGamePacketListenerCombatMixin {
             if (SuitCombatModeController.toggleCombatMode(player)) {
                 ci.cancel()
             }
+            return
+        }
+        // M-6: Prevent accidental drop, offhand swap, or block-breaking with hidden real hotbar items
+        // while the virtual Combat Mode HUD is projected.
+        if (SuitCombatModeController.isInCombatMode(player.uuid)) {
+            when (packet.action) {
+                ServerboundPlayerActionPacket.Action.DROP_ITEM,
+                ServerboundPlayerActionPacket.Action.DROP_ALL_ITEMS,
+                ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND,
+                ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK -> {
+                    SuitCombatModeController.reprojectVirtualHotbar(player)
+                    ci.cancel()
+                }
+                else -> Unit
+            }
         }
     }
 
@@ -68,6 +83,13 @@ abstract class ServerGamePacketListenerCombatMixin {
         cancellable = true
     )
     private fun suitOnUseItem(packet: ServerboundUseItemPacket, ci: CallbackInfo) {
+        val currentTick = player.level().server.tickCount
+        // M-6: Suppress same-tick follow-up UseItem packets after UseItemOn or Slot-9 Combat Mode exit
+        // so weapons cannot double-fire and hidden real items in Slot 9 cannot be consumed on unequip.
+        if (SuitCombatModeController.shouldSuppressSameTickUseItem(player.uuid, currentTick)) {
+            ci.cancel()
+            return
+        }
         if (!SuitCombatModeController.isInCombatMode(player.uuid)) return
         if (!SuitFlightController.canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
             SuitCombatModeController.exitCombatMode(player, notify = false)
@@ -77,6 +99,7 @@ abstract class ServerGamePacketListenerCombatMixin {
             ci.cancel()
             return
         }
+        SuitCombatModeController.recordCombatRightClickTick(player.uuid, currentTick)
         if (SuitCombatModeController.handleCombatRightClick(player)) {
             ci.cancel()
         }
@@ -103,6 +126,8 @@ abstract class ServerGamePacketListenerCombatMixin {
             ci.cancel()
             return
         }
+        val currentTick = player.level().server.tickCount
+        SuitCombatModeController.recordCombatRightClickTick(player.uuid, currentTick)
         if (SuitCombatModeController.handleCombatRightClick(player)) {
             ci.cancel()
         }
@@ -116,11 +141,14 @@ abstract class ServerGamePacketListenerCombatMixin {
                 target = "Lnet/minecraft/network/protocol/PacketUtils;ensureRunningOnSameThread(Lnet/minecraft/network/protocol/Packet;Lnet/minecraft/network/PacketListener;Lnet/minecraft/server/level/ServerLevel;)V",
                 shift = At.Shift.AFTER
             )
-        ]
+        ],
+        cancellable = true
     )
     private fun suitOnContainerClick(packet: ServerboundContainerClickPacket, ci: CallbackInfo) {
         if (SuitCombatModeController.isInCombatMode(player.uuid)) {
+            // M-6: Cancel the blind click made against projected virtual icons and restore real hotbar first.
             SuitCombatModeController.exitCombatMode(player, notify = false)
+            ci.cancel()
         }
     }
 }

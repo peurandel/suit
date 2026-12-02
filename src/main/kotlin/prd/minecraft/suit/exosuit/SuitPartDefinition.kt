@@ -73,6 +73,7 @@ data class SuitPartDefinition(
         require(revision >= 1) { "revision must be >= 1" }
         require(displayName.isNotBlank()) { "displayName must not be blank" }
         require(costCoins >= 0L) { "costCoins must be non-negative" }
+        require(heatCapacityDelta.isFinite()) { "heatCapacityDelta must be finite" }
         require(coolingPerSecMultiplier > 0.0 && coolingPerSecMultiplier.isFinite())
         require(heatGainMultiplier > 0.0 && heatGainMultiplier.isFinite())
         require(fuelCostMultiplier > 0.0 && fuelCostMultiplier.isFinite())
@@ -85,12 +86,12 @@ data class SuitPartDefinition(
         alphaOverride?.let { require(it in 0.0..1.0 && it.isFinite()) }
         betaOverride?.let { require(it >= 0.0 && it.isFinite()) }
         maxChargesOverride?.let { require(it in 1..6) }
-        require(weaponRange >= 0.0 && weaponRange.isFinite())
+        require(weaponRange in 0.0..128.0 && weaponRange.isFinite()) { "weaponRange must be in 0.0..128.0" }
         require(weaponDamage >= 0.0f && weaponDamage.isFinite())
         require(weaponFuelCost >= 0)
         require(weaponHeatGain >= 0.0 && weaponHeatGain.isFinite())
         require(weaponCooldownMs >= 0L)
-        require(effectRadius >= 0.0 && effectRadius.isFinite())
+        require(effectRadius in 0.0..32.0 && effectRadius.isFinite()) { "effectRadius must be in 0.0..32.0" }
         require(effectDurationTicks >= 0)
         require(effectAmplifier >= 0)
         require(tacticalSlotCount in 0..MAX_VARIABLE_TACTICAL_SLOTS) {

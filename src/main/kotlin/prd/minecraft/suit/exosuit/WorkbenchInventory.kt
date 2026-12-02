@@ -92,6 +92,9 @@ class WorkbenchInventory(
                 "이 코어는 소프트웨어 슬롯 ${coreData.bakedDefinition.softwareSlotCount}칸만 지원합니다. 초과 칩을 먼저 빼세요."
             )
         }
+        // M-2: Compact sparse slot keys into 0 until size so no part is trapped behind locked core slots.
+        escrow.compactTacticalSlots()
+        escrow.compactSoftwareSlots()
         escrow.primaryStack = single
         escrow.primaryEntry = ArmoryDeliveryItemEntry.PhysicalCore(coreData.coreUuid, coreData.bakedDefinition)
         escrow.primaryCoreData = coreData
@@ -125,6 +128,7 @@ class WorkbenchInventory(
             ?: return WorkbenchInsertResult.Rejected("슈트의 코어 정의(${loadout.corePartId})를 복원할 수 없습니다.")
 
         escrow.primaryStack = single
+        // M-2 / H-1: Preserve runtimeState, trim, and blueprintRevision on ROLLBACK_ESCROW primaryEntry.
         escrow.primaryEntry = ArmoryDeliveryItemEntry.TunedSuitCarrier(
             suitUuid = carrier.identity.suitUuid,
             modelId = carrier.identity.blueprintId,
@@ -137,7 +141,11 @@ class WorkbenchInventory(
             deploymentMode = carrier.deploymentMode,
             sealed = carrier.sealed,
             tuningCount = carrier.tuningCount,
-            cipher = carrier.cipher
+            cipher = carrier.cipher,
+            blueprintRevision = carrier.identity.blueprintRevision,
+            trimPattern = carrier.identity.trimPattern,
+            trimMaterial = carrier.identity.trimMaterial,
+            runtimeState = carrier.runtimeState
         )
         escrow.existingCarrierData = carrier
         escrow.existingCoreDef = coreDef
@@ -256,6 +264,12 @@ class WorkbenchInventory(
             return WorkbenchInsertResult.Rejected(check.reason ?: "갑옷 제약 조건에 맞지 않습니다.")
         }
         val snbt = SuitArmorSnapshot.encodeStack(single, lookup)
+        if (lookup != null && snbt == null) {
+            return WorkbenchInsertResult.Rejected("갑옷 데이터를 안전하게 직렬화할 수 없어 투입이 거부되었습니다.")
+        }
+        if (snbt != null && snbt.length > ArmorConstraintValidator.MAX_ARMOR_SNBT_LENGTH) {
+            return WorkbenchInsertResult.Rejected("갑옷 메타데이터 크기가 허용 한도(${ArmorConstraintValidator.MAX_ARMOR_SNBT_LENGTH}B)를 초과했습니다.")
+        }
         val entry = snbt?.let {
             ArmoryDeliveryItemEntry.RawItemSnbt(it, ArmorConstraintValidator.slotDisplayName(slot))
         }
@@ -309,6 +323,9 @@ class WorkbenchInventory(
             }
             SuitPartSlot.TACTICAL -> {
                 val cap = escrow.tacticalCapacity()
+                if (escrow.tacticalSlots.size >= cap) {
+                    return WorkbenchInsertResult.Rejected("전술 슬롯(${cap}칸)이 모두 가득 찼습니다.")
+                }
                 if (escrow.tacticalSlots.values.any { (it.partDef?.partId ?: SuitPartItem.readPartId(it.stack)) == def.partId }) {
                     return WorkbenchInsertResult.Rejected("동일한 전술 모듈(${def.displayName})은 중복 장착할 수 없습니다.")
                 }
@@ -324,6 +341,9 @@ class WorkbenchInventory(
             }
             SuitPartSlot.SOFTWARE -> {
                 val cap = escrow.softwareCapacity()
+                if (escrow.softwareSlots.size >= cap) {
+                    return WorkbenchInsertResult.Rejected("소프트웨어 슬롯(${cap}칸)이 모두 가득 찼습니다.")
+                }
                 if (escrow.softwareSlots.values.any { (it.partDef?.partId ?: SuitPartItem.readPartId(it.stack)) == def.partId }) {
                     return WorkbenchInsertResult.Rejected("동일한 소프트웨어 칩(${def.displayName})은 중복 장착할 수 없습니다.")
                 }
@@ -359,6 +379,7 @@ class WorkbenchInventory(
     fun removeTactical(index: Int): ItemStack {
         if (!escrow.isEditable) return ItemStack.EMPTY
         val removed = escrow.tacticalSlots.remove(index) ?: return ItemStack.EMPTY
+        escrow.compactTacticalSlots()
         return if (removed.fromExistingSuit) ItemStack.EMPTY else removed.stack
     }
 
@@ -370,6 +391,7 @@ class WorkbenchInventory(
     fun removeSoftware(index: Int): ItemStack {
         if (!escrow.isEditable) return ItemStack.EMPTY
         val removed = escrow.softwareSlots.remove(index) ?: return ItemStack.EMPTY
+        escrow.compactSoftwareSlots()
         return if (removed.fromExistingSuit) ItemStack.EMPTY else removed.stack
     }
 

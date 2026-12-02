@@ -5,6 +5,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import net.minecraft.resources.Identifier
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.util.Base64
@@ -23,14 +24,28 @@ data class SuitBlueprint(
     val active: Boolean = true
 ) {
     init {
-        require(blueprintId.isNotBlank()) { "blueprintId must not be blank" }
+        require(BLUEPRINT_ID_REGEX.matches(blueprintId)) {
+            "blueprintId must match ${BLUEPRINT_ID_REGEX.pattern}: '$blueprintId'"
+        }
         require(revision >= 1) { "revision must be >= 1" }
-        require(displayName.isNotBlank()) { "displayName must not be blank" }
+        require(displayName.isNotBlank() && displayName.length <= MAX_DISPLAY_NAME_LENGTH) {
+            "displayName must be non-blank and <= $MAX_DISPLAY_NAME_LENGTH characters"
+        }
         require(purchasePrice > 0L) { "purchasePrice must be positive" }
-        require(projectionItemId.isNotBlank()) { "projectionItemId must not be blank" }
+        require(projectionItemId.isNotBlank() && Identifier.tryParse(projectionItemId) != null) {
+            "projectionItemId must be a valid Minecraft identifier: '$projectionItemId'"
+        }
+        tintRgb?.let {
+            require(it in 0..0xFFFFFF) { "tintRgb must be in 0x000000..0xFFFFFF" }
+        }
         if (trimPattern != null || trimMaterial != null) {
-            require(!trimPattern.isNullOrBlank() && !trimMaterial.isNullOrBlank()) {
-                "trimPattern and trimMaterial must both be provided or both null"
+            require(
+                !trimPattern.isNullOrBlank() &&
+                    !trimMaterial.isNullOrBlank() &&
+                    Identifier.tryParse(trimPattern) != null &&
+                    Identifier.tryParse(trimMaterial) != null
+            ) {
+                "trimPattern and trimMaterial must both be valid Minecraft identifiers or both null"
             }
         }
     }
@@ -53,6 +68,9 @@ data class SuitBlueprint(
     )
 
     companion object {
+        val BLUEPRINT_ID_REGEX: Regex = Regex("^[a-z0-9_.-]{1,64}$")
+        const val MAX_DISPLAY_NAME_LENGTH: Int = 128
+
         val STANDARD_MK1 = SuitBlueprint(
             blueprintId = "standard_mk1",
             revision = 1,
@@ -73,6 +91,7 @@ data class SuitBlueprint(
  */
 object SuitBlueprintCodec {
     const val PREFIX: String = "SBP1:"
+    const val MAX_ENCODED_LENGTH: Int = 16_384
     private val compactGson = GsonBuilder().serializeNulls().create()
 
     fun toSpecJson(blueprint: SuitBlueprint): String {
@@ -104,11 +123,21 @@ object SuitBlueprintCodec {
     }
 
     fun fromSpecJson(json: String, active: Boolean = true): SuitBlueprint {
-        val obj = runCatching { JsonParser.parseString(json).asJsonObject }
+        require(json.length <= MAX_ENCODED_LENGTH) {
+            "Suit blueprint JSON exceeds maximum length ($MAX_ENCODED_LENGTH)"
+        }
+        val parsed = runCatching { JsonParser.parseString(json) }
             .getOrElse { throw IllegalArgumentException("Invalid suit blueprint JSON", it) }
+        if (!parsed.isJsonObject) {
+            throw IllegalArgumentException("Suit blueprint JSON root must be a JSON object")
+        }
+        val obj = parsed.asJsonObject
 
-        val bakedObj = obj.getAsJsonObject("bakedSpec")
-            ?: throw IllegalArgumentException("Missing bakedSpec in blueprint JSON")
+        val bakedElement = obj.get("bakedSpec")
+        if (bakedElement == null || !bakedElement.isJsonObject) {
+            throw IllegalArgumentException("Missing or non-object bakedSpec in blueprint JSON")
+        }
+        val bakedObj = bakedElement.asJsonObject
 
         val bakedSpec = SuitBakedSpec(
             maxFuel = bakedObj.requireInt("maxFuel"),
@@ -150,6 +179,9 @@ object SuitBlueprintCodec {
 
     fun decode(encoded: String, active: Boolean = true): SuitBlueprint {
         val trimmed = encoded.trim()
+        require(trimmed.length <= MAX_ENCODED_LENGTH) {
+            "Encoded blueprint exceeds maximum length ($MAX_ENCODED_LENGTH)"
+        }
         require(trimmed.startsWith(PREFIX)) { "Encoded blueprint must start with '$PREFIX'" }
         val rawBytes = runCatching {
             Base64.getUrlDecoder().decode(trimmed.removePrefix(PREFIX))
@@ -176,20 +208,43 @@ object SuitBlueprintCodec {
     }
 
     private fun JsonObject.requireString(key: String): String =
-        optionalElement(key)?.asString ?: throw IllegalArgumentException("Missing required string '$key'")
+        optionalString(key) ?: throw IllegalArgumentException("Missing required string '$key'")
 
-    private fun JsonObject.optionalString(key: String): String? =
-        optionalElement(key)?.asString
+    private fun JsonObject.optionalString(key: String): String? {
+        val el = optionalElement(key) ?: return null
+        if (!el.isJsonPrimitive || !el.asJsonPrimitive.isString) {
+            throw IllegalArgumentException("Expected string for '$key'")
+        }
+        return el.asString
+    }
 
     private fun JsonObject.requireInt(key: String): Int =
-        optionalElement(key)?.asInt ?: throw IllegalArgumentException("Missing required int '$key'")
+        optionalInt(key) ?: throw IllegalArgumentException("Missing required int '$key'")
 
-    private fun JsonObject.optionalInt(key: String): Int? =
-        optionalElement(key)?.asInt
+    private fun JsonObject.optionalInt(key: String): Int? {
+        val el = optionalElement(key) ?: return null
+        if (!el.isJsonPrimitive || !el.asJsonPrimitive.isNumber) {
+            throw IllegalArgumentException("Expected integer for '$key'")
+        }
+        return runCatching { el.asInt }
+            .getOrElse { throw IllegalArgumentException("Invalid integer for '$key'", it) }
+    }
 
-    private fun JsonObject.requireLong(key: String): Long =
-        optionalElement(key)?.asLong ?: throw IllegalArgumentException("Missing required long '$key'")
+    private fun JsonObject.requireLong(key: String): Long {
+        val el = optionalElement(key) ?: throw IllegalArgumentException("Missing required long '$key'")
+        if (!el.isJsonPrimitive || !el.asJsonPrimitive.isNumber) {
+            throw IllegalArgumentException("Expected long for '$key'")
+        }
+        return runCatching { el.asLong }
+            .getOrElse { throw IllegalArgumentException("Invalid long for '$key'", it) }
+    }
 
-    private fun JsonObject.requireDouble(key: String): Double =
-        optionalElement(key)?.asDouble ?: throw IllegalArgumentException("Missing required double '$key'")
+    private fun JsonObject.requireDouble(key: String): Double {
+        val el = optionalElement(key) ?: throw IllegalArgumentException("Missing required double '$key'")
+        if (!el.isJsonPrimitive || !el.asJsonPrimitive.isNumber) {
+            throw IllegalArgumentException("Expected number for '$key'")
+        }
+        return runCatching { el.asDouble }
+            .getOrElse { throw IllegalArgumentException("Invalid double for '$key'", it) }
+    }
 }

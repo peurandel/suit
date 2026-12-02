@@ -122,10 +122,7 @@ object ServerSessionGuard {
 
     fun minecraftRuntime(server: MinecraftServer): ServerSessionRuntime<ServerPlayer> =
         object : ServerSessionRuntime<ServerPlayer> {
-            override fun isOnServerThread(): Boolean {
-                val bound = boundServerThread.get()
-                return bound == null || Thread.currentThread() === bound
-            }
+            override fun isOnServerThread(): Boolean = server.isSameThread
 
             override fun executeOnServer(task: () -> Unit) {
                 server.execute {

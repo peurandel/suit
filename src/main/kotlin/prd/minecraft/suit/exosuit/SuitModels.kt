@@ -66,19 +66,21 @@ data class SuitBakedSpec(
     val verticalLift: Double = 0.65
 ) {
     init {
-        require(maxFuel > 0) { "maxFuel must be positive" }
-        require(impulseFuelCost > 0) { "impulseFuelCost must be positive" }
-        require(impulseHeatGain >= 0.0 && impulseHeatGain.isFinite()) { "impulseHeatGain must be non-negative and finite" }
-        require(maxHeat > 0.0 && maxHeat.isFinite()) { "maxHeat must be positive and finite" }
-        require(passiveCoolingPerSecond >= 0.0 && passiveCoolingPerSecond.isFinite()) {
-            "passiveCoolingPerSecond must be non-negative and finite"
+        require(maxFuel in 1..1_000_000) { "maxFuel must be in 1..1_000_000" }
+        require(impulseFuelCost in 1..1_000_000) { "impulseFuelCost must be in 1..1_000_000" }
+        require(impulseHeatGain.isFinite() && impulseHeatGain in 0.0..10_000.0) { "impulseHeatGain must be in [0.0, 10000.0]" }
+        require(maxHeat.isFinite() && maxHeat > 0.0 && maxHeat <= 10_000.0) { "maxHeat must be in (0.0, 10000.0]" }
+        require(passiveCoolingPerSecond.isFinite() && passiveCoolingPerSecond in 0.0..1_000.0) {
+            "passiveCoolingPerSecond must be in [0.0, 1000.0]"
         }
-        require(maxImpulseCharges > 0) { "maxImpulseCharges must be positive" }
-        require(chargeRegenMs > 0L) { "chargeRegenMs must be positive" }
-        require(alpha in 0.0..1.0 && alpha.isFinite()) { "alpha must be in [0.0, 1.0]" }
-        require(beta >= 0.0 && beta.isFinite()) { "beta must be non-negative and finite" }
-        require(baseThrustSpeed > 0.0 && baseThrustSpeed.isFinite()) { "baseThrustSpeed must be positive and finite" }
-        require(verticalLift >= 0.0 && verticalLift.isFinite()) { "verticalLift must be non-negative and finite" }
+        require(maxImpulseCharges in 1..20) { "maxImpulseCharges must be in 1..20" }
+        require(chargeRegenMs in 1L..3_600_000L) { "chargeRegenMs must be in 1..3_600_000" }
+        require(alpha.isFinite() && alpha in 0.0..1.0) { "alpha must be in [0.0, 1.0]" }
+        require(beta.isFinite() && beta in 0.0..10.0) { "beta must be in [0.0, 10.0]" }
+        require(baseThrustSpeed.isFinite() && baseThrustSpeed > 0.0 && baseThrustSpeed <= 10.0) {
+            "baseThrustSpeed must be in (0.0, 10.0]"
+        }
+        require(verticalLift.isFinite() && verticalLift in 0.0..10.0) { "verticalLift must be in [0.0, 10.0]" }
     }
 
     fun toJson(): String {
@@ -184,7 +186,9 @@ data class SuitCipherSlot(
     fun applyDecryption(code: DecryptionCodeSpec): Pair<SuitCipherSlot, Boolean> {
         val uuid = encryptionUuid ?: throw IllegalStateException("Cannot decrypt an unencrypted suit")
         check(!isDecrypted) { "Suit cipher is already decrypted; rekey required before decrypting again" }
-        val nextProgress = (decryptionProgress + code.decryptionPower).coerceAtMost(encryptionStrength)
+        // M-4: Saturating addition avoids Long overflow when decryptionPower is near Long.MAX_VALUE.
+        val remaining = encryptionStrength - decryptionProgress
+        val nextProgress = if (code.decryptionPower >= remaining) encryptionStrength else decryptionProgress + code.decryptionPower
         val updated = copy(decryptionProgress = nextProgress)
         return updated to (nextProgress >= encryptionStrength && uuid == encryptionUuid)
     }
@@ -194,6 +198,11 @@ data class SuitCipherSlot(
         if (currentUuid != null) {
             require(currentUuid in heldKeyUuids) {
                 "Rekey rejected: holder does not possess active cipher key $currentUuid"
+            }
+            if (newCipher != null) {
+                require(newCipher.encryptionUuid != currentUuid) {
+                    "Rekey rejected: new encryptionUuid must differ from current encryptionUuid"
+                }
             }
         }
         return if (newCipher == null) {

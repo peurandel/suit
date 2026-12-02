@@ -2,6 +2,7 @@ package prd.minecraft.suit.command
 
 import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
@@ -131,6 +132,10 @@ object SuitBlueprintSubcommand {
     }
 
     private fun importBlueprint(source: CommandSourceStack, encoded: String): Int {
+        if (Suit.isShuttingDown) {
+            source.sendFailure(Component.literal("[Suit Blueprint] 서버 종료 중에는 설계도를 등록할 수 없습니다."))
+            return 0
+        }
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
             source.sendFailure(Component.literal("[Suit Blueprint] 데이터베이스가 아직 준비되지 않았습니다."))
@@ -150,6 +155,8 @@ object SuitBlueprintSubcommand {
                         true
                     )
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: IllegalArgumentException) {
                 server.execute {
                     source.sendFailure(Component.literal("[Suit Blueprint] 잘못된 설계도 코드입니다: ${ex.message}"))
@@ -188,6 +195,8 @@ object SuitBlueprintSubcommand {
                         false
                     )
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to export blueprint {}", blueprintId, ex)
                 server.execute {
@@ -199,6 +208,10 @@ object SuitBlueprintSubcommand {
     }
 
     private fun retireBlueprint(source: CommandSourceStack, blueprintId: String): Int {
+        if (Suit.isShuttingDown) {
+            source.sendFailure(Component.literal("[Suit Blueprint] 서버 종료 중에는 설계도를 단종 처리할 수 없습니다."))
+            return 0
+        }
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
             source.sendFailure(Component.literal("[Suit Blueprint] 데이터베이스가 아직 준비되지 않았습니다."))
@@ -224,6 +237,8 @@ object SuitBlueprintSubcommand {
                         )
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to retire blueprint {}", blueprintId, ex)
                 server.execute {
@@ -254,6 +269,8 @@ object SuitBlueprintSubcommand {
                         true
                     )
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to reload blueprints", ex)
                 server.execute {

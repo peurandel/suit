@@ -1,5 +1,6 @@
 package prd.minecraft.suit.exosuit
 
+import prd.minecraft.suit.Suit
 import prd.minecraft.suit.bazaar.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseHandle
 import java.sql.Connection
@@ -22,19 +23,27 @@ class SuitService(
     private val db: DatabaseHandle,
     private val clock: Clock = Clock.systemUTC()
 ) {
+    companion object {
+        const val MAX_STALE_MINUTES: Long = 525_600L
+    }
+
     suspend fun mintSuit(
         ownerUuid: UUID,
         spec: SuitMk1Spec = SuitMk1Spec.DEFAULT,
         actorUuid: UUID = ownerUuid,
         detail: String = "Minted ${spec.modelId}"
     ): SuitRecord {
-        val revision = SuitBlueprintRegistry.resolve(spec.modelId)?.revision ?: 1
+        val resolvedBp = SuitBlueprintRegistry.resolve(spec.modelId)
+        val revision = resolvedBp?.revision ?: 1
+        val bakedSpecJson = (resolvedBp?.bakedSpec ?: spec.toBakedSpec()).toJson()
         return mintSuitInternal(
             ownerUuid = ownerUuid,
             modelId = spec.modelId,
             blueprintRevision = revision,
             maxFuel = spec.maxFuel,
             maxHeat = spec.maxHeat,
+            bakedSpecJson = bakedSpecJson,
+            displayName = spec.displayName,
             actorUuid = actorUuid,
             detail = detail
         )
@@ -51,6 +60,8 @@ class SuitService(
         blueprintRevision = blueprint.revision,
         maxFuel = blueprint.bakedSpec.maxFuel,
         maxHeat = blueprint.bakedSpec.maxHeat,
+        bakedSpecJson = blueprint.bakedSpec.toJson(),
+        displayName = blueprint.displayName,
         actorUuid = actorUuid,
         detail = detail
     )
@@ -61,11 +72,17 @@ class SuitService(
         blueprintRevision: Int,
         maxFuel: Int,
         maxHeat: Double,
+        bakedSpecJson: String?,
+        displayName: String?,
         actorUuid: UUID,
         detail: String
     ): SuitRecord = db.dbQuery {
         val conn = jdbc()
-        val suit = insertSuitRow(conn, ownerUuid, modelId, blueprintRevision, maxFuel, maxHeat)
+        ensureUserRow(conn, ownerUuid)
+        if (actorUuid != ownerUuid) {
+            ensureUserRow(conn, actorUuid)
+        }
+        val suit = insertSuitRow(conn, ownerUuid, modelId, blueprintRevision, maxFuel, maxHeat, bakedSpecJson, displayName)
         insertSuitEvent(conn, suit.suitUuid, actorUuid, SuitEventType.MINTED, detail)
         suit
     }
@@ -79,13 +96,17 @@ class SuitService(
         spec: SuitMk1Spec = SuitMk1Spec.DEFAULT,
         price: Long = spec.purchasePrice
     ): SuitRecord? {
-        val revision = SuitBlueprintRegistry.resolve(spec.modelId)?.revision ?: 1
+        val resolvedBp = SuitBlueprintRegistry.resolve(spec.modelId)
+        val revision = resolvedBp?.revision ?: 1
+        val bakedSpecJson = (resolvedBp?.bakedSpec ?: spec.toBakedSpec()).toJson()
         return purchaseSuitInternal(
             buyerUuid = buyerUuid,
             modelId = spec.modelId,
             blueprintRevision = revision,
             maxFuel = spec.maxFuel,
             maxHeat = spec.maxHeat,
+            bakedSpecJson = bakedSpecJson,
+            displayName = spec.displayName,
             price = price
         )
     }
@@ -100,6 +121,8 @@ class SuitService(
         blueprintRevision = blueprint.revision,
         maxFuel = blueprint.bakedSpec.maxFuel,
         maxHeat = blueprint.bakedSpec.maxHeat,
+        bakedSpecJson = blueprint.bakedSpec.toJson(),
+        displayName = blueprint.displayName,
         price = price
     )
 
@@ -109,17 +132,20 @@ class SuitService(
         blueprintRevision: Int,
         maxFuel: Int,
         maxHeat: Double,
+        bakedSpecJson: String?,
+        displayName: String?,
         price: Long
     ): SuitRecord? = db.dbQuery {
         require(price > 0L) { "price must be positive" }
         val conn = jdbc()
+        ensureUserRow(conn, buyerUuid)
         val balance = lockUserBalance(conn, buyerUuid)
         if (balance < price) {
             return@dbQuery null
         }
 
         updateUserBalance(conn, buyerUuid, balance - price)
-        val suit = insertSuitRow(conn, buyerUuid, modelId, blueprintRevision, maxFuel, maxHeat)
+        val suit = insertSuitRow(conn, buyerUuid, modelId, blueprintRevision, maxFuel, maxHeat, bakedSpecJson, displayName)
         insertSuitEvent(conn, suit.suitUuid, buyerUuid, SuitEventType.PURCHASED, "Purchased $modelId@rev$blueprintRevision for $price coins")
         suit
     }
@@ -281,18 +307,22 @@ class SuitService(
     }
 
     /**
-     * Lists DELIVERING suits older than olderThanMinutes for operator audit (INV-CNC-005).
+     * Lists ACTIVE DELIVERING suits older than olderThanMinutes for operator audit (INV-CNC-005).
      * Strictly read-only: never modifies or auto-reissues stuck deliveries.
      */
     suspend fun findStaleSuitDeliveries(olderThanMinutes: Long = 5L): List<SuitRecord> = db.dbQuery {
-        require(olderThanMinutes >= 0L) { "olderThanMinutes must be non-negative" }
+        require(olderThanMinutes in 0L..MAX_STALE_MINUTES) {
+            "olderThanMinutes must be in 0..$MAX_STALE_MINUTES"
+        }
         val cutoff = Timestamp.from(clock.instant().minusSeconds(olderThanMinutes * 60L))
         val sql = """
             SELECT * FROM suits
-            WHERE delivery_status = 'DELIVERING'
+            WHERE status = 'ACTIVE'
+              AND delivery_status = 'DELIVERING'
               AND delivery_reserved_at IS NOT NULL
               AND delivery_reserved_at < ?
             ORDER BY delivery_reserved_at ASC, suit_uuid ASC
+            LIMIT 200
         """.trimIndent()
         jdbc().prepareStatement(sql).use { stmt ->
             stmt.setTimestamp(1, cutoff)
@@ -307,38 +337,85 @@ class SuitService(
     /**
      * Explicit operator-only resolution for a stuck DELIVERING suit (INV-CNC-005).
      */
-    suspend fun resolveStaleSuitDelivery(suitUuid: UUID, action: StaleResolutionAction): Boolean = db.dbQuery {
+    suspend fun resolveStaleSuitDelivery(
+        suitUuid: UUID,
+        action: StaleResolutionAction,
+        minAgeMinutes: Long? = null,
+        operatorUuid: UUID? = null
+    ): Boolean = db.dbQuery {
+        minAgeMinutes?.let {
+            require(it in 0L..MAX_STALE_MINUTES) { "minAgeMinutes must be in 0..$MAX_STALE_MINUTES" }
+        }
+        val cutoff = minAgeMinutes?.let { Timestamp.from(clock.instant().minusSeconds(it * 60L)) }
         val conn = jdbc()
         when (action) {
             StaleResolutionAction.CONFIRM_DELIVERED -> {
                 val now = Timestamp.from(clock.instant())
-                val sql = """
+                val sql = if (cutoff != null) {
+                    """
+                    UPDATE suits
+                    SET delivery_status = 'DELIVERED', delivered_at = ?
+                    WHERE suit_uuid = ? AND delivery_status = 'DELIVERING'
+                      AND delivery_reserved_at IS NOT NULL AND delivery_reserved_at < ?
+                    RETURNING owner_uuid
+                    """.trimIndent()
+                } else {
+                    """
                     UPDATE suits
                     SET delivery_status = 'DELIVERED', delivered_at = ?
                     WHERE suit_uuid = ? AND delivery_status = 'DELIVERING'
                     RETURNING owner_uuid
-                """.trimIndent()
+                    """.trimIndent()
+                }
                 val ownerUuid = conn.prepareStatement(sql).use { stmt ->
                     stmt.setTimestamp(1, now)
                     stmt.setObject(2, suitUuid)
+                    if (cutoff != null) {
+                        stmt.setTimestamp(3, cutoff)
+                    }
                     stmt.executeQuery().use { rs ->
                         if (!rs.next()) null else rs.getObject("owner_uuid", UUID::class.java)
                     }
                 } ?: return@dbQuery false
-                insertSuitEvent(conn, suitUuid, ownerUuid, SuitEventType.DELIVERED, "Manual stale delivery confirmation")
+                val actor = operatorUuid ?: ownerUuid
+                ensureUserRow(conn, actor)
+                insertSuitEvent(conn, suitUuid, actor, SuitEventType.DELIVERED, "Manual stale delivery confirmation")
+                Suit.logger.warn(
+                    "Operator {} manually resolved stale suit delivery {} with CONFIRM_DELIVERED",
+                    actor, suitUuid
+                )
                 true
             }
 
             StaleResolutionAction.REOPEN_AVAILABLE -> {
-                val sql = """
+                val sql = if (cutoff != null) {
+                    """
                     UPDATE suits
                     SET delivery_status = 'AVAILABLE', delivery_token = NULL, delivery_reserved_at = NULL
-                    WHERE suit_uuid = ? AND delivery_status = 'DELIVERING'
-                """.trimIndent()
-                conn.prepareStatement(sql).use { stmt ->
+                    WHERE suit_uuid = ? AND status = 'ACTIVE' AND delivery_status = 'DELIVERING'
+                      AND delivery_reserved_at IS NOT NULL AND delivery_reserved_at < ?
+                    """.trimIndent()
+                } else {
+                    """
+                    UPDATE suits
+                    SET delivery_status = 'AVAILABLE', delivery_token = NULL, delivery_reserved_at = NULL
+                    WHERE suit_uuid = ? AND status = 'ACTIVE' AND delivery_status = 'DELIVERING'
+                    """.trimIndent()
+                }
+                val reopened = conn.prepareStatement(sql).use { stmt ->
                     stmt.setObject(1, suitUuid)
+                    if (cutoff != null) {
+                        stmt.setTimestamp(2, cutoff)
+                    }
                     stmt.executeUpdate() > 0
                 }
+                if (reopened) {
+                    Suit.logger.warn(
+                        "Operator {} manually resolved stale suit delivery {} with REOPEN_AVAILABLE",
+                        operatorUuid ?: "CONSOLE/SYSTEM", suitUuid
+                    )
+                }
+                reopened
             }
         }
     }
@@ -411,11 +488,13 @@ class SuitService(
         }
     }
 
-    suspend fun listSuitsForOwner(ownerUuid: UUID): List<SuitRecord> = db.dbQuery {
+    suspend fun listSuitsForOwner(ownerUuid: UUID, limit: Int = 50): List<SuitRecord> = db.dbQuery {
+        val boundedLimit = limit.coerceIn(1, 500)
         jdbc().prepareStatement(
-            "SELECT * FROM suits WHERE owner_uuid = ? ORDER BY created_at DESC"
+            "SELECT * FROM suits WHERE owner_uuid = ? ORDER BY created_at DESC LIMIT ?"
         ).use { stmt ->
             stmt.setObject(1, ownerUuid)
+            stmt.setInt(2, boundedLimit)
             stmt.executeQuery().use { rs ->
                 buildList {
                     while (rs.next()) add(rs.toSuitRecord())
@@ -493,13 +572,19 @@ class SuitService(
         modelId: String,
         blueprintRevision: Int,
         maxFuel: Int,
-        maxHeat: Double
+        maxHeat: Double,
+        bakedSpecJson: String? = null,
+        displayName: String? = null
     ): SuitRecord {
         val suitUuid = UUID.randomUUID()
         val now = Timestamp.from(clock.instant())
+        val normalizedDisplayName = displayName?.trim()?.takeIf { it.isNotBlank() }?.take(128)
         val sql = """
-            INSERT INTO suits (suit_uuid, owner_uuid, model_id, blueprint_revision, status, delivery_status, fuel, max_fuel, heat, max_heat, created_at)
-            VALUES (?, ?, ?, ?, 'ACTIVE', 'AVAILABLE', ?, ?, 0.0, ?, ?)
+            INSERT INTO suits (
+                suit_uuid, owner_uuid, model_id, blueprint_revision, status, delivery_status,
+                fuel, max_fuel, heat, max_heat, created_at, baked_spec_json, display_name
+            )
+            VALUES (?, ?, ?, ?, 'ACTIVE', 'AVAILABLE', ?, ?, 0.0, ?, ?, ?::jsonb, ?)
             RETURNING *
         """.trimIndent()
         return conn.prepareStatement(sql).use { stmt ->
@@ -511,6 +596,8 @@ class SuitService(
             stmt.setInt(6, maxFuel)
             stmt.setDouble(7, maxHeat)
             stmt.setTimestamp(8, now)
+            stmt.setString(9, bakedSpecJson)
+            stmt.setString(10, normalizedDisplayName)
             stmt.executeQuery().use { rs ->
                 check(rs.next()) { "Expected RETURNING row from suits insert" }
                 rs.toSuitRecord()

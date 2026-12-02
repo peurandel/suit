@@ -1,6 +1,7 @@
 package prd.minecraft.suit.exosuit
 
 import net.minecraft.core.Registry
+import net.minecraft.core.component.DataComponents
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.core.registries.Registries
 import net.minecraft.resources.Identifier
@@ -9,8 +10,10 @@ import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.minecraft.world.item.equipment.Equippable
 import net.minecraft.world.level.block.state.BlockBehaviour
 import net.minecraft.world.level.material.MapColor
+import net.minecraft.world.level.material.PushReaction
 import prd.minecraft.suit.Suit
 
 object SuitItems {
@@ -57,20 +60,24 @@ object SuitItems {
 
     internal fun isCoreItemType(stack: ItemStack): Boolean =
         if (isRegistered) stack.item is SuitCoreItem
-        else !stack.isEmpty && stack.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA)
+        else !stack.isEmpty && stack.get(DataComponents.CUSTOM_DATA)
             ?.copyTag()?.contains(SuitCoreItem.KEY_SUIT_CORE) == true
 
     internal fun isPartItemType(stack: ItemStack): Boolean =
         if (isRegistered) stack.item is SuitPartItem
-        else !stack.isEmpty && stack.get(net.minecraft.core.component.DataComponents.CUSTOM_DATA)
+        else !stack.isEmpty && stack.get(DataComponents.CUSTOM_DATA)
             ?.copyTag()?.contains(SuitPartItem.KEY_SUIT_PART) == true
 
     fun register() {
         val carrierKey = ResourceKey.create(Registries.ITEM, EXOSUIT_CARRIER_ID)
+        val carrierEquippable = Equippable.builder(EquipmentSlot.CHEST)
+            .setSwappable(false)
+            .setDispensable(false)
+            .build()
         val carrierProps = Item.Properties()
             .setId(carrierKey)
             .stacksTo(1)
-            .equippableUnswappable(EquipmentSlot.CHEST)
+            .component(DataComponents.EQUIPPABLE, carrierEquippable)
         EXOSUIT_CARRIER = Registry.register(
             BuiltInRegistries.ITEM,
             carrierKey,
@@ -111,6 +118,7 @@ object SuitItems {
         val armoryBlockProps = BlockBehaviour.Properties.of()
             .setId(armoryBlockKey)
             .mapColor(MapColor.METAL)
+            .pushReaction(PushReaction.IMMOVEABLE)
             .strength(3.5f, 6.0f)
         ARMORY_STATION_BLOCK = Registry.register(
             BuiltInRegistries.BLOCK,

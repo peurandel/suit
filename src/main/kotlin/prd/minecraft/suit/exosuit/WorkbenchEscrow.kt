@@ -44,6 +44,11 @@ data class EscrowDrainResult(
     }
 }
 
+data class DeathDuringCommitContext(
+    val keepInventory: Boolean,
+    val dropCallback: ((EscrowDrainResult) -> Unit)? = null
+)
+
 /**
  * Owns the transactional state machine and in-memory escrowed item slots of one Armory Workbench session.
  */
@@ -55,6 +60,9 @@ class WorkbenchEscrow {
         private set
 
     var pendingCommitId: UUID? = null
+        private set
+
+    var deathDuringCommit: DeathDuringCommitContext? = null
         private set
 
     val committed: Boolean
@@ -85,6 +93,8 @@ class WorkbenchEscrow {
 
     fun isEditingExistingSuit(): Boolean = existingCarrierData != null
 
+    fun existingCarrierSnapshot(): SuitCarrierData? = existingCarrierData
+
     fun hasPrimaryLoaded(): Boolean =
         !primaryStack.isEmpty || primaryCoreData != null || existingCarrierData != null
 
@@ -106,6 +116,41 @@ class WorkbenchEscrow {
     fun softwareCapacity(): Int = activeCoreDefinition()?.softwareSlotCount ?: SuitSlotLimits.DEFAULT_SOFTWARE_SLOTS
 
     /**
+     * Re-indexes tactical slots contiguously to `0 until size` so swapping to a smaller core
+     * never hides parts behind locked GUI slots or allows exceeding capacity (`M-2`).
+     */
+    internal fun compactTacticalSlots() {
+        if (tacticalSlots.isEmpty()) return
+        val ordered = tacticalSlots.entries.sortedBy { it.key }.map { it.value }
+        tacticalSlots.clear()
+        ordered.forEachIndexed { idx, slot -> tacticalSlots[idx] = slot }
+    }
+
+    /**
+     * Re-indexes software slots contiguously to `0 until size` (`M-2`).
+     */
+    internal fun compactSoftwareSlots() {
+        if (softwareSlots.isEmpty()) return
+        val ordered = softwareSlots.entries.sortedBy { it.key }.map { it.value }
+        softwareSlots.clear()
+        ordered.forEachIndexed { idx, slot -> softwareSlots[idx] = slot }
+    }
+
+    /**
+     * Records confirmed death during `COMMITTING` so a definitive rollback on `keepInventory = false`
+     * drops uncommitted escrow at the death site instead of hiding PvP loot in PostgreSQL (`M-3`).
+     */
+    fun recordDeathDuringCommit(
+        keepInventory: Boolean,
+        dropCallback: ((EscrowDrainResult) -> Unit)? = null
+    ) {
+        if (state == WorkbenchSessionState.COMMITTING) {
+            guiClosedDuringCommit = true
+            deathDuringCommit = DeathDuringCommitContext(keepInventory = keepInventory, dropCallback = dropCallback)
+        }
+    }
+
+    /**
      * Atomically transitions `EDITING -> COMMITTING` before launching async PostgreSQL work.
      * Prevents concurrent double-commits and freezes escrow against premature `onRemoved()` returns.
      */
@@ -114,6 +159,7 @@ class WorkbenchEscrow {
         state = WorkbenchSessionState.COMMITTING
         pendingCommitId = commitId
         guiClosedDuringCommit = false
+        deathDuringCommit = null
         return true
     }
 

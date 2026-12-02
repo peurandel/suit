@@ -269,7 +269,7 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
                     identity = SuitCarrierIdentity(
                         suitUuid = reservation.suitUuid,
                         blueprintId = reservation.modelId,
-                        blueprintRevision = 1,
+                        blueprintRevision = reservation.blueprintRevision.coerceAtLeast(1),
                         displayName = displayName,
                         projectionItemId = projectionItemId,
                         tintRgb = armorPart?.tintRgb
@@ -286,19 +286,21 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
             }
 
             val blueprint = SuitBlueprintRegistry.resolveOrDefault(reservation.modelId)
+            val resolvedBakedSpec = bakedSpec ?: blueprint.bakedSpec
+            val resolvedDisplayName = reservation.displayName?.takeIf { it.isNotBlank() } ?: blueprint.displayName
             return SuitCarrierData(
                 identity = SuitCarrierIdentity(
                     suitUuid = reservation.suitUuid,
-                    blueprintId = blueprint.blueprintId,
-                    blueprintRevision = blueprint.revision,
-                    displayName = blueprint.displayName,
+                    blueprintId = reservation.modelId.ifBlank { blueprint.blueprintId },
+                    blueprintRevision = reservation.blueprintRevision.coerceAtLeast(1),
+                    displayName = resolvedDisplayName,
                     projectionItemId = blueprint.projectionItemId,
                     tintRgb = blueprint.tintRgb,
                     trimPattern = blueprint.trimPattern,
                     trimMaterial = blueprint.trimMaterial
                 ),
-                bakedSpec = blueprint.bakedSpec,
-                runtimeState = SuitFlightState.initial(blueprint.bakedSpec, nowMs),
+                bakedSpec = resolvedBakedSpec,
+                runtimeState = SuitFlightState.initial(resolvedBakedSpec, nowMs),
                 cipher = SuitCipherSlot.UNENCRYPTED
             )
         }

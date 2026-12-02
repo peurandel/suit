@@ -48,7 +48,7 @@ class ArmoryStationBlock(properties: Properties) : Block(properties), PolymerBlo
         val params = DynamicParameterRegistry.snapshot()
         if (params.armoryRequireZone) {
             val dimId = level.dimension().identifier().toString()
-            if (!MothershipSafezone.isInside(dimId, pos.x.toDouble(), pos.z.toDouble())) {
+            if (!MothershipSafezone.isInside(dimId, pos.x + 0.5, pos.z + 0.5)) {
                 serverPlayer.sendSystemMessage(
                     Component.literal("[Suit Armory] 이 무기고 설비는 허가된 안전구역/함선 구역 내에서만 가동할 수 있습니다.")
                         .withStyle(ChatFormatting.RED)
@@ -57,7 +57,7 @@ class ArmoryStationBlock(properties: Properties) : Block(properties), PolymerBlo
             }
         }
 
-        SuitArmoryGui.open(serverPlayer)
+        SuitArmoryGui.open(serverPlayer, stationPos = pos.immutable(), stationLevelKey = level.dimension())
         return InteractionResult.CONSUME
     }
 }

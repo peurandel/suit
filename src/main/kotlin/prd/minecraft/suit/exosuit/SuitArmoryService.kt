@@ -52,6 +52,7 @@ class SuitArmoryService(
         require(price > 0L) { "Core purchase price must be positive" }
 
         val conn = jdbc()
+        ensureUserRow(conn, buyerUuid)
         val balance = lockUserBalance(conn, buyerUuid)
         if (balance < price) {
             return@dbQuery null
@@ -78,6 +79,7 @@ class SuitArmoryService(
         require(price > 0L) { "Core purchase price must be positive" }
 
         val conn = jdbc()
+        ensureUserRow(conn, buyerUuid)
         val balance = lockUserBalance(conn, buyerUuid)
         if (balance < price) {
             return@dbQuery null
@@ -121,7 +123,9 @@ class SuitArmoryService(
         val coreDef = requireNotNull(SuitPartRegistry.findCore(corePartId)) {
             "Unknown active corePartId: $corePartId"
         }
-        insertCoreRow(jdbc(), mintedByUuid, coreDef, 0L)
+        val conn = jdbc()
+        ensureUserRow(conn, mintedByUuid)
+        insertCoreRow(conn, mintedByUuid, coreDef, 0L)
     }
 
     suspend fun getCore(coreUuid: UUID): SuitCoreRecord? = db.dbQuery {
@@ -217,6 +221,7 @@ class SuitArmoryService(
             return null
         }
 
+        ensureUserRow(conn, assemblerUuid)
         val suitUuid = UUID.randomUUID()
         val now = Timestamp.from(clock.instant())
         val bakedSpecJson = assembly.bakedSpec.toJson()
@@ -414,6 +419,7 @@ class SuitArmoryService(
             )
         }
 
+        ensureUserRow(conn, actorUuid)
         if (tuningFeeCoins > 0L) {
             val balance = lockUserBalance(conn, actorUuid)
             if (balance < tuningFeeCoins) {
@@ -756,7 +762,9 @@ class SuitArmoryService(
      * Strictly read-only stale `DELIVERING` audit for `armory_deliveries` (`INV-CNC-005`).
      */
     suspend fun findStaleArmoryDeliveries(olderThanMinutes: Long = 5L): List<ArmoryDeliveryRecord> = db.dbQuery {
-        require(olderThanMinutes >= 0L) { "olderThanMinutes must be non-negative" }
+        require(olderThanMinutes in 0L..SuitService.MAX_STALE_MINUTES) {
+            "olderThanMinutes must be in 0..${SuitService.MAX_STALE_MINUTES}"
+        }
         val cutoff = Timestamp.from(clock.instant().minusSeconds(olderThanMinutes * 60L))
         jdbc().prepareStatement(
             """
@@ -765,6 +773,7 @@ class SuitArmoryService(
               AND delivery_reserved_at IS NOT NULL
               AND delivery_reserved_at < ?
             ORDER BY delivery_reserved_at ASC, delivery_id ASC
+            LIMIT 200
             """.trimIndent()
         ).use { stmt ->
             stmt.setTimestamp(1, cutoff)
@@ -781,34 +790,63 @@ class SuitArmoryService(
      */
     suspend fun resolveStaleArmoryDelivery(
         deliveryId: UUID,
-        action: StaleResolutionAction
+        action: StaleResolutionAction,
+        minAgeMinutes: Long? = null
     ): Boolean = db.dbQuery {
+        minAgeMinutes?.let {
+            require(it in 0L..SuitService.MAX_STALE_MINUTES) {
+                "minAgeMinutes must be in 0..${SuitService.MAX_STALE_MINUTES}"
+            }
+        }
+        val cutoff = minAgeMinutes?.let { Timestamp.from(clock.instant().minusSeconds(it * 60L)) }
         val conn = jdbc()
         when (action) {
             StaleResolutionAction.CONFIRM_DELIVERED -> {
                 val now = Timestamp.from(clock.instant())
-                conn.prepareStatement(
+                val sql = if (cutoff != null) {
+                    """
+                    UPDATE armory_deliveries
+                    SET delivery_status = 'DELIVERED', delivered_at = ?
+                    WHERE delivery_id = ? AND delivery_status = 'DELIVERING'
+                      AND delivery_reserved_at IS NOT NULL AND delivery_reserved_at < ?
+                    """.trimIndent()
+                } else {
                     """
                     UPDATE armory_deliveries
                     SET delivery_status = 'DELIVERED', delivered_at = ?
                     WHERE delivery_id = ? AND delivery_status = 'DELIVERING'
                     """.trimIndent()
-                ).use { stmt ->
+                }
+                conn.prepareStatement(sql).use { stmt ->
                     stmt.setTimestamp(1, now)
                     stmt.setObject(2, deliveryId)
+                    if (cutoff != null) {
+                        stmt.setTimestamp(3, cutoff)
+                    }
                     stmt.executeUpdate() > 0
                 }
             }
 
             StaleResolutionAction.REOPEN_AVAILABLE -> {
-                conn.prepareStatement(
+                val sql = if (cutoff != null) {
+                    """
+                    UPDATE armory_deliveries
+                    SET delivery_status = 'AVAILABLE', delivery_token = NULL, delivery_reserved_at = NULL
+                    WHERE delivery_id = ? AND delivery_status = 'DELIVERING'
+                      AND delivery_reserved_at IS NOT NULL AND delivery_reserved_at < ?
+                    """.trimIndent()
+                } else {
                     """
                     UPDATE armory_deliveries
                     SET delivery_status = 'AVAILABLE', delivery_token = NULL, delivery_reserved_at = NULL
                     WHERE delivery_id = ? AND delivery_status = 'DELIVERING'
                     """.trimIndent()
-                ).use { stmt ->
+                }
+                conn.prepareStatement(sql).use { stmt ->
                     stmt.setObject(1, deliveryId)
+                    if (cutoff != null) {
+                        stmt.setTimestamp(2, cutoff)
+                    }
                     stmt.executeUpdate() > 0
                 }
             }

@@ -9,7 +9,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.ChatFormatting
+import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
+import net.minecraft.resources.ResourceKey
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.item.ItemEntity
@@ -18,6 +20,9 @@ import net.minecraft.world.inventory.MenuType
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.minecraft.world.item.enchantment.EnchantmentEffectComponents
+import net.minecraft.world.item.enchantment.EnchantmentHelper
+import net.minecraft.world.level.Level
 import net.minecraft.world.level.gamerules.GameRules
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.bazaar.BazaarCoordinator
@@ -30,13 +35,16 @@ import prd.minecraft.suit.exosuit.ArmoryDeliveryItemEntry
 import prd.minecraft.suit.exosuit.ArmoryDeliveryPackageType
 import prd.minecraft.suit.exosuit.ArmoryDeliveryPayload
 import prd.minecraft.suit.exosuit.ArmorySessionDeliveryAdapter
+import prd.minecraft.suit.exosuit.ArmoryStationBlock
 import prd.minecraft.suit.exosuit.ArmoryWorkbenchSession
 import prd.minecraft.suit.exosuit.CipherKeyAuthorization
 import prd.minecraft.suit.exosuit.EscrowDrainResult
 import prd.minecraft.suit.exosuit.ExosuitCarrierItem
 import prd.minecraft.suit.exosuit.PayloadInsertOutcome
+import prd.minecraft.suit.exosuit.SuitArmorSnapshot
 import prd.minecraft.suit.exosuit.SuitArmoryPreset
 import prd.minecraft.suit.exosuit.SuitArmoryService
+import prd.minecraft.suit.exosuit.SuitCombatModeController
 import prd.minecraft.suit.exosuit.SuitDeliveryReservation
 import prd.minecraft.suit.exosuit.SuitPartCatalog
 import prd.minecraft.suit.exosuit.SuitPartRegistry
@@ -46,6 +54,7 @@ import prd.minecraft.suit.exosuit.SuitSlotLimits
 import prd.minecraft.suit.exosuit.WorkbenchCommitPlan
 import prd.minecraft.suit.exosuit.WorkbenchInsertResult
 import prd.minecraft.suit.thread.ServerSessionGuard
+import prd.minecraft.suit.world.MothershipSafezone
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -65,7 +74,9 @@ enum class ArmoryEscrowReturnTarget {
  *   (output delivered or preserved as `AVAILABLE` for `/suit claim`) or `ABORTED` (safe return).
  */
 class SuitArmoryGui private constructor(
-    private val viewer: ServerPlayer
+    private val viewer: ServerPlayer,
+    private val stationPos: BlockPos? = null,
+    private val stationLevelKey: ResourceKey<Level>? = null
 ) : SimpleGui(MenuType.GENERIC_9x6, viewer, false) {
 
     private val session = ArmoryWorkbenchSession(viewer.level().registryAccess())
@@ -75,8 +86,42 @@ class SuitArmoryGui private constructor(
         renderWorkbench()
     }
 
+    private fun isStationContextValid(): Boolean {
+        if (!ServerSessionGuard.isLivePlayer(viewer) || viewer.isSpectator) return false
+        val pos = stationPos ?: return true
+        val expectedDim = stationLevelKey ?: return true
+        val level = viewer.level()
+        if (level.dimension() != expectedDim) return false
+        val dx = viewer.x - (pos.x + 0.5)
+        val dy = viewer.y - (pos.y + 0.5)
+        val dz = viewer.z - (pos.z + 0.5)
+        if ((dx * dx + dy * dy + dz * dz) > MAX_STATION_DISTANCE_SQ) return false
+        if (level.getBlockState(pos).block !is ArmoryStationBlock) return false
+        val params = DynamicParameterRegistry.snapshot()
+        if (params.armoryRequireZone) {
+            val dimId = level.dimension().identifier().toString()
+            if (!MothershipSafezone.isInside(dimId, pos.x + 0.5, pos.z + 0.5)) return false
+        }
+        return true
+    }
+
+    override fun onTick() {
+        super.onTick()
+        if (!isOpen) return
+        if (!isStationContextValid()) {
+            viewer.sendSystemMessage(
+                Component.literal("[Suit Armory] 무기고 설비에서 멀어지거나 설비가 제거되어 세션을 종료합니다.")
+                    .withStyle(ChatFormatting.YELLOW)
+            )
+            close()
+        }
+    }
+
     override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean {
-        if (session.isCommitting || session.committed) return false
+        if (!session.escrow.isEditable) return false
+        // M-2: Filter out THROW (Q), SWAP (F/1-9), CLONE, PICKUP_ALL, and QUICK_CRAFT drags so
+        // accidental hovers or key presses never insert items or fire irreversible DB commits.
+        if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return false
         // Player inventory area starts at slot index 54 in GENERIC_9x6 (36 main slots: 54..89)
         if (index >= 54) {
             val invSlot = mapScreenPlayerSlotToInventoryIndex(index) ?: return false
@@ -117,15 +162,28 @@ class SuitArmoryGui private constructor(
         synchronousDbFlush: Boolean
     ) {
         openGuis.remove(viewer.uuid, this)
-        // State-machine guarded: returns items ONLY if in EDITING; returns empty while COMMITTING/COMMITTED/ABORTED!
-        val drained = session.onGuiRemovedDetailed()
-        if (drained.isEmpty) return
-
         val keepInventory = if (isDeathHook) {
             viewer.level().gameRules.get(GameRules.KEEP_INVENTORY)
         } else {
             false
         }
+        // M-3: If player dies while COMMITTING on keepInventory=false, record death context so
+        // a definitive rollback drops uncommitted items at the death site instead of hiding PvP loot in DB.
+        if (isDeathHook && session.isCommitting) {
+            val deathLevel = viewer.level()
+            val deathPos = viewer.position()
+            session.escrow.recordDeathDuringCommit(
+                keepInventory = keepInventory,
+                dropCallback = { drained ->
+                    spawnDeathSiteDrops(deathLevel, deathPos.x, deathPos.y + 0.5, deathPos.z, drained.stacks, viewer.uuid)
+                }
+            )
+        }
+
+        // State-machine guarded: returns items ONLY if in EDITING; returns empty while COMMITTING/COMMITTED/ABORTED!
+        val drained = session.onGuiRemovedDetailed()
+        if (drained.isEmpty) return
+
         val target = decideCloseReturnAction(
             isAlive = viewer.isAlive,
             isDeadOrDying = viewer.isDeadOrDying,
@@ -155,20 +213,10 @@ class SuitArmoryGui private constructor(
             }
 
             ArmoryEscrowReturnTarget.DROP_AT_DEATH_SITE -> {
-                // C-6: Drop EDITING escrowed items at death site to prevent PvP/raid loot hiding and corpse-inventory evaporation.
+                // C-6 / M-3: Drop EDITING escrowed items at death site (respecting Curse of Vanishing).
                 val level = viewer.level()
                 val pos = viewer.position()
-                for (stack in drained.stacks) {
-                    if (!stack.isEmpty) {
-                        val itemEntity = ItemEntity(level, pos.x, pos.y + 0.5, pos.z, stack)
-                        itemEntity.setDefaultPickUpDelay()
-                        level.addFreshEntity(itemEntity)
-                    }
-                }
-                Suit.logger.info(
-                    "Dropped {} uncommitted Armory GUI escrowed items at death site for {}",
-                    drained.stacks.size, viewer.uuid
-                )
+                spawnDeathSiteDrops(level, pos.x, pos.y + 0.5, pos.z, drained.stacks, viewer.uuid)
             }
 
             ArmoryEscrowReturnTarget.DB_ROLLBACK_ESCROW_ONLY -> {
@@ -356,7 +404,7 @@ class SuitArmoryGui private constructor(
                 )
                 .setCallback(Runnable {
                     if (plan != null && !session.isCommitting) {
-                        submitCommit(plan)
+                        submitCommit()
                     }
                 })
                 .build()
@@ -375,14 +423,16 @@ class SuitArmoryGui private constructor(
             )
         } else {
             setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
-                if (!session.isCommitting) {
+                if (session.escrow.isEditable) {
                     val returned = session.removePrimary()
                     val overflow = insertIntoInventoryReturningOverflow(viewer, returned)
                     if (overflow.isNotEmpty()) {
-                        persistOverflowOrDropLastResort(viewer, overflow)
-                        viewer.sendSystemMessage(
-                            Component.literal("[Suit Armory] 인벤토리 부족분 ${overflow.size}개를 `/suit claim`으로 보관했습니다.")
-                                .withStyle(ChatFormatting.YELLOW)
+                        // H-8 / M-2: Confirm safe storage ONLY AFTER PostgreSQL commit succeeds.
+                        persistOverflowOrDropLastResort(
+                            player = viewer,
+                            overflow = overflow,
+                            synchronous = false,
+                            notifyPlayerOnResult = true
                         )
                     }
                     renderWorkbench()
@@ -480,7 +530,37 @@ class SuitArmoryGui private constructor(
         setSlot(guiSlot, builder.build())
     }
 
-    private fun submitCommit(plan: WorkbenchCommitPlan) {
+    private fun submitCommit() {
+        if (!isStationContextValid()) {
+            viewer.sendSystemMessage(
+                Component.literal("[Suit Armory] 무기고 설비 검증에 실패하여 커밋할 수 없습니다.")
+                    .withStyle(ChatFormatting.RED)
+            )
+            close()
+            return
+        }
+        // M-2 / L-4: Recompute plan at click time with live dynamic tuning fee and re-verify CipherKey authorization.
+        val existingCarrier = session.escrow.existingCarrierSnapshot()
+        if (existingCarrier != null && existingCarrier.cipher.isEncrypted) {
+            val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(viewer)
+            if (!CipherKeyAuthorization.canOperateSuit(existingCarrier.cipher, heldKeys)) {
+                viewer.sendSystemMessage(
+                    Component.literal("[Suit Armory] 활성 암호화 키가 확인되지 않아 재튜닝을 확정할 수 없습니다.")
+                        .withStyle(ChatFormatting.RED)
+                )
+                return
+            }
+        }
+        val params = DynamicParameterRegistry.snapshot()
+        val plan = session.buildCommitPlan(params.armoryDefaultTuningFeeCoins).getOrElse { ex ->
+            viewer.sendSystemMessage(
+                Component.literal("[Suit Armory] 커밋 검증 실패: ${ex.message ?: "필수 슬롯을 확인하세요."}")
+                    .withStyle(ChatFormatting.RED)
+            )
+            renderWorkbench()
+            return
+        }
+
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
             viewer.sendSystemMessage(Component.literal("[Suit Armory] 데이터베이스가 준비되지 않았습니다.").withStyle(ChatFormatting.RED))
@@ -512,6 +592,7 @@ class SuitArmoryGui private constructor(
     }
 
     companion object {
+        private const val MAX_STATION_DISTANCE_SQ: Double = 64.0
         private val openGuis = ConcurrentHashMap<UUID, SuitArmoryGui>()
 
         fun register() {
@@ -519,6 +600,34 @@ class SuitArmoryGui private constructor(
             ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
                 onPlayerDisconnect(handler.player)
             }
+        }
+
+        /**
+         * Spawns uncommitted escrowed items at the death site while respecting Curse of Vanishing (`M-3`).
+         */
+        internal fun spawnDeathSiteDrops(
+            level: Level,
+            x: Double,
+            y: Double,
+            z: Double,
+            stacks: List<ItemStack>,
+            playerUuid: UUID
+        ) {
+            var dropped = 0
+            for (stack in stacks) {
+                if (stack.isEmpty) continue
+                if (EnchantmentHelper.has(stack, EnchantmentEffectComponents.PREVENT_EQUIPMENT_DROP)) {
+                    continue
+                }
+                val itemEntity = ItemEntity(level, x, y, z, stack)
+                itemEntity.setDefaultPickUpDelay()
+                level.addFreshEntity(itemEntity)
+                dropped++
+            }
+            Suit.logger.info(
+                "Dropped {} uncommitted Armory GUI escrowed items at death site for {} ({} vanished by curse)",
+                dropped, playerUuid, stacks.count { !it.isEmpty } - dropped
+            )
         }
 
         /**
@@ -547,18 +656,32 @@ class SuitArmoryGui private constructor(
             else -> ArmoryEscrowReturnTarget.INVENTORY_WITH_DB_OVERFLOW
         }
 
-        fun open(player: ServerPlayer) {
-            if (!ServerSessionGuard.isLivePlayer(player)) {
+        fun open(
+            player: ServerPlayer,
+            stationPos: BlockPos? = null,
+            stationLevelKey: ResourceKey<Level>? = null
+        ) {
+            if (Suit.isShuttingDown) {
                 player.sendSystemMessage(
-                    Component.literal("[Suit Armory] 사망 또는 비정상 세션 상태에서는 무기고를 열 수 없습니다.")
+                    Component.literal("[Suit Armory] 서버 종료 중이므로 무기고를 열 수 없습니다.")
                         .withStyle(ChatFormatting.RED)
                 )
                 return
             }
+            if (!ServerSessionGuard.isLivePlayer(player) || player.isSpectator) {
+                player.sendSystemMessage(
+                    Component.literal("[Suit Armory] 사망/관전 또는 비정상 세션 상태에서는 무기고를 열 수 없습니다.")
+                        .withStyle(ChatFormatting.RED)
+                )
+                return
+            }
+            if (SuitCombatModeController.isInCombatMode(player.uuid)) {
+                SuitCombatModeController.exitCombatMode(player, notify = false)
+            }
             openGuis.remove(player.uuid)?.let { previous ->
                 previous.settleEscrowOnClose(isDeathHook = false, isDisconnectHook = false, synchronousDbFlush = false)
             }
-            val gui = SuitArmoryGui(player)
+            val gui = SuitArmoryGui(player, stationPos = stationPos, stationLevelKey = stationLevelKey)
             openGuis[player.uuid] = gui
             gui.open()
         }
@@ -627,6 +750,9 @@ class SuitArmoryGui private constructor(
                 if (res.remainder > 0) {
                     remaining += when (entry) {
                         is ArmoryDeliveryItemEntry.PhysicalPart -> entry.copy(count = res.remainder)
+                        is ArmoryDeliveryItemEntry.RawItemSnbt ->
+                            SuitArmorSnapshot.encodeStack(stack.copyWithCount(res.remainder), lookup)
+                                ?.let { entry.copy(snbt = it) } ?: entry
                         else -> entry
                     }
                 }

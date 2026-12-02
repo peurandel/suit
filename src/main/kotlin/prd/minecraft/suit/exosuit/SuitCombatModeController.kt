@@ -1,5 +1,7 @@
 package prd.minecraft.suit.exosuit
 
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback
+import net.fabricmc.fabric.api.event.player.UseEntityCallback
 import net.minecraft.ChatFormatting
 import net.minecraft.core.component.DataComponents
 import net.minecraft.core.registries.BuiltInRegistries
@@ -7,6 +9,7 @@ import net.minecraft.network.chat.Component
 import net.minecraft.network.protocol.game.ClientboundContainerSetSlotPacket
 import net.minecraft.resources.Identifier
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.world.InteractionResult
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
@@ -41,8 +44,62 @@ object SuitCombatModeController {
     private const val PLAYER_MENU_HOTBAR_OFFSET: Int = 36
 
     private val activeCombatPlayers = ConcurrentHashMap.newKeySet<UUID>()
+    private val lastCombatRightClickTick = ConcurrentHashMap<UUID, Int>()
+    private val lastCombatExitTick = ConcurrentHashMap<UUID, Int>()
+
+    fun register() {
+        // M-6: Prevent real hidden hotbar items from melee-attacking or right-click-interacting with entities
+        // (e.g., shearing/feeding/trading/mounting/sword-hitting) while Combat Mode virtual hotbar is active.
+        AttackEntityCallback.EVENT.register { player, _, _, _, _ ->
+            if (player is ServerPlayer && activeCombatPlayers.contains(player.uuid)) {
+                reprojectVirtualHotbar(player)
+                InteractionResult.FAIL
+            } else {
+                InteractionResult.PASS
+            }
+        }
+        UseEntityCallback.EVENT.register { player, _, _, _, _ ->
+            if (player is ServerPlayer && activeCombatPlayers.contains(player.uuid)) {
+                reprojectVirtualHotbar(player)
+                InteractionResult.FAIL
+            } else {
+                InteractionResult.PASS
+            }
+        }
+    }
 
     fun isInCombatMode(playerUuid: UUID): Boolean = activeCombatPlayers.contains(playerUuid)
+
+    /**
+     * Records a server tick on which a Combat Mode right-click was handled (`M-6`), preventing
+     * a subsequent `ServerboundUseItemPacket` in the same tick from double-firing or consuming
+     * the real hidden hotbar item after Slot-9 unequip.
+     */
+    fun recordCombatRightClickTick(playerUuid: UUID, tickCount: Int) {
+        lastCombatRightClickTick[playerUuid] = tickCount
+    }
+
+    fun recordCombatExitTick(playerUuid: UUID, tickCount: Int) {
+        lastCombatExitTick[playerUuid] = tickCount
+    }
+
+    fun shouldSuppressSameTickUseItem(playerUuid: UUID, tickCount: Int): Boolean =
+        lastCombatRightClickTick[playerUuid] == tickCount || lastCombatExitTick[playerUuid] == tickCount
+
+    /**
+     * Re-sends the virtual combat hotbar to counter client-side inventory prediction after blocked
+     * drop/swap/mine/entity-interact attempts while staying in Combat Mode (`M-6`).
+     */
+    fun reprojectVirtualHotbar(player: ServerPlayer) {
+        if (!activeCombatPlayers.contains(player.uuid)) return
+        val chest = player.getItemBySlot(EquipmentSlot.CHEST)
+        val carrier = SuitCarrierCodec.readActiveFromStack(chest)
+        if (carrier == null || carrier.loadout == null) {
+            exitCombatMode(player, notify = false)
+            return
+        }
+        sendVirtualHotbar(player, carrier)
+    }
 
     /**
      * Pure deterministic virtual hotbar builder for unit testing and server-side packet projection.
@@ -203,6 +260,7 @@ object SuitCombatModeController {
 
     fun exitCombatMode(player: ServerPlayer, notify: Boolean = false) {
         if (!activeCombatPlayers.remove(player.uuid)) return
+        lastCombatExitTick[player.uuid] = player.level().server.tickCount
         restoreRealHotbar(player)
         if (notify) {
             player.sendOverlayMessage(
@@ -213,10 +271,14 @@ object SuitCombatModeController {
 
     fun clearPlayer(playerUuid: UUID) {
         activeCombatPlayers.remove(playerUuid)
+        lastCombatRightClickTick.remove(playerUuid)
+        lastCombatExitTick.remove(playerUuid)
     }
 
     fun clearAll() {
         activeCombatPlayers.clear()
+        lastCombatRightClickTick.clear()
+        lastCombatExitTick.clear()
     }
 
     /**

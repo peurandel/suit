@@ -2,6 +2,7 @@ package prd.minecraft.suit.gui
 
 import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
@@ -13,6 +14,9 @@ import prd.minecraft.suit.bazaar.BazaarCoordinator
 import prd.minecraft.suit.bazaar.BazaarItemRecord
 import prd.minecraft.suit.bazaar.BazaarItemResolver
 import prd.minecraft.suit.bazaar.OrderBookSummary
+import prd.minecraft.suit.exosuit.SuitCombatModeController
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
@@ -28,11 +32,13 @@ class BazaarMarketGui private constructor(
     private var entries: List<Pair<BazaarItemRecord, OrderBookSummary>> = emptyList()
     private var selectedItem: Pair<BazaarItemRecord, OrderBookSummary>? = null
     private var page: Int = 0
+    private var refreshGeneration: Long = 0L
+    private var lastRefreshMs: Long = 0L
 
     init {
         title = Component.literal("Suit Bazaar - 마켓")
         renderLoading()
-        refreshAsync()
+        refreshAsync(bypassCooldown = true)
     }
 
     private fun renderLoading() {
@@ -45,29 +51,44 @@ class BazaarMarketGui private constructor(
         )
     }
 
-    private fun refreshAsync() {
+    private fun refreshAsync(bypassCooldown: Boolean = false) {
+        val nowMs = System.currentTimeMillis()
+        if (!bypassCooldown && (nowMs - lastRefreshMs) < REFRESH_COOLDOWN_MS) {
+            return
+        }
+        lastRefreshMs = nowMs
+
         val service = BazaarCoordinator.serviceOrNull()
         if (service == null) {
             viewer.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
-            close()
+            if (isOpen) close()
             return
         }
         val server = viewer.level().server
         val playerUuid = viewer.uuid
-        val currentSelectedId = selectedItem?.first?.itemId
+        val gen = ++refreshGeneration
 
         Suit.ioScope.launch {
             try {
+                // M-6/M-8: Single batched GROUP BY query instead of 1 + N transactions.
                 val items = service.listActiveItems()
-                val withSummaries = items.map { item -> item to service.getOrderBookSummary(item.itemId) }
+                val summaryMap = service.getAllOrderBookSummaries()
+                val withSummaries = items.map { item ->
+                    item to (summaryMap[item.itemId] ?: OrderBookSummary(item.itemId, null, null, 0L, 0L))
+                }
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
+                    if (!isOpen || gen != refreshGeneration) return@runOnValidatedPlayer
+                    val liveSelectedId = selectedItem?.first?.itemId
                     entries = withSummaries
-                    selectedItem = currentSelectedId?.let { id -> withSummaries.firstOrNull { it.first.itemId == id } }
+                    selectedItem = liveSelectedId?.let { id -> withSummaries.firstOrNull { it.first.itemId == id } }
                     renderCurrentView()
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to load BazaarMarketGui for {}", playerUuid, ex)
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
+                    if (!isOpen || gen != refreshGeneration) return@runOnValidatedPlayer
                     viewer.sendSystemMessage(Component.literal("[Bazaar] 마켓 정보를 불러오지 못했습니다."))
                     close()
                 }
@@ -86,11 +107,11 @@ class BazaarMarketGui private constructor(
 
     private fun renderCatalogView() {
         for (slot in 0 until 54) clearSlot(slot)
-        title = Component.literal("Suit Bazaar - 마켓 (페이지 ${page + 1})")
 
         val pageSize = 45
         val totalPages = ((entries.size + pageSize - 1) / pageSize).coerceAtLeast(1)
         page = page.coerceIn(0, totalPages - 1)
+        title = Component.literal("Suit Bazaar - 마켓 (페이지 ${page + 1}/$totalPages)")
         val slice = entries.drop(page * pageSize).take(pageSize)
 
         if (slice.isEmpty()) {
@@ -148,40 +169,50 @@ class BazaarMarketGui private constructor(
                 .build()
         )
 
-        // Instant Buy buttons (x1, x16, x64)
+        // Instant Buy buttons (x1, x16, x64) with M-2 slippage protection cap
+        val buyCap = summary.bestSellPrice?.let { computeBuySlippageCap(it) }
         val buyAmounts = listOf(1 to 20, 16 to 21, 64 to 22)
         for ((qty, slot) in buyAmounts) {
-            setSlot(
-                slot,
+            val builder = if (buyCap != null) {
                 GuiElementBuilder(Items.EMERALD, qty.coerceAtMost(64))
                     .setName(Component.literal("즉시 구매 x$qty").withStyle(ChatFormatting.GREEN))
                     .addLoreLine(Component.literal("최저 매도가: $sellText").withStyle(ChatFormatting.GRAY))
+                    .addLoreLine(Component.literal("슬리피지 보호 상한: 최대 $buyCap 코인/개 (+5%)").withStyle(ChatFormatting.YELLOW))
                     .addLoreLine(Component.literal("36칸 인벤토리 수용량 사전 검사 적용").withStyle(ChatFormatting.DARK_GRAY))
                     .setCallback(Runnable {
-                        BazaarCoordinator.instantBuy(viewer, item.itemId, qty) {
-                            if (isOpen) refreshAsync()
+                        BazaarCoordinator.instantBuy(viewer, item.itemId, qty, maxUnitPrice = buyCap) {
+                            if (isOpen) refreshAsync(bypassCooldown = true)
                         }
                     })
-                    .build()
-            )
+            } else {
+                GuiElementBuilder(Items.GLASS_PANE, qty.coerceAtMost(64))
+                    .setName(Component.literal("즉시 구매 x$qty (매물 없음)").withStyle(ChatFormatting.DARK_GRAY))
+                    .addLoreLine(Component.literal("현재 활성 매도 주문이 없습니다.").withStyle(ChatFormatting.GRAY))
+            }
+            setSlot(slot, builder.build())
         }
 
-        // Instant Sell buttons (x1, x16, x64)
+        // Instant Sell buttons (x1, x16, x64) with M-2 slippage protection floor
+        val sellFloor = summary.bestBuyPrice?.let { computeSellSlippageFloor(it) }
         val sellAmounts = listOf(1 to 29, 16 to 30, 64 to 31)
         for ((qty, slot) in sellAmounts) {
-            setSlot(
-                slot,
+            val builder = if (sellFloor != null) {
                 GuiElementBuilder(Items.GOLD_INGOT, qty.coerceAtMost(64))
                     .setName(Component.literal("즉시 판매 x$qty").withStyle(ChatFormatting.GOLD))
                     .addLoreLine(Component.literal("최고 매수가: $buyText").withStyle(ChatFormatting.GRAY))
+                    .addLoreLine(Component.literal("슬리피지 보호 하한: 최소 $sellFloor 코인/개 (-5%)").withStyle(ChatFormatting.YELLOW))
                     .addLoreLine(Component.literal("체결분만 소비, 미체결분 즉시 반환").withStyle(ChatFormatting.DARK_GRAY))
                     .setCallback(Runnable {
-                        BazaarCoordinator.instantSell(viewer, item.itemId, qty) {
-                            if (isOpen) refreshAsync()
+                        BazaarCoordinator.instantSell(viewer, item.itemId, qty, minUnitPrice = sellFloor) {
+                            if (isOpen) refreshAsync(bypassCooldown = true)
                         }
                     })
-                    .build()
-            )
+            } else {
+                GuiElementBuilder(Items.GLASS_PANE, qty.coerceAtMost(64))
+                    .setName(Component.literal("즉시 판매 x$qty (매수 주문 없음)").withStyle(ChatFormatting.DARK_GRAY))
+                    .addLoreLine(Component.literal("현재 활성 매수 주문이 없습니다.").withStyle(ChatFormatting.GRAY))
+            }
+            setSlot(slot, builder.build())
         }
 
         renderBottomBar(totalPages = 1, inDetailView = true)
@@ -256,10 +287,34 @@ class BazaarMarketGui private constructor(
     }
 
     companion object {
+        private const val REFRESH_COOLDOWN_MS: Long = 1_000L
+        private val BUY_SLIPPAGE_FACTOR = BigDecimal("1.05")
+        private val SELL_SLIPPAGE_FACTOR = BigDecimal("0.95")
+
         internal val TIMESTAMP_FORMATTER: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss 'UTC'").withZone(ZoneOffset.UTC)
 
+        fun computeBuySlippageCap(displayedBestSell: Long): Long {
+            require(displayedBestSell > 0L) { "displayedBestSell must be positive" }
+            val scaled = BigDecimal.valueOf(displayedBestSell)
+                .multiply(BUY_SLIPPAGE_FACTOR)
+                .setScale(0, RoundingMode.CEILING)
+            return if (scaled > BigDecimal.valueOf(Long.MAX_VALUE)) Long.MAX_VALUE
+            else scaled.toLong().coerceAtLeast(displayedBestSell)
+        }
+
+        fun computeSellSlippageFloor(displayedBestBuy: Long): Long {
+            require(displayedBestBuy > 0L) { "displayedBestBuy must be positive" }
+            val scaled = BigDecimal.valueOf(displayedBestBuy)
+                .multiply(SELL_SLIPPAGE_FACTOR)
+                .setScale(0, RoundingMode.FLOOR)
+            return scaled.toLong().coerceIn(1L, displayedBestBuy)
+        }
+
         fun openFor(player: ServerPlayer) {
+            if (SuitCombatModeController.isInCombatMode(player.uuid)) {
+                SuitCombatModeController.exitCombatMode(player, notify = false)
+            }
             BazaarMarketGui(player).open()
         }
     }

@@ -2,6 +2,7 @@ package prd.minecraft.suit.command
 
 import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
@@ -10,14 +11,16 @@ import net.minecraft.network.chat.Component
 import net.minecraft.server.permissions.Permissions
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.config.DynamicParameterRegistry
+import prd.minecraft.suit.config.ParameterAccessTier
 import prd.minecraft.suit.database.DatabaseManager
 
 /**
  * `/suit config` command tree for zero-reload dynamic system & governance parameters.
  *
  * Permissions:
- * - `list`, `get`: open to all players (read-only).
- * - `set`, `audit`, `reload`: operator-only (`COMMANDS_GAMEMASTER` / `COMMANDS_ADMIN`).
+ * - `list`, `get`: open to all players (lock-free cached snapshot read; `DEV_DEBUG` hidden from non-admins).
+ * - `set`: `COMMANDS_GAMEMASTER` may edit `COUNCIL` tier only; `COMMANDS_ADMIN` may edit `COUNCIL` + `DEV_DEBUG`.
+ * - `audit`, `reload`: operator-only (`COMMANDS_GAMEMASTER` / `COMMANDS_ADMIN`).
  */
 object SuitConfigSubcommand {
 
@@ -36,7 +39,7 @@ object SuitConfigSubcommand {
             .then(
                 Commands.literal("get")
                     .then(
-                        Commands.argument("paramKey", StringArgumentType.word())
+                        Commands.argument("paramKey", StringArgumentType.string())
                             .executes { ctx ->
                                 getParameter(ctx.source, StringArgumentType.getString(ctx, "paramKey"))
                             }
@@ -44,11 +47,11 @@ object SuitConfigSubcommand {
             )
             .then(
                 Commands.literal("set")
-                    .requires(::hasAdminPermission)
+                    .requires(::hasOperatorPermission)
                     .then(
-                        Commands.argument("paramKey", StringArgumentType.word())
+                        Commands.argument("paramKey", StringArgumentType.string())
                             .then(
-                                Commands.argument("value", StringArgumentType.word())
+                                Commands.argument("value", StringArgumentType.string())
                                     .executes { ctx ->
                                         setParameter(
                                             source = ctx.source,
@@ -73,10 +76,10 @@ object SuitConfigSubcommand {
             )
             .then(
                 Commands.literal("audit")
-                    .requires(::hasAdminPermission)
+                    .requires(::hasOperatorPermission)
                     .executes { ctx -> listAuditLogs(ctx.source, paramKey = null) }
                     .then(
-                        Commands.argument("paramKey", StringArgumentType.word())
+                        Commands.argument("paramKey", StringArgumentType.string())
                             .executes { ctx ->
                                 listAuditLogs(ctx.source, StringArgumentType.getString(ctx, "paramKey"))
                             }
@@ -84,118 +87,87 @@ object SuitConfigSubcommand {
             )
             .then(
                 Commands.literal("reload")
-                    .requires(::hasAdminPermission)
+                    .requires(::hasOperatorPermission)
                     .executes { ctx -> reloadParameters(ctx.source) }
             )
 
-    private fun hasAdminPermission(source: CommandSourceStack): Boolean =
+    private fun hasOperatorPermission(source: CommandSourceStack): Boolean =
         source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
             source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
 
+    private fun hasFullAdminPermission(source: CommandSourceStack): Boolean =
+        source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
+
     private fun listParameters(source: CommandSourceStack, categoryFilter: String?): Int {
-        val handle = DatabaseManager.handleOrNull()
-        if (handle == null) {
-            source.sendFailure(Component.literal("[Suit Config] 데이터베이스가 아직 준비되지 않았습니다."))
-            return 0
-        }
-        val server = source.server
+        val showDevDebug = hasFullAdminPermission(source)
         val normalizedCategory = categoryFilter?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val all = DynamicParameterRegistry.listCachedParameters()
+        val visible = all.filter { rec ->
+            (showDevDebug || rec.accessTier != ParameterAccessTier.DEV_DEBUG) &&
+                (normalizedCategory == null || rec.category.equals(normalizedCategory, ignoreCase = true))
+        }
 
-        Suit.ioScope.launch {
-            try {
-                val all = DynamicParameterRegistry.listParameters(handle)
-                val filtered = if (normalizedCategory == null) {
-                    all
-                } else {
-                    all.filter { it.category.equals(normalizedCategory, ignoreCase = true) }
-                }
-
-                server.execute {
-                    if (filtered.isEmpty()) {
-                        val suffix = normalizedCategory?.let { " (카테고리: $it)" } ?: ""
-                        source.sendSuccess(
-                            { Component.literal("[Suit Config] 조회된 설정 항목이 없습니다$suffix.").withStyle(ChatFormatting.YELLOW) },
-                            false
-                        )
-                        return@execute
-                    }
-                    val headerSuffix = normalizedCategory?.let { " [$it]" } ?: ""
-                    source.sendSuccess(
-                        { Component.literal("[Suit Config] 동적 설정 목록$headerSuffix (${filtered.size}건):").withStyle(ChatFormatting.AQUA) },
-                        false
-                    )
-                    for (record in filtered) {
-                        val bounds = if (record.minValue != null || record.maxValue != null) {
-                            " (${record.minValue ?: "-∞"}..${record.maxValue ?: "+∞"})"
-                        } else {
-                            ""
-                        }
-                        source.sendSuccess(
-                            {
-                                Component.literal(
-                                    "  - ${record.paramKey} = ${record.paramValue} [${record.accessTier}/${record.valueType}]$bounds"
-                                ).withStyle(ChatFormatting.GRAY)
-                            },
-                            false
-                        )
-                    }
-                }
-            } catch (ex: Exception) {
-                Suit.logger.error("Failed to list system parameters", ex)
-                server.execute {
-                    source.sendFailure(Component.literal("[Suit Config] 설정 목록 조회 중 오류가 발생했습니다."))
-                }
+        if (visible.isEmpty()) {
+            val suffix = normalizedCategory?.let { " (카테고리: $it)" } ?: ""
+            source.sendSuccess(
+                { Component.literal("[Suit Config] 조회된 설정 항목이 없습니다$suffix.").withStyle(ChatFormatting.YELLOW) },
+                false
+            )
+            return 1
+        }
+        val headerSuffix = normalizedCategory?.let { " [$it]" } ?: ""
+        source.sendSuccess(
+            { Component.literal("[Suit Config] 동적 설정 목록$headerSuffix (${visible.size}건):").withStyle(ChatFormatting.AQUA) },
+            false
+        )
+        for (record in visible) {
+            val bounds = if (record.minValue != null || record.maxValue != null) {
+                " (${record.minValue ?: "-∞"}..${record.maxValue ?: "+∞"})"
+            } else {
+                ""
             }
+            source.sendSuccess(
+                {
+                    Component.literal(
+                        "  - ${record.paramKey} = ${record.paramValue} [${record.accessTier}/${record.valueType}]$bounds"
+                    ).withStyle(ChatFormatting.GRAY)
+                },
+                false
+            )
         }
         return 1
     }
 
     private fun getParameter(source: CommandSourceStack, paramKey: String): Int {
-        val handle = DatabaseManager.handleOrNull()
-        if (handle == null) {
-            source.sendFailure(Component.literal("[Suit Config] 데이터베이스가 아직 준비되지 않았습니다."))
+        val showDevDebug = hasFullAdminPermission(source)
+        val record = DynamicParameterRegistry.listCachedParameters()
+            .firstOrNull { it.paramKey == paramKey && (showDevDebug || it.accessTier != ParameterAccessTier.DEV_DEBUG) }
+        if (record == null) {
+            source.sendFailure(Component.literal("[Suit Config] 존재하지 않거나 열람 권한이 없는 설정 키입니다: $paramKey"))
             return 0
         }
-        val server = source.server
-        Suit.ioScope.launch {
-            try {
-                val record = DynamicParameterRegistry.listParameters(handle)
-                    .firstOrNull { it.paramKey == paramKey }
-                server.execute {
-                    if (record == null) {
-                        source.sendFailure(Component.literal("[Suit Config] 존재하지 않는 설정 키입니다: $paramKey"))
-                        return@execute
-                    }
-                    val bounds = if (record.minValue != null || record.maxValue != null) {
-                        "${record.minValue ?: "-∞"} .. ${record.maxValue ?: "+∞"}"
-                    } else {
-                        "제한 없음"
-                    }
-                    source.sendSuccess(
-                        { Component.literal("[Suit Config] ${record.paramKey} = ${record.paramValue}").withStyle(ChatFormatting.AQUA) },
-                        false
-                    )
-                    source.sendSuccess(
-                        {
-                            Component.literal(
-                                "  등급: ${record.accessTier} | 카테고리: ${record.category} | 타입: ${record.valueType} | 범위: $bounds"
-                            ).withStyle(ChatFormatting.GRAY)
-                        },
-                        false
-                    )
-                    if (record.description.isNotBlank()) {
-                        source.sendSuccess(
-                            { Component.literal("  설명: ${record.description}").withStyle(ChatFormatting.DARK_GRAY) },
-                            false
-                        )
-                    }
-                }
-            } catch (ex: Exception) {
-                Suit.logger.error("Failed to fetch system parameter {}", paramKey, ex)
-                server.execute {
-                    source.sendFailure(Component.literal("[Suit Config] 설정 조회 중 오류가 발생했습니다."))
-                }
-            }
+        val bounds = if (record.minValue != null || record.maxValue != null) {
+            "${record.minValue ?: "-∞"} .. ${record.maxValue ?: "+∞"}"
+        } else {
+            "제한 없음"
+        }
+        source.sendSuccess(
+            { Component.literal("[Suit Config] ${record.paramKey} = ${record.paramValue}").withStyle(ChatFormatting.AQUA) },
+            false
+        )
+        source.sendSuccess(
+            {
+                Component.literal(
+                    "  등급: ${record.accessTier} | 카테고리: ${record.category} | 타입: ${record.valueType} | 범위: $bounds"
+                ).withStyle(ChatFormatting.GRAY)
+            },
+            false
+        )
+        if (record.description.isNotBlank()) {
+            source.sendSuccess(
+                { Component.literal("  설명: ${record.description}").withStyle(ChatFormatting.DARK_GRAY) },
+                false
+            )
         }
         return 1
     }
@@ -206,10 +178,19 @@ object SuitConfigSubcommand {
         rawValue: String,
         reason: String
     ): Int {
+        if (Suit.isShuttingDown) {
+            source.sendFailure(Component.literal("[Suit Config] 서버 종료 중에는 설정을 변경할 수 없습니다."))
+            return 0
+        }
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
             source.sendFailure(Component.literal("[Suit Config] 데이터베이스가 아직 준비되지 않았습니다."))
             return 0
+        }
+        val allowedTiers = if (hasFullAdminPermission(source)) {
+            setOf(ParameterAccessTier.COUNCIL, ParameterAccessTier.DEV_DEBUG)
+        } else {
+            setOf(ParameterAccessTier.COUNCIL)
         }
         val actorUuid = source.player?.uuid
         val server = source.server
@@ -220,7 +201,8 @@ object SuitConfigSubcommand {
                     paramKey = paramKey,
                     newValue = rawValue,
                     actorUuid = actorUuid,
-                    reason = reason
+                    reason = reason,
+                    allowedTiers = allowedTiers
                 )
                 server.execute {
                     source.sendSuccess(
@@ -232,6 +214,8 @@ object SuitConfigSubcommand {
                         true
                     )
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: IllegalArgumentException) {
                 server.execute {
                     source.sendFailure(Component.literal("[Suit Config] 설정 변경 거부: ${ex.message}"))
@@ -255,7 +239,7 @@ object SuitConfigSubcommand {
         val server = source.server
         Suit.ioScope.launch {
             try {
-                val logs = DynamicParameterRegistry.listAuditLogs(handle, paramKey).take(10)
+                val logs = DynamicParameterRegistry.listAuditLogs(handle, paramKey, limit = 10)
                 server.execute {
                     if (logs.isEmpty()) {
                         source.sendSuccess(
@@ -280,6 +264,8 @@ object SuitConfigSubcommand {
                         )
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to list parameter audit logs", ex)
                 server.execute {
@@ -306,6 +292,8 @@ object SuitConfigSubcommand {
                         true
                     )
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to reload dynamic parameters", ex)
                 server.execute {

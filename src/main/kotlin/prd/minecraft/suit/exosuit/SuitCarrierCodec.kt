@@ -121,13 +121,15 @@ object SuitCarrierCodec {
         if (!runtimeTag.contains("fuel") || !runtimeTag.contains("heat") || !runtimeTag.contains("charges")) {
             return null
         }
+        val rawHeat = runtimeTag.getDoubleOr("heat", 0.0)
+        val safeHeat = if (rawHeat.isFinite()) rawHeat.coerceIn(0.0, bakedSpec.maxHeat) else bakedSpec.maxHeat
         val runtimeState = SuitFlightState(
             fuel = runtimeTag.getIntOr("fuel", 0).coerceIn(0, bakedSpec.maxFuel),
-            heat = runtimeTag.getDoubleOr("heat", 0.0).coerceIn(0.0, bakedSpec.maxHeat),
+            heat = safeHeat,
             charges = runtimeTag.getIntOr("charges", 0).coerceIn(0, bakedSpec.maxImpulseCharges),
             lastUpdatedMs = runtimeTag.getLongOr("last_updated_ms", 0L),
             lastChargeRegenMs = runtimeTag.getLongOr("last_charge_regen_ms", 0L),
-            overheated = runtimeTag.getBooleanOr("overheated", false)
+            overheated = runtimeTag.getBooleanOr("overheated", false) || !rawHeat.isFinite()
         )
 
         val cipherTag = suitTag.getCompound(KEY_CIPHER).orElse(null)
@@ -209,7 +211,9 @@ object SuitCarrierCodec {
         require(addFuel > 0) { "addFuel must be positive" }
         val carrier = readActiveFromRootTag(rootTag) ?: return null
         val advanced = ImpulseThrusterPhysics.advanceState(carrier.runtimeState, nowMs, carrier.bakedSpec)
-        val nextFuel = (advanced.fuel + addFuel).coerceAtMost(carrier.bakedSpec.maxFuel)
+        val nextFuel = (advanced.fuel.toLong() + addFuel.toLong())
+            .coerceAtMost(carrier.bakedSpec.maxFuel.toLong())
+            .toInt()
         val updated = carrier.copy(runtimeState = advanced.copy(fuel = nextFuel))
         writeToRootTag(rootTag, updated)
         return updated

@@ -12,7 +12,6 @@ import net.minecraft.nbt.NbtOps
 import net.minecraft.nbt.TagParser
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.item.ItemStack
-import net.minecraft.world.item.Items
 
 enum class ArmorConstraintMode {
     ANY,
@@ -106,6 +105,7 @@ data class ArmorConstraintValidationResult(
 )
 
 object ArmorConstraintValidator {
+    const val MAX_ARMOR_SNBT_LENGTH: Int = 16_384
 
     fun validatePiece(
         constraint: ArmorConstraint,
@@ -121,9 +121,17 @@ object ArmorConstraintValidator {
         if (SuitItems.isCarrierItemType(stack) || SuitItems.isPartItemType(stack) || SuitItems.isCoreItemType(stack)) {
             return ArmorConstraintValidationResult(false, "슈트 캐리어/부품/코어는 실물 갑옷 슬롯에 넣을 수 없습니다.")
         }
+        val hasNestedContainerPayload =
+            stack.get(DataComponents.CONTAINER) != null || stack.get(DataComponents.BUNDLE_CONTENTS) != null
         val equippableSlot = stack.get(DataComponents.EQUIPPABLE)?.slot()
         val itemId = BuiltInRegistries.ITEM.getKey(stack.item).toString().lowercase()
-        return validateItemId(constraint, slot, itemId, equippableSlot)
+        return validateItemId(
+            constraint = constraint,
+            slot = slot,
+            itemId = itemId,
+            equippableSlot = equippableSlot,
+            hasNestedContainerPayload = hasNestedContainerPayload
+        )
     }
 
     /**
@@ -133,10 +141,18 @@ object ArmorConstraintValidator {
         constraint: ArmorConstraint,
         slot: EquipmentSlot,
         itemId: String?,
-        equippableSlot: EquipmentSlot? = null
+        equippableSlot: EquipmentSlot? = null,
+        hasNestedContainerPayload: Boolean = false,
+        snbtLength: Int? = null
     ): ArmorConstraintValidationResult {
         if (slot !in ArmorConstraint.ARMOR_SLOTS) {
             return ArmorConstraintValidationResult(false, "갑옷 슬롯이 아닙니다: $slot")
+        }
+        if (hasNestedContainerPayload) {
+            return ArmorConstraintValidationResult(false, "컨테이너/번들 속성이 포함된 아이템은 실물 갑옷 슬롯에 넣을 수 없습니다.")
+        }
+        if (snbtLength != null && snbtLength > MAX_ARMOR_SNBT_LENGTH) {
+            return ArmorConstraintValidationResult(false, "갑옷 메타데이터 크기가 허용 한도(${MAX_ARMOR_SNBT_LENGTH}B)를 초과했습니다.")
         }
         if (itemId.isNullOrBlank()) {
             return if (slot in constraint.requiredSlots) {

@@ -98,6 +98,9 @@ object SuitCipherOperations {
                 "현재 활성 암호화 키(${previousUuid.toString().take(8)})를 소지해야 암호를 재설정할 수 있습니다."
             )
         }
+        if (newCipher != null && newCipher.encryptionUuid == previousUuid) {
+            return CipherRekeyResult.Rejected("동일한 암호화 UUID로는 재설정(Rekey)할 수 없습니다.")
+        }
 
         if (newCipher != null && !canReceiveKey()) {
             return CipherRekeyResult.Rejected("새 암호화 키를 수령할 인벤토리 빈 칸(1칸)이 필요합니다.")
@@ -121,6 +124,9 @@ object SuitCipherOperations {
         code: DecryptionCodeSpec,
         canReceiveKey: () -> Boolean
     ): CipherDecryptionResult {
+        if (stack.isEmpty || stack.count != 1 || !SuitItems.isCarrierItemType(stack)) {
+            return CipherDecryptionResult.Rejected("단일(수량 1) 활성 슈트 캐리어만 해독할 수 있습니다.")
+        }
         val carrier = SuitCarrierCodec.readActiveFromStack(stack)
             ?: return CipherDecryptionResult.Rejected("활성 상태의 유효한 슈트가 아닙니다.")
 
@@ -162,6 +168,9 @@ object SuitCipherOperations {
         heldKeyUuids: Set<UUID>,
         canReceiveKey: () -> Boolean
     ): CipherRekeyResult {
+        if (stack.isEmpty || stack.count != 1 || !SuitItems.isCarrierItemType(stack)) {
+            return CipherRekeyResult.Rejected("단일(수량 1) 활성 슈트 캐리어만 암호를 재설정할 수 있습니다.")
+        }
         val carrier = SuitCarrierCodec.readActiveFromStack(stack)
             ?: return CipherRekeyResult.Rejected("활성 상태의 유효한 슈트가 아닙니다.")
 
@@ -170,6 +179,9 @@ object SuitCipherOperations {
             return CipherRekeyResult.Rejected(
                 "현재 활성 암호화 키(${previousUuid.toString().take(8)})를 소지해야 암호를 재설정할 수 있습니다."
             )
+        }
+        if (newCipher != null && newCipher.encryptionUuid == previousUuid) {
+            return CipherRekeyResult.Rejected("동일한 암호화 UUID로는 재설정(Rekey)할 수 없습니다.")
         }
 
         if (newCipher != null && !canReceiveKey()) {

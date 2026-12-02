@@ -21,28 +21,30 @@ import prd.minecraft.suit.exosuit.DecryptionCodeSpec
 import prd.minecraft.suit.exosuit.ExosuitCarrierItem
 import prd.minecraft.suit.exosuit.SuitCarrierCodec
 import prd.minecraft.suit.exosuit.SuitCipherOperations
+import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
 
 /**
  * `/suit cipher` and `/suit admin cipher key` command builders (`INV-CIPHER-KEY`, `INV-THR-002`).
  *
  * All carrier/inventory operations run strictly on the Minecraft server thread.
- * - `info`: open to all players.
+ * - `info`: open to all players (full encryption UUID redacted unless key-holder or operator).
  * - `decrypt`, `rekey`, `unlock`, `admin cipher key`: operator-only (command-first verification phase).
  */
 object SuitCipherSubcommand {
+    private const val MAX_CIPHER_POWER_OR_STRENGTH: Long = 1_000_000_000L
 
     fun build(): LiteralArgumentBuilder<CommandSourceStack> =
         Commands.literal("cipher")
             .then(
                 Commands.literal("info")
-                    .executes { ctx -> showCipherInfo(ctx.source.playerOrException) }
+                    .executes { ctx -> showCipherInfo(ctx.source, ctx.source.playerOrException) }
             )
             .then(
                 Commands.literal("decrypt")
                     .requires(::hasAdminPermission)
                     .then(
-                        Commands.argument("power", LongArgumentType.longArg(1L))
+                        Commands.argument("power", LongArgumentType.longArg(1L, MAX_CIPHER_POWER_OR_STRENGTH))
                             .executes { ctx ->
                                 runDecrypt(
                                     player = ctx.source.playerOrException,
@@ -66,7 +68,7 @@ object SuitCipherSubcommand {
                 Commands.literal("rekey")
                     .requires(::hasAdminPermission)
                     .then(
-                        Commands.argument("strength", LongArgumentType.longArg(1L))
+                        Commands.argument("strength", LongArgumentType.longArg(1L, MAX_CIPHER_POWER_OR_STRENGTH))
                             .executes { ctx ->
                                 runRekey(
                                     player = ctx.source.playerOrException,
@@ -137,7 +139,7 @@ object SuitCipherSubcommand {
         return null
     }
 
-    private fun showCipherInfo(player: ServerPlayer): Int {
+    private fun showCipherInfo(source: CommandSourceStack, player: ServerPlayer): Int {
         val resolved = resolveTargetSuitStack(player)
         if (resolved == null) {
             player.sendSystemMessage(
@@ -164,8 +166,13 @@ object SuitCipherSubcommand {
             val hasKey = CipherKeyAuthorization.canOperateSuit(cipher, heldKeys)
             val statusText = if (cipher.isDecrypted) "해독 완료 (추가 해독 불가)" else "잠김"
             val authText = if (hasKey) "키 소지 중 (기동 가능)" else "키 미소지 (기동 차단)"
+            val uuidDisplay = if (hasKey || hasAdminPermission(source)) {
+                encUuid.toString()
+            } else {
+                "${encUuid.toString().take(8)}... (미소지 보호)"
+            }
             player.sendSystemMessage(
-                Component.literal("  암호 UUID: $encUuid").withStyle(ChatFormatting.LIGHT_PURPLE)
+                Component.literal("  암호 UUID: $uuidDisplay").withStyle(ChatFormatting.LIGHT_PURPLE)
             )
             player.sendSystemMessage(
                 Component.literal(
@@ -177,6 +184,10 @@ object SuitCipherSubcommand {
     }
 
     private fun runDecrypt(player: ServerPlayer, power: Long, codeId: String): Int {
+        if (!ServerSessionGuard.isLivePlayer(player)) {
+            player.sendSystemMessage(Component.literal("[Suit Cipher] 사망 상태에서는 해독을 실행할 수 없습니다.").withStyle(ChatFormatting.RED))
+            return 0
+        }
         val resolved = resolveTargetSuitStack(player)
         if (resolved == null) {
             player.sendSystemMessage(
@@ -184,7 +195,7 @@ object SuitCipherSubcommand {
             )
             return 0
         }
-        val (stack, _) = resolved
+        val (stack, slotLabel) = resolved
         val carrier = SuitCarrierCodec.readActiveFromStack(stack)
         if (carrier == null) {
             player.sendSystemMessage(Component.literal("[Suit Cipher] 유효한 슈트가 아닙니다.").withStyle(ChatFormatting.RED))
@@ -200,9 +211,10 @@ object SuitCipherSubcommand {
             }
         ) {
             is CipherDecryptionResult.Progressed -> {
+                player.inventory.setChanged()
                 player.sendSystemMessage(
                     Component.literal(
-                        "[Suit Cipher] 해독 진행 (${result.progress}/${result.strength}) [암호 ${result.encryptionUuid.toString().take(8)}]"
+                        "[Suit Cipher] ($slotLabel) 해독 진행 (${result.progress}/${result.strength}) [암호 ${result.encryptionUuid.toString().take(8)}]"
                     ).withStyle(ChatFormatting.YELLOW)
                 )
                 1
@@ -211,16 +223,17 @@ object SuitCipherSubcommand {
             is CipherDecryptionResult.Completed -> {
                 val keyStack = CipherKeyItem.createKeyStack(result.encryptionUuid)
                 val inserted = InventoryDelivery.insertUpTo(player.inventory, keyStack, 1).inserted
+                player.inventory.setChanged()
                 if (inserted == 1) {
                     player.sendSystemMessage(
                         Component.literal(
-                            "[Suit Cipher] 해독 완료 (${result.strength}/${result.strength})! 물리 암호화 키 [${result.encryptionUuid.toString().take(8)}] 1개를 지급했습니다."
+                            "[Suit Cipher] ($slotLabel) 해독 완료 (${result.strength}/${result.strength})! 물리 암호화 키 [${result.encryptionUuid.toString().take(8)}] 1개를 지급했습니다."
                         ).withStyle(ChatFormatting.GREEN)
                     )
                 } else {
                     player.sendSystemMessage(
                         Component.literal(
-                            "[Suit Cipher] 해독은 완료되었으나 키 지급에 실패했습니다. 관리자에게 키(${result.encryptionUuid}) 재발급을 요청하세요."
+                            "[Suit Cipher] ($slotLabel) 해독은 완료되었으나 키 지급에 실패했습니다. 관리자에게 키(${result.encryptionUuid}) 재발급을 요청하세요."
                         ).withStyle(ChatFormatting.RED)
                     )
                 }
@@ -229,7 +242,7 @@ object SuitCipherSubcommand {
 
             is CipherDecryptionResult.Rejected -> {
                 player.sendSystemMessage(
-                    Component.literal("[Suit Cipher] 해독 거부: ${result.reason}").withStyle(ChatFormatting.RED)
+                    Component.literal("[Suit Cipher] ($slotLabel) 해독 거부: ${result.reason}").withStyle(ChatFormatting.RED)
                 )
                 0
             }
@@ -237,6 +250,10 @@ object SuitCipherSubcommand {
     }
 
     private fun runRekey(player: ServerPlayer, strength: Long, rawEncryptionUuid: String?): Int {
+        if (!ServerSessionGuard.isLivePlayer(player)) {
+            player.sendSystemMessage(Component.literal("[Suit Cipher] 사망 상태에서는 암호를 재설정할 수 없습니다.").withStyle(ChatFormatting.RED))
+            return 0
+        }
         val resolved = resolveTargetSuitStack(player)
         if (resolved == null) {
             player.sendSystemMessage(
@@ -244,7 +261,7 @@ object SuitCipherSubcommand {
             )
             return 0
         }
-        val (stack, _) = resolved
+        val (stack, slotLabel) = resolved
         val nextUuid = if (rawEncryptionUuid == null) {
             UUID.randomUUID()
         } else {
@@ -268,16 +285,17 @@ object SuitCipherSubcommand {
             is CipherRekeyResult.Rekeyed -> {
                 val keyStack = CipherKeyItem.createKeyStack(nextUuid)
                 val inserted = InventoryDelivery.insertUpTo(player.inventory, keyStack, 1).inserted
+                player.inventory.setChanged()
                 if (inserted == 1) {
                     player.sendSystemMessage(
                         Component.literal(
-                            "[Suit Cipher] 암호 재설정(Rekey) 완료! 새 암호 UUID: $nextUuid (강도 ${result.newStrength}) — 새 키 1개를 지급했습니다."
+                            "[Suit Cipher] ($slotLabel) 암호 재설정(Rekey) 완료! 새 암호 UUID: $nextUuid (강도 ${result.newStrength}) — 새 키 1개를 지급했습니다."
                         ).withStyle(ChatFormatting.GREEN)
                     )
                 } else {
                     player.sendSystemMessage(
                         Component.literal(
-                            "[Suit Cipher] 암호는 재설정되었으나 새 키 지급에 실패했습니다. (새 UUID: $nextUuid)"
+                            "[Suit Cipher] ($slotLabel) 암호는 재설정되었으나 새 키 지급에 실패했습니다. (새 UUID: $nextUuid)"
                         ).withStyle(ChatFormatting.RED)
                     )
                 }
@@ -286,7 +304,7 @@ object SuitCipherSubcommand {
 
             is CipherRekeyResult.Rejected -> {
                 player.sendSystemMessage(
-                    Component.literal("[Suit Cipher] 암호 재설정 거부: ${result.reason}").withStyle(ChatFormatting.RED)
+                    Component.literal("[Suit Cipher] ($slotLabel) 암호 재설정 거부: ${result.reason}").withStyle(ChatFormatting.RED)
                 )
                 0
             }
@@ -294,6 +312,10 @@ object SuitCipherSubcommand {
     }
 
     private fun runUnlock(player: ServerPlayer): Int {
+        if (!ServerSessionGuard.isLivePlayer(player)) {
+            player.sendSystemMessage(Component.literal("[Suit Cipher] 사망 상태에서는 암호 잠금을 해제할 수 없습니다.").withStyle(ChatFormatting.RED))
+            return 0
+        }
         val resolved = resolveTargetSuitStack(player)
         if (resolved == null) {
             player.sendSystemMessage(
@@ -301,19 +323,20 @@ object SuitCipherSubcommand {
             )
             return 0
         }
-        val (stack, _) = resolved
+        val (stack, slotLabel) = resolved
         val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(player)
         return when (val result = SuitCipherOperations.rekeyStack(stack, newCipher = null, heldKeyUuids = heldKeys) { true }) {
             is CipherRekeyResult.Rekeyed -> {
+                player.inventory.setChanged()
                 player.sendSystemMessage(
-                    Component.literal("[Suit Cipher] 슈트 암호 잠금을 해제(비암호화 전환)했습니다.").withStyle(ChatFormatting.GREEN)
+                    Component.literal("[Suit Cipher] ($slotLabel) 슈트 암호 잠금을 해제(비암호화 전환)했습니다.").withStyle(ChatFormatting.GREEN)
                 )
                 1
             }
 
             is CipherRekeyResult.Rejected -> {
                 player.sendSystemMessage(
-                    Component.literal("[Suit Cipher] 암호 해제 거부: ${result.reason}").withStyle(ChatFormatting.RED)
+                    Component.literal("[Suit Cipher] ($slotLabel) 암호 해제 거부: ${result.reason}").withStyle(ChatFormatting.RED)
                 )
                 0
             }
@@ -321,6 +344,10 @@ object SuitCipherSubcommand {
     }
 
     private fun mintKey(player: ServerPlayer, rawUuid: String, label: String): Int {
+        if (!ServerSessionGuard.isLivePlayer(player)) {
+            player.sendSystemMessage(Component.literal("[Suit Admin] 사망 상태에서는 암호화 키를 발급받을 수 없습니다.").withStyle(ChatFormatting.RED))
+            return 0
+        }
         val keyUuid = runCatching { UUID.fromString(rawUuid) }.getOrNull()
         if (keyUuid == null) {
             player.sendSystemMessage(
@@ -336,6 +363,7 @@ object SuitCipherSubcommand {
             return 0
         }
         InventoryDelivery.insertUpTo(player.inventory, keyStack, 1)
+        player.inventory.setChanged()
         player.sendSystemMessage(
             Component.literal("[Suit Admin] 물리 암호화 키 발급 완료: $keyUuid").withStyle(ChatFormatting.GREEN)
         )

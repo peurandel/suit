@@ -28,8 +28,15 @@ data class DatabaseConfig(
     val maxPoolSize: Int = 10,
     val mode: SuitEnvironmentMode = SuitEnvironmentMode.DEV
 ) {
+    init {
+        require(maxPoolSize > 0) { "maxPoolSize must be positive, got $maxPoolSize" }
+    }
+
     val redactedJdbcUrl: String
         get() = redactJdbcUrl(jdbcUrl)
+
+    override fun toString(): String =
+        "DatabaseConfig(jdbcUrl='$redactedJdbcUrl', username='$username', password='***REDACTED***', schema=$schema, maxPoolSize=$maxPoolSize, mode=$mode)"
 
     companion object {
         const val DEFAULT_DEV_URL: String = "jdbc:postgresql://localhost:5432/suit_dev"
