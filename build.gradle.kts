@@ -1,87 +1,81 @@
+import net.fabricmc.loom.api.LoomGradleExtensionAPI
+import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
+
 plugins {
-    id("net.fabricmc.fabric-loom")
-    kotlin("jvm")
+    id("net.fabricmc.fabric-loom") apply false
+    kotlin("jvm") apply false
 }
 
-version = providers.gradleProperty("mod_version").get()
-group = providers.gradleProperty("maven_group").get()
+val modVersion = providers.gradleProperty("mod_version").get()
+val mavenGroup = providers.gradleProperty("maven_group").get()
+val minecraftVersion = providers.gradleProperty("minecraft_version").get()
+val loaderVersion = providers.gradleProperty("loader_version").get()
+val fabricApiVersion = providers.gradleProperty("fabric_api_version").get()
+val fabricKotlinVersion = providers.gradleProperty("fabric_kotlin_version").get()
+val kotlinVersion = providers.gradleProperty("kotlin_version").get()
+val junitVersion = providers.gradleProperty("junit_version").get()
 
-base {
-    archivesName.set(providers.gradleProperty("archives_base_name").get())
-}
+subprojects {
+    version = modVersion
+    group = mavenGroup
 
-repositories {
-    mavenCentral()
-    maven("https://maven.nucleoid.xyz")
-}
+    repositories {
+        mavenCentral()
+        maven("https://maven.nucleoid.xyz")
+    }
 
-loom {
-    serverOnlyMinecraftJar()
+    pluginManager.withPlugin("net.fabricmc.fabric-loom") {
+        extensions.configure<LoomGradleExtensionAPI> {
+            serverOnlyMinecraftJar()
+        }
 
-    mods {
-        create("suit") {
-            sourceSet(sourceSets["main"])
+        dependencies {
+            add("minecraft", "com.mojang:minecraft:$minecraftVersion")
+            add("implementation", "net.fabricmc:fabric-loader:$loaderVersion")
+            add("implementation", "net.fabricmc.fabric-api:fabric-api:$fabricApiVersion")
+            add("implementation", "net.fabricmc:fabric-language-kotlin:$fabricKotlinVersion")
+        }
+    }
+
+    pluginManager.withPlugin("org.jetbrains.kotlin.jvm") {
+        extensions.configure<KotlinJvmProjectExtension> {
+            jvmToolchain(25)
+        }
+
+        dependencies {
+            add("testImplementation", "org.jetbrains.kotlin:kotlin-test:$kotlinVersion")
+            add("testImplementation", "org.junit.jupiter:junit-jupiter:$junitVersion")
+            add("testRuntimeOnly", "org.junit.platform:junit-platform-launcher")
+        }
+    }
+
+    pluginManager.withPlugin("java") {
+        extensions.configure<JavaPluginExtension> {
+            withSourcesJar()
+            sourceCompatibility = JavaVersion.VERSION_25
+            targetCompatibility = JavaVersion.VERSION_25
+        }
+
+        tasks.withType<JavaCompile>().configureEach {
+            options.release.set(25)
+        }
+
+        tasks.withType<ProcessResources>().configureEach {
+            val props = mapOf(
+                "version" to project.version.toString(),
+                "minecraft_version" to minecraftVersion,
+                "loader_version" to loaderVersion,
+                "fabric_kotlin_version" to fabricKotlinVersion
+            )
+            inputs.properties(props)
+
+            filesMatching("fabric.mod.json") {
+                expand(props)
+            }
+        }
+
+        tasks.withType<Test>().configureEach {
+            useJUnitPlatform()
         }
     }
 }
-
-dependencies {
-    minecraft("com.mojang:minecraft:${providers.gradleProperty("minecraft_version").get()}")
-    implementation("net.fabricmc:fabric-loader:${providers.gradleProperty("loader_version").get()}")
-    implementation("net.fabricmc.fabric-api:fabric-api:${providers.gradleProperty("fabric_api_version").get()}")
-    implementation("net.fabricmc:fabric-language-kotlin:${providers.gradleProperty("fabric_kotlin_version").get()}")
-    implementation("eu.pb4:sgui:${providers.gradleProperty("sgui_version").get()}")
-    include("eu.pb4:sgui:${providers.gradleProperty("sgui_version").get()}")
-    implementation("eu.pb4:polymer-core:${providers.gradleProperty("polymer_version").get()}")
-    include("eu.pb4:polymer-core:${providers.gradleProperty("polymer_version").get()}")
-
-    // PostgreSQL + Exposed ORM + Flyway + HikariCP
-    val exposedVersion = providers.gradleProperty("exposed_version").get()
-    val flywayVersion = providers.gradleProperty("flyway_version").get()
-    implementation("org.jetbrains.exposed:exposed-core:$exposedVersion")
-    implementation("org.jetbrains.exposed:exposed-jdbc:$exposedVersion")
-    implementation("org.jetbrains.exposed:exposed-java-time:$exposedVersion")
-    implementation("org.postgresql:postgresql:${providers.gradleProperty("postgresql_version").get()}")
-    implementation("org.flywaydb:flyway-core:$flywayVersion")
-    implementation("org.flywaydb:flyway-database-postgresql:$flywayVersion")
-    implementation("com.zaxxer:HikariCP:${providers.gradleProperty("hikari_version").get()}")
-
-    // Unit & Integration Testing (JUnit Platform)
-    val junitVersion = providers.gradleProperty("junit_version").get()
-    testImplementation(kotlin("test"))
-    testImplementation("org.junit.jupiter:junit-jupiter:$junitVersion")
-    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
-}
-
-tasks.processResources {
-    val props = mapOf(
-        "version" to project.version.toString(),
-        "minecraft_version" to providers.gradleProperty("minecraft_version").get(),
-        "loader_version" to providers.gradleProperty("loader_version").get(),
-        "fabric_kotlin_version" to providers.gradleProperty("fabric_kotlin_version").get()
-    )
-    inputs.properties(props)
-
-    filesMatching("fabric.mod.json") {
-        expand(props)
-    }
-}
-
-tasks.withType<JavaCompile>().configureEach {
-    options.release.set(25)
-}
-
-java {
-    withSourcesJar()
-    sourceCompatibility = JavaVersion.VERSION_25
-    targetCompatibility = JavaVersion.VERSION_25
-}
-
-kotlin {
-    jvmToolchain(25)
-}
-
-tasks.test {
-    useJUnitPlatform()
-}
-

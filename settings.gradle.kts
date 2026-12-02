@@ -18,3 +18,10 @@ pluginManagement {
 
 rootProject.name = "suit"
 
+include(
+    "core-design",
+    "social",
+    "zone-protection",
+    "combat-ballistics",
+    "suit-game"
+)

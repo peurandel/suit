@@ -3,10 +3,10 @@
 > 완료된 Phase별 구현 상세와 과거 테스트 스위트 내역은 [phases.md](../history/phases.md)에 보관합니다. 이 문서는 **현재 활성 상태**만 간결하게 유지합니다.
 
 ## 현재 단계 (Phase)
-- **현재 위치**: `Phase 3A-1.5` + 글리치 감사 `CRITICAL` (`C-1`, `C-3~C-9`) · `HIGH` (`H-1~H-10`) · **`MEDIUM` (`M-1 ~ M-9`) · `LOW` (`L-3`/`L-4`) 보안 하드닝 구현 및 전체 검증 완료(PR #1 `develop` 머지)** + `ADR-014` 플랫폼 기반 계획(`Phase 3P`) 수립 + **`ADR-015` 착수 전 기획 최신화**(행성 길드 거점 보호·길드 RBAC/외교 `Phase 3P` 이관·전투 핫바 표기 통일)
-- **작업 브랜치**: `develop` (PR #1 `fix/critical-glitch-hardening` 머지 완료, `736284c`) / 기획 최신화 `feature/docs-sync-phase3p`
+- **현재 위치**: `Phase 3P Stage 0` (Gradle 5모듈 단방향 DAG 전환 및 `:suit-game` 재배치 구현 완료 — **현재 오프라인 VM에 JDK 25·Gradle 캐시·PostgreSQL 16 부재로 `./gradlew test build` 미검증**, 로컬/CI 검증 후 Stage 1 진입)
+- **작업 브랜치**: `feature/phase3p-stage0-multimodule` (`feature/docs-sync-phase3p` `825ad31` 기반 분기)
 - **다음 구현 대상**:
-  - **최우선 — `Phase 3P (Platform Foundation)`** ([platform_foundation_plan.md](../plans/platform_foundation_plan.md), `ADR-014`/`ADR-015`): ① Gradle 멀티모듈 전환 + `social` (친구·파티·길드 RBAC·외교·용병·IFF) → ② `zone-protection` (계층형 3D 보호구역·함선/행성 길드 거점 상태·임대/승선권·`C-2`/`H-10` 종결) → ③ `combat-ballistics` (바닐라+Polymer TaCZ 탄도·장전·ADS·반동·i-frame·핑 보정) → 이후 `Phase 3A-2` 및 `core-design`
+  - **최우선 — `Phase 3P Stage 0` 로컬/CI 검증 완료 후 `Stage 1` (`:social`) 착수** ([platform_foundation_plan.md](../plans/platform_foundation_plan.md), `ADR-014`/`ADR-015`): Stage 0 검증(`./gradlew clean test build --rerun-tasks`, 116/116 + 신규 5개 모듈 테스트, 0 skipped) → ① `social` (친구·파티·길드 RBAC·외교·용병·IFF, `V7`) → ② `zone-protection` (계층형 3D 보호구역·함선/행성 길드 거점 상태·임대/승선권·`C-2`/`H-10` 종결, `V8`) → ③ `combat-ballistics` (바닐라+Polymer TaCZ 탄도·장전·ADS·반동·i-frame·핑 보정, `V9`) → 이후 `Phase 3A-2` 및 `core-design`
 
 ## 런타임 스택 & 현재 코드베이스 요약
 - **플랫폼**: Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar()`), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Loom `1.19.4`, Gradle `9.8.2`, Java `25`, Kotlin `2.4.21`

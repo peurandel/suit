@@ -1,25 +1,14 @@
 {
   "schemaVersion": 1,
-  "id": "suit",
+  "id": "suit-core-design",
   "version": "${version}",
-  "name": "Suit",
-  "description": "Space SF Minecraft Fabric server mod with PostgreSQL-backed Bazaar and Suit systems.",
+  "name": "Suit Core Design",
+  "description": "Shared core utilities, design tokens, and telemetry contracts for the Suit platform.",
   "authors": [
     "Suit Dev Team"
   ],
   "license": "All-Rights-Reserved",
   "environment": "server",
-  "entrypoints": {
-    "main": [
-      {
-        "adapter": "kotlin",
-        "value": "prd.minecraft.suit.Suit"
-      }
-    ]
-  },
-  "mixins": [
-    "suit.mixins.json"
-  ],
   "depends": {
     "fabricloader": ">=${loader_version}",
     "minecraft": "~${minecraft_version}",
@@ -28,4 +17,3 @@
     "fabric-language-kotlin": ">=${fabric_kotlin_version}"
   }
 }
-
