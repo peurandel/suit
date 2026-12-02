@@ -13,7 +13,7 @@
 - **언어 / 런타임**: Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`) + Coroutines (`SupervisorJob + Dispatchers.IO`)
 - **데이터베이스**: PostgreSQL 16 + Exposed ORM `1.6.1` + Flyway `11.20.3` + HikariCP `6.2.1` (`SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD`)
 - **서버 UI**: Polymer & sgui
-- **패키지 루트**: `prd.minecraft.suit` (`Suit`, `config`, `database`, `thread`, `bazaar`, `exosuit`, `world`, `command`, `gui`, `event`, `mixin`)
+- **멀티모듈 DAG & 패키지 루트**: `:core-design` ← `:social` ← `:zone-protection` ← `:combat-ballistics` ← `:suit-game` (`prd.minecraft.suit` — 상세 모듈 지도는 [STRUCTURE.md](STRUCTURE.md) 참조)
 
 ---
 
@@ -22,15 +22,22 @@
 코드를 수정하거나 설계를 제안하기 전에 아래 순서대로 문서를 읽고 현재 상태를 파악합니다.
 
 1. **모든 작업 공통**:
+   - `STRUCTURE.md` (5모듈 DAG·핵심 파일·빌드/테스트 명령 1장 요약)
    - `.agent/memory/context.md` (현재 구현 및 검증 상태)
    - `.agent/plans/roadmap.md` (단계별 로드맵 및 남은 태스크)
    - `.agent/architecture.md` (인증·스레드·트랜잭션·스키마 경계)
-2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 작업**:
-   - `.agent/invariants.md` (28개 `INV-*` 불변조건 및 추적표)
+2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 / 보호구역 / 전투 작업**:
+   - `.agent/invariants.md` (35개 `INV-*` 불변조건 및 추적표)
    - `.agent/testing.md` (DoD 및 필수 동시성 테스트 트리거)
    - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 감사 기준선 및 전 항목 해결 이력)
 3. **Git 브랜치·커밋·동기화·릴리스 작업**:
    - `.agent/git/workflow.md`
+
+### 2.5 코드 탐색 도구 & 오류 대응 원칙
+
+- 전체 소스를 무작정 훑기 전에 `STRUCTURE.md`와 `python3 scripts/code_map.py` (`summary`, `outline`, `symbol`, `usages`, `invariants`)로 영향 범위를 먼저 좁힙니다.
+- 같은 명령이 반복 실패할 때는 접근을 바꾸지 않고 재시도하지 않으며, 원인을 먼저 분류(도구 미설치 / 환경·권한 / 실제 코드 오류)한 뒤 근본 원인을 수정합니다.
+- 유한 터미널 명령 실행 시 적절한 타임아웃을 지정해 무한 대기를 방지합니다.
 
 ---
 

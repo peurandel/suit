@@ -55,4 +55,4 @@
 - [x] 글리치 감사 `MEDIUM` (`M-1 ~ M-9`) 및 `LOW` (`L-3`/`L-4`) 수정 및 검증 (`fix/critical-glitch-hardening`, `24개 스위트 116/116 통과, 0 skipped, Kotlin 경고 0건`)
 - [x] **함선·모선 보호 체계 (`C-2`, `H-10` 안전구역 항목)** → `Phase 3P Stage 2 (:zone-protection, ADR-016)` 통합 보호구역 엔진 및 11종 경계 방어 Mixin으로 완전 종결 (`34개 스위트 152/152 통과`)
 - [ ] 대형 파일 책임 분리 검토: `BazaarService.kt`(42K), `BazaarCoordinator.kt`(33K), `SuitCommand.kt`(28K) (바자 동시성 회귀 방지를 위해 별도 PR로 분리 수행)
-- [ ] 코드 탐색 도구 `scripts/code_map.py`(summary/outline/symbol/usages/invariants) 추가 및 `AGENTS.md` §2.5 규칙 명문화 — `2026-12-02` 기준 저장소·`develop`에 스크립트와 해당 조항이 모두 부재
+- [x] 코드 탐색 도구 `scripts/code_map.py`(summary/outline/symbol/usages/invariants) · 5모듈 구조 지도 `STRUCTURE.md` 추가 및 `AGENTS.md` §2.5 규칙 명문화 (`feature/structure-codemap-and-rules`)
