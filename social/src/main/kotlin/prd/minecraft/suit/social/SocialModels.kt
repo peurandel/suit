@@ -1,0 +1,141 @@
+package prd.minecraft.suit.social
+
+import java.time.Instant
+import java.util.UUID
+
+/**
+ * RBAC permission bitmask flags for guild roles (`ADR-014` §3.1).
+ */
+enum class GuildPermission(val bit: Long) {
+    ZONE_BUILD(1L shl 0),
+    ZONE_CONTAINER(1L shl 1),
+    ZONE_MANAGE(1L shl 2),
+    SHIP_PILOT(1L shl 3),
+    DIPLOMACY(1L shl 4),
+    TREASURY(1L shl 5),
+    RECRUIT(1L shl 6),
+    KICK(1L shl 7);
+
+    companion object {
+        val ALL_MASK: Long = entries.fold(0L) { acc, perm -> acc or perm.bit }
+        val DEFAULT_MEMBER_MASK: Long = ZONE_BUILD.bit or ZONE_CONTAINER.bit
+        val DEFAULT_OFFICER_MASK: Long =
+            ZONE_BUILD.bit or ZONE_CONTAINER.bit or ZONE_MANAGE.bit or SHIP_PILOT.bit or RECRUIT.bit or KICK.bit
+
+        fun maskOf(vararg permissions: GuildPermission): Long =
+            permissions.fold(0L) { acc, perm -> acc or perm.bit }
+
+        fun hasPermission(mask: Long, permission: GuildPermission): Boolean =
+            (mask and permission.bit) != 0L
+    }
+}
+
+enum class FriendStatus {
+    PENDING,
+    ACCEPTED
+}
+
+enum class DiplomacyStatus {
+    ALLY,
+    NEUTRAL,
+    HOSTILE,
+    WAR
+}
+
+/**
+ * Deterministic IFF relation priority classes (`ADR-014` §3.2):
+ * 1. SAME_PARTY
+ * 2. SAME_GUILD_OR_MERC
+ * 3. ALLIED_GUILD
+ * 4. FRIEND (social convenience ONLY — never bypasses combat IFF or zone protection)
+ * 5. WAR / HOSTILE / NEUTRAL
+ */
+enum class IffRelation {
+    SELF,
+    SAME_PARTY,
+    SAME_GUILD_OR_MERC,
+    ALLIED_GUILD,
+    FRIEND,
+    WAR,
+    HOSTILE,
+    NEUTRAL
+}
+
+enum class IffContext {
+    COMBAT_DAMAGE,
+    ZONE_ACCESS,
+    SOCIAL_INTERACTION
+}
+
+data class IffResolution(
+    val relation: IffRelation,
+    val friendlyFireBlocked: Boolean,
+    val guildZoneFriendly: Boolean,
+    val detail: String
+)
+
+data class CanonicalUuidPair(val first: UUID, val second: UUID) {
+    init {
+        require(first < second) { "CanonicalUuidPair requires first < second" }
+    }
+
+    companion object {
+        fun of(a: UUID, b: UUID): CanonicalUuidPair {
+            require(a != b) { "CanonicalUuidPair requires two distinct UUIDs" }
+            return if (a < b) CanonicalUuidPair(a, b) else CanonicalUuidPair(b, a)
+        }
+    }
+}
+
+data class GuildSummary(
+    val guildId: UUID,
+    val name: String,
+    val tag: String,
+    val leaderUuid: UUID,
+    val createdAt: Instant
+)
+
+data class GuildRoleRecord(
+    val roleId: UUID,
+    val guildId: UUID,
+    val name: String,
+    val permissionsMask: Long,
+    val priority: Int,
+    val isDefault: Boolean
+)
+
+data class GuildMemberRecord(
+    val userUuid: UUID,
+    val guildId: UUID,
+    val roleId: UUID,
+    val roleName: String,
+    val permissionsMask: Long,
+    val isLeader: Boolean,
+    val joinedAt: Instant
+)
+
+data class MercenaryContractRecord(
+    val contractId: UUID,
+    val employerGuildId: UUID,
+    val mercenaryUuid: UUID,
+    val createdBy: UUID,
+    val createdAt: Instant,
+    val expiresAt: Instant,
+    val revokedAt: Instant?
+) {
+    fun isActiveAt(now: Instant): Boolean = revokedAt == null && now.isBefore(expiresAt)
+}
+
+data class SocialActionResult<T>(
+    val success: Boolean,
+    val message: String,
+    val data: T? = null
+) {
+    companion object {
+        fun <T> ok(message: String, data: T? = null): SocialActionResult<T> =
+            SocialActionResult(true, message, data)
+
+        fun <T> fail(message: String): SocialActionResult<T> =
+            SocialActionResult(false, message, null)
+    }
+}

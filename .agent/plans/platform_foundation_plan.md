@@ -1,7 +1,7 @@
 # Platform Foundation Plan — 통합 사회·보호구역·전투(TaCZ) 멀티모듈 플랫폼 설계서
 
-> 작성일: `2026-12-01` | 상태: **계획 확정 (`ADR-014`, `/grill-me` 합의 반영)**
-> 선행 문서: [decisions.md](../memory/decisions.md) (`ADR-010 ~ ADR-014`), [suit_and_weapon_design_v1.1.md](../specs/suit_and_weapon_design_v1.1.md), [masterplan_v3.md](../specs/masterplan_v3.md)
+> 작성일: `2026-12-01` (개정 `2026-12-02` — `ADR-015` 행성 길드 거점·길드 범위·기준선 최신화) | 상태: **계획 확정 (`ADR-014`, `/grill-me` 합의 반영)**
+> 선행 문서: [decisions.md](../memory/decisions.md) (`ADR-010 ~ ADR-015`), [suit_and_weapon_design_v1.1.md](../specs/suit_and_weapon_design_v1.1.md), [masterplan_v3.md](../specs/masterplan_v3.md)
 
 ---
 
@@ -9,7 +9,7 @@
 
 `Phase 3A-1.5` 및 글리치 감사 `CRITICAL(C-1, C-3~C-9)` / `HIGH(H-1~H-10)` 하드닝을 거치며 다음 구조적 요구가 명확해졌다.
 
-1. 모선 안전구역(`C-2`, `H-10` 일부)은 단발성 반경 검사가 아니라 **모선·길드 함선·임대 객실·개인정·행성 거점을 모두 아우르는 통합 보호구역 엔진**으로 설계해야 한다.
+1. 모선 안전구역(`C-2`, `H-10` 일부)은 단발성 반경 검사가 아니라 **모선·길드 함선·임대 객실·개인정·행성 길드 거점(`ADR-015`)을 모두 아우르는 통합 보호구역 엔진**으로 설계해야 한다.
 2. 슈트 포구 무장·독립 보병 총기·포탑·함선 무장은 각자 레이캐스트를 중복 구현하지 않고 **Timeless and Classics Zero(TaCZ) 총기 이론에 기반한 단일 서버사이드 전투·탄도 서비스**로 통합해야 한다.
 3. 보호구역 출입/임대 권한과 전투 오사(IFF) 판정 모두 **친구·파티·길드·외교를 관장하는 단일 사회적 관계(Social Graph) 서비스**를 SSOT로 참조해야 한다.
 4. `디자인 언어(core-design)`는 별도 후속 정렬 단계로 분리하여, 먼저 플랫폼 핵심 3축(`social` → `zone-protection` → `combat-ballistics`)을 단단하게 세운다.
@@ -50,6 +50,8 @@ flowchart TD
 ## 3. Stage 1 — `social`: 통합 사회적 관계 및 IFF 서비스
 
 ### 3.1. 4계층 관계 모델
+> `ADR-015`: 길드 RBAC·외교·용병 계약은 이 Stage가 단독 소유한다(구 `Phase 3B` 범위에서 이관). 길드 공동 금고·함선 인스턴스는 `Phase 3B`에 남는다.
+
 | 계층 | 성격 | 영속성 | 핵심 기능 |
 |---|---|---|---|
 | **친구 (Friend)** | 영구 1:1 양방향 소셜 | PostgreSQL (`social_friends`, `social_blocks`) | 접속 알림, DM, 파티/승선 초대, 차단(DM·초대 원천 차단) |
@@ -85,7 +87,13 @@ flowchart TD
 - **부모-자식 상속 & 우선순위 (`parent_zone_id`, `priority`)**:
   - 예시: `모선(priority=10)` > `길드 도크(priority=50)` > `개인 락커실(priority=100)`
   - 예시: `길드 함선(priority=20)` > `공용 갑판(priority=40)` / `임대 객실 #3(priority=80)` / `코어실(priority=90)`
+  - 예시: `행성 차원 기본값(DIMENSION, 무보호)` > `길드 거점 GUILD_OUTPOST(priority=30)` > `거점 창고/코어실(priority=90)`
   - 자식 구역에서 명시하지 않은 플래그는 부모 구역에서 상속(`INHERIT` / `ALLOW` / `DENY`).
+- **행성 길드 거점 (`GUILD_OUTPOST` — `ADR-015`)**:
+  - 행성 위 길드 소유 거점만 보호 구역으로 등록할 수 있으며, 아래 함선 동적 상태 머신을 **길드 함선과 동일하게** 적용한다(평시 `SAFE_HARBOR`, 판돈 결투 또는 외교 `WAR` 유예 종료 시 `BREACHED`).
+  - 등록되지 않은 야생 기지·창고·시설은 `DIMENSION` 기본 규칙(무보호 약탈)을 그대로 따른다.
+  - 보존 문화재는 물리 보호 구역으로 등록하지 않는다(모선 차단·현상금 사후 응징은 별도 시스템).
+  - 유지비·행성 등급별 차등·거점 수/면적 상한·무소속 개인 거점 보호는 현 시점 미채택.
 - **공간 인덱싱**: `(dimension, chunkX, chunkZ) -> List<Zone>` 청크 해시 인덱스를 인메모리에 유지해 틱당 수천 회 발생하는 블록/피격/이동 검사를 O(1)로 처리.
 
 ### 4.2. 통합 플래그 · 함선 동적 상태 머신 · 경계 교차 방어
@@ -94,7 +102,7 @@ flowchart TD
   - `PVP_DAMAGE`, `PVE_DAMAGE`, `NON_HOSTILE_ENTITY_PROTECT` (주민·펫·철 골렘·갑옷 거치대·아이템 액자 보호 — `H-10` 해소)
   - `EXPLOSION_BLOCK_DAMAGE`, `EXPLOSION_ENTITY_DAMAGE`, `FIRE_SPREAD`, `FLUID_FLOW`, `PISTON_CROSS_BOUNDARY`, `PROJECTILE_ENTRY`
   - `ITEM_PICKUP_DROP`, `CHORUS_PEARL_TELEPORT`, `ENTRY`
-- **함선 동적 상태 머신 (`ZoneOperationalState`)**:
+- **함선·길드 거점 동적 상태 머신 (`ZoneOperationalState`)**:
   - `SAFE_HARBOR`: 정박/평시 보호(선체·설비·비전투 보호)
   - `RESTRICTED`: 경계/인가자 전용 출입
   - `DUEL_COMBAT`: `ADR-012` 함선 결투 활성 상태 — 선체 영속 규칙은 유지하되 지정된 모듈/장비 구획만 피격·파손 허용
@@ -121,6 +129,7 @@ flowchart TD
 - **`INV-ZONE-001`**: 구역 경계(블록/폭발/피스톤/유체/화재/쌍방향 PvP/NPC)는 Mixin 포함 전 경로에서 일관되게 강제된다.
 - **`INV-ZONE-002`**: 만료된 `zone_leases`는 만료 워커 실행 전이라도 조회 시점(`now >= expiresAt`)에 즉시 효력이 소멸된다.
 - **`INV-ZONE-003`**: 구역 공간 인덱스 조회는 서버 스레드에서 DB I/O 없이 O(1)로 수행된다.
+- **`INV-ZONE-004`** (`ADR-015`): 길드 함선·행성 길드 거점의 `BREACHED` 전이는 판돈 결투 또는 외교 `WAR`의 유예 시간 종료로만 발생하며, 그 외 경로로는 평시 보호(`SAFE_HARBOR`)가 해제되지 않는다.
 
 ---
 
@@ -195,9 +204,9 @@ flowchart TD
 
 ## 7. 전체 구현 로드맵 및 의존성 순서
 
-1. **Stage 0 — Gradle 멀티모듈 전환**: 기존 `suit` 코드를 `suit-game`으로 재배치하고 `core-design`, `social`, `zone-protection`, `combat-ballistics` 빈 모듈·빌드·테스트 하네스 검증 (기존 22개 스위트 100/100 회귀 0건 확인).
+1. **Stage 0 — Gradle 멀티모듈 전환**: 기존 `suit` 코드를 `suit-game`으로 재배치하고 `core-design`, `social`, `zone-protection`, `combat-ballistics` 빈 모듈·빌드·테스트 하네스 검증 (기존 24개 스위트 116/116 회귀 0건 확인 — `80bdc27` 기준선).
 2. **Stage 1 — `social` 구현 & 검증**: DB 마이그레이션(`V7`), 친구·차단·파티·길드 RBAC·외교·용병 계약, O(1) IFF 리졸버, 동시성 PostgreSQL 테스트.
 3. **Stage 2 — `zone-protection` 구현 & 검증**: DB 마이그레이션(`V8`), 계층형 3D 구역·청크 공간 인덱스·함선 동적 상태·만료형 임대/승선권·경계 교차 방어 Mixin, 기존 `MothershipSafezone` 교체(`C-2`, `H-10` 안전구역 완전 종결), PostgreSQL + Mixin 테스트.
 4. **Stage 3 — `combat-ballistics` 구현 & 검증**: DB 마이그레이션(`V9` 탄약/총기/부착물 정의), 가상 탄도 시뮬레이터·히트박스·관통·장전/ADS/반동·i-frame 우회·150ms 핑 보정, 기존 `SuitWeaponController`/`SuitDefenseMitigation`을 통합 파이프라인으로 이관, 단위·동시성 테스트.
 5. **후속 단계**: `Phase 3A-2` (나노입자·4대 전개 모드·비전투 유틸 모듈) 및 `core-design` 디자인 언어 정렬.
-   - *(잔여 글리치 감사 `MEDIUM` 11건 / `LOW` 6건은 착수 전 또는 각 관련 모듈 이관 시 병행 정리)*
+   - *(글리치 감사 `MEDIUM` `M-1 ~ M-9` 및 `LOW` `L-3`/`L-4`는 `80bdc27`에서 처리 완료. 계획 작성 시점에 집계된 `MEDIUM` 11건 / `LOW` 6건 중 나머지 항목은 원 감사 목록과 대조해 재확인한 뒤 관련 모듈 이관 시 병행 정리)*

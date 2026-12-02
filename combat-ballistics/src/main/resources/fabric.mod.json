@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-combat-ballistics",
+  "version": "${version}",
+  "name": "Suit Combat Ballistics",
+  "description": "Server-side TaCZ-inspired virtual ballistics, weapon state machine, i-frame bypass, and lag compensation.",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}",
+    "suit-core-design": "*",
+    "suit-social": "*",
+    "suit-zone-protection": "*"
+  }
+}

@@ -1,0 +1,220 @@
+package prd.minecraft.suit.social
+
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import prd.minecraft.suit.database.DatabaseHandle
+import java.sql.Connection
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+
+data class GuildMemberSnapshot(
+    val userUuid: UUID,
+    val guildId: UUID,
+    val roleId: UUID,
+    val permissionsMask: Long,
+    val isLeader: Boolean
+) {
+    fun hasPermission(permission: GuildPermission): Boolean =
+        isLeader || GuildPermission.hasPermission(permissionsMask, permission)
+}
+
+data class ActiveMercenaryWindow(
+    val employerGuildId: UUID,
+    val expiresAt: Instant
+) {
+    fun isActiveAt(now: Instant): Boolean = now.isBefore(expiresAt)
+}
+
+/**
+ * Immutable point-in-time snapshot of persisted social relationships for O(1) lock-free
+ * server-thread lookups (`INV-SOC-002`, `INV-THR-001`).
+ */
+data class SocialSnapshot(
+    val acceptedFriendsByUser: Map<UUID, Set<UUID>> = emptyMap(),
+    val blocksByBlocker: Map<UUID, Set<UUID>> = emptyMap(),
+    val guildMemberByUser: Map<UUID, GuildMemberSnapshot> = emptyMap(),
+    val diplomacyByPair: Map<CanonicalUuidPair, DiplomacyStatus> = emptyMap(),
+    val mercenaryByUser: Map<UUID, List<ActiveMercenaryWindow>> = emptyMap(),
+    val loadedAt: Instant = Instant.EPOCH
+) {
+    fun areFriends(a: UUID, b: UUID): Boolean =
+        acceptedFriendsByUser[a]?.contains(b) == true
+
+    fun isBlocked(blockerUuid: UUID, blockedUuid: UUID): Boolean =
+        blocksByBlocker[blockerUuid]?.contains(blockedUuid) == true
+
+    fun isBlockedEitherWay(a: UUID, b: UUID): Boolean =
+        isBlocked(a, b) || isBlocked(b, a)
+
+    fun memberOf(userUuid: UUID): GuildMemberSnapshot? = guildMemberByUser[userUuid]
+
+    fun guildIdOf(userUuid: UUID): UUID? = guildMemberByUser[userUuid]?.guildId
+
+    fun hasGuildPermission(userUuid: UUID, guildId: UUID, permission: GuildPermission): Boolean {
+        val member = guildMemberByUser[userUuid] ?: return false
+        return member.guildId == guildId && member.hasPermission(permission)
+    }
+
+    fun diplomacyBetween(guildA: UUID, guildB: UUID): DiplomacyStatus {
+        if (guildA == guildB) return DiplomacyStatus.ALLY
+        return diplomacyByPair[CanonicalUuidPair.of(guildA, guildB)] ?: DiplomacyStatus.NEUTRAL
+    }
+
+    fun activeMercenaryGuilds(userUuid: UUID, now: Instant): Set<UUID> {
+        val windows = mercenaryByUser[userUuid] ?: return emptySet()
+        if (windows.isEmpty()) return emptySet()
+        val active = HashSet<UUID>(windows.size)
+        for (window in windows) {
+            if (window.isActiveAt(now)) {
+                active.add(window.employerGuildId)
+            }
+        }
+        return active
+    }
+
+    /**
+     * Returns all guild IDs the player is currently affiliated with (own guild + active mercenary employers).
+     */
+    fun affiliatedGuildIds(userUuid: UUID, now: Instant): Set<UUID> {
+        val ownGuild = guildIdOf(userUuid)
+        val mercs = activeMercenaryGuilds(userUuid, now)
+        if (ownGuild == null) return mercs
+        if (mercs.isEmpty()) return setOf(ownGuild)
+        return HashSet<UUID>(mercs.size + 1).apply {
+            add(ownGuild)
+            addAll(mercs)
+        }
+    }
+
+    fun isInGuildOrActiveMercenary(userUuid: UUID, guildId: UUID, now: Instant): Boolean {
+        if (guildIdOf(userUuid) == guildId) return true
+        val windows = mercenaryByUser[userUuid] ?: return false
+        return windows.any { it.employerGuildId == guildId && it.isActiveAt(now) }
+    }
+}
+
+/**
+ * Lock-free O(1) read cache for [SocialSnapshot], backed by PostgreSQL SSOT.
+ * Concurrent refreshes are serialized via [refreshMutex] so stale DB reads never overwrite newer commits.
+ */
+class SocialSnapshotCache {
+    private val current = AtomicReference(SocialSnapshot())
+    private val refreshMutex = Mutex()
+
+    fun snapshot(): SocialSnapshot = current.get()
+
+    fun publish(snapshot: SocialSnapshot) {
+        current.set(snapshot)
+    }
+
+    fun reset() {
+        current.set(SocialSnapshot())
+    }
+
+    suspend fun refreshFromDatabase(db: DatabaseHandle): SocialSnapshot = refreshMutex.withLock {
+        val loaded = db.dbQuery {
+            val jdbc = connection.connection as Connection
+            loadSnapshotFromConnection(jdbc)
+        }
+        current.set(loaded)
+        loaded
+    }
+
+    companion object {
+        internal fun loadSnapshotFromConnection(jdbc: Connection): SocialSnapshot {
+            val friends = HashMap<UUID, MutableSet<UUID>>()
+            jdbc.prepareStatement(
+                "SELECT user_a, user_b FROM social_friends WHERE status = 'ACCEPTED'"
+            ).use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val a = rs.getObject("user_a", UUID::class.java)
+                        val b = rs.getObject("user_b", UUID::class.java)
+                        friends.computeIfAbsent(a) { HashSet() }.add(b)
+                        friends.computeIfAbsent(b) { HashSet() }.add(a)
+                    }
+                }
+            }
+
+            val blocks = HashMap<UUID, MutableSet<UUID>>()
+            jdbc.prepareStatement(
+                "SELECT blocker_uuid, blocked_uuid FROM social_blocks"
+            ).use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val blocker = rs.getObject("blocker_uuid", UUID::class.java)
+                        val blocked = rs.getObject("blocked_uuid", UUID::class.java)
+                        blocks.computeIfAbsent(blocker) { HashSet() }.add(blocked)
+                    }
+                }
+            }
+
+            val members = HashMap<UUID, GuildMemberSnapshot>()
+            jdbc.prepareStatement(
+                """
+                SELECT gm.user_uuid, gm.guild_id, gm.role_id, gr.permissions_mask,
+                       (g.leader_uuid = gm.user_uuid) AS is_leader
+                FROM guild_members gm
+                JOIN guild_roles gr ON gr.guild_id = gm.guild_id AND gr.role_id = gm.role_id
+                JOIN guilds g ON g.guild_id = gm.guild_id
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val userUuid = rs.getObject("user_uuid", UUID::class.java)
+                        members[userUuid] = GuildMemberSnapshot(
+                            userUuid = userUuid,
+                            guildId = rs.getObject("guild_id", UUID::class.java),
+                            roleId = rs.getObject("role_id", UUID::class.java),
+                            permissionsMask = rs.getLong("permissions_mask"),
+                            isLeader = rs.getBoolean("is_leader")
+                        )
+                    }
+                }
+            }
+
+            val diplomacy = HashMap<CanonicalUuidPair, DiplomacyStatus>()
+            jdbc.prepareStatement(
+                "SELECT guild_a, guild_b, status FROM guild_diplomacy WHERE status <> 'NEUTRAL'"
+            ).use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val a = rs.getObject("guild_a", UUID::class.java)
+                        val b = rs.getObject("guild_b", UUID::class.java)
+                        val status = DiplomacyStatus.valueOf(rs.getString("status"))
+                        diplomacy[CanonicalUuidPair.of(a, b)] = status
+                    }
+                }
+            }
+
+            val mercenaries = HashMap<UUID, MutableList<ActiveMercenaryWindow>>()
+            jdbc.prepareStatement(
+                """
+                SELECT employer_guild_id, mercenary_uuid, expires_at
+                FROM guild_mercenary_contracts
+                WHERE revoked_at IS NULL AND expires_at > NOW()
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val mercUuid = rs.getObject("mercenary_uuid", UUID::class.java)
+                        val employerGuildId = rs.getObject("employer_guild_id", UUID::class.java)
+                        val expiresAt = rs.getTimestamp("expires_at").toInstant()
+                        mercenaries.computeIfAbsent(mercUuid) { ArrayList() }
+                            .add(ActiveMercenaryWindow(employerGuildId, expiresAt))
+                    }
+                }
+            }
+
+            return SocialSnapshot(
+                acceptedFriendsByUser = friends.mapValues { it.value.toSet() },
+                blocksByBlocker = blocks.mapValues { it.value.toSet() },
+                guildMemberByUser = members,
+                diplomacyByPair = diplomacy,
+                mercenaryByUser = mercenaries.mapValues { it.value.toList() },
+                loadedAt = Instant.now()
+            )
+        }
+    }
+}
