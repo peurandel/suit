@@ -1,7 +1,7 @@
 # Platform Foundation Plan — 통합 사회·보호구역·전투(TaCZ) 멀티모듈 플랫폼 설계서
 
-> 작성일: `2026-12-01` (개정 `2026-12-02` — `ADR-015` 행성 길드 거점·길드 범위·기준선 최신화) | 상태: **계획 확정 (`ADR-014`, `/grill-me` 합의 반영)**
-> 선행 문서: [decisions.md](../memory/decisions.md) (`ADR-010 ~ ADR-015`), [suit_and_weapon_design_v1.1.md](../specs/suit_and_weapon_design_v1.1.md), [masterplan_v3.md](../specs/masterplan_v3.md)
+> 작성일: `2026-12-01` (개정 `2026-12-02` — Stage 0~2 완료 및 `ADR-016` 프로토스 실드·Stage 3 착수 기준 최신화) | 상태: **Stage 0~2 완료 · Stage 3 (`combat-ballistics`) 착수 대기**
+> 선행 문서: [decisions.md](../memory/decisions.md) (`ADR-010 ~ ADR-016`), [suit_and_weapon_design_v1.1.md](../specs/suit_and_weapon_design_v1.1.md), [masterplan_v3.md](../specs/masterplan_v3.md)
 
 ---
 
@@ -16,7 +16,7 @@
 
 ---
 
-## 2. 아키텍처 및 Gradle 멀티모듈 경계 (Stage 0)
+## 2. 아키텍처 및 Gradle 멀티모듈 경계 (Stage 0 — ✅ 구현 완료)
 
 단일 저장소 내에서 **Gradle 멀티모듈**로 컴파일 타임 의존성 경계를 강제한다. (단일 빌드·통합 Flyway/PostgreSQL 테스트 하네스·Fabric 서버 JAR 패키징 유지 + 모듈별 재사용성 확보)
 
@@ -47,7 +47,7 @@ flowchart TD
 
 ---
 
-## 3. Stage 1 — `social`: 통합 사회적 관계 및 IFF 서비스
+## 3. Stage 1 — `social`: 통합 사회적 관계 및 IFF 서비스 (✅ 구현 완료 — PR #2/#3, `V7`/`V7_1`, `INV-SOC-001 ~ 002 VERIFIED`)
 
 ### 3.1. 4계층 관계 모델
 > `ADR-015`: 길드 RBAC·외교·용병 계약은 이 Stage가 단독 소유한다(구 `Phase 3B` 범위에서 이관). 길드 공동 금고·함선 인스턴스는 `Phase 3B`에 남는다.
@@ -75,9 +75,11 @@ flowchart TD
 
 ---
 
-## 4. Stage 2 — `zone-protection`: 통합 계층형 3D 보호구역 및 함선 보호 엔진
+## 4. Stage 2 — `zone-protection`: 통합 계층형 3D 보호구역 및 함선 보호 엔진 (✅ 구현 완료 — PR #4 `28b399a`)
 
 > 이 단계 구현 완료 시 글리치 감사의 보류 항목 **`C-2` (모선 안전구역 전면 보호)** 및 **`H-10` 안전구역 경계 캠핑·NPC 보호**를 완전히 종결하고 기존 `MothershipSafezone`을 이 엔진으로 대체한다.
+>
+> **구현 결과 (`ADR-016`)**: 아래 4.1~4.4는 최초 설계 기록이며, 실제 구현은 이를 확장했다 — 형상 `CYLINDER_Y` 추가(4종), 구역 타입 6종(`DIMENSION`/`MOTHERSHIP`/`ADMIN_PUBLIC`/`GUILD_SHIP`/`GUILD_OUTPOST`/`GUILD_SUBZONE`), 상태 머신에 **`SHIELD_ENGAGED`(프로토스 플라즈마 방어막)** 추가(5상태), 자원 소모형 실드 배터리·30초 과부하 락아웃·25% 재가동, 선체 보존형 약탈, 검문소, 정밀 `WITHDRAW_ONLY` 임대(`INV-ZONE-005`), 11종 경계 방어 Mixin. `MothershipSafezone`은 DB `MOTHERSHIP` 구역 부재 시 가상 `CYLINDER_Y` 구역으로 투영되는 하위 호환 브릿지로 유지된다. 상세 구현 계획·추적표는 [phase3p_stage2_zone_protection_plan.md](../history/plans/phase3p_stage2_zone_protection_plan.md), 검증 이력은 [phases.md](../history/phases.md)를 따른다.
 
 ### 4.1. 공간 모델 및 계층 구조
 - **지원 형상**:
@@ -138,6 +140,19 @@ flowchart TD
 > **클라이언트 원칙**: 순수 바닐라 클라이언트 + Polymer + 서버 리소스팩(`ADR-012` 유지).
 > **통합 대상**: 외골격 슈트 포구 무장 · 독립 보병 총기 · 설치형 포탑 · 함선 무장 전부를 단일 탄도·피해 파이프라인으로 통합한다.
 
+### 5.0. 착수 기준선 및 Stage 1/2 연동 계약 (`2026-12-02` 최신화)
+- **현재 모듈 상태**: `:combat-ballistics`는 마커(`CombatBallisticsModule`)와 스모크 테스트만 존재한다. 다음 Flyway 버전은 **`V9`** (`V1`~`V8` + `V7_1` 사용 중, 롤백 SQL `rollback/V9__*.sql` 동시 작성).
+- **이관 대상 기존 코드 (`:suit-game`)**:
+  - `SuitWeaponController` — 포구 무장 스윕 AABB 판정, `ZoneRuntime` 사격자/대상자 검사, `SHIELD_ENGAGED` 비대칭 벙커 판정 및 `ZoneShieldDamageKind.SUIT_WEAPON` 실드 흡수 호출.
+  - `SuitDefenseMitigation` — `applyBallisticMitigation`/`applyExplosionMitigation`/`computeRecoilVelocityScale`(슈트 장갑 경감·반동 저감). 5.1 `armor_ignore` 단일 공식으로 흡수·통합한다.
+  - `LivingEntityHurtMixin` — `hurtServer` `HEAD` 피해량 경감(`@ModifyVariable`) + `RETURN` 전투/PvP 태그 기록. 5.3 탄환 i-frame 우회는 이 Mixin을 확장하되 **PvP/PvE 태그 분리(`recordPvpCombatActivity`) 계약을 보존**한다.
+- **`zone-protection` 연동 (`ADR-016`)**:
+  - 사수/피격자 구역 판정은 `ZoneRuntime`·`ZonePolicyEvaluator.evaluateEntityDamage`/`evaluateBoundaryCross`의 O(1) 스냅샷만 사용한다(`INV-ZONE-003`, 서버 스레드 DB I/O 0건).
+  - `SHIELD_ENGAGED` 구역 경계에 닿는 적대 탄도는 `ZoneShieldCombatEngine.absorbHostileHit`로 흡수하며, 탄종 → `ZoneShieldDamageKind` 매핑을 데이터로 정의한다: 경화기(`9mm`/`5.56mm`) → `BALLISTIC_LIGHT(1.0x)`, 중화기(`.50 BMG`/`Rail Slug`) → `BALLISTIC_HEAVY(2.0x)`, 폭발탄·함포 → `SIEGE_EXPLOSION(2.5x)`, 슈트 포구 → `SUIT_WEAPON(2.0x)`.
+  - 비대칭 벙커 방어(내부 인가 방어자 → 외부 사격 허용) 및 Lock-in CQB(돔 내부 잔류 적과의 교전 유지)를 파이프라인 2·4단계에서 그대로 재현한다.
+  - 엄폐물 관통(5.1)이 블록을 파괴/변형하는 경우 `ZonePolicyEvaluator.evaluateBlockBreak`(선체 보존·브리칭 태그 규칙)를 반드시 경유한다.
+- **`social` 연동**: 오사 판정은 `SocialIffResolver`(O(1), `INV-SOC-002`) 전투 컨텍스트를 사용하며 `FRIEND`는 IFF를 우회하지 않는다.
+
 ### 5.1. 가상 탄도 물리 시뮬레이터 (TaCZ Ballistics)
 엔티티 스폰 오버헤드 없이 순수 Kotlin 경량 구조체(`VirtualProjectile`)를 20 TPS로 시뮬레이션한다.
 
@@ -182,7 +197,7 @@ flowchart TD
   1. 무기 상태/자원/쿨타임/전개 지연 검증
   2. `zone-protection` 사수 위치 공격 허용 여부 검사
   3. `VirtualProjectile` / `Hitscan` 탄도 시뮬레이션 (+ 핑 보정)
-  4. `social` IFF 판정 + `zone-protection` 피격자/경계 쌍방향 보호 검사
+  4. `social` IFF 판정 + `zone-protection` 피격자/경계 쌍방향 보호 검사 (+ `SHIELD_ENGAGED` 경계 충돌 시 `ZoneShieldCombatEngine.absorbHostileHit` 흡수 후 탄도 소멸)
   5. `HitZone` + 거리 감쇠 + `armor_ignore` + 슈트/바닐라 방호 계산
   6. `LivingEntity` 피해 적용 (탄환 i-frame 우회) + 전투 태그(10초) 갱신
   7. 히트마커/헤드샷/방호파괴/킬피드 사운드·파티클·HUD 피드백 송출
@@ -192,6 +207,9 @@ flowchart TD
 - **`INV-CMB-002`**: 탄환 i-frame 우회는 `combat-ballistics` 탄도 피해에만 한정되며 바닐라 근접/환경 피해 무적시간을 침해하지 않는다.
 - **`INV-CMB-003`**: 핑 보정 리와인드는 최대 `150ms` 상한 및 현재 월드 블록 차폐 검증을 강제한다.
 - **`INV-CMB-004`**: 총기 재장전·탄약 차감은 서버 스레드에서 원자적으로 처리되며, 스왑/중단 시 탄약 복제·증발이 발생하지 않는다.
+- **`INV-CMB-005`** (`ADR-016` 연동): `SHIELD_ENGAGED` 구역 경계를 통과하려는 적대 탄도는 실드 HP가 0보다 큰 동안 반드시 실드에 흡수되며(탄종별 `ZoneShieldDamageKind` 배율 1회 적용), 내부 피격자에게 피해가 전달되지 않는다. 엄폐물 관통에 의한 블록 변형은 `zone-protection` 블록 정책을 우회하지 않는다.
+
+> Stage 3 착수 시 위 `INV-CMB-*`를 [invariants.md](../invariants.md)에 `MISSING`으로 등록한 뒤 구현·테스트에 따라 `VERIFIED`로 승격한다. 탄약 아이템 바자 상장(5.2)은 `Users.balance`/`BazaarOrders`를 변경하지 않는 기존 아이템 상장 경로를 재사용하되, 경제 테이블 변경이 생기면 필수 동시성 테스트 트리거를 적용한다.
 
 ---
 
@@ -199,14 +217,15 @@ flowchart TD
 
 - 색상 토큰(24비트 RGB 시맨틱 팔레트), ActionBar/BossBar/Title/Chat 채널 충돌 방지 규칙, Polymer 리소스팩 커스텀 글리프, 툴팁·사운드 표준화는 **핵심 플랫폼 3축 구축 이후 별도 `/grill-me` 정렬을 거쳐 착수**한다.
 - 단, Stage 0 멀티모듈 구조에서 `core-design` 경계 슬롯만 미리 확보하여 이후 마이그레이션 비용을 최소화한다.
+- Stage 1에서 공용 DB/스레드 기반(`DatabaseManager`, `UsersTable`, `ServerSessionGuard`, `V1`)이 이미 `:core-design`으로 추출되었으므로, 디자인 언어 작업은 이 공용 계층 위에 추가한다.
 
 ---
 
 ## 7. 전체 구현 로드맵 및 의존성 순서
 
-1. **Stage 0 — Gradle 멀티모듈 전환**: 기존 `suit` 코드를 `suit-game`으로 재배치하고 `core-design`, `social`, `zone-protection`, `combat-ballistics` 빈 모듈·빌드·테스트 하네스 검증 (기존 24개 스위트 116/116 회귀 0건 확인 — `80bdc27` 기준선).
-2. **Stage 1 — `social` 구현 & 검증**: DB 마이그레이션(`V7`), 친구·차단·파티·길드 RBAC·외교·용병 계약, O(1) IFF 리졸버, 동시성 PostgreSQL 테스트.
-3. **Stage 2 — `zone-protection` 구현 & 검증**: DB 마이그레이션(`V8`), 계층형 3D 구역·청크 공간 인덱스·함선 동적 상태·만료형 임대/승선권·경계 교차 방어 Mixin, 기존 `MothershipSafezone` 교체(`C-2`, `H-10` 안전구역 완전 종결), PostgreSQL + Mixin 테스트.
-4. **Stage 3 — `combat-ballistics` 구현 & 검증**: DB 마이그레이션(`V9` 탄약/총기/부착물 정의), 가상 탄도 시뮬레이터·히트박스·관통·장전/ADS/반동·i-frame 우회·150ms 핑 보정, 기존 `SuitWeaponController`/`SuitDefenseMitigation`을 통합 파이프라인으로 이관, 단위·동시성 테스트.
+1. ✅ **Stage 0 — Gradle 멀티모듈 전환**: 기존 `suit` 코드를 `suit-game`으로 재배치하고 `core-design`, `social`, `zone-protection`, `combat-ballistics` 빈 모듈·빌드·테스트 하네스 검증 (29개 스위트 121/121, 회귀 0건).
+2. ✅ **Stage 1 — `social` 구현 & 검증**: DB 마이그레이션(`V7`/`V7_1`), 친구·차단·파티·길드 RBAC·외교·용병 계약, O(1) IFF 리졸버, 동시성 PostgreSQL 테스트 (31개 스위트 133/133).
+3. ✅ **Stage 2 — `zone-protection` 구현 & 검증**: DB 마이그레이션(`V8`), 계층형 3D 구역·청크 공간 인덱스·프로토스 실드 5상태 머신·만료형 임대/승선권·11종 경계 교차 방어 Mixin, `MothershipSafezone` 브릿지(`C-2`, `H-10` 안전구역 완전 종결) (34개 스위트 152/152, `35/35 INV VERIFIED`).
+4. ⏳ **Stage 3 — `combat-ballistics` 구현 & 검증 (다음 착수)**: DB 마이그레이션(`V9` 탄약/총기/부착물 정의 + 롤백), 가상 탄도 시뮬레이터·히트박스·관통·장전/ADS/반동·i-frame 우회·150ms 핑 보정, 5.0 연동 계약에 따른 `SuitWeaponController`/`SuitDefenseMitigation`/`LivingEntityHurtMixin` 통합 파이프라인 이관 및 실드 흡수 연동, 단위·동시성 테스트.
 5. **후속 단계**: `Phase 3A-2` (나노입자·4대 전개 모드·비전투 유틸 모듈) 및 `core-design` 디자인 언어 정렬.
    - *(글리치 감사 `MEDIUM` `M-1 ~ M-9` 및 `LOW` `L-3`/`L-4`는 `80bdc27`에서 처리 완료. 계획 작성 시점에 집계된 `MEDIUM` 11건 / `LOW` 6건 중 나머지 항목은 원 감사 목록과 대조해 재확인한 뒤 관련 모듈 이관 시 병행 정리)*

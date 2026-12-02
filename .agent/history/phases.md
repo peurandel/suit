@@ -142,3 +142,14 @@
     - **Medium 3건**: (10) `SUIT_FLIGHT=DENY` 일반 점프 방해 제거(`isWearingActiveSuit && (isFallFlying || velY > 0.45)`) 및 `ZoneEnforcementController.clearAllState()` 종료 정리, (11) `scheduleShieldWindow` 만료 `pending_*` 자동 승격 + 길드 루트 8개/부모 하위 64개 상한, (12) `ZoneService.removeAcl` 및 `/zone acl ... REMOVE` 구현.
 - **최종 검증 (`2026-12-02`, OpenJDK `25.0.5.1` + 격리 PostgreSQL `16.15` `SUIT_TEST_DB_*`)**:
   - `./gradlew test build --no-daemon --rerun-tasks` & `git diff --check` 통과: **34개 스위트 152/152 통과, 0 skipped, Kotlin 경고 0건, `35/35 INV VERIFIED`** (`ZoneProtectionEngineTest` 8/8, `ZonePostgresConcurrencyIntegrationTest` 6/6 — 프로토스 방어막 교전→붕괴 30초 락아웃→25% 임계치→8스레드 동시 실드 배터리 `users FOR UPDATE` 원자적 코인 차감·재가동, 8스레드 루트/Subzone/임대/퇴거 SPI, Anti-Rugpull 임대인 해지/추방/삭제 차단, 역할별 임대·만료 스케줄 승격·`removeAcl`·길드 8구역 상한·`V8` 롤백→재적용, `ZoneMixinAndWithdrawGuardTest` 5/5 — 11종 Mixin + `hitTargetOrDeflectSelf` 바이트코드 + PvP/PvE 태그 분리). 글리치 감사 `C-2`/`H-10` 안전구역 항목 완전 종결.
+
+---
+
+## Stage 3 착수 전 기획 최신화 (`2026-12-02`)
+- **작업 브랜치**: `feature/docs-sync-stage3-plan` (`develop` `28b399a` 기반, 문서 전용)
+- **핵심 내용**:
+  - [platform_foundation_plan.md](../plans/platform_foundation_plan.md): Stage 0~2 완료 표기, Stage 2 설계 대비 실제 구현 차이(`CYLINDER_Y`·6종 구역 타입·`SHIELD_ENGAGED` 5상태·실드 배터리·`INV-ZONE-005`·11종 Mixin·`MothershipSafezone` 브릿지) 요약, **§5.0 Stage 3 착수 기준선 및 Stage 1/2 연동 계약**(`V9`, 이관 대상 `SuitWeaponController`/`SuitDefenseMitigation`/`LivingEntityHurtMixin`, 탄종→`ZoneShieldDamageKind` 실드 흡수 매핑, 비대칭 벙커·Lock-in CQB 재현, 엄폐물 관통의 블록 정책 경유) 추가, 파이프라인 4단계에 실드 흡수 단계 추가, 예정 불변조건 **`INV-CMB-005`** 신설.
+  - 완료된 `phase3p_stage2_zone_protection_plan.md`를 `.agent/history/plans/`로 이관하고 `decisions.md`·`context.md` 링크 갱신.
+  - `roadmap.md` Stage 2 기준선 정정(`144/144`·9종 → `152/152`·11종), `context.md` 작업 브랜치(PR #4 머지 후) 갱신, `architecture.md`에 Phase 3P 모듈 DAG·모듈별 Flyway 버전·전역 락 순서·O(1) 스냅샷 경계 섹션 추가.
+  - 백로그 등록: `scripts/code_map.py` 및 `AGENTS.md` §2.5 부재 확인.
+- **검증**: 문서 전용 변경(코드·스키마·`INV-*` 상태 변경 없음, `35/35 VERIFIED` 유지). `git diff --check` 통과. `./gradlew test build`는 OpenJDK 25 + 격리 PostgreSQL 16(`SUIT_TEST_DB_*`)을 준비했으나 Maven Central `HTTP 429`로 Kotlin Gradle 플러그인 의존성 해석에 실패해 **실행 불가 → 미검증**(코드 변경이 없으므로 직전 기준선 `152/152`가 유효하며, 네트워크 복구 후 재실행 필요).

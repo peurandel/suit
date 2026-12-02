@@ -42,3 +42,11 @@
 - Confirmed pilot death (`ServerPlayer.die` `HEAD`) permanently destroys only the Core (`ACTIVE -> DESTROYED`) while clearing deployed slots first and dropping real 4-piece armor plus `RECOVERABLE` parts exactly once (`INV-DEATH-LOOT-ONCE`).
 - World-docked suits (`ARMOR_STAND_DOCK`, Phase 3A-2) persist full `CUSTOM_DATA["suit"]` on the ArmorStand entity across chunk unloads, enforce `INV-CIPHER-KEY` on wear/retrieval, and drop a locked carrier item when broken outside safezones so enemy guilds can capture them for decryption.
 
+## Platform modules, social graph & zone protection boundaries (Phase 3P — ADR-014/015/016)
+- Gradle modules form a one-way DAG: `core-design` ← `social` ← `zone-protection` ← `combat-ballistics` ← `suit-game`. Lower modules never depend on `suit-game`; integration happens through ports/SPIs (e.g. `ZoneEvictionHandler`, `ShieldBatteryCostProvider`).
+- Each module owns its Flyway migrations (`<module>/src/main/resources/db/migration`, rollback SQL in `db/rollback`); version numbers are global (`V1` core-design, `V2~V6` suit-game, `V7`/`V7_1` social, `V8` zone-protection, next `V9` combat-ballistics).
+- Global lock order (deadlock-free DAG): `users (FOR NO KEY UPDATE / FOR UPDATE)` → `guilds (canonical FOR UPDATE)` → `zones (parent→child / canonical FOR UPDATE)` → child tables.
+- Hot-path IFF (`SocialIffResolver`) and zone lookups (`ZoneSnapshotCache` chunk index, `ZonePolicyEvaluator`) run on the server thread with zero DB I/O via `AtomicReference` snapshots refreshed after commit (`INV-SOC-002`, `INV-ZONE-003`). Live shield HP is tracked lock-free in `ZoneShieldCombatEngine` and checkpointed asynchronously to PostgreSQL.
+- Shield battery recharge debits `users.balance` under `FOR UPDATE` (`INV-CNC-002`); `BREACHED` is reachable only via duel or `WAR` grace + Shield Timer + shield HP collapse (`INV-ZONE-004`).
+- Planned (Stage 3): all ballistic/weapon damage must flow through a single `CombatResolutionPipeline` that consults social IFF and zone policy/shield absorption exactly once (`INV-CMB-001 ~ 005`, see `platform_foundation_plan.md` §5).
+
