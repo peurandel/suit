@@ -4,7 +4,7 @@
 
 ## 현재 단계 (Phase)
 - **현재 위치**: `Phase 3P Stage 0` (5모듈 DAG) · `Stage 1` (`:social`, `V7`/`V7_1`) · **`Stage 2` (`:zone-protection`, `V8` — 계층형 3D 구역·프로토스 플라즈마 방어막 `SHIELD_ENGAGED`·자원 소모형 실드 배터리·비대칭 벙커 방어/Lock-in CQB·선체 보존형 약탈·검문소·정밀 `WITHDRAW_ONLY` 임대·11종 경계 방어 Mixin·`/zone` 풀 UX + 1/2차 리뷰 하드닝) 구현 및 전체 검증 완료 (`C-2`/`H-10` 완전 종결)** → **`Stage 3` (`:combat-ballistics`) 착수 대기**
-- **작업 브랜치**: `feature/docs-sync-stage3-plan` (`develop` `28b399a` — PR #4 Stage 2 머지 완료 기반, 기획서 최신화 문서 전용)
+- **작업 브랜치**: `feature/structure-codemap-and-rules` (`develop` `6203656` 기반 — `STRUCTURE.md`·`scripts/code_map.py`·`AGENTS.md §2.5` 보완)
 - **다음 구현 대상**:
   - **최우선 — `Phase 3P Stage 3` (`:combat-ballistics`)** ([platform_foundation_plan.md](../plans/platform_foundation_plan.md) §5, `ADR-014`/`ADR-016`): `V9` TaCZ 기반 통합 서버사이드 탄도 물리(가상 탄도체·거리 감쇠·부위별 히트박스·`armor_ignore`·엄폐물 관통·히트스캔)·실물 탄약/약실(+1)/재장전(`F`)/ADS/반동/5부착물·탄환 전용 i-frame 우회·150ms 핑 보정으로 슈트 포구·보병 총기·포탑·함선 무장 통합. §5.0 연동 계약(탄종→`ZoneShieldDamageKind` 실드 흡수, `SuitWeaponController`/`SuitDefenseMitigation`/`LivingEntityHurtMixin` 이관) 및 예정 `INV-CMB-001 ~ 005` 기준 → 이후 `Phase 3A-2` 및 `core-design`
 
