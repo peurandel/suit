@@ -3,10 +3,10 @@
 > 완료된 Phase별 구현 상세와 과거 테스트 스위트 내역은 [phases.md](../history/phases.md)에 보관합니다. 이 문서는 **현재 활성 상태**만 간결하게 유지합니다.
 
 ## 현재 단계 (Phase)
-- **현재 위치**: `Phase 3P Stage 0` (Gradle 5모듈 단방향 DAG 전환 및 `:suit-game` 재배치 구현 완료 — **현재 오프라인 VM에 JDK 25·Gradle 캐시·PostgreSQL 16 부재로 `./gradlew test build` 미검증**, 로컬/CI 검증 후 Stage 1 진입)
-- **작업 브랜치**: `feature/phase3p-stage0-multimodule` (`feature/docs-sync-phase3p` `825ad31` 기반 분기)
+- **현재 위치**: `Phase 3P Stage 0` (Gradle 5모듈 단방향 DAG 전환 및 Fabric JiJ 패키징 **검증 완료 — 29개 스위트 121/121 통과, 0 skipped, Kotlin 경고 0건**) → **`Stage 1` (`:social`) 진행 중**
+- **작업 브랜치**: `feature/phase3p-stage0-multimodule` (Stage 0 검증 완료)
 - **다음 구현 대상**:
-  - **최우선 — `Phase 3P Stage 0` 로컬/CI 검증 완료 후 `Stage 1` (`:social`) 착수** ([platform_foundation_plan.md](../plans/platform_foundation_plan.md), `ADR-014`/`ADR-015`): Stage 0 검증(`./gradlew clean test build --rerun-tasks`, 116/116 + 신규 5개 모듈 테스트, 0 skipped) → ① `social` (친구·파티·길드 RBAC·외교·용병·IFF, `V7`) → ② `zone-protection` (계층형 3D 보호구역·함선/행성 길드 거점 상태·임대/승선권·`C-2`/`H-10` 종결, `V8`) → ③ `combat-ballistics` (바닐라+Polymer TaCZ 탄도·장전·ADS·반동·i-frame·핑 보정, `V9`) → 이후 `Phase 3A-2` 및 `core-design`
+  - **최우선 — `Phase 3P Stage 1` (`:social`)** ([platform_foundation_plan.md](../plans/platform_foundation_plan.md), `ADR-014`/`ADR-015`): `:core-design` DB/Thread 기반 추출 + `V7` 친구·차단·파티·길드 RBAC·외교·용병 계약 + O(1) 결정론적 IFF 리졸버 (`INV-SOC-001 ~ 002`) → ② `zone-protection` (`V8`) → ③ `combat-ballistics` (`V9`) → 이후 `Phase 3A-2` 및 `core-design`
 
 ## 런타임 스택 & 현재 코드베이스 요약
 - **플랫폼**: Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar()`), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Loom `1.19.4`, Gradle `9.8.2`, Java `25`, Kotlin `2.4.21`

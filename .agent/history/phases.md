@@ -93,3 +93,15 @@
   - `ADR-015` 채택: 행성 길드 거점(`GUILD_OUTPOST`)에 길드 함선과 동일한 보호 상태 머신 적용(`ADR-012` 결정 2 개정, 미등록 야생·보존 문화재는 기존 정책 유지), 길드 RBAC·외교·용병 계약을 `Phase 3B` → `Phase 3P Stage 1`로 이관, 전투 핫바 `1=주장비, 2..N=전술/유틸, 9=해제` 표기 통일.
   - [platform_foundation_plan.md](../plans/platform_foundation_plan.md)에 `GUILD_OUTPOST` 계층·`INV-ZONE-004` 추가, Stage 0 회귀 기준선을 `116/116`으로 갱신, 잔여 감사 항목 문구 정정.
   - `context.md` 작업 브랜치(PR #1 머지 후 `develop`) 및 상위 기획 스펙(`system_design_v2`, `feature_space_and_suit`, `phase3_core_armory_and_parts_spec`, `suit_and_weapon_design_v1.1`) 동기화.
+
+---
+
+## Phase 3P Stage 0: Gradle 5모듈 단방향 DAG 전환 및 Fabric JiJ 패키징 (`ADR-014`, `2026-12-02`)
+- **작업 브랜치**: `feature/phase3p-stage0-multimodule`
+- **핵심 구현**:
+  - `settings.gradle.kts` / 루트 `build.gradle.kts`: `core-design` ← `social` ← `zone-protection` ← `combat-ballistics` ← `suit-game` 단방향 DAG 5모듈 구성 및 Fabric Loom `1.19.4`(`serverOnlyMinecraftJar()`, `fabric.loom.disableObfuscation=true`)·Kotlin `2.4.21`·Java 25·JUnit Platform 중앙화.
+  - 기존 `src/` 전체(65개 메인 파일, 24개 테스트 스위트, 리소스 및 `V1~V6`)를 도메인 코드 변경 없이 `:suit-game`으로 `git mv` 재배치.
+  - 4개 플랫폼 모듈에 개별 `fabric.mod.json` 및 마커/스모크 테스트를 추가하고 `:suit-game`에서 Fabric Jar-in-Jar(`include(project(...))`) 패키징 구성.
+- **검증 (`2026-12-02`, OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 `SUIT_TEST_DB_*`)**:
+  - `./gradlew clean test build --no-daemon --rerun-tasks` 통과: **29개 스위트 121/121 통과, 0 skipped, Kotlin 경고 0건** (`core-design` 1/1, `social` 1/1, `zone-protection` 1/1, `combat-ballistics` 1/1, `suit-game` 117/117).
+  - `jar tf suit-game/build/libs/suit-0.1.0-SNAPSHOT.jar`에서 `META-INF/jars/` 내 4개 플랫폼 모듈 JAR + `sgui` + `polymer-core` 포함 확인.
