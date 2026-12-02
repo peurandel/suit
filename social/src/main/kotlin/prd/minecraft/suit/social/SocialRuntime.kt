@@ -7,8 +7,10 @@ import prd.minecraft.suit.database.DatabaseHandle
  * to downstream modules (`:zone-protection`, `:combat-ballistics`, `:suit-game`).
  */
 object SocialRuntime {
-    val partyManager: PartyManager = PartyManager()
     val snapshotCache: SocialSnapshotCache = SocialSnapshotCache()
+    val partyManager: PartyManager = PartyManager(
+        isBlockedPredicate = { a, b -> snapshotCache.snapshot().isBlockedEitherWay(a, b) }
+    )
     val iffResolver: SocialIffResolver = SocialIffResolver(partyManager, snapshotCache)
 
     suspend fun preloadFromDatabase(db: DatabaseHandle): SocialSnapshot =

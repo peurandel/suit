@@ -12,6 +12,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import net.fabricmc.api.ModInitializer
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.bazaar.StaleDeliveryMonitor
 import prd.minecraft.suit.command.BalanceCommand
@@ -77,8 +78,14 @@ object Suit : ModInitializer {
                 runCatching { SuitBlueprintRegistry.loadFromDatabase(handle) }
                     .onFailure { ex -> logger.error("Failed to load SuitBlueprintRegistry from PostgreSQL; using defaults", ex) }
                 SuitPartRegistry.loadFromDatabaseOrFallback(handle)
-                runCatching { SocialRuntime.preloadFromDatabase(handle) }
-                    .onFailure { ex -> logger.error("Failed to preload SocialRuntime snapshot from PostgreSQL; using empty snapshot", ex) }
+                val socialLoaded = runCatching { SocialRuntime.preloadFromDatabase(handle) }
+                    .onFailure { ex -> logger.error("Failed to preload SocialRuntime snapshot from PostgreSQL", ex) }
+                    .isSuccess
+                if (!socialLoaded && prodMode) {
+                    logger.error("Aborting DB handle publication in PROD mode because SocialRuntime preload failed (fail-closed IFF)")
+                    handle.close()
+                    return@launch
+                }
                 DatabaseManager.publishHandle(handle, config)
             }
         }
@@ -89,6 +96,15 @@ object Suit : ModInitializer {
         MothershipSafezone.register()
         SuitDefenseMitigation.register()
         SuitFlightController.register()
+
+        var partyPruneTickCounter = 0
+        ServerTickEvents.END_SERVER_TICK.register {
+            partyPruneTickCounter++
+            if (partyPruneTickCounter >= 20) {
+                partyPruneTickCounter = 0
+                SocialRuntime.partyManager.pruneExpiredDisconnects()
+            }
+        }
 
         CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
             BalanceCommand.register(dispatcher)

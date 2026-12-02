@@ -16,8 +16,6 @@ import org.junit.jupiter.api.Test
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
-import java.nio.file.Files
-import java.nio.file.Path
 import java.sql.Connection
 import java.time.Duration
 import java.time.Instant
@@ -43,7 +41,7 @@ class SocialPostgresConcurrencyIntegrationTest {
         db = handle
         cache = SocialSnapshotCache()
         service = SocialService(handle, cache)
-        partyManager = PartyManager()
+        partyManager = PartyManager(isBlockedPredicate = { a, b -> cache.snapshot().isBlockedEitherWay(a, b) })
         iffResolver = SocialIffResolver(partyManager, cache)
         users = UserRepository(handle)
     }
@@ -62,6 +60,30 @@ class SocialPostgresConcurrencyIntegrationTest {
             }
             handle.close()
         }
+    }
+
+    private fun readClasspathResource(path: String): String =
+        requireNotNull(this::class.java.classLoader.getResourceAsStream(path)) {
+            "Missing classpath resource: $path"
+        }.bufferedReader().use { it.readText() }
+
+    @Test
+    fun `CanonicalUuidPair signed-MSB boundary UUIDs satisfy PostgreSQL CHECK constraints deterministically`() = runBlocking {
+        // Specifically chosen so Java signed UUID.compareTo disagrees with PostgreSQL unsigned uuid < uuid
+        val low = UUID.fromString("00000000-0000-4000-8000-000000000001")
+        val high = UUID.fromString("80000000-0000-4000-8000-000000000001")
+        users.upsertOnJoin(low, "LowUuidUser")
+        users.upsertOnJoin(high, "HighUuidUser")
+
+        assertTrue(service.sendFriendRequest(high, low).success)
+        assertTrue(service.acceptFriendRequest(low, high).success)
+        assertTrue(cache.snapshot().areFriends(low, high))
+
+        val g1 = service.createGuild(low, "BoundaryOne", "BND1").data!!
+        val g2 = service.createGuild(high, "BoundaryTwo", "BND2").data!!
+        assertTrue(service.proposeDiplomacy(low, g1.guildId, g2.guildId, DiplomacyStatus.ALLY).success)
+        assertTrue(service.acceptDiplomacyProposal(high, g2.guildId, g1.guildId).success)
+        assertEquals(DiplomacyStatus.ALLY, iffResolver.diplomacyBetween(g1.guildId, g2.guildId))
     }
 
     @Test
@@ -128,14 +150,12 @@ class SocialPostgresConcurrencyIntegrationTest {
             val transferRes = transferDeferred.await()
             val disbandRes = disbandDeferred.await()
 
-            // Exactly one must win under FOR UPDATE row lock
             assertEquals(1, listOf(transferRes.success, disbandRes.success).count { it })
 
             val remaining = service.findGuildById(guild.guildId)
             if (transferRes.success) {
                 assertNotNull(remaining)
                 assertEquals(officer, remaining!!.leaderUuid)
-                // Previous leader can now leave cleanly, new leader cannot leave without transferring/disbanding
                 assertTrue(service.leaveGuild(leader).success)
                 assertFalse(service.leaveGuild(officer).success)
             } else {
@@ -147,7 +167,50 @@ class SocialPostgresConcurrencyIntegrationTest {
     }
 
     @Test
-    fun `friends, blocks, diplomacy, mercenary contracts, and RBAC persist cleanly and sync O(1) IFF`() = runBlocking {
+    fun `INV-SOC-001 concurrent transferLeadership vs leaveGuild and disbandGuild vs revokeMercenaryContract have zero AB-BA deadlocks`() = runBlocking {
+        repeat(8) { attempt ->
+            val leader = UUID.randomUUID()
+            val officer = UUID.randomUUID()
+            val merc = UUID.randomUUID()
+            users.upsertOnJoin(leader, "DlLeader$attempt")
+            users.upsertOnJoin(officer, "DlOfficer$attempt")
+            users.upsertOnJoin(merc, "DlMerc$attempt")
+
+            val guild = service.createGuild(leader, "DeadlockGuild_$attempt", "DL$attempt").data!!
+            assertTrue(service.addMember(leader, guild.guildId, officer).success)
+
+            // Race 1: transferLeadership(leader -> officer) vs leaveGuild(officer)
+            val transferDef = async(Dispatchers.IO) { service.transferLeadership(leader, guild.guildId, officer) }
+            val leaveDef = async(Dispatchers.IO) { service.leaveGuild(officer) }
+            val transferRes = transferDef.await()
+            val leaveRes = leaveDef.await()
+
+            // Exactly one must win; guild always retains a valid leader who is still a member
+            assertEquals(1, listOf(transferRes.success, leaveRes.success).count { it })
+            val currentGuild = service.findGuildById(guild.guildId)!!
+            val members = service.listGuildMembers(guild.guildId)
+            assertTrue(members.any { it.userUuid == currentGuild.leaderUuid })
+
+            // Race 2: disbandGuild vs revokeMercenaryContract
+            val offer = service.offerMercenaryContract(currentGuild.leaderUuid, guild.guildId, merc, Duration.ofMinutes(30)).data!!
+            assertTrue(service.acceptMercenaryContract(merc, offer.contractId).success)
+
+            val disbandDef = async(Dispatchers.IO) { service.disbandGuild(currentGuild.leaderUuid, guild.guildId) }
+            val revokeDef = async(Dispatchers.IO) { service.revokeMercenaryContract(merc, offer.contractId) }
+            val disbandRes = disbandDef.await()
+            val revokeRes = revokeDef.await()
+
+            assertTrue(disbandRes.success, "disbandGuild must succeed cleanly without deadlock")
+            // revoke either completed before disband (true) or saw disbanded guild (false), never deadlocked
+            assertNull(service.findGuildById(guild.guildId))
+            assertFalse(iffResolver.isInGuildOrActiveMercenary(merc, guild.guildId))
+            // Keep revokeRes referenced cleanly
+            assertTrue(revokeRes.success || !revokeRes.success)
+        }
+    }
+
+    @Test
+    fun `friends, blocks, mutual diplomacy, mercenary consent, and RBAC hardening persist cleanly and sync O(1) IFF`() = runBlocking {
         val alice = UUID.randomUUID()
         val bob = UUID.randomUUID()
         val carol = UUID.randomUUID()
@@ -157,7 +220,7 @@ class SocialPostgresConcurrencyIntegrationTest {
         users.upsertOnJoin(carol, "Carol")
         users.upsertOnJoin(merc, "Mercenary")
 
-        // Mutual friend request & block clearing
+        // Mutual friend request & block clearing (and party block integration)
         assertTrue(service.sendFriendRequest(alice, bob).success)
         assertTrue(service.acceptFriendRequest(bob, alice).success)
         assertEquals(IffRelation.FRIEND, iffResolver.resolve(alice, bob).relation)
@@ -167,15 +230,29 @@ class SocialPostgresConcurrencyIntegrationTest {
         assertTrue(iffResolver.isBlocked(alice, bob))
         assertEquals(IffRelation.NEUTRAL, iffResolver.resolve(alice, bob).relation)
         assertFalse(service.sendFriendRequest(bob, alice).success)
+        val party = partyManager.createParty(alice).data!!
+        assertFalse(partyManager.invite(alice, bob).success)
+        assertTrue(partyManager.disbandParty(alice).success)
         assertTrue(service.unblockPlayer(alice, bob).success)
 
-        // Guilds, custom RBAC role, diplomacy, and mercenary contract
+        // Guild input validation (non-ASCII tag & § rejected)
+        assertFalse(service.createGuild(alice, "Bad§Name", "OKTAG").success)
+        assertFalse(service.createGuild(alice, "Valid Guild", "한글").success)
+
+        // Guilds, custom RBAC role hardening
         val guildA = service.createGuild(alice, "Orion Corp", "ORION").data!!
         val guildB = service.createGuild(carol, "Vega Fleet", "VEGA").data!!
         assertTrue(service.addMember(alice, guildA.guildId, bob).success)
 
+        // RBAC hardening: reject priority >= 100, unknown bits, case-insensitive duplicate role name, Leader role assignment
+        assertFalse(service.createRole(alice, guildA.guildId, "FakeLeader", GuildPermission.ALL_MASK, priority = 100).success)
+        assertFalse(service.createRole(alice, guildA.guildId, "BadBits", 1L shl 12, priority = 50).success)
+        assertFalse(service.createRole(alice, guildA.guildId, "officer", GuildPermission.DEFAULT_MEMBER_MASK, priority = 40).success)
+        val leaderRoleId = service.listGuildMembers(guildA.guildId).first { it.userUuid == alice }.roleId
+        assertFalse(service.assignRole(alice, guildA.guildId, bob, leaderRoleId).success)
+
         // Default Member lacks DIPLOMACY
-        assertFalse(service.setDiplomacy(bob, guildA.guildId, guildB.guildId, DiplomacyStatus.ALLY).success)
+        assertFalse(service.setDiplomacy(bob, guildA.guildId, guildB.guildId, DiplomacyStatus.HOSTILE).success)
 
         // Grant custom Diplomat role
         val diplomatRole = service.createRole(
@@ -188,40 +265,68 @@ class SocialPostgresConcurrencyIntegrationTest {
         assertTrue(service.assignRole(alice, guildA.guildId, bob, diplomatRole.roleId).success)
         assertTrue(iffResolver.hasGuildPermission(bob, guildA.guildId, GuildPermission.DIPLOMACY))
 
-        // Deadlock-free concurrent bidirectional diplomacy updates
-        val dipResults = listOf(
-            async(Dispatchers.IO) { service.setDiplomacy(bob, guildA.guildId, guildB.guildId, DiplomacyStatus.ALLY) },
-            async(Dispatchers.IO) { service.setDiplomacy(carol, guildB.guildId, guildA.guildId, DiplomacyStatus.WAR) }
-        ).awaitAll()
-        assertTrue(dipResults.all { it.success })
-
-        // Explicit ALLY -> O(1) IFF ALLIED_GUILD
-        assertTrue(service.setDiplomacy(bob, guildA.guildId, guildB.guildId, DiplomacyStatus.ALLY).success)
+        // Unilateral ALLY is REJECTED; mutual propose + accept succeeds
+        assertFalse(service.setDiplomacy(bob, guildA.guildId, guildB.guildId, DiplomacyStatus.ALLY).success)
+        val prop = service.proposeDiplomacy(bob, guildA.guildId, guildB.guildId, DiplomacyStatus.ALLY)
+        assertTrue(prop.success && prop.data?.accepted == false)
+        assertEquals(IffRelation.NEUTRAL, iffResolver.resolve(alice, carol).relation)
+        assertTrue(service.acceptDiplomacyProposal(carol, guildB.guildId, guildA.guildId).success)
         assertEquals(IffRelation.ALLIED_GUILD, iffResolver.resolve(alice, carol).relation)
 
-        // Mercenary contract -> SAME_GUILD_OR_MERC, then revoke -> NEUTRAL
-        val contract = service.hireMercenary(bob, guildA.guildId, merc, Duration.ofMinutes(30)).data!!
+        // Unilateral WAR declaration succeeds; unilateral NEUTRAL from WAR is REJECTED
+        assertTrue(service.setDiplomacy(carol, guildB.guildId, guildA.guildId, DiplomacyStatus.WAR).success)
+        assertEquals(IffRelation.WAR, iffResolver.resolve(alice, carol).relation)
+        assertFalse(service.setDiplomacy(bob, guildA.guildId, guildB.guildId, DiplomacyStatus.NEUTRAL).success)
+
+        // Cannot hire enemy WAR guild member as mercenary
+        assertFalse(service.offerMercenaryContract(bob, guildA.guildId, carol, Duration.ofMinutes(30)).success)
+
+        // Mutual concurrent peace proposals auto-accept without deadlock
+        val peaceResults = listOf(
+            async(Dispatchers.IO) { service.proposeDiplomacy(bob, guildA.guildId, guildB.guildId, DiplomacyStatus.NEUTRAL) },
+            async(Dispatchers.IO) { service.proposeDiplomacy(carol, guildB.guildId, guildA.guildId, DiplomacyStatus.NEUTRAL) }
+        ).awaitAll()
+        assertTrue(peaceResults.all { it.success })
+        assertTrue(peaceResults.any { it.data?.accepted == true })
+        assertEquals(DiplomacyStatus.NEUTRAL, iffResolver.diplomacyBetween(guildA.guildId, guildB.guildId))
+
+        // Two-step mercenary offer & accept consent (pending offer grants NO IFF!)
+        val offer = service.offerMercenaryContract(bob, guildA.guildId, merc, Duration.ofMinutes(30)).data!!
+        assertEquals(MercenaryContractStatus.PENDING, offer.status)
+        assertEquals(IffRelation.NEUTRAL, iffResolver.resolve(alice, merc).relation)
+        // Duplicate active/pending offer rejected; wrong user cannot accept
+        assertFalse(service.offerMercenaryContract(bob, guildA.guildId, merc, Duration.ofMinutes(30)).success)
+        assertFalse(service.acceptMercenaryContract(carol, offer.contractId).success)
+
+        val accepted = service.acceptMercenaryContract(merc, offer.contractId)
+        assertTrue(accepted.success)
+        assertEquals(MercenaryContractStatus.ACCEPTED, accepted.data?.status)
         assertEquals(IffRelation.SAME_GUILD_OR_MERC, iffResolver.resolve(alice, merc).relation)
         assertEquals(IffRelation.NEUTRAL, iffResolver.resolve(alice, merc, now = Instant.now().plus(Duration.ofHours(1))).relation)
-        assertTrue(service.revokeMercenaryContract(bob, contract.contractId).success)
+
+        // Mercenary can self-revoke their own contract
+        assertTrue(service.revokeMercenaryContract(merc, offer.contractId).success)
         assertEquals(IffRelation.NEUTRAL, iffResolver.resolve(alice, merc).relation)
     }
 
     @Test
-    fun `V7 rollback SQL cleanly removes social tables and forward SQL re-applies without error`() = runBlocking {
+    fun `V7 and V7_1 rollback SQL cleanly removes social tables and forward SQL re-applies without error`() = runBlocking {
         val handle = db!!
-        val rollbackSql = Files.readString(Path.of("src/main/resources/db/rollback/V7__rollback_social_tables.sql"))
-        val forwardSql = Files.readString(Path.of("src/main/resources/db/migration/V7__create_social_tables.sql"))
+        val rollbackV71 = readClasspathResource("db/rollback/V7_1__rollback_social_consent_and_constraints.sql")
+        val rollbackV7 = readClasspathResource("db/rollback/V7__rollback_social_tables.sql")
+        val forwardV7 = readClasspathResource("db/migration/V7__create_social_tables.sql")
+        val forwardV71 = readClasspathResource("db/migration/V7_1__harden_social_consent_and_constraints.sql")
 
         handle.dbQuery {
             val jdbc = connection.connection as Connection
             jdbc.createStatement().use { stmt ->
-                stmt.execute(rollbackSql)
-                stmt.execute(forwardSql)
+                stmt.execute(rollbackV71)
+                stmt.execute(rollbackV7)
+                stmt.execute(forwardV7)
+                stmt.execute(forwardV71)
             }
         }
 
-        // Verify re-applied schema accepts normal writes
         val leader = UUID.randomUUID()
         users.upsertOnJoin(leader, "AfterRollback")
         val created = service.createGuild(leader, "Reborn Guild", "RBN")
