@@ -5,7 +5,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import prd.minecraft.suit.Suit
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.exosuit.ArmoryDeliveryRecord
+import prd.minecraft.suit.exosuit.SuitArmoryService
 import prd.minecraft.suit.exosuit.SuitRecord
 import prd.minecraft.suit.exosuit.SuitService
 import java.util.concurrent.atomic.AtomicReference
@@ -17,21 +20,26 @@ import java.util.concurrent.atomic.AtomicReference
  * Operators inspect via `/bazaar admin stale list` and manually resolve via `/bazaar admin stale resolve`.
  */
 object StaleDeliveryMonitor {
-    const val DEFAULT_STALE_THRESHOLD_MINUTES: Long = 5L
-    const val DEFAULT_CHECK_INTERVAL_MS: Long = 15L * 60L * 1000L
+    val DEFAULT_STALE_THRESHOLD_MINUTES: Long
+        get() = DynamicParameterRegistry.snapshot().staleThresholdMinutes
+
+    val DEFAULT_CHECK_INTERVAL_MS: Long
+        get() = DynamicParameterRegistry.snapshot().staleCheckIntervalMs
 
     private val activeJob = AtomicReference<Job?>(null)
 
     fun start(
-        staleThresholdMinutes: Long = DEFAULT_STALE_THRESHOLD_MINUTES,
-        checkIntervalMs: Long = DEFAULT_CHECK_INTERVAL_MS
+        staleThresholdMinutes: Long? = null,
+        checkIntervalMs: Long? = null
     ) {
         val job = Suit.ioScope.launch {
             // Small initial delay so startup DB connection has time to complete.
             delay(5_000L)
             while (isActive) {
-                runCheckOnce(staleThresholdMinutes)
-                delay(checkIntervalMs)
+                val threshold = staleThresholdMinutes ?: DEFAULT_STALE_THRESHOLD_MINUTES
+                val interval = checkIntervalMs ?: DEFAULT_CHECK_INTERVAL_MS
+                runCheckOnce(threshold)
+                delay(interval)
             }
         }
         activeJob.getAndSet(job)?.cancel()
@@ -66,7 +74,20 @@ object StaleDeliveryMonitor {
                     Suit.logger.warn("  -> {}", formatStaleSuitSummary(suit))
                 }
             }
+            val staleArmory = SuitArmoryService(handle).findStaleArmoryDeliveries(staleThresholdMinutes)
+            if (staleArmory.isNotEmpty()) {
+                Suit.logger.warn(
+                    "Detected {} stale DELIVERING armory package(s) older than {} minutes (INV-CNC-005: manual audit required; auto-reissue disabled):",
+                    staleArmory.size,
+                    staleThresholdMinutes
+                )
+                for (pkg in staleArmory) {
+                    Suit.logger.warn("  -> {}", formatStaleArmorySummary(pkg))
+                }
+            }
             stale
+        } catch (ex: kotlinx.coroutines.CancellationException) {
+            throw ex
         } catch (ex: Exception) {
             Suit.logger.error("Failed to check stale DELIVERING settlements", ex)
             emptyList()
@@ -78,5 +99,7 @@ object StaleDeliveryMonitor {
 
     fun formatStaleSuitSummary(record: SuitRecord): String =
         "suit=${record.suitUuid} | owner=${record.ownerUuid} | model=${record.modelId} | reservedAt=${record.deliveryReservedAt} | token=${record.deliveryToken}"
-}
 
+    fun formatStaleArmorySummary(record: ArmoryDeliveryRecord): String =
+        "armory=${record.deliveryId} | type=${record.packageType} | owner=${record.ownerUuid} | reservedAt=${record.deliveryReservedAt} | token=${record.deliveryToken}"
+}

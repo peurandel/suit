@@ -29,3 +29,16 @@
 - Flyway (`src/main/resources/db/migration/V*__*.sql`) is the authoritative versioned schema migration system (`ADR-007`). `SchemaUtils.create` is not a versioned migration system and is not used for runtime or test schema evolution.
 - Destructive or incompatible schema changes require a new versioned Flyway migration and an explicit rollback plan.
 
+## Suit carrier data and dynamic parameter boundary (Phase 2.5+)
+- Individual suit data (immutable mint-time spec snapshot, fuel/heat/charges runtime state, cipher lock `encryption_uuid`/`encryption_strength`, and `decryption_progress`) lives inside the `suit` custom-data compound directly on the item (`ItemStack` `CUSTOM_DATA["suit"]`) or active wearing entity.
+- The server evaluates suit data **only while an entity/player is actively wearing the suit** and never preloads owned/stored suits into server heap memory.
+- PostgreSQL `suit_blueprints` stores reusable blueprint definitions and portable encoded strings for minting; updating or retiring a blueprint never mutates already-minted suits. PostgreSQL `suits`/`suit_events` tracks only purchase, 3-step delivery preservation, and permadeath audit records.
+- Live economy, world-atmosphere, safezone, and physics/monitor tunables are persisted in PostgreSQL `system_parameters` (with `parameter_audit_log`) and exposed to the 20 TPS server thread via lock-free immutable snapshots (`AtomicReference`), allowing zero-reload updates without violating `INV-THR-001`.
+
+## Physical armory, combat HUD & deployment boundaries (Phase 3A redesign — ADR-011)
+- Core & functional part definitions (`suit_part_definitions`) are PostgreSQL-backed and exposed via lock-free snapshots (`AtomicReference`); code keeps only `behavior_key` execution handlers. Each minted physical core and `SuitPartItem` bakes its own vintage spec into NBT (`INV-SPEC-IMMUTABLE`), and armory shipment persists full snapshots (`baked_spec_json`, `loadout_json`, `armor_snapshot_json`, `sealed`) into PostgreSQL `suits` so delayed `/suit claim` never recomputes specs from live catalogs.
+- Regular players access customization only via the world Polymer `ArmoryStationBlock`, which opens a per-player transactional `sgui` workbench session (isolating public-armory concurrency and returning all uncommitted physical cores, parts, and 4-piece armor on close/failure — `INV-PART-CONSERVATION`); `/suit armory` is restricted to OP testing.
+- Combat Mode (`Sneak + F`) uses a zero-inventory-mutation server-side virtual hotbar packet overlay (`1=Muzzle, 2..N=Tactical, 9=Unequip/Dock`) so survival items never leave `player.inventory` and cannot vanish or duplicate on crash (`INV-COMBAT-HUD-SAFE`).
+- Confirmed pilot death (`ServerPlayer.die` `HEAD`) permanently destroys only the Core (`ACTIVE -> DESTROYED`) while clearing deployed slots first and dropping real 4-piece armor plus `RECOVERABLE` parts exactly once (`INV-DEATH-LOOT-ONCE`).
+- World-docked suits (`ARMOR_STAND_DOCK`, Phase 3A-2) persist full `CUSTOM_DATA["suit"]` on the ArmorStand entity across chunk unloads, enforce `INV-CIPHER-KEY` on wear/retrieval, and drop a locked carrier item when broken outside safezones so enemy guilds can capture them for decryption.
+

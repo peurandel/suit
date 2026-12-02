@@ -1,32 +1,55 @@
 # Suit Mod Roadmap & Tasks
 
-> 기준: Minecraft `26.3` (Unobfuscated) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway 클린 베이스 (`.agent/plans/roadmap_v1_detail.md` 및 `ADR-006`/`ADR-007` 동기화)
+> 기준: Minecraft `26.3` (Unobfuscated) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-013`)
+> 완료된 Phase의 상세 체크리스트와 검증 기록은 [phases.md](../history/phases.md)에 보관합니다.
 
-## Phase 0: 개발 기반 완성 (완료)
-- [x] Gradle `9.8.2` + Fabric Loom `1.19.4` + Minecraft `26.3` + Java `25` + Kotlin `2.4.21` 환경 구축
-- [x] `AGENTS.md` 규칙 SSOT 및 `.agent/` 문서 구조 구축
-- [x] Git Flow 저장소 초기화 (`main`, `develop`, `feature/phase0-foundation`) 및 문서 현행화
-- [x] 로컬 PostgreSQL 16 기동 및 개발(`suit_dev`) / 격리 테스트(`suit_test`, `SUIT_TEST_DB_*`) DB 분리 구성
-- [x] Flyway(`11.20.3`) 버전 관리형 SQL 마이그레이션 및 HikariCP(`6.2.1`) 기반 `DatabaseManager` 구축
-- [x] `V1__create_users_table.sql` (`CHECK (balance >= 0)`), `UsersTable`, `UserRepository`, `PlayerJoinListener` 구현
-- [x] 격리 테스트 DB에서 Flyway·`upsertOnJoin`·음수 잔고 `CHECK`·동시 접속 경합 통합 테스트 실행 및 통과
-- [x] MC 26.3 서버 사이드 라이브러리 호환성 확인 (`polymer-core:0.18.7+26.3`, `sgui:2.2.1+26.3`)
+## 완료된 단계 요약 (Archived in `.agent/history/phases.md`)
 
-## Phase 1: 경제 원장 & 바자 코어 (완료)
-- [x] Flyway V2 마이그레이션: `bazaar_items`, `bazaar_orders`, `bazaar_escrow_ledger`, `bazaar_trades`, `bazaar_settlements` + DB `CHECK` 제약 및 복합 인덱스 적용
-- [x] 바자 체결 엔진(`BazaarService`): PostgreSQL `FOR UPDATE` 행 잠금 기반 즉시 거래, 지정가 주문, 취소, 에스크로 원장, 정산함(`AVAILABLE -> DELIVERING -> DELIVERED`), 무잠금 지연 보관료 정산(Lazy Settlement), stale `DELIVERING` 탐지/수동 복구 API 구현
-- [x] 4대 P0 동시성 통합 테스트 및 필수 시나리오(`SUIT_TEST_DB_*`) 구현·실제 실행 통과 (9개 통합 테스트, 0 skipped)
-- [x] `InventoryDelivery`: 36칸 메인 인벤토리 수용량 사전 검사 및 안전한 삽입 구현 + 단위 테스트 (`InventoryDeliveryTest` 4/4 통과)
-- [x] 명령어(`/balance`, `/bazaar ...`) 및 오래된 `DELIVERING` 주기 탐지(`StaleDeliveryMonitor`)·관리자 명령어(`/bazaar admin stale list|resolve`) 구현
-- [x] `sgui` (`2.2.1+26.3`) 기반 바자 거래(`BazaarMarketGui`) 및 정산함(`BazaarSettlementGui`) GUI 연동
+| 단계 | 핵심 결과 | 스키마 / 검증 | 상세 이력 |
+|---|---|---|---|
+| **Phase 0** | MC `26.3`·Java `25`·Kotlin·PostgreSQL/Flyway·Polymer/sgui 기반 구축 | `V1` | [phases.md](../history/phases.md#phase-0-개발-기반-완성) |
+| **Phase 1** | 바자 체결·에스크로·3단계 정산함·지연 보관료·stale 감시·`sgui` | `V2` / 감사 `A-01~04` 해결 | [phases.md](../history/phases.md#phase-1-경제-원장--바자-코어) |
+| **Phase 2 & 하드닝** | 표준 슈트 Mk.1 MVP·Impulse 비행·안전구역·`PROD` DB 가드(`A-05`)·`ServerSessionGuard` | `V3` / `41/41` (`23/23 INV`) | [phases.md](../history/phases.md#phase-2-최소-플레이-루프-mvp--pre-phase-3-하드닝) |
+| **Phase 2.5** | 캐리어 `CUSTOM_DATA["suit"]` 자기완결, `SBP1:` 설계도, 동적 변수 엔진, 물리 암호화 키 & 명령어 | `V4` / `48/48` | [phases.md](../history/phases.md#phase-25-데이터-주도-기반-개편--암호화-키-adr-010) |
+| **Phase 3A-1** | 데이터 주도 부품 레지스트리, 물리 코어·부품·4부위 갑옷 무기고 설비, `웅크리기+F` 전투 핫바, 사망 드롭 | `V5` / `64/64` (`28/28 INV`) | [phases.md](../history/phases.md#phase-3a-1-물리-무기고데이터-주도-부품전투-모드사망-드롭-adr-011) |
+| **비전 정렬** | `ADR-012` 마스터 비전 정렬 & `.agent/history/` 아카이브 체계 도입 | `4091919`, `db06aab` | [phases.md](../history/phases.md#adr-012-마스터-비전로드맵-문서-동기화-2026-12-01) |
+| **Phase 3A-1.5** | 무기고 DB↔GUI 원자성(`armory_deliveries`), `V6` 양방향 FK·`DESTROYED` CHECK, 워크벤치 4분할, `ADR-011/012` 정합화 및 Mixin/암호키/CAS 하드닝 | `V6` / `81/81` (`28/28 INV`) | [phases.md](../history/phases.md#phase-3a-15-무기고-원자성-하드닝--책임-분리--v6-db-무결성--adr-011012-기획-정합화-adr-013-2026-12-01) |
 
-## Phase 2: 최소 플레이 루프 MVP (완료)
-- [x] `polymer-core` (`0.18.7+26.3`) 기반 커스텀 아이템/표준 슈트 Mk.1 1종 수직 슬라이스 (`SuitItems`, `StandardSuitMk1Item`, `/suit buy|claim|info|admin`)
-- [x] 슈트 UUID 영속화(`V3__create_suits_table.sql`, 3단계 `AVAILABLE -> DELIVERING -> DELIVERED` 지급 보존, stale 감시/수동 복구) 및 착용 사망 시 영구 파괴(`SuitDeathListener`, `SuitService.destroySuitOnDeath`) 파이프라인
-- [x] 기본 추진체/Impulse 비행(`ImpulseThrusterPhysics`, `suitUuid`별 `SuitFlightController`) 및 모선 안전구역(`MothershipSafezone`)·기본 거래세 2%(`bazaar_trades.trade_tax`, `BazaarPricingConfig.PHASE2_DEFAULT`) 루프 검증 (`SuitPostgresConcurrencyIntegrationTest` 5/5, `ImpulseThrusterPhysicsTest` 4/4 포함 총 31/31 통과)
-- [x] Pre-Phase 3 하드닝(`feature/pre-phase3-hardening`): 감사 `A-05` 운영 DB 가드(`SuitEnvironmentMode.PROD` + `redactJdbcUrl`) 및 `ServerSessionGuard` 기반 `INV-THR-001 ~ 003` 자동 검증 보강 (`23/23` 불변조건 `VERIFIED`, `41/41` 테스트 통과)
+---
 
-## Phase 3: 콘텐츠 심화 & AI/길드 확장 (예정)
-- [ ] 슈트 5대 파츠 풀세트 및 특수 무기·가젯, 비정형 경매장(Auction House)
-- [ ] 공장 AI 2-Tier (하위 룰 엔진 + 가드레일 → 상위 Hermes LLM)
-- [ ] 길드 함선 인스턴스, 차원추진체 결투, 청사진 자동 시공
+## 진행 중 / 예정 단계
+
+### Phase 3P (Platform Foundation): 멀티모듈 · 통합 사회 · 보호구역 · TaCZ 전투 플랫폼 (최우선 다음 구현 대상 — `ADR-014`)
+> 상세 계획서: [platform_foundation_plan.md](platform_foundation_plan.md)
+- [ ] **Stage 0 — Gradle 멀티모듈 전환**: `core-design` / `social` / `zone-protection` / `combat-ballistics` / `suit-game` 단방향 DAG 분리 및 기존 100/100 회귀 검증
+- [ ] **Stage 1 — `social` (통합 사회적 관계 & IFF)**: 친구·차단·파티/소대(4~8인)·길드 RBAC·길드 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`/`MERCENARY`), O(1) 결정론적 IFF 우선순위 리졸버 (`V7`)
+- [ ] **Stage 2 — `zone-protection` (계층형 3D 보호구역 & 함선 보호)**: 부모-자식 상속·우선순위·청크 해시 공간 인덱스, 함선 상태 머신(`SAFE_HARBOR`/`RESTRICTED`/`DUEL_COMBAT`/`BREACHED`), 만료형 임대/승선권 ACL, 경계 교차 방어(쌍방향 PvP·전투 태그 진입 차단·피스톤/폭발/유체/화재/NPC 보호)로 `C-2` 및 `H-10` 안전구역 항목 완전 종결 (`V8`)
+- [ ] **Stage 3 — `combat-ballistics` (TaCZ 기반 통합 서버사이드 전투)**: 순수 바닐라+Polymer 가상 탄도체(탄속·낙차·거리 감쇠·부위별 히트박스·`armor_ignore`·엄폐물 관통·히트스캔), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물, 탄환 전용 i-frame 우회 및 150ms 핑 보정, 슈트 포구/보병 총기/포탑/함선 무장 통합 (`V9`)
+- [ ] **Stage 4 (후속 보류) — `core-design` (디자인 언어 & 텔레메트리 UX)**: 시각 톤·컬러 토큰·HUD 채널 규격·리소스팩 글리프(핵심 3축 구축 후 `/grill-me` 정렬)
+
+### Phase 3A-2: 나노입자, 4대 전개 모드 & 비전투 유틸 모듈 기초 (`Phase 3P` 이후 — 슈트 축 완결)
+> 상세 스펙: [phase3_core_armory_and_parts_spec.md](../specs/phase3_core_armory_and_parts_spec.md) / 계획: [phase3a_redesign_plan.md](phase3a_redesign_plan.md)
+- [ ] 나노 코어 전용 제3 자원 **나노입자**(부위별 내구도↔나노 다이얼, 해제 시 잔여 내구도 환수, 현장 수복·형태 전환, 바자 카트리지)
+- [ ] 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK` 거치·암호키 노획, `ARMORY_GANTRY` 무기고 전용 착탈, `REMOTE_PARTS_SUMMON` Mk.42 파츠 호출)
+- [ ] 다목적 비전투 슈트 유틸 모듈 기초(`ADR-012`: 채굴 레이저·광맥 스캐너·건축 호버/도달 보조·공병 수리 빔 `behavior_key` 및 가상 핫바 연동)
+
+### Phase 3B: 사회·3계층 함선·노-레드스톤 산업 기반 (`ADR-012`)
+- [ ] 모선 소형 개인 락커 및 길드 슈트 복호화/Rekey 전용 GUI·월드 설비 블록
+- [ ] 무법자 누더기 리그 4슬롯 비트마스크 및 비정형 경매장(Auction House)
+- [ ] 길드 조직(공동 금고·RBAC·외교/용병 계약 — 의회 정치 분리) 및 3계층 함선 인스턴스(길드 함선·승선권/객실 임대·소형 개인정) + 선체 영속·모듈 파손형 결투
+- [ ] 노-레드스톤 Polymer 산업 설비 블록 기초(수경 농장·정련기·조립기 시간차 지연 연산)
+
+### Phase 4: 등급별 행성·AI 경제·의회·언론·건축 이설 & 대격변 소프트 시즌 (`ADR-012`)
+- [ ] 등급별 외부 행성 차원 & 환경 기믹(저/중/고위험)
+- [ ] 공장 AI 2-Tier(하위 룰 엔진 + 하드 가드레일 → Hermes LLM) & 탄력 통화(중앙은행)
+- [ ] 개인 기반 모선 의회(Council) 거버넌스(1인 1표/명성)
+- [ ] 이원화 언론 생태계(크로니클러 AI 공개 원장 한정 + 플레이어 언론) & 사회적 명성 전시
+- [ ] 건축 청사진 틱 분할 자동 시공 & 제한적 구조물 이설 텔레포트(비전투·고비용·창고 제외)
+- [ ] 대격변 방어전 계승형 소프트 시즌 파이프라인
+
+### 별도 백로그 (보안 하드닝 · 기술 부채)
+- [x] 글리치 감사 `CRITICAL` 8건 수정 및 검증 (`C-1`, `C-3 ~ C-9` — `fix/critical-glitch-hardening`, `20개 스위트 91/91 통과`)
+- [x] 글리치 감사 `HIGH` 10건 수정 및 검증 (`H-1 ~ H-10`, 모선 안전구역 제외 — `fix/critical-glitch-hardening`, `22개 스위트 100/100 통과`)
+- [x] 글리치 감사 `MEDIUM` (`M-1 ~ M-9`) 및 `LOW` (`L-3`/`L-4`) 수정 및 검증 (`fix/critical-glitch-hardening`, `24개 스위트 116/116 통과, 0 skipped, Kotlin 경고 0건`)
+- [ ] **함선·모선 보호 체계 (`C-2`, `H-10` 안전구역 항목)** → `Phase 3P Stage 2 (zone-protection)` 통합 보호구역 엔진에서 일괄 해결 ([platform_foundation_plan.md](platform_foundation_plan.md))
+- [ ] 대형 파일 책임 분리 검토: `BazaarService.kt`(42K), `BazaarCoordinator.kt`(33K), `SuitCommand.kt`(28K) (바자 동시성 회귀 방지를 위해 별도 PR로 분리 수행)

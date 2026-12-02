@@ -101,12 +101,28 @@ object ServerSessionGuard {
         }
     }
 
+    /**
+     * Pure deterministic player session liveness predicate (`C-7`, `INV-THR-003`).
+     * Rejects players on the death screen (`!isAlive || isDeadOrDying`), disconnected, or removed,
+     * preventing async Bazaar/Suit/Armory deliveries from inserting items into a discarded corpse inventory.
+     */
+    fun isLivePlayerSession(
+        isAlive: Boolean,
+        isDeadOrDying: Boolean,
+        hasDisconnected: Boolean,
+        isRemoved: Boolean
+    ): Boolean = isAlive && !isDeadOrDying && !hasDisconnected && !isRemoved
+
+    fun isLivePlayer(player: ServerPlayer): Boolean = isLivePlayerSession(
+        isAlive = player.isAlive,
+        isDeadOrDying = player.isDeadOrDying,
+        hasDisconnected = player.hasDisconnected(),
+        isRemoved = player.isRemoved
+    )
+
     fun minecraftRuntime(server: MinecraftServer): ServerSessionRuntime<ServerPlayer> =
         object : ServerSessionRuntime<ServerPlayer> {
-            override fun isOnServerThread(): Boolean {
-                val bound = boundServerThread.get()
-                return bound == null || Thread.currentThread() === bound
-            }
+            override fun isOnServerThread(): Boolean = server.isSameThread
 
             override fun executeOnServer(task: () -> Unit) {
                 server.execute {
@@ -116,7 +132,7 @@ object ServerSessionGuard {
             }
 
             override fun activeSession(playerUuid: UUID): ServerPlayer? =
-                server.playerList.getPlayer(playerUuid)
+                server.playerList.getPlayer(playerUuid)?.takeIf(::isLivePlayer)
         }
 }
 

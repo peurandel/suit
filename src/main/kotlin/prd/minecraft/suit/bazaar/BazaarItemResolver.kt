@@ -15,11 +15,26 @@ object BazaarItemResolver {
         return if (':' in trimmed) trimmed else "minecraft:$trimmed"
     }
 
+    private val NON_FUNGIBLE_DENYLIST = setOf(
+        "suit:exosuit_carrier",
+        "suit:cipher_key",
+        "suit:suit_core",
+        "suit:suit_part"
+    )
+
+    fun isFungibleBazaarItemId(itemId: String): Boolean {
+        val normalized = normalizeItemId(itemId)
+        if (normalized == "minecraft:air") return false
+        if (normalized in NON_FUNGIBLE_DENYLIST) return false
+        return true
+    }
+
     fun resolveItem(itemId: String): Item? {
         val normalized = normalizeItemId(itemId)
+        if (!isFungibleBazaarItemId(normalized)) return null
         val identifier = Identifier.tryParse(normalized) ?: return null
         val item = BuiltInRegistries.ITEM.getValue(identifier)
-        if (item == Items.AIR && normalized != "minecraft:air") {
+        if (item == Items.AIR) {
             return null
         }
         return item

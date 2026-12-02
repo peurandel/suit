@@ -13,7 +13,7 @@
 - **언어 / 런타임**: Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`) + Coroutines (`SupervisorJob + Dispatchers.IO`)
 - **데이터베이스**: PostgreSQL 16 + Exposed ORM `1.6.1` + Flyway `11.20.3` + HikariCP `6.2.1` (`SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD`)
 - **서버 UI**: Polymer & sgui
-- **패키지 루트**: `prd.minecraft.suit` (`Suit`, `database`, `thread`, `bazaar`, `exosuit`, `world`, `command`, `gui`, `event`)
+- **패키지 루트**: `prd.minecraft.suit` (`Suit`, `config`, `database`, `thread`, `bazaar`, `exosuit`, `world`, `command`, `gui`, `event`, `mixin`)
 
 ---
 
@@ -26,7 +26,7 @@
    - `.agent/plans/roadmap.md` (단계별 로드맵 및 남은 태스크)
    - `.agent/architecture.md` (인증·스레드·트랜잭션·스키마 경계)
 2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 작업**:
-   - `.agent/invariants.md` (23개 `INV-*` 불변조건 및 추적표)
+   - `.agent/invariants.md` (28개 `INV-*` 불변조건 및 추적표)
    - `.agent/testing.md` (DoD 및 필수 동시성 테스트 트리거)
    - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 감사 기준선 및 전 항목 해결 이력)
 3. **Git 브랜치·커밋·동기화·릴리스 작업**:
@@ -68,13 +68,15 @@
 
 ---
 
-## 5. 작업 후 문서 동기화 의무
+## 5. 작업 후 문서 동기화 및 히스토리 보관 의무
 
 기능 추가, 버그 수정, 아키텍처 결정 또는 테스트 보강을 마치면 같은 작업 단위에서 아래 문서를 갱신합니다.
+매 작업 시작 시 읽는 활성 문서(`context.md`, `roadmap.md`, `decisions.md`)는 **현재 상태와 예정 작업만 간결하게 유지**하고, 완료된 Phase의 상세 이력·계획서·초기 ADR은 `.agent/history/`로 이관합니다.
 
-- 구현·검증 상태 변경 → `.agent/memory/context.md`
-- 완료/신규 태스크 반영 → `.agent/plans/roadmap.md`
-- 주요 아키텍처 결정 추가 → `.agent/memory/decisions.md`
+- 현재 구현·최근 검증 요약 변경 → `.agent/memory/context.md`
+- 진행 중/신규 태스크 반영 → `.agent/plans/roadmap.md`
+- 완료된 Phase 상세 이력·검증 내역 누적 → `.agent/history/phases.md` (완료된 단계별 계획서는 `.agent/history/plans/`로 이동)
+- 주요 아키텍처 결정 추가 → `.agent/memory/decisions.md` (오래된 ADR 전문은 `.agent/history/decisions_archive.md`로 분리하고 인덱스 표 유지)
 - 불변조건 및 테스트 상태 변경 → `.agent/invariants.md`
 
 ---

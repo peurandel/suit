@@ -1,104 +1,85 @@
 # Architecture Decision Records (ADR)
 
-Suit 프로젝트의 주요 아키텍처 및 운영 결정을 시간순으로 기록합니다. 새로운 중요 결정이 내려지면 번호를 증가시켜 추가합니다.
+Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
+`ADR-001 ~ ADR-009` 전문은 [decisions_archive.md](../history/decisions_archive.md)에 보관되어 있으며, 이 문서에는 **전체 요약 인덱스**와 **최근/활성 ADR(`ADR-010+`)**만 유지합니다.
+
+## ADR 인덱스
+
+| ID | 제목 | 상태 | 상세 위치 |
+|---|---|---|---|
+| ADR-001 | PostgreSQL SSOT 및 `FOR UPDATE` 최종 동시성 경계 | Accepted | [archive](../history/decisions_archive.md#adr-001-postgresql을-단일-진실-원천ssot-및-최종-동시성-경계로-채택) |
+| ADR-002 | 서버 스레드(`server.execute`)와 DB I/O(`Suit.ioScope`) 분리 | Accepted | [archive](../history/decisions_archive.md#adr-002-서버-스레드와-db-io-스레드-경계-분리) |
+| ADR-003 | 저장소 루트 `AGENTS.md` 프로젝트 규칙 SSOT 일원화 | Accepted | [archive](../history/decisions_archive.md#adr-003-저장소-루트-agentsmd를-프로젝트-규칙-ssot로-일원화) |
+| ADR-004 | 아이템 정산 3단계(`AVAILABLE→DELIVERING→DELIVERED`) & stale 미자동재지급 | Accepted | [archive](../history/decisions_archive.md#adr-004-아이템-정산-3단계-상태-전이-및-오래된-delivering-자동-재지급-금지) |
+| ADR-005 | 통합 테스트 전용 `SUIT_TEST_DB_*` 격리 (비폴백) | Accepted | [archive](../history/decisions_archive.md#adr-005-통합-테스트-전용-db-자격-증명suit_test_db_-격리) |
+| ADR-006 | Minecraft `26.3` (Unobfuscated) · Loom `1.19` · Java `25` · Kotlin DSL | Accepted | [archive](../history/decisions_archive.md#adr-006-minecraft-263-비난독화--fabric-loom-119--java-25--kotlin-dsl-채택) |
+| ADR-007 | Flyway 버전 마이그레이션(+ 명시적 롤백 SQL) & HikariCP 채택 | Accepted | [archive](../history/decisions_archive.md#adr-007-flyway-버전-관리형-sql-마이그레이션-및-hikaricp-커넥션-풀-채택) |
+| ADR-008 | Polymer 슈트 UUID 영속화, 3단계 지급 보존, 사망 Permadeath & 2% 거래세 | Accepted | [archive](../history/decisions_archive.md#adr-008-polymer-기반-슈트-uuid-영속화-3단계-지급-보존-및-착용-사망-permadeath-파이프라인) |
+| ADR-009 | 운영 DB 명시 설정 강제(`A-05`) & `ServerSessionGuard` 런타임 검증 | Accepted | [archive](../history/decisions_archive.md#adr-009-운영-환경-db-명시-설정-강제a-05-및-serversessionguard-기반-스레드세션-불변조건-런타임-검증) |
+| ADR-010 | 캐리어 `CUSTOM_DATA["suit"]` 자기완결, `SBP1:` 설계도, 동적 변수, 암호화 키 | Accepted | 본 문서 하단 |
+| ADR-011 | 물리 무기고 워크벤치, 4부위 갑옷, 4대 전개 모드, 나노입자, 전투 핫바, 사망 드롭 | Accepted | 본 문서 하단 |
+| ADR-012 | 마스터 비전 정렬 (대격변 소프트 시즌·3계층 함선·Polymer 산업·정치 분리·언론) | Accepted | 본 문서 하단 |
+| ADR-013 | 무기고 단일 TX 커밋·`armory_deliveries`·`V6` 양방향 복합 FK·워크벤치 책임 분리 & 기획 정합화 | Accepted | 본 문서 하단 |
+| ADR-014 | Gradle 멀티모듈 기반 통합 사회(`social`)·계층형 3D 보호구역(`zone-protection`)·TaCZ 서버사이드 전투(`combat-ballistics`) 플랫폼 전환 | Accepted | 본 문서 하단 |
 
 ---
 
-## ADR-001: PostgreSQL을 단일 진실 원천(SSOT) 및 최종 동시성 경계로 채택
+## ADR-010: 캐리어 `CUSTOM_DATA["suit"]` 자기완결 모델, 설계도 저장소(`SBP1:`), 무잠금 동적 변수 엔진 및 물리 암호화 키 기반 (Phase 2.5)
 
 - **상태**: 채택 (Accepted)
-- **배경**: 마인크래프트 바자 거래소는 동시 주문, 즉시 매매, 취소, 정산 수령이 경쟁하는 환경이며, 인메모리 락만으로는 재시작·다중 경로·예외 상황에서 경제 보존(`INV-CONS-*`)을 보장하기 어렵다.
+- **배경**: Phase 2 MVP에서는 슈트 스펙·세율·대기 상수·안전구역이 코드에 고정되어 있었고 미착용 슈트도 전역 힙에 상주했다.
 - **결정**:
-  - 잔고(`Users.balance`), 주문(`BazaarOrders`), 체결(`BazaarTrades`), 정산(`BazaarSettlements`)의 단일 진실 원천을 PostgreSQL로 둔다.
-  - 최종 동시성 제어는 PostgreSQL 행 잠금(`SELECT ... FOR UPDATE`)과 조건부 갱신으로 보장한다.
-  - 애플리케이션 레벨 품목 Mutex는 경합 완화용 최적화로만 사용하며 정합성 보장으로 간주하지 않는다.
-- **이행 상태**: `V2__create_bazaar_tables.sql` 및 `V3__create_suits_table.sql`에서 PostgreSQL `CHECK` 제약과 명시적 `bazaar_escrow_ledger` 도입 완료 (감사 A-02, A-03 해결).
+  - 단일 Polymer 캐리어(`suit:exosuit_carrier`)가 발급 시점 불변 스펙(`baked_spec`), 가동 상태(`runtime_state`), 암호화 슬롯(`cipher`), 파괴 플래그(`destroyed`)를 직접 휴대(`INV-SPEC-IMMUTABLE`). 착용자에 한해 `CustomData` 참조 동일성(`===`) 무복사 캐시 및 `ActiveSuitOwnershipTracker` 중복 가동 차단 적용. 사망 파괴는 `ServerPlayer.die` `HEAD`(`ServerPlayerDeathMixin`)에서 처리.
+  - `V4`에서 `suit_blueprints`(`SBP1:` + CRC32)와 `system_parameters`(`parameter_audit_log`, `AtomicReference` 무잠금 스냅샷) 도입.
+  - 물리 비소모 `CipherKeyItem`(`suit:cipher_key`, `Items.TRIAL_KEY` 투영) 기반 기동·Rekey 인증(`INV-CIPHER-KEY`).
 
 ---
 
-## ADR-002: 서버 스레드와 DB I/O 스레드 경계 분리
+## ADR-011: 물리 코어·부품·4부위 갑옷 무기고 워크벤치, 4대 전개 모드, 나노입자, 전투 모드 핫바 및 사망 부품 드롭 체계 (Phase 3A 재설계)
 
-- **상태**: 채택 (Accepted)
-- **배경**: Minecraft 서버 틱 스레드에서 DB 쿼리를 실행하면 TPS 저하와 서버 프리즈가 발생하고, 반대로 비동기 I/O 스레드에서 인벤토리/GUI를 조작하면 동시성 버그와 크래시가 발생한다.
+- **상태**: 채택 (Accepted — `2026-11-29`, `Phase 3A-1` 구현 완료)
 - **결정**:
-  - 모든 PostgreSQL 작업 및 블로킹 I/O는 `Suit.ioScope`(`SupervisorJob + Dispatchers.IO`)에서 실행한다 (`INV-THR-001`).
-  - 인벤토리, 플레이어, 월드, sgui 상태 조회/변경은 반드시 `server.execute`를 통해 서버 스레드에서 실행한다 (`INV-THR-002`).
-  - 비동기 지급 시 대상 플레이어의 동일 세션 접속 여부를 재검증한다 (`INV-THR-003`).
+  - **물리 코어·부품·4부위 갑옷 투입 & 탈부착/봉인 유연성**: 거래 가능한 실물 코어(`SuitCoreItem`)·부품(`SuitPartItem`) NBT 박제, 무료 버튼 생성·무료 프리셋 폐지(프리셋은 보유 부품 자동 배치). 기본 `MUTABLE_AT_ARMORY`/`RECOVERABLE`, 데이터 플래그로 `SEALED_ON_SHIP` 및 `DESTROY_ON_REMOVE` 지원.
+  - **완전 데이터 주도 레지스트리**: PostgreSQL `suit_part_definitions` + `behavior_key` 실행기 분리, 출하/튜닝 시 DB 스냅샷(`baked_spec_json`, `loadout_json`, `armor_snapshot_json`) 완전 저장.
+  - **Polymer 무기고 설비 블록 & `웅크리기+F` 전투 모드 가상 핫바**: 일반 유저는 `ArmoryStationBlock`으로 개인별 트랜잭션 `sgui` 이용(`/suit armory` OP 전용). 전투 모드는 실제 인벤토리를 건드리지 않는 가상 패킷 오버레이(`INV-COMBAT-HUD-SAFE`).
+  - **4대 전개 모드 & 나노입자 (`Phase 3A-2`)**: `ARMORY_GANTRY`, `ARMOR_STAND_DOCK`(암호키 접근 제어·파괴 시 잠긴 캐리어 드롭), `REMOTE_PARTS_SUMMON`, `NANO_DEPLOY`(나노입자 제3 자원·내구도 다이얼·환수·카트리지).
+  - **확정 사망 처리**: 코어(`suits`+`suit_cores`)만 영구 파괴하고 4부위 갑옷 + `RECOVERABLE` 부품 1회 드롭(`INV-DEATH-LOOT-ONCE`).
 
 ---
 
-## ADR-003: 저장소 루트 `AGENTS.md`를 프로젝트 규칙 SSOT로 일원화
+## ADR-012: 마스터 비전 정렬 — 대격변 소프트 시즌, 3계층 함선, 노-레드스톤 Polymer 산업, 정치 분리 및 이원화 언론 체계
 
-- **상태**: 채택 (Accepted)
-- **배경**: 여러 AI 코딩 도구(`.clinerules`, `.agents/`, IDE 설정 등)에 프로젝트 규칙을 중복 작성하면 규칙 드리프트가 발생한다.
+- **상태**: 채택 (Accepted — `2026-12-01`)
 - **결정**:
-  - 저장소 루트 `AGENTS.md`를 모든 에이전트가 공유하는 유일한 프로젝트 규칙 원본(SSOT)으로 유지한다.
-  - `.agent/`는 세부 아키텍처, 불변조건, 스펙, 계획, 감사 기록을 담고, 도구별 파일(`.agents/skills/`, `.clinerules` 등)은 `AGENTS.md`와 `.agent/` 문서를 참조하는 얇은 라우터/워크플로 역할만 수행한다.
+  1. **정체성 & 대격변 소프트 시즌**: 살아있는 SF 가상 사회, 1인 개발(+AI)·점진적 협업 모듈형, 시즌 말 대격변 방어전 성공 시설 + 청사진·명성·역사 계승(일반 경제·장비 초기화).
+  2. **계층형 약탈 & 다목적 슈트**: 야생·외부 행성 100% 무보호 약탈(절대 보호는 모선 중앙은행·정산함·소형 개인 락커만). 수평 중심 기술 발전 및 채굴·건축·공병·탐사 다목적 슈트 모듈 확장(슈트 단독 우주 항해 금지 유지).
+  3. **3계층 함선 & 등급별 행성**: 모선 + 길드 함선(마인팜·승선권/객실 임대·선체 영속/모듈 파손 결투) + 소형 개인정(워프·소형 작업실만). 저/중/고위험 외부 행성.
+  4. **노-레드스톤 Polymer 산업 & 공장 AI 경쟁/분업형**: Polymer 산업 설비 블록(시간차 지연 연산)으로 함선 자동화, 공장 AI(기본 보급·유동성)와 길드 설비(특화 중간재·부품) 분업.
+  5. **건축 이설·오픈 설계도·5대 비전투 전문직**: 틱 분할 자동 시공, 비전투·고비용·창고 제외 제한적 구조물 이설, 자유 복제 오픈 설계도(커미션 수익), 5대 비전투 직군(상인·엔지니어/해커·함선 오퍼레이터·언론/큐레이터·정치/외교).
+  6. **탄력 통화 & 길드/의회 분리**: Faucet(공장 AI 매수·모선 공공 조달) / Sink(중앙은행 금리·동적 세율). 길드(산업·군사·경제)와 개인 기반 모선 의회(1인 1표/명성) 분리.
+  7. **이원화 언론 & 사회적 명성 계승**: 크로니클러 AI(공개 DB 원장만 수집, 비공개 채팅·비밀 좌표 금지) + 독립 플레이어 언론. 시즌 계승 명성은 사회적 가치로만 유지.
 
 ---
 
-## ADR-004: 아이템 정산 3단계 상태 전이 및 오래된 `DELIVERING` 자동 재지급 금지
+## ADR-013: 무기고 단일 TX 커밋·`armory_deliveries`·`V6` 양방향 복합 FK·워크벤치 책임 분리 및 `ADR-011/012` 런타임 정합화 (`Phase 3A-1.5`)
 
-- **상태**: 채택 (Accepted)
-- **배경**: 인벤토리 삽입 직후 DB 확정 전에 서버가 크래시하면 아이템이 이미 지급되었는지 불명확해진다. 이때 자동 재지급하면 아이템 복사가 발생할 수 있다.
+- **상태**: 채택 및 구현 완료 (`2026-12-01`, `18개 스위트 77/77 통과`)
+- **배경**: `Phase 3A-1` 감사 결과 ① 조립·예약 2TX 분리, `COMMITTING` 중 `onRemoved()` 조기 반환, 재튜닝·코어구매 후 접속 종료 시 유실/복제 위험, ② `ArmoryWorkbenchSession`/`SuitArmoryGui`/`SuitPartCatalog` 비대화 및 GUI↔전투 HUD 슬롯 상한 불일치, ③ `V5` `suit_cores` `DESTROYED` 제약과 양방향 1:1 무결성 미비, ④ 장갑 방호력·반동 미적용 및 전투 모드 이중 발동·중복 `suit_uuid` 무장 우회 결함이 확인되었다.
 - **결정**:
-  - 아이템 정산은 `AVAILABLE -> DELIVERING -> DELIVERED` 단일 토큰 기반으로 전이한다 (`INV-CNC-003`).
-  - 0개 지급 실패만 동일 토큰을 해제해 `AVAILABLE`로 되돌릴 수 있다.
-  - 결과가 불명확한 오래된 `DELIVERING` 행은 절대 자동 재지급하지 않고 감사 로그/관리자 수동 처리로 해결한다 (`INV-CNC-005`).
-- **이행 상태**: `StaleDeliveryMonitor` 주기 탐지 및 `/bazaar admin stale`, `/suit admin stale` 수동 복구 명령어·통합 테스트 구현 완료 (감사 A-01 해결).
+  - **단일 TX 원자성 & `armory_deliveries` (`V6`)**: `assembleSuitFromCoreAndReserve`, `tuneExistingSuitWithDelivery`, `purchaseCoreAndReserve`를 각각 단일 PostgreSQL TX로 통합하고, `armory_deliveries`(`AVAILABLE→DELIVERING→DELIVERED`, 부분 분할 `parent_delivery_id`, `idempotency_key`)로 로그아웃·인벤토리 만석 시 `/suit claim` 통합 수령과 `StaleDeliveryMonitor` 감시를 보장한다.
+  - **`V6` 관계형 무결성**: `suit_cores.destroyed_at` 및 엄격한 `DESTROYED` CHECK를 강제하고, `suit_cores(core_uuid, assembled_suit_uuid)`↔`suits(core_uuid, suit_uuid)` 상호 `MATCH SIMPLE DEFERRABLE INITIALLY DEFERRED` 복합 FK로 트리거 없는 양방향 1:1 일관성을 보장한다.
+  - **책임 분리 & 데이터 주도 경계**: `ArmoryWorkbenchSession`을 `WorkbenchEscrow`(명시적 `EDITING`/`COMMITTING`/`COMMITTED`/`ABORTED` 상태 머신)·`WorkbenchInventory`·`WorkbenchAssembler`·`WorkbenchDetachAccounting`(순수 함수)로, `SuitArmoryGui` 커밋 오케스트레이션을 `ArmoryCommitCoordinator`로 분리한다. `SuitAssemblyContract`(`SuitSlotLimits` 전술 6/SW 4·`SuitAssemblyPolicy`·`SuitBehaviorRegistry`)로 전 계층 경계를 통일하고 `SuitPartRegistry.loadFromDatabaseOrFallback`으로 DB 장애·손상 행을 격리한다.
+  - **`ADR-011/012` 런타임 정합화**: `SuitDefenseMitigation`(실탄/폭발 경감·음파 관통·반동 저감) 적용, `ServerGamePacketListenerCombatMixin` `MAIN_HAND` 단일화, `ActiveSuitOwnershipTracker` 무장/전투모드 확장, `weapon_offensive` 기반 안전구역 분기, `/suit buy` 동적 파라미터(`suit.legacy_direct_buy_enabled`, 기본 `false`) 및 `mothership.safezone.protect_blocks`(기본 `false`) 게이팅을 적용한다.
 
 ---
 
-## ADR-005: 통합 테스트 전용 DB 자격 증명(`SUIT_TEST_DB_*`) 격리
+## ADR-014: Gradle 멀티모듈 기반 통합 사회(`social`) · 계층형 3D 보호구역(`zone-protection`) · TaCZ 서버사이드 전투(`combat-ballistics`) 플랫폼 아키텍처 (`2026-12-01`)
 
-- **상태**: 채택 (Accepted)
-- **배경**: 동시성 통합 테스트가 개발/운영 DB에 접속해 테이블을 초기화하면 데이터 손실 위험이 크다.
+- **상태**: 채택 (Accepted — 상세 계획: [platform_foundation_plan.md](../plans/platform_foundation_plan.md))
+- **배경**: 모선·길드 함선·임대 객실 보호(`C-2`, `H-10` 안전구역), 외골격 무장·보병 총기·포탑·함선 무장의 통합 탄도 전투, 그리고 보호구역 권한과 전투 IFF가 공통 참조할 유저 사회적 관계 시스템을 단일 모듈에 혼재시키지 않고 재사용 가능한 플랫폼 계층으로 정립할 필요가 있다.
 - **결정**:
-  - 통합 테스트는 `SUIT_TEST_DB_*` 환경 변수만 허용하며, `SUIT_DB_*` 기본값으로 폴백하지 않는다.
-  - 파괴적 setup/cleanup은 테스트 전용 격리 schema/database 내부에서만 실행한다.
-  - `SUIT_TEST_DB_*` 부재로 skip된 테스트는 통과가 아닌 **미검증**으로 보고한다.
-
----
-
-## ADR-006: Minecraft 26.3 (비난독화) · Fabric Loom 1.19 · Java 25 · Kotlin DSL 채택
-
-- **상태**: 채택 (Accepted)
-- **배경**: Mojang이 연도 기반 버저닝(`26.x`)과 비난독화(Unobfuscated) 코드베이스로 전환하면서, 기존 1.21.x + Yarn + Java 21 기반 툴체인은 26.3을 지원하지 않는다.
-- **결정**:
-  - Minecraft `26.3` + Fabric Loader `0.20.1` + Fabric API `0.167.0+26.3` + Fabric Loom `1.19.4`를 사용한다.
-  - 비난독화 전환에 따라 Yarn 매핑 의존성을 제거하고, `implementation` 기반 의존성과 `loom.serverOnlyMinecraftJar()`를 적용한다.
-  - Gradle `9.8.2` (Kotlin DSL), Java `25`, Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`)로 초기 개발 환경을 표준화한다.
-
----
-
-## ADR-007: Flyway 버전 관리형 SQL 마이그레이션 및 HikariCP 커넥션 풀 채택
-
-- **상태**: 채택 (Accepted)
-- **배경**: `SchemaUtils.create`는 누락 테이블 생성용일 뿐 `CHECK` 제약 추가나 스키마 진화·롤백을 관리할 수 없다. 또한 서버 종료 및 격리 테스트 스키마 수명주기를 안전하게 관리할 커넥션 풀이 필요하다.
-- **결정**:
-  - 스키마 관리는 `Flyway` (`11.20.3`, `classpath:db/migration`) 기반 버전 관리형 SQL 마이그레이션으로 일원화한다.
-  - DB 커넥션 풀은 `HikariCP` (`6.2.1`)를 사용하고 `DatabaseHandle` 단위로 수명주기를 관리해 런타임(`DatabaseManager`)과 격리 스키마 통합 테스트(`SUIT_TEST_DB_*`)를 분리한다.
-  - 서버 사이드 UI/커스텀 아이템용 `eu.pb4:polymer-core` (`0.18.7+26.3`) 및 `eu.pb4:sgui` (`2.2.1+26.3`)의 Minecraft 26.3 호환 빌드가 `https://maven.nucleoid.xyz`에 존재함을 사전 확인했다.
-
----
-
-## ADR-008: Polymer 기반 슈트 UUID 영속화, 3단계 지급 보존 및 착용 사망 Permadeath 파이프라인
-
-- **상태**: 채택 (Accepted)
-- **배경**: Phase 2 최소 플레이 루프에서 바닐라 클라이언트 호환성을 유지하면서 슈트 아이템을 지급하고, 구매 직후 세션 이탈·인벤토리 경합으로 슈트가 소실되지 않으며, 사망 시 드롭 없이 영구 파괴되어야 한다. 또한 바자 거래세(2%)는 기존 지연 보관료(`storage_fee`)와 분리해 독립 감사 가능해야 한다.
-- **결정**:
-  - `StandardSuitMk1Item`은 `SimplePolymerItem`으로 구현해 바닐라 `Items.NETHERITE_CHESTPLATE`로 투영하고 `DataComponents.CUSTOM_DATA`에 PostgreSQL `suits.suit_uuid`를 바인딩한다.
-  - 슈트 지급도 바자 정산(`ADR-004`)과 동일하게 `suits.delivery_status`(`AVAILABLE -> DELIVERING -> DELIVERED`) + `delivery_token` 3단계 전이를 적용하여 세션 이탈·인벤토리 부족 시 `AVAILABLE`로 안전 복귀(`/suit claim`)하고, 오래된 `DELIVERING`은 자동 재지급 없이 `StaleDeliveryMonitor` 및 `/suit admin stale`로 수동 처리한다.
-  - 런타임 비행 상태(`SuitFlightController`)는 플레이어 UUID가 아닌 `suit_uuid` 단위로 격리하고, `SuitDeathListener`가 `ALLOW_DEATH` 단계에서 흉갑 슬롯을 비운 뒤 즉시 런타임 캐시를 무효화하고 PostgreSQL에서 `ACTIVE -> DESTROYED`를 1회 전이한다.
-  - `V3__create_suits_table.sql`에서 `bazaar_trades.trade_tax` 컬럼을 추가해 `storage_fee`와 거래세를 분리 기록하고 `(storage_fee + trade_tax) <= total_price` DB `CHECK` 제약을 강제한다.
-
----
-
-## ADR-009: 운영 환경 DB 명시 설정 강제(A-05) 및 ServerSessionGuard 기반 스레드·세션 불변조건 런타임 검증
-
-- **상태**: 채택 (Accepted)
-- **배경**: 초기 감사 `A-05`에서 지적된 `DatabaseConfig.fromEnv`의 개발용 URL/User 기본값 폴백은 운영 배포 오설정 위험이 있었으며, `INV-THR-002`/`INV-THR-003`는 정적 감사만 존재하고 자동화 검증이 부재했다.
-- **결정**:
-  - `SuitEnvironmentMode` (`DEV` / `PROD`, `SUIT_ENV` 또는 `SUIT_PROFILE`)를 도입해 `PROD` 모드에서는 `SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD` 모두 명시하지 않으면 즉시 예외로 차단하고 미지원 프로필 문자열도 거부한다. 또한 `DatabaseConfig.redactJdbcUrl`로 시작 로그 내 URI/쿼리 비밀정보를 마스킹한다.
-  - `prd.minecraft.suit.thread.ServerSessionGuard`를 도입해 `SERVER_STARTED`에 서버 스레드를 바인딩하고 `DatabaseHandle.dbQuery` 진입 전 서버 스레드 동기 호출을 즉시 차단(`INV-THR-001`)하며, `BazaarCoordinator`·`PlayerJoinListener`·`SuitCommand`의 비동기 후속 처리를 `runOnValidatedSession`/`runWithSessionCheck`로 통합해 서버 스레드 실행(`INV-THR-002`) 및 동일 세션 참조 동일성(`INV-THR-003`)을 단위·PostgreSQL 통합 테스트로 검증한다.
-
+  1. **단일 저장소 Gradle 멀티모듈 DAG**: `core-design` ← `social` ← `zone-protection` ← `combat-ballistics` ← `suit-game` 단방향 의존성으로 경계를 강제 분리한다. (`core-design` 디자인 언어 상세는 후속 단계 보류)
+  2. **`social` (4계층 + IFF 우선순위)**: 친구(1:1 소셜 편의 전용, IFF/구역 자동 우회 없음) · 파티/소대(임시 4~8인, 1순위 IFF) · 길드(커스텀 RBAC, 2순위 IFF) · 길드 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`/`MERCENARY`, 3순위 IFF)를 통합 제공한다.
+  3. **`zone-protection` (계층형 3D 구역 + 함선 상태 + 만료형 임대)**: 차원/3D AABB/다각형 부모-자식 상속·우선순위·청크 해시 O(1) 공간 인덱스를 구축하고, 함선 동적 상태(`SAFE_HARBOR`/`RESTRICTED`/`DUEL_COMBAT`/`BREACHED`), 경계 교차 방어(쌍방향 PvP·전투 태그 진입 차단·피스톤/폭발/유체/화재/NPC 보호), 만료형 임대/승선권(`zone_leases`)을 1급 모델로 내장해 `C-2`/`H-10`을 완전 종결한다.
+  4. **`combat-ballistics` (바닐라+Polymer TaCZ 서버사이드 엔진)**: 엔티티 미스폰 가상 탄도체(탄속·낙차·항력·거리 감쇠·헤드/몸통/사지 히트박스·`armor_ignore`·엄폐물 관통·히트스캔 공존), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물 슬롯, 탄환 전용 i-frame 우회 및 최대 150ms 핑 보정(현재 월드 벽 차폐 강제)으로 슈트 포구·보병 총기·포탑·함선 무장을 단일 파이프라인에 통합한다.
+  5. **구현 순서**: ① 멀티모듈 전환 + `social` → ② `zone-protection` → ③ `combat-ballistics` → 이후 `Phase 3A-2` 및 `core-design` 순으로 진행한다.

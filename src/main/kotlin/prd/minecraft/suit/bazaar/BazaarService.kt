@@ -1,6 +1,8 @@
 package prd.minecraft.suit.bazaar
 
 import prd.minecraft.suit.database.DatabaseHandle
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Timestamp
@@ -22,15 +24,37 @@ import java.util.UUID
 class BazaarService(
     private val db: DatabaseHandle,
     private val pricingConfig: BazaarPricingConfig = BazaarPricingConfig(),
-    private val clock: Clock = Clock.systemUTC()
+    private val clock: Clock = Clock.systemUTC(),
+    private val pricingProvider: () -> BazaarPricingConfig = { pricingConfig }
 ) {
+    companion object {
+        const val MAX_ACTIVE_ORDERS_PER_PLAYER: Int = 100
+        const val ORDER_MATCH_BATCH_SIZE: Int = 64
+        const val MAX_STALE_MINUTES: Long = 525_600L
+
+        /**
+         * Computes trade tax using [BigDecimal] + [RoundingMode.CEILING] (`M-8`) so any positive
+         * trade under a positive tax rate pays at least 1 coin, closing 0%-tax penny-trade evasion
+         * while keeping exact multiples (e.g., 15,000 * 0.02 = 300) unchanged.
+         */
+        fun computeTradeTax(grossProceeds: Long, tradeTaxRate: Double): Long {
+            if (grossProceeds <= 0L || tradeTaxRate <= 0.0 || !tradeTaxRate.isFinite()) return 0L
+            val exact = BigDecimal.valueOf(grossProceeds)
+                .multiply(BigDecimal.valueOf(tradeTaxRate))
+            return exact.setScale(0, RoundingMode.CEILING).toLong()
+                .coerceIn(0L, grossProceeds)
+        }
+    }
+
     suspend fun registerItem(
         itemId: String,
         displayName: String,
         category: String = "GENERAL",
         active: Boolean = true
     ) = db.dbQuery {
-        require(itemId.isNotBlank()) { "itemId must not be blank" }
+        require(itemId.isNotBlank() && itemId.length <= 128) { "itemId must be 1..128 characters" }
+        require(displayName.isNotBlank() && displayName.length <= 128) { "displayName must be 1..128 characters" }
+        require(category.isNotBlank() && category.length <= 64) { "category must be 1..64 characters" }
         val conn = jdbc()
         val sql = """
             INSERT INTO bazaar_items (item_id, display_name, category, active)
@@ -85,7 +109,12 @@ class BazaarService(
         val conn = jdbc()
 
         requireActiveItem(conn, itemId)
+        ensureUserRow(conn, ownerUuid)
         val balance = lockUserBalance(conn, ownerUuid)
+        val activeCount = countActiveOrdersForOwner(conn, ownerUuid)
+        require(activeCount < MAX_ACTIVE_ORDERS_PER_PLAYER) {
+            "Active order limit ($MAX_ACTIVE_ORDERS_PER_PLAYER) reached"
+        }
         if (balance < totalEscrow) {
             return@dbQuery null
         }
@@ -107,9 +136,17 @@ class BazaarService(
     ): BazaarOrderRecord = db.dbQuery {
         require(quantity > 0) { "quantity must be positive" }
         require(unitPrice > 0L) { "unitPrice must be positive" }
+        // M-8: Prevent notional value Long overflow on future match/trade recording.
+        Math.multiplyExact(quantity.toLong(), unitPrice)
         val conn = jdbc()
 
         requireActiveItem(conn, itemId)
+        ensureUserRow(conn, ownerUuid)
+        lockUserBalance(conn, ownerUuid)
+        val activeCount = countActiveOrdersForOwner(conn, ownerUuid)
+        require(activeCount < MAX_ACTIVE_ORDERS_PER_PLAYER) {
+            "Active order limit ($MAX_ACTIVE_ORDERS_PER_PLAYER) reached"
+        }
         val order = insertOrder(conn, ownerUuid, itemId, OrderSide.SELL, unitPrice, quantity)
         insertEscrowLedger(conn, order.id, ownerUuid, itemId, quantity)
         order
@@ -117,7 +154,8 @@ class BazaarService(
 
     /**
      * Executes an instant buy against ACTIVE SELL orders (price-time priority).
-     * Uses FOR UPDATE on both taker balance and candidate SELL orders (INV-CNC-001, INV-CNC-002, INV-CONS-004).
+     * Uses FOR UPDATE on both taker balance and candidate SELL orders in bounded batches
+     * (INV-CNC-001, INV-CNC-002, INV-CONS-004, M-8).
      */
     suspend fun instantBuy(
         takerUuid: UUID,
@@ -128,85 +166,135 @@ class BazaarService(
         require(requestedQuantity > 0) { "requestedQuantity must be positive" }
         val conn = jdbc()
         requireActiveItem(conn, itemId)
+        val activePricing = pricingProvider()
 
+        ensureUserRow(conn, takerUuid)
         var availableBalance = lockUserBalance(conn, takerUuid)
-        val orders = lockActiveOrders(conn, itemId, OrderSide.SELL, maxUnitPrice = maxUnitPrice, minUnitPrice = null)
 
         var remainingToBuy = requestedQuantity
         var totalFilled = 0
         var totalSpent = 0L
         val trades = mutableListOf<BazaarTradeRecord>()
         val fillTime = clock.instant()
+        var stoppedByBalance = false
 
-        for (order in orders) {
-            if (remainingToBuy <= 0) break
-            val orderRemaining = order.remainingAmount
-            if (orderRemaining <= 0) continue
-
-            val affordableQty = (availableBalance / order.unitPrice).toInt()
-            if (affordableQty <= 0) break
-
-            val fillQty = minOf(remainingToBuy, orderRemaining, affordableQty)
-            if (fillQty <= 0) continue
-
-            val grossProceeds = Math.multiplyExact(fillQty.toLong(), order.unitPrice)
-            val feeResult = LazyStorageFeeCalculator.calculate(
-                grossProceeds = grossProceeds,
-                createdAt = order.createdAt,
-                filledAt = fillTime,
-                feeRatePerHour = pricingConfig.storageFeeRatePerHour
-            )
-            val rawTradeTax = kotlin.math.floor(grossProceeds.toDouble() * pricingConfig.tradeTaxRate).toLong()
-                .coerceIn(0L, grossProceeds)
-            val effectiveTax = rawTradeTax.coerceAtMost(grossProceeds - feeResult.storageFee)
-            val netProceeds = grossProceeds - feeResult.storageFee - effectiveTax
-
-            val newFilled = order.filledAmount + fillQty
-            val newStatus = if (newFilled == order.initialAmount) OrderStatus.FILLED else OrderStatus.ACTIVE
-            updateOrderFill(conn, order.id, newFilled, newStatus)
-            consumeEscrowLedger(conn, order.id, fillQty)
-
-            val trade = insertTrade(
+        while (remainingToBuy > 0 && !stoppedByBalance) {
+            val orders = lockActiveOrders(
                 conn = conn,
-                orderId = order.id,
                 itemId = itemId,
-                makerUuid = order.ownerUuid,
-                takerUuid = takerUuid,
-                makerSide = OrderSide.SELL,
-                quantity = fillQty,
-                unitPrice = order.unitPrice,
-                totalPrice = grossProceeds,
-                storageFee = feeResult.storageFee,
-                tradeTax = effectiveTax,
-                createdAt = fillTime
+                side = OrderSide.SELL,
+                maxUnitPrice = maxUnitPrice,
+                minUnitPrice = null,
+                excludeOwnerUuid = takerUuid,
+                limit = ORDER_MATCH_BATCH_SIZE
             )
-            trades += trade
+            if (orders.isEmpty()) break
 
-            if (netProceeds > 0L) {
-                insertCoinSettlement(
-                    conn = conn,
-                    ownerUuid = order.ownerUuid,
-                    reason = SettlementReason.MAKER_SELL_PROCEEDS,
-                    coinAmount = netProceeds,
-                    orderId = order.id,
-                    tradeId = trade.id
+            var batchFilled = 0
+            for (order in orders) {
+                if (remainingToBuy <= 0) break
+                val orderRemaining = order.remainingAmount
+                if (orderRemaining <= 0) continue
+
+                // H-6: Clamp before .toInt() so high balances (>= 2^31) never overflow into negative quantities on 1-coin orders.
+                val affordableQty = (availableBalance / order.unitPrice)
+                    .coerceAtMost(Int.MAX_VALUE.toLong())
+                    .toInt()
+                if (affordableQty <= 0) {
+                    stoppedByBalance = true
+                    break
+                }
+
+                val fillQty = minOf(remainingToBuy, orderRemaining, affordableQty)
+                if (fillQty <= 0) continue
+
+                val grossProceeds = Math.multiplyExact(fillQty.toLong(), order.unitPrice)
+                val feeResult = LazyStorageFeeCalculator.calculate(
+                    grossProceeds = grossProceeds,
+                    createdAt = order.createdAt,
+                    filledAt = fillTime,
+                    feeRatePerHour = activePricing.storageFeeRatePerHour
                 )
-            }
+                val rawTradeTax = computeTradeTax(grossProceeds, activePricing.tradeTaxRate)
+                val effectiveTax = rawTradeTax.coerceAtMost(grossProceeds - feeResult.storageFee)
+                val netProceeds = grossProceeds - feeResult.storageFee - effectiveTax
 
-            availableBalance -= grossProceeds
-            totalSpent = Math.addExact(totalSpent, grossProceeds)
-            totalFilled += fillQty
-            remainingToBuy -= fillQty
+                val newFilled = order.filledAmount + fillQty
+                val newStatus = if (newFilled == order.initialAmount) OrderStatus.FILLED else OrderStatus.ACTIVE
+                updateOrderFill(conn, order.id, newFilled, newStatus)
+                consumeEscrowLedger(conn, order.id, fillQty)
+
+                val trade = insertTrade(
+                    conn = conn,
+                    orderId = order.id,
+                    itemId = itemId,
+                    makerUuid = order.ownerUuid,
+                    takerUuid = takerUuid,
+                    makerSide = OrderSide.SELL,
+                    quantity = fillQty,
+                    unitPrice = order.unitPrice,
+                    totalPrice = grossProceeds,
+                    storageFee = feeResult.storageFee,
+                    tradeTax = effectiveTax,
+                    createdAt = fillTime
+                )
+                trades += trade
+
+                if (netProceeds > 0L) {
+                    insertCoinSettlement(
+                        conn = conn,
+                        ownerUuid = order.ownerUuid,
+                        reason = SettlementReason.MAKER_SELL_PROCEEDS,
+                        coinAmount = netProceeds,
+                        orderId = order.id,
+                        tradeId = trade.id
+                    )
+                }
+
+                availableBalance -= grossProceeds
+                totalSpent = Math.addExact(totalSpent, grossProceeds)
+                totalFilled += fillQty
+                batchFilled += fillQty
+                remainingToBuy -= fillQty
+            }
+            if (batchFilled == 0) break
         }
 
         if (totalSpent > 0L) {
             updateUserBalance(conn, takerUuid, availableBalance)
         }
 
+        // H-9: Atomically persist a DELIVERING settlement row inside the same DB transaction as coin debit
+        // so crash/OOM/shutdown timeout between DB commit and inventory insertion NEVER evaporates buyer coins.
+        val deliveryReservation = if (totalFilled > 0) {
+            val token = UUID.randomUUID()
+            val settlementId = insertDeliveringItemSettlement(
+                conn = conn,
+                ownerUuid = takerUuid,
+                reason = SettlementReason.INSTANT_BUY_REMAINDER,
+                itemId = itemId,
+                quantity = totalFilled,
+                orderId = trades.lastOrNull()?.orderId,
+                tradeId = trades.lastOrNull()?.id,
+                deliveryToken = token,
+                reservedAt = fillTime
+            )
+            ItemReservation(
+                settlementId = settlementId,
+                ownerUuid = takerUuid,
+                itemId = itemId,
+                itemAmount = totalFilled,
+                deliveryToken = token
+            )
+        } else {
+            null
+        }
+
         InstantBuyResult(
             filledQuantity = totalFilled,
             totalSpent = totalSpent,
-            trades = trades
+            trades = trades,
+            deliveryReservation = deliveryReservation
         )
     }
 
@@ -223,9 +311,10 @@ class BazaarService(
         require(requestedQuantity > 0) { "requestedQuantity must be positive" }
         val conn = jdbc()
         requireActiveItem(conn, itemId)
+        val activePricing = pricingProvider()
 
+        ensureUserRow(conn, takerUuid)
         val currentTakerBalance = lockUserBalance(conn, takerUuid)
-        val orders = lockActiveOrders(conn, itemId, OrderSide.BUY, maxUnitPrice = null, minUnitPrice = minUnitPrice)
 
         var remainingToSell = requestedQuantity
         var totalFilled = 0
@@ -233,51 +322,66 @@ class BazaarService(
         val trades = mutableListOf<BazaarTradeRecord>()
         val fillTime = clock.instant()
 
-        for (order in orders) {
-            if (remainingToSell <= 0) break
-            val orderRemaining = order.remainingAmount
-            if (orderRemaining <= 0) continue
-
-            val fillQty = minOf(remainingToSell, orderRemaining)
-            val totalPrice = Math.multiplyExact(fillQty.toLong(), order.unitPrice)
-            val tradeTax = kotlin.math.floor(totalPrice.toDouble() * pricingConfig.tradeTaxRate).toLong()
-                .coerceIn(0L, totalPrice)
-            val netEarned = totalPrice - tradeTax
-
-            val newFilled = order.filledAmount + fillQty
-            val newStatus = if (newFilled == order.initialAmount) OrderStatus.FILLED else OrderStatus.ACTIVE
-            updateOrderFill(conn, order.id, newFilled, newStatus)
-
-            val trade = insertTrade(
+        while (remainingToSell > 0) {
+            val orders = lockActiveOrders(
                 conn = conn,
-                orderId = order.id,
                 itemId = itemId,
-                makerUuid = order.ownerUuid,
-                takerUuid = takerUuid,
-                makerSide = OrderSide.BUY,
-                quantity = fillQty,
-                unitPrice = order.unitPrice,
-                totalPrice = totalPrice,
-                storageFee = 0L,
-                tradeTax = tradeTax,
-                createdAt = fillTime
+                side = OrderSide.BUY,
+                maxUnitPrice = null,
+                minUnitPrice = minUnitPrice,
+                excludeOwnerUuid = takerUuid,
+                limit = ORDER_MATCH_BATCH_SIZE
             )
-            trades += trade
+            if (orders.isEmpty()) break
 
-            insertItemSettlement(
-                conn = conn,
-                ownerUuid = order.ownerUuid,
-                reason = SettlementReason.MAKER_BUY_ITEMS,
-                itemId = itemId,
-                quantity = fillQty,
-                orderId = order.id,
-                tradeId = trade.id,
-                parentSettlementId = null
-            )
+            var batchFilled = 0
+            for (order in orders) {
+                if (remainingToSell <= 0) break
+                val orderRemaining = order.remainingAmount
+                if (orderRemaining <= 0) continue
 
-            totalEarned = Math.addExact(totalEarned, netEarned)
-            totalFilled += fillQty
-            remainingToSell -= fillQty
+                val fillQty = minOf(remainingToSell, orderRemaining)
+                val totalPrice = Math.multiplyExact(fillQty.toLong(), order.unitPrice)
+                val tradeTax = computeTradeTax(totalPrice, activePricing.tradeTaxRate)
+                val netEarned = totalPrice - tradeTax
+
+                val newFilled = order.filledAmount + fillQty
+                val newStatus = if (newFilled == order.initialAmount) OrderStatus.FILLED else OrderStatus.ACTIVE
+                updateOrderFill(conn, order.id, newFilled, newStatus)
+
+                val trade = insertTrade(
+                    conn = conn,
+                    orderId = order.id,
+                    itemId = itemId,
+                    makerUuid = order.ownerUuid,
+                    takerUuid = takerUuid,
+                    makerSide = OrderSide.BUY,
+                    quantity = fillQty,
+                    unitPrice = order.unitPrice,
+                    totalPrice = totalPrice,
+                    storageFee = 0L,
+                    tradeTax = tradeTax,
+                    createdAt = fillTime
+                )
+                trades += trade
+
+                insertItemSettlement(
+                    conn = conn,
+                    ownerUuid = order.ownerUuid,
+                    reason = SettlementReason.MAKER_BUY_ITEMS,
+                    itemId = itemId,
+                    quantity = fillQty,
+                    orderId = order.id,
+                    tradeId = trade.id,
+                    parentSettlementId = null
+                )
+
+                totalEarned = Math.addExact(totalEarned, netEarned)
+                totalFilled += fillQty
+                batchFilled += fillQty
+                remainingToSell -= fillQty
+            }
+            if (batchFilled == 0) break
         }
 
         if (totalEarned > 0L) {
@@ -552,6 +656,7 @@ class BazaarService(
 
     /**
      * Preserves undelivered items from an instant buy/sell capacity race as an AVAILABLE settlement (INV-INST-004).
+     * Auto-ensures the `users` row exists (`H-8`) so fallback storage never fails on a missing user FK.
      */
     suspend fun createFallbackItemSettlement(
         ownerUuid: UUID,
@@ -562,8 +667,10 @@ class BazaarService(
         tradeId: Long? = null
     ): Long = db.dbQuery {
         require(quantity > 0) { "quantity must be positive" }
+        val conn = jdbc()
+        ensureUserRow(conn, ownerUuid)
         insertItemSettlement(
-            conn = jdbc(),
+            conn = conn,
             ownerUuid = ownerUuid,
             reason = reason,
             itemId = itemId,
@@ -575,20 +682,40 @@ class BazaarService(
     }
 
     /**
+     * Read-only pre-flight check verifying [itemId] is currently registered and active in `bazaar_items` (`H-8`).
+     */
+    suspend fun isActiveItem(itemId: String): Boolean = db.dbQuery {
+        jdbc().prepareStatement("SELECT active FROM bazaar_items WHERE item_id = ?").use { stmt ->
+            stmt.setString(1, itemId)
+            stmt.executeQuery().use { rs ->
+                rs.next() && rs.getBoolean("active")
+            }
+        }
+    }
+
+    /**
      * Lists DELIVERING settlements older than olderThanMinutes for operator audit (Audit A-01).
      * Never modifies rows automatically (INV-CNC-005).
      */
-    suspend fun findStaleDeliveries(olderThanMinutes: Long = 5L): List<BazaarSettlementRecord> = db.dbQuery {
-        require(olderThanMinutes >= 0L) { "olderThanMinutes must be non-negative" }
-        val cutoff = Timestamp.from(clock.instant().minusSeconds(olderThanMinutes * 60L))
+    suspend fun findStaleDeliveries(
+        olderThanMinutes: Long = 5L,
+        limit: Int = 200
+    ): List<BazaarSettlementRecord> = db.dbQuery {
+        require(olderThanMinutes in 0L..MAX_STALE_MINUTES) {
+            "olderThanMinutes must be in 0..$MAX_STALE_MINUTES"
+        }
+        val safeLimit = limit.coerceIn(1, 1_000)
+        val cutoff = Timestamp.from(clock.instant().minusSeconds(Math.multiplyExact(olderThanMinutes, 60L)))
         val sql = """
             SELECT *
             FROM bazaar_settlements
             WHERE status = 'DELIVERING' AND reserved_at IS NOT NULL AND reserved_at < ?
             ORDER BY reserved_at ASC, id ASC
+            LIMIT ?
         """.trimIndent()
         jdbc().prepareStatement(sql).use { stmt ->
             stmt.setTimestamp(1, cutoff)
+            stmt.setInt(2, safeLimit)
             stmt.executeQuery().use { rs ->
                 buildList {
                     while (rs.next()) add(rs.toSettlementRecord())
@@ -599,33 +726,46 @@ class BazaarService(
 
     /**
      * Explicit operator-only resolution for a stuck DELIVERING settlement (Audit A-01).
+     * When [minAgeMinutes] is non-null, requires `reserved_at < cutoff` so live in-flight
+     * deliveries cannot be accidentally reopened (`M-9`).
      */
-    suspend fun resolveStaleDelivery(settlementId: Long, action: StaleResolutionAction): Boolean = db.dbQuery {
+    suspend fun resolveStaleDelivery(
+        settlementId: Long,
+        action: StaleResolutionAction,
+        minAgeMinutes: Long? = null
+    ): Boolean = db.dbQuery {
+        if (minAgeMinutes != null) {
+            require(minAgeMinutes in 0L..MAX_STALE_MINUTES) {
+                "minAgeMinutes must be in 0..$MAX_STALE_MINUTES"
+            }
+        }
         val conn = jdbc()
+        val ageClause = if (minAgeMinutes != null) " AND reserved_at IS NOT NULL AND reserved_at < ?" else ""
+        val cutoff = minAgeMinutes?.let {
+            Timestamp.from(clock.instant().minusSeconds(Math.multiplyExact(it, 60L)))
+        }
         val sql = when (action) {
             StaleResolutionAction.CONFIRM_DELIVERED -> """
                 UPDATE bazaar_settlements
                 SET status = 'DELIVERED', delivered_at = ?
-                WHERE id = ? AND status = 'DELIVERING'
+                WHERE id = ? AND status = 'DELIVERING'$ageClause
             """.trimIndent()
 
             StaleResolutionAction.REOPEN_AVAILABLE -> """
                 UPDATE bazaar_settlements
                 SET status = 'AVAILABLE', delivery_token = NULL, reserved_at = NULL
-                WHERE id = ? AND status = 'DELIVERING'
+                WHERE id = ? AND status = 'DELIVERING'$ageClause
             """.trimIndent()
         }
 
         conn.prepareStatement(sql).use { stmt ->
-            when (action) {
-                StaleResolutionAction.CONFIRM_DELIVERED -> {
-                    stmt.setTimestamp(1, Timestamp.from(clock.instant()))
-                    stmt.setLong(2, settlementId)
-                }
-
-                StaleResolutionAction.REOPEN_AVAILABLE -> {
-                    stmt.setLong(1, settlementId)
-                }
+            var idx = 1
+            if (action == StaleResolutionAction.CONFIRM_DELIVERED) {
+                stmt.setTimestamp(idx++, Timestamp.from(clock.instant()))
+            }
+            stmt.setLong(idx++, settlementId)
+            if (cutoff != null) {
+                stmt.setTimestamp(idx, cutoff)
             }
             stmt.executeUpdate() > 0
         }
@@ -692,27 +832,140 @@ class BazaarService(
             stmt.setString(1, itemId)
             stmt.executeQuery().use { rs ->
                 if (!rs.next()) {
-                    OrderBookSummary(itemId, null, null, 0, 0)
+                    OrderBookSummary(itemId, null, null, 0L, 0L)
                 } else {
                     val bestBuy = rs.getObject("best_buy_price")?.let { (it as Number).toLong() }
                     val bestSell = rs.getObject("best_sell_price")?.let { (it as Number).toLong() }
+                    // H-7: Read BIGINT SUM(...) via getLong so high aggregate order volume never throws 22003 DoS.
                     OrderBookSummary(
                         itemId = itemId,
                         bestBuyPrice = bestBuy,
                         bestSellPrice = bestSell,
-                        totalBuyVolume = rs.getInt("total_buy_volume"),
-                        totalSellVolume = rs.getInt("total_sell_volume")
+                        totalBuyVolume = rs.getLong("total_buy_volume"),
+                        totalSellVolume = rs.getLong("total_sell_volume")
                     )
                 }
             }
         }
     }
 
-    suspend fun listActiveOrdersForOwner(ownerUuid: UUID): List<BazaarOrderRecord> = db.dbQuery {
+    /**
+     * Batched single-query order book summary for all active items (`M-8`, eliminates N+1 GUI queries).
+     */
+    suspend fun getAllOrderBookSummaries(): Map<String, OrderBookSummary> = db.dbQuery {
+        val sql = """
+            SELECT
+                item_id,
+                MAX(CASE WHEN side = 'BUY' THEN unit_price END) AS best_buy_price,
+                MIN(CASE WHEN side = 'SELL' THEN unit_price END) AS best_sell_price,
+                COALESCE(SUM(CASE WHEN side = 'BUY' THEN (initial_amount - filled_amount) ELSE 0 END), 0) AS total_buy_volume,
+                COALESCE(SUM(CASE WHEN side = 'SELL' THEN (initial_amount - filled_amount) ELSE 0 END), 0) AS total_sell_volume
+            FROM bazaar_orders
+            WHERE status = 'ACTIVE'
+            GROUP BY item_id
+        """.trimIndent()
+        jdbc().prepareStatement(sql).use { stmt ->
+            stmt.executeQuery().use { rs ->
+                buildMap {
+                    while (rs.next()) {
+                        val itemId = rs.getString("item_id")
+                        val bestBuy = rs.getObject("best_buy_price")?.let { (it as Number).toLong() }
+                        val bestSell = rs.getObject("best_sell_price")?.let { (it as Number).toLong() }
+                        put(
+                            itemId,
+                            OrderBookSummary(
+                                itemId = itemId,
+                                bestBuyPrice = bestBuy,
+                                bestSellPrice = bestSell,
+                                totalBuyVolume = rs.getLong("total_buy_volume"),
+                                totalSellVolume = rs.getLong("total_sell_volume")
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun getSettlementById(ownerUuid: UUID, settlementId: Long): BazaarSettlementRecord? = db.dbQuery {
         jdbc().prepareStatement(
-            "SELECT * FROM bazaar_orders WHERE owner_uuid = ? AND status = 'ACTIVE' ORDER BY created_at DESC, id DESC"
+            "SELECT * FROM bazaar_settlements WHERE id = ? AND owner_uuid = ?"
+        ).use { stmt ->
+            stmt.setLong(1, settlementId)
+            stmt.setObject(2, ownerUuid)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) rs.toSettlementRecord() else null
+            }
+        }
+    }
+
+    suspend fun listAvailableSettlementsForOwner(
+        ownerUuid: UUID,
+        limit: Int = 200
+    ): List<BazaarSettlementRecord> = db.dbQuery {
+        val safeLimit = limit.coerceIn(1, 1_000)
+        jdbc().prepareStatement(
+            "SELECT * FROM bazaar_settlements WHERE owner_uuid = ? AND status = 'AVAILABLE' ORDER BY created_at ASC, id ASC LIMIT ?"
         ).use { stmt ->
             stmt.setObject(1, ownerUuid)
+            stmt.setInt(2, safeLimit)
+            stmt.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(rs.toSettlementRecord())
+                }
+            }
+        }
+    }
+
+    /**
+     * Atomically claims all AVAILABLE COIN settlements for [ownerUuid] in one transaction
+     * following lock order `bazaar_settlements (id ASC) -> users` (`M-8`, `INV-CNC-002`, `INV-CNC-005`).
+     */
+    suspend fun claimAllAvailableCoinSettlements(ownerUuid: UUID): Pair<Int, Long> = db.dbQuery {
+        val conn = jdbc()
+        val selectSql = """
+            SELECT id, coin_amount
+            FROM bazaar_settlements
+            WHERE owner_uuid = ? AND kind = 'COIN' AND status = 'AVAILABLE'
+            ORDER BY id ASC
+            FOR UPDATE
+        """.trimIndent()
+        val claimedIds = mutableListOf<Long>()
+        var totalCoins = 0L
+        conn.prepareStatement(selectSql).use { stmt ->
+            stmt.setObject(1, ownerUuid)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    claimedIds += rs.getLong("id")
+                    totalCoins = Math.addExact(totalCoins, rs.getLong("coin_amount"))
+                }
+            }
+        }
+        if (claimedIds.isEmpty()) return@dbQuery (0 to 0L)
+
+        conn.prepareStatement(
+            "UPDATE bazaar_settlements SET status = 'DELIVERED', delivered_at = NOW() WHERE id = ANY(?) AND status = 'AVAILABLE'"
+        ).use { stmt ->
+            val sqlArray = conn.createArrayOf("bigint", claimedIds.toTypedArray())
+            stmt.setArray(1, sqlArray)
+            stmt.executeUpdate()
+        }
+        ensureUserRow(conn, ownerUuid)
+        val currentBalance = lockUserBalance(conn, ownerUuid)
+        updateUserBalance(conn, ownerUuid, Math.addExact(currentBalance, totalCoins))
+        claimedIds.size to totalCoins
+    }
+
+    suspend fun listActiveOrdersForOwner(
+        ownerUuid: UUID,
+        limit: Int = 200
+    ): List<BazaarOrderRecord> = db.dbQuery {
+        val safeLimit = limit.coerceIn(1, 1_000)
+        jdbc().prepareStatement(
+            "SELECT * FROM bazaar_orders WHERE owner_uuid = ? AND status = 'ACTIVE' ORDER BY created_at DESC, id DESC LIMIT ?"
+        ).use { stmt ->
+            stmt.setObject(1, ownerUuid)
+            stmt.setInt(2, safeLimit)
             stmt.executeQuery().use { rs ->
                 buildList {
                     while (rs.next()) add(rs.toOrderRecord())
@@ -723,13 +976,16 @@ class BazaarService(
 
     suspend fun listSettlementsForOwner(
         ownerUuid: UUID,
-        newestFirst: Boolean = false
+        newestFirst: Boolean = false,
+        limit: Int = 500
     ): List<BazaarSettlementRecord> = db.dbQuery {
         val direction = if (newestFirst) "DESC" else "ASC"
+        val safeLimit = limit.coerceIn(1, 2_000)
         jdbc().prepareStatement(
-            "SELECT * FROM bazaar_settlements WHERE owner_uuid = ? ORDER BY created_at $direction, id $direction"
+            "SELECT * FROM bazaar_settlements WHERE owner_uuid = ? ORDER BY created_at $direction, id $direction LIMIT ?"
         ).use { stmt ->
             stmt.setObject(1, ownerUuid)
+            stmt.setInt(2, safeLimit)
             stmt.executeQuery().use { rs ->
                 buildList {
                     while (rs.next()) add(rs.toSettlementRecord())
@@ -879,23 +1135,37 @@ class BazaarService(
         }
     }
 
+    private fun countActiveOrdersForOwner(conn: Connection, ownerUuid: UUID): Int =
+        conn.prepareStatement(
+            "SELECT COUNT(*) FROM bazaar_orders WHERE owner_uuid = ? AND status = 'ACTIVE'"
+        ).use { stmt ->
+            stmt.setObject(1, ownerUuid)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) rs.getInt(1) else 0
+            }
+        }
+
     private fun lockActiveOrders(
         conn: Connection,
         itemId: String,
         side: OrderSide,
         maxUnitPrice: Long?,
-        minUnitPrice: Long?
+        minUnitPrice: Long?,
+        excludeOwnerUuid: UUID? = null,
+        limit: Int = ORDER_MATCH_BATCH_SIZE
     ): List<BazaarOrderRecord> {
         val priceOrder = if (side == OrderSide.SELL) "ASC" else "DESC"
-        val priceClause = buildString {
+        val filterClause = buildString {
+            if (excludeOwnerUuid != null) append(" AND owner_uuid <> ?")
             if (maxUnitPrice != null) append(" AND unit_price <= ?")
             if (minUnitPrice != null) append(" AND unit_price >= ?")
         }
         val sql = """
             SELECT *
             FROM bazaar_orders
-            WHERE item_id = ? AND side = ? AND status = 'ACTIVE'$priceClause
+            WHERE item_id = ? AND side = ? AND status = 'ACTIVE'$filterClause
             ORDER BY unit_price $priceOrder, created_at ASC, id ASC
+            LIMIT ?
             FOR UPDATE
         """.trimIndent()
 
@@ -903,8 +1173,10 @@ class BazaarService(
             var idx = 1
             stmt.setString(idx++, itemId)
             stmt.setString(idx++, side.name)
+            if (excludeOwnerUuid != null) stmt.setObject(idx++, excludeOwnerUuid)
             if (maxUnitPrice != null) stmt.setLong(idx++, maxUnitPrice)
             if (minUnitPrice != null) stmt.setLong(idx++, minUnitPrice)
+            stmt.setInt(idx, limit.coerceAtLeast(1))
             stmt.executeQuery().use { rs ->
                 buildList {
                     while (rs.next()) add(rs.toOrderRecord())
@@ -984,6 +1256,58 @@ class BazaarService(
             stmt.setTimestamp(6, Timestamp.from(clock.instant()))
             stmt.executeQuery().use { rs ->
                 check(rs.next()) { "Expected RETURNING id from coin settlement insert" }
+                rs.getLong("id")
+            }
+        }
+    }
+
+    private fun ensureUserRow(conn: Connection, userUuid: UUID) {
+        conn.prepareStatement(
+            """
+            INSERT INTO users (uuid, username, balance, first_joined_at, last_seen_at)
+            VALUES (?, ?, 0, NOW(), NOW())
+            ON CONFLICT (uuid) DO NOTHING
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, userUuid)
+            stmt.setString(2, "player_${userUuid.toString().take(8)}")
+            stmt.executeUpdate()
+        }
+    }
+
+    private fun insertDeliveringItemSettlement(
+        conn: Connection,
+        ownerUuid: UUID,
+        reason: SettlementReason,
+        itemId: String,
+        quantity: Int,
+        orderId: Long?,
+        tradeId: Long?,
+        deliveryToken: UUID,
+        reservedAt: Instant
+    ): Long {
+        val sql = """
+            INSERT INTO bazaar_settlements (
+                owner_uuid, kind, reason, item_id, coin_amount, initial_item_amount, item_amount,
+                order_id, trade_id, parent_settlement_id, status, delivery_token, reserved_at, created_at
+            )
+            VALUES (?, 'ITEM', ?, ?, 0, ?, ?, ?, ?, NULL, 'DELIVERING', ?, ?, ?)
+            RETURNING id
+        """.trimIndent()
+        val ts = Timestamp.from(reservedAt)
+        return conn.prepareStatement(sql).use { stmt ->
+            stmt.setObject(1, ownerUuid)
+            stmt.setString(2, reason.name)
+            stmt.setString(3, itemId)
+            stmt.setInt(4, quantity)
+            stmt.setInt(5, quantity)
+            if (orderId != null) stmt.setLong(6, orderId) else stmt.setNull(6, Types.BIGINT)
+            if (tradeId != null) stmt.setLong(7, tradeId) else stmt.setNull(7, Types.BIGINT)
+            stmt.setObject(8, deliveryToken)
+            stmt.setTimestamp(9, ts)
+            stmt.setTimestamp(10, ts)
+            stmt.executeQuery().use { rs ->
+                check(rs.next()) { "Expected RETURNING id from delivering item settlement insert" }
                 rs.getLong("id")
             }
         }

@@ -67,8 +67,8 @@ class BazaarQueryIntegrationTest {
         val emptySummary = bazaar.getOrderBookSummary("minecraft:iron_ingot")
         assertNull(emptySummary.bestBuyPrice)
         assertNull(emptySummary.bestSellPrice)
-        assertEquals(0, emptySummary.totalBuyVolume)
-        assertEquals(0, emptySummary.totalSellVolume)
+        assertEquals(0L, emptySummary.totalBuyVolume)
+        assertEquals(0L, emptySummary.totalSellVolume)
 
         val buyOrder = requireNotNull(bazaar.placeBuyOrder(makerA, "minecraft:iron_ingot", 20, 100L))
         bazaar.placeSellOrder(makerB, "minecraft:iron_ingot", 30, 120L)
@@ -76,8 +76,8 @@ class BazaarQueryIntegrationTest {
         val summary = bazaar.getOrderBookSummary("minecraft:iron_ingot")
         assertEquals(100L, summary.bestBuyPrice)
         assertEquals(120L, summary.bestSellPrice)
-        assertEquals(20, summary.totalBuyVolume)
-        assertEquals(30, summary.totalSellVolume)
+        assertEquals(20L, summary.totalBuyVolume)
+        assertEquals(30L, summary.totalSellVolume)
 
         val makerAOrders = bazaar.listActiveOrdersForOwner(makerA)
         assertEquals(listOf(buyOrder.id), makerAOrders.map { it.id })

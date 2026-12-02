@@ -2,6 +2,7 @@ package prd.minecraft.suit.gui
 
 import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
@@ -14,6 +15,7 @@ import prd.minecraft.suit.bazaar.BazaarItemResolver
 import prd.minecraft.suit.bazaar.BazaarSettlementRecord
 import prd.minecraft.suit.bazaar.SettlementKind
 import prd.minecraft.suit.bazaar.SettlementStatus
+import prd.minecraft.suit.exosuit.SuitCombatModeController
 
 /**
  * Server-side sgui Settlement Inbox / Trade Log UI (`/bazaar history`).
@@ -29,11 +31,13 @@ class BazaarSettlementGui private constructor(
 
     private var settlements: List<BazaarSettlementRecord> = emptyList()
     private var page: Int = 0
+    private var refreshGeneration: Long = 0L
+    private var lastRefreshMs: Long = 0L
 
     init {
         title = Component.literal("Suit Bazaar - 정산함 & 거래 내역")
         renderLoading()
-        refreshAsync()
+        refreshAsync(bypassCooldown = true)
     }
 
     private fun renderLoading() {
@@ -46,26 +50,37 @@ class BazaarSettlementGui private constructor(
         )
     }
 
-    private fun refreshAsync() {
+    private fun refreshAsync(bypassCooldown: Boolean = false) {
+        val nowMs = System.currentTimeMillis()
+        if (!bypassCooldown && (nowMs - lastRefreshMs) < REFRESH_COOLDOWN_MS) {
+            return
+        }
+        lastRefreshMs = nowMs
+
         val service = BazaarCoordinator.serviceOrNull()
         if (service == null) {
             viewer.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
-            close()
+            if (isOpen) close()
             return
         }
         val server = viewer.level().server
         val playerUuid = viewer.uuid
+        val gen = ++refreshGeneration
 
         Suit.ioScope.launch {
             try {
-                val rows = service.listSettlementsForOwner(playerUuid, newestFirst = true)
+                val rows = service.listSettlementsForOwner(playerUuid, newestFirst = true, limit = 225)
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
+                    if (!isOpen || gen != refreshGeneration) return@runOnValidatedPlayer
                     settlements = rows
                     renderPage()
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to load BazaarSettlementGui for {}", playerUuid, ex)
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
+                    if (!isOpen || gen != refreshGeneration) return@runOnValidatedPlayer
                     viewer.sendSystemMessage(Component.literal("[Bazaar] 정산 내역을 불러오지 못했습니다."))
                     close()
                 }
@@ -116,7 +131,7 @@ class BazaarSettlementGui private constructor(
                 .addLoreLine(Component.literal("현재 수령 가능한 모든 코인·아이템 정산을 수령합니다.").withStyle(ChatFormatting.GRAY))
                 .setCallback(Runnable {
                     BazaarCoordinator.claimAllSettlements(viewer) {
-                        if (isOpen) refreshAsync()
+                        if (isOpen) refreshAsync(bypassCooldown = true)
                     }
                 })
                 .build()
@@ -195,7 +210,7 @@ class BazaarSettlementGui private constructor(
                 builder.addLoreLine(Component.literal("클릭하여 수령").withStyle(ChatFormatting.YELLOW))
                 builder.setCallback(Runnable {
                     BazaarCoordinator.claimSingleSettlement(viewer, record.id) {
-                        if (isOpen) refreshAsync()
+                        if (isOpen) refreshAsync(bypassCooldown = true)
                     }
                 })
             } else if (record.status == SettlementStatus.DELIVERING) {
@@ -208,7 +223,12 @@ class BazaarSettlementGui private constructor(
         }
 
     companion object {
+        private const val REFRESH_COOLDOWN_MS: Long = 1_000L
+
         fun openFor(player: ServerPlayer) {
+            if (SuitCombatModeController.isInCombatMode(player.uuid)) {
+                SuitCombatModeController.exitCombatMode(player, notify = false)
+            }
             BazaarSettlementGui(player).open()
         }
     }
