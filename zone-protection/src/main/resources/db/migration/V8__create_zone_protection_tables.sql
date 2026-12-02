@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS zones (
         'DIMENSION', 'AABB_3D', 'CYLINDER_Y', 'POLYGON_2D_WITH_Y'
     )),
     CONSTRAINT chk_zones_state CHECK (operational_state IN (
-        'SAFE_HARBOR', 'RESTRICTED', 'DUEL_COMBAT', 'BREACHED'
+        'SAFE_HARBOR', 'RESTRICTED', 'SHIELD_ENGAGED', 'DUEL_COMBAT', 'BREACHED'
     )),
     CONSTRAINT chk_zones_state_reason CHECK (
         state_reason IS NULL OR state_reason IN ('MANUAL', 'DUEL', 'WAR_SHIELD_TIMER', 'ADMIN_OVERRIDE')
@@ -180,12 +180,17 @@ CREATE TABLE IF NOT EXISTS zone_shield_schedules (
     pending_duration_minutes INT NULL,
     pending_effective_at TIMESTAMPTZ NULL,
     war_grace_hours INT NOT NULL DEFAULT 24,
+    shield_max_hp BIGINT NOT NULL DEFAULT 10000,
+    shield_hp BIGINT NOT NULL DEFAULT 10000,
+    shield_reboot_locked_until TIMESTAMPTZ NULL,
+    shield_invulnerable BOOLEAN NOT NULL DEFAULT FALSE,
     updated_by UUID NULL REFERENCES users(uuid) ON DELETE SET NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT chk_shield_active_day_mask CHECK (active_day_mask BETWEEN 1 AND 127),
     CONSTRAINT chk_shield_active_start CHECK (active_start_minute_utc BETWEEN 0 AND 1439),
     CONSTRAINT chk_shield_active_duration CHECK (active_duration_minutes BETWEEN 30 AND 360),
     CONSTRAINT chk_shield_war_grace CHECK (war_grace_hours BETWEEN 1 AND 168),
+    CONSTRAINT chk_shield_hp_bounds CHECK (shield_max_hp >= 0 AND shield_hp >= 0 AND shield_hp <= shield_max_hp),
     CONSTRAINT chk_shield_pending_tuple CHECK (
         (pending_day_mask IS NULL AND pending_start_minute_utc IS NULL AND pending_duration_minutes IS NULL AND pending_effective_at IS NULL) OR
         (

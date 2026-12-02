@@ -27,6 +27,7 @@ data class VirtualMothershipFallback(
 data class ZoneSnapshot(
     val zonesById: Map<UUID, ZoneRecord> = emptyMap(),
     val zonesByKey: Map<String, ZoneRecord> = emptyMap(),
+    val childZoneIdsByParent: Map<UUID, List<UUID>> = emptyMap(),
     val depthByZoneId: Map<UUID, Int> = emptyMap(),
     val dimensionZonesByDim: Map<String, List<ZoneRecord>> = emptyMap(),
     val chunkIndexByDim: Map<String, Map<Long, List<ZoneRecord>>> = emptyMap(),
@@ -179,10 +180,14 @@ data class ZoneSnapshot(
         ): ZoneSnapshot {
             val zonesById = HashMap<UUID, ZoneRecord>(zones.size)
             val zonesByKey = HashMap<String, ZoneRecord>(zones.size)
+            val childrenByParent = HashMap<UUID, MutableList<UUID>>()
             val mothershipDims = HashSet<String>()
             for (z in zones) {
                 zonesById[z.zoneId] = z
                 zonesByKey[z.zoneKey.lowercase()] = z
+                z.parentZoneId?.let { parentId ->
+                    childrenByParent.computeIfAbsent(parentId) { ArrayList() }.add(z.zoneId)
+                }
                 if (z.zoneType == ZoneType.MOTHERSHIP) {
                     mothershipDims.add(z.dimensionId)
                 }
@@ -230,6 +235,7 @@ data class ZoneSnapshot(
             return ZoneSnapshot(
                 zonesById = zonesById,
                 zonesByKey = zonesByKey,
+                childZoneIdsByParent = childrenByParent.mapValues { (_, v) -> v.toList() },
                 depthByZoneId = depthById,
                 dimensionZonesByDim = sortedDimZones,
                 chunkIndexByDim = sortedChunkIndex,
@@ -260,9 +266,14 @@ data class ZoneSnapshot(
 class ZoneSnapshotCache {
     private val current = AtomicReference(ZoneSnapshot())
     private val refreshMutex = Mutex()
+    private val publishListeners = java.util.concurrent.CopyOnWriteArrayList<(ZoneSnapshot) -> Unit>()
 
     @Volatile
     private var virtualMothershipProvider: () -> VirtualMothershipFallback? = { null }
+
+    fun addPublishListener(listener: (ZoneSnapshot) -> Unit) {
+        publishListeners.add(listener)
+    }
 
     fun setVirtualMothershipProvider(provider: () -> VirtualMothershipFallback?) {
         virtualMothershipProvider = provider
@@ -274,10 +285,13 @@ class ZoneSnapshotCache {
 
     fun publish(snapshot: ZoneSnapshot) {
         current.set(snapshot)
+        for (listener in publishListeners) {
+            listener(snapshot)
+        }
     }
 
     fun reset() {
-        current.set(ZoneSnapshot())
+        publish(ZoneSnapshot())
     }
 
     suspend fun refreshFromDatabase(db: DatabaseHandle): ZoneSnapshot = refreshMutex.withLock {
@@ -285,7 +299,7 @@ class ZoneSnapshotCache {
             val jdbc = connection.connection as Connection
             loadSnapshotFromConnection(jdbc)
         }
-        current.set(loaded)
+        publish(loaded)
         loaded
     }
 
@@ -467,7 +481,7 @@ class ZoneSnapshotCache {
                 """
                 SELECT zone_id, active_day_mask, active_start_minute_utc, active_duration_minutes,
                        pending_day_mask, pending_start_minute_utc, pending_duration_minutes, pending_effective_at,
-                       war_grace_hours
+                       war_grace_hours, shield_max_hp, shield_hp, shield_reboot_locked_until, shield_invulnerable
                 FROM zone_shield_schedules
                 """.trimIndent()
             ).use { stmt ->
@@ -483,7 +497,11 @@ class ZoneSnapshotCache {
                             pendingStartMinuteUtc = rs.getObject("pending_start_minute_utc")?.let { (it as Number).toInt() },
                             pendingDurationMinutes = rs.getObject("pending_duration_minutes")?.let { (it as Number).toInt() },
                             pendingEffectiveAt = rs.getTimestamp("pending_effective_at")?.toInstant(),
-                            warGraceHours = rs.getInt("war_grace_hours")
+                            warGraceHours = rs.getInt("war_grace_hours"),
+                            shieldMaxHp = rs.getLong("shield_max_hp"),
+                            shieldHp = rs.getLong("shield_hp"),
+                            shieldRebootLockedUntil = rs.getTimestamp("shield_reboot_locked_until")?.toInstant(),
+                            shieldInvulnerable = rs.getBoolean("shield_invulnerable")
                         )
                     }
                 }

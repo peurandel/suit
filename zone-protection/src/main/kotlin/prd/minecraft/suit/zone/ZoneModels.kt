@@ -36,6 +36,7 @@ enum class ZoneShapeType {
 enum class ZoneOperationalState {
     SAFE_HARBOR,
     RESTRICTED,
+    SHIELD_ENGAGED,
     DUEL_COMBAT,
     BREACHED
 }
@@ -229,8 +230,58 @@ data class ZoneShieldScheduleRecord(
     val pendingStartMinuteUtc: Int?,
     val pendingDurationMinutes: Int?,
     val pendingEffectiveAt: Instant?,
-    val warGraceHours: Int
+    val warGraceHours: Int,
+    val shieldMaxHp: Long = ZoneShieldEvaluator.DEFAULT_SHIELD_MAX_HP,
+    val shieldHp: Long = ZoneShieldEvaluator.DEFAULT_SHIELD_MAX_HP,
+    val shieldRebootLockedUntil: Instant? = null,
+    val shieldInvulnerable: Boolean = false
 )
+
+/**
+ * SF weapon-tier multipliers applied when hostile attacks strike an active Protoss Plasma Shield (`ADR-016`).
+ * Downstream `:combat-ballistics` plugs directly into `BALLISTIC_HEAVY` / `BALLISTIC_LIGHT` / `SIEGE_EXPLOSION`.
+ */
+enum class ZoneShieldDamageKind(val multiplier: Double) {
+    SIEGE_EXPLOSION(2.5),
+    SUIT_WEAPON(2.0),
+    BALLISTIC_HEAVY(2.0),
+    BALLISTIC_LIGHT(1.0),
+    VANILLA_PROJECTILE(0.35),
+    MELEE_OR_BLOCK(0.2)
+}
+
+data class ShieldImpactResult(
+    val absorbed: Boolean,
+    val zone: ZoneRecord?,
+    val damageDealt: Long,
+    val remainingHp: Long,
+    val maxHp: Long,
+    val collapsedToBreached: Boolean
+)
+
+data class ShieldRechargeResult(
+    val zoneId: UUID,
+    val previousHp: Long,
+    val currentHp: Long,
+    val maxHp: Long,
+    val costPaid: Long,
+    val rebootedState: ZoneOperationalState?
+)
+
+/**
+ * Pluggable cost adapter for resource-powered Protoss Shield Batteries (`ADR-016`).
+ * Stage 2 uses atomic `users.balance` coin debit (`zone.shield.coin_per_hp`);
+ * Phase 3B extends to guild treasuries and Polymer shield battery cells without changing core logic.
+ */
+fun interface ShieldBatteryCostProvider {
+    fun calculateCoinCost(zone: ZoneRecord, hpToRestore: Long): Long
+
+    companion object {
+        val DEFAULT: ShieldBatteryCostProvider = ShieldBatteryCostProvider { _, hp ->
+            Math.multiplyExact(hp, ZoneShieldEvaluator.DEFAULT_COIN_PER_HP)
+        }
+    }
+}
 
 /**
  * SPI hook invoked exactly once when a lease finishes its [LeasePhase.EVICTION_GRACE] window (`ADR-016`).

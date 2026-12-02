@@ -34,6 +34,7 @@ class ZonePostgresConcurrencyIntegrationTest {
     private lateinit var socialService: SocialService
     private lateinit var iffResolver: SocialIffResolver
     private lateinit var zoneCache: ZoneSnapshotCache
+    private lateinit var shieldEngine: ZoneShieldCombatEngine
     private lateinit var zoneService: ZoneService
     private lateinit var evaluator: ZonePolicyEvaluator
 
@@ -51,7 +52,9 @@ class ZonePostgresConcurrencyIntegrationTest {
         socialService = SocialService(handle, socialCache)
         iffResolver = SocialIffResolver(PartyManager(), socialCache)
         zoneCache = ZoneSnapshotCache()
-        zoneService = ZoneService(handle, zoneCache)
+        shieldEngine = ZoneShieldCombatEngine(zoneCache)
+        zoneCache.addPublishListener { shieldEngine.syncFromSnapshot(it) }
+        zoneService = ZoneService(handle, zoneCache, shieldEngine)
         evaluator = ZonePolicyEvaluator(zoneCache, iffResolver)
     }
 
@@ -191,7 +194,7 @@ class ZonePostgresConcurrencyIntegrationTest {
     }
 
     @Test
-    fun `INV-ZONE-004 Shield Timer locks edits during WAR and permits BREACHED only after war grace inside UTC window`() = runBlocking {
+    fun `INV-ZONE-004 Protoss Plasma Shield siege lifecycle, collapse lockout, and 8-thread concurrent atomic Shield Battery recharge`() = runBlocking {
         val leaderA = UUID.randomUUID()
         val leaderB = UUID.randomUUID()
         users.upsertOnJoin(leaderA, "Defender")
@@ -205,6 +208,7 @@ class ZonePostgresConcurrencyIntegrationTest {
             zoneType = ZoneType.GUILD_OUTPOST, dimensionId = "minecraft:overworld",
             bounds = ZoneBounds.Aabb3D(200, 60, 200, 260, 100, 260), ownerGuildId = guildA.guildId
         ).data!!
+        assertEquals(ZoneShieldEvaluator.DEFAULT_SHIELD_MAX_HP, shieldEngine.currentHp(outpost.zoneId))
 
         // Before WAR: Shield Timer schedule update succeeds with 48h pending maturation
         val scheduled = zoneService.scheduleShieldWindow(
@@ -214,17 +218,22 @@ class ZonePostgresConcurrencyIntegrationTest {
         assertTrue(scheduled.success)
         assertNotNull(scheduled.data?.pendingEffectiveAt)
 
-        // Manual BREACHED forbidden (INV-ZONE-004)
+        // Manual BREACHED and Manual SHIELD_ENGAGED forbidden (INV-ZONE-004)
         assertFalse(
             zoneService.transitionOperationalState(
                 leaderA, false, outpost.zoneId, ZoneOperationalState.BREACHED, ZoneStateReason.MANUAL
+            ).success
+        )
+        assertFalse(
+            zoneService.transitionOperationalState(
+                leaderA, false, outpost.zoneId, ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.MANUAL
             ).success
         )
 
         // WAR_SHIELD_TIMER without WAR forbidden
         assertFalse(
             zoneService.transitionOperationalState(
-                leaderB, false, outpost.zoneId, ZoneOperationalState.BREACHED, ZoneStateReason.WAR_SHIELD_TIMER
+                leaderB, false, outpost.zoneId, ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.WAR_SHIELD_TIMER
             ).success
         )
 
@@ -237,74 +246,171 @@ class ZonePostgresConcurrencyIntegrationTest {
             ).success
         )
 
-        // Immediately after WAR (before 24h war grace): BREACHED rejected
+        // Immediately after WAR (before 24h war grace): SHIELD_ENGAGED rejected
         assertFalse(
             zoneService.transitionOperationalState(
-                leaderB, false, outpost.zoneId, ZoneOperationalState.BREACHED, ZoneStateReason.WAR_SHIELD_TIMER,
+                leaderB, false, outpost.zoneId, ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.WAR_SHIELD_TIMER,
                 evaluationNow = Instant.now().plus(Duration.ofHours(1))
             ).success
         )
 
-        // After 24h war grace (default active window is 12:00..14:00 UTC daily):
-        // Outside window (06:00 UTC next+2 days) -> rejected
+        // After 24h war grace: outside window (06:00 UTC) -> rejected
         val futureDate = Instant.now().plus(Duration.ofDays(3)).atZone(java.time.ZoneOffset.UTC).toLocalDate()
         val outsideWindow = futureDate.atTime(6, 0).toInstant(java.time.ZoneOffset.UTC)
         assertFalse(
             zoneService.transitionOperationalState(
-                leaderB, false, outpost.zoneId, ZoneOperationalState.BREACHED, ZoneStateReason.WAR_SHIELD_TIMER,
+                leaderB, false, outpost.zoneId, ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.WAR_SHIELD_TIMER,
                 evaluationNow = outsideWindow
             ).success
         )
 
-        // Third-party non-warring guild CANNOT trigger WAR_SHIELD_TIMER BREACHED!
+        // Third-party non-warring guild CANNOT trigger WAR_SHIELD_TIMER SHIELD_ENGAGED!
         val leaderC = UUID.randomUUID()
         users.upsertOnJoin(leaderC, "ThirdParty")
         socialService.createGuild(leaderC, "Neutrals", "NEUT")
         val insideWindow = futureDate.atTime(18, 30).toInstant(java.time.ZoneOffset.UTC)
         assertFalse(
             zoneService.transitionOperationalState(
-                leaderC, false, outpost.zoneId, ZoneOperationalState.BREACHED, ZoneStateReason.WAR_SHIELD_TIMER,
+                leaderC, false, outpost.zoneId, ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.WAR_SHIELD_TIMER,
                 duration = Duration.ofHours(1),
                 evaluationNow = insideWindow
             ).success,
-            "Non-warring third-party player must not trigger WAR_SHIELD_TIMER BREACHED"
+            "Non-warring third-party player must not trigger WAR_SHIELD_TIMER siege"
         )
 
-        // Inside matured pending window (18:30 UTC, > 48h after schedule) with duration=null:
-        // BREACHED succeeds AND state_expires_at is strictly bounded to remaining window (90m), never permanent NULL!
-        val breached = zoneService.transitionOperationalState(
-            leaderB, false, outpost.zoneId, ZoneOperationalState.BREACHED, ZoneStateReason.WAR_SHIELD_TIMER,
+        // Direct jump to BREACHED while Shield HP > 0 MUST be rejected (must break Protoss Shield first!)
+        assertFalse(
+            zoneService.transitionOperationalState(
+                leaderB, false, outpost.zoneId, ZoneOperationalState.BREACHED, ZoneStateReason.WAR_SHIELD_TIMER,
+                duration = null,
+                evaluationNow = insideWindow
+            ).success,
+            "Cannot jump directly to BREACHED while Protoss Plasma Shield HP > 0"
+        )
+
+        // Engage Protoss Plasma Shield (SHIELD_ENGAGED) -> finite stateExpiresAt bounded to remaining 90m window!
+        val engaged = zoneService.transitionOperationalState(
+            leaderB, false, outpost.zoneId, ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.WAR_SHIELD_TIMER,
             duration = null,
             evaluationNow = insideWindow
         )
-        assertTrue(breached.success)
-        val breachedZone = zoneCache.snapshot().zoneByKey("citadel_outpost")!!
-        assertEquals(ZoneOperationalState.BREACHED, breachedZone.operationalState)
-        assertNotNull(breachedZone.stateExpiresAt, "WAR_SHIELD_TIMER BREACHED must always have a finite stateExpiresAt")
-        assertEquals(insideWindow.plus(Duration.ofMinutes(90)), breachedZone.stateExpiresAt)
+        assertTrue(engaged.success)
+        val engagedZone = zoneCache.snapshot().zoneByKey("citadel_outpost")!!
+        assertEquals(ZoneOperationalState.SHIELD_ENGAGED, engagedZone.operationalState)
+        assertNotNull(engagedZone.stateExpiresAt)
+        assertEquals(insideWindow.plus(Duration.ofMinutes(90)), engagedZone.stateExpiresAt)
+
+        // Defender CANNOT manually cancel active SHIELD_ENGAGED mid-siege back to SAFE_HARBOR!
+        assertFalse(
+            zoneService.transitionOperationalState(
+                leaderA, false, outpost.zoneId, ZoneOperationalState.SAFE_HARBOR, ZoneStateReason.MANUAL,
+                evaluationNow = insideWindow.plus(Duration.ofMinutes(5))
+            ).success,
+            "Defender must not cancel active SHIELD_ENGAGED siege via MANUAL transition"
+        )
+
+        // Drain Protoss Shield to 0 -> collapse to BREACHED with 30s overload reboot lockout
+        val hit = shieldEngine.absorbHostileHit(
+            engagedZone, 5_000.0, ZoneShieldDamageKind.SIEGE_EXPLOSION, evaluator, insideWindow.plusSeconds(10)
+        )
+        assertTrue(hit.collapsedToBreached)
+        assertEquals(0L, hit.remainingHp)
+
+        val collapseTime = insideWindow.plusSeconds(10)
+        val collapsed = zoneService.collapseShieldToBreached(outpost.zoneId, nowOverride = collapseTime)
+        assertTrue(collapsed.success)
+        assertEquals(ZoneOperationalState.BREACHED, zoneCache.snapshot().zoneByKey("citadel_outpost")!!.operationalState)
+        assertEquals(
+            collapseTime.plus(ZoneShieldEvaluator.SHIELD_REBOOT_LOCKOUT),
+            zoneCache.snapshot().shieldSchedulesByZone[outpost.zoneId]!!.shieldRebootLockedUntil
+        )
 
         // Defender CANNOT manually cancel active BREACHED mid-siege back to SAFE_HARBOR!
         assertFalse(
             zoneService.transitionOperationalState(
                 leaderA, false, outpost.zoneId, ZoneOperationalState.SAFE_HARBOR, ZoneStateReason.MANUAL,
-                evaluationNow = insideWindow.plus(Duration.ofMinutes(10))
-            ).success,
-            "Defender must not cancel active BREACHED siege via MANUAL transition"
+                evaluationNow = collapseTime.plusSeconds(15)
+            ).success
         )
 
-        // Admin ADMIN_OVERRIDE can still intervene cleanly
+        // Credit defender with 50,000 coins (enough for ONE 3,000 HP reboot at 10 coins/HP = 30,000 coins, NOT two!)
+        db!!.dbQuery {
+            val jdbc = connection.connection as Connection
+            jdbc.prepareStatement("UPDATE users SET balance = 50000 WHERE uuid = ?").use { stmt ->
+                stmt.setObject(1, leaderA)
+                stmt.executeUpdate()
+            }
+        }
+
+        // During 30s overload lockout (+10s): Shield Battery recharge MUST be rejected!
+        assertFalse(
+            zoneService.rechargeShieldBattery(
+                actorUuid = leaderA, isAdmin = false, zoneId = outpost.zoneId, requestedHp = 3_000L,
+                nowOverride = collapseTime.plusSeconds(10)
+            ).success,
+            "Shield battery reboot must be blocked during 30s overload lockout"
+        )
+
+        // After 30s lockout (+35s), recharging < 25% (1,000 < 2,500 minReboot) MUST be rejected!
+        val afterLockout = collapseTime.plusSeconds(35)
+        assertFalse(
+            zoneService.rechargeShieldBattery(
+                actorUuid = leaderA, isAdmin = false, zoneId = outpost.zoneId, requestedHp = 1_000L,
+                nowOverride = afterLockout
+            ).success,
+            "Shield battery reboot from BREACHED requires >= 25% of shield_max_hp"
+        )
+
+        // 8-thread concurrent Shield Battery recharge race (each requesting 3,000 HP = 30,000 coins from 50,000 balance):
+        // Atomic users FOR UPDATE + zone_shield_schedules FOR UPDATE ensures EXACTLY 1 succeeds (INV-CNC-002)!
+        val rechargeResults = (1..8).map {
+            async(Dispatchers.IO) {
+                zoneService.rechargeShieldBattery(
+                    actorUuid = leaderA,
+                    isAdmin = false,
+                    zoneId = outpost.zoneId,
+                    requestedHp = 3_000L,
+                    nowOverride = afterLockout
+                )
+            }
+        }.awaitAll()
+
+        assertEquals(1, rechargeResults.count { it.success }, "Exactly 1 concurrent 30k-coin recharge must succeed out of 50k balance")
+        assertEquals(7, rechargeResults.count { !it.success })
+        val winningRecharge = rechargeResults.first { it.success }.data!!
+        assertEquals(3_000L, winningRecharge.currentHp)
+        assertEquals(30_000L, winningRecharge.costPaid)
+        assertEquals(ZoneOperationalState.SHIELD_ENGAGED, winningRecharge.rebootedState)
+        assertEquals(ZoneOperationalState.SHIELD_ENGAGED, zoneCache.snapshot().zoneByKey("citadel_outpost")!!.operationalState)
+        assertEquals(3_000L, shieldEngine.currentHp(outpost.zoneId))
+
+        // Verify zero balance overdraft: 50,000 - 30,000 = 20,000 exact!
+        val remainingBalance = db!!.dbQuery {
+            val jdbc = connection.connection as Connection
+            jdbc.prepareStatement("SELECT balance FROM users WHERE uuid = ?").use { stmt ->
+                stmt.setObject(1, leaderA)
+                stmt.executeQuery().use { rs -> rs.next(); rs.getLong("balance") }
+            }
+        }
+        assertEquals(20_000L, remainingBalance)
+
+        // Admin ADMIN_OVERRIDE and configureShieldParams (Mothership Cataclysm readiness) work cleanly
         val admin = UUID.randomUUID()
         users.upsertOnJoin(admin, "SiegeAdmin")
         assertTrue(
             zoneService.transitionOperationalState(
                 admin, true, outpost.zoneId, ZoneOperationalState.SAFE_HARBOR, ZoneStateReason.ADMIN_OVERRIDE,
-                evaluationNow = insideWindow.plus(Duration.ofMinutes(10))
+                evaluationNow = afterLockout.plusSeconds(10)
             ).success
         )
+        val cfgRes = zoneService.configureShieldParams(admin, true, outpost.zoneId, maxHp = 25_000L, currentHp = 25_000L, invulnerable = true)
+        assertTrue(cfgRes.success)
+        assertTrue(zoneCache.snapshot().shieldSchedulesByZone[outpost.zoneId]!!.shieldInvulnerable)
+        assertEquals(25_000L, shieldEngine.currentHp(outpost.zoneId))
     }
 
     @Test
-    fun `INV-ZONE-005 root-zone creation serializes overlaps, blocks Mothership hijacking, enforces size caps, and blocks parent delete over child leases`() = runBlocking {
+    fun `INV-ZONE-005 root-zone creation serializes overlaps, blocks Mothership hijacking, enforces anti-rugpull eviction and ban guards`() = runBlocking {
         val admin = UUID.randomUUID()
         val leaderA = UUID.randomUUID()
         val leaderB = UUID.randomUUID()
@@ -366,7 +472,7 @@ class ZonePostgresConcurrencyIntegrationTest {
         val winner = raceResults.first { it.success }.data!!
         assertEquals(ZoneService.defaultPriorityFor(ZoneType.GUILD_OUTPOST), winner.priority)
 
-        // 4. Parent deletion MUST be blocked while a child subzone has an active/grace lease!
+        // 4. Anti-Rugpull Suite (INV-ZONE-005):
         val winnerLeader = if (winner.ownerGuildId == guildA.guildId) leaderA else leaderB
         val childCabin = zoneService.createSubzone(
             actorUuid = winnerLeader, isAdmin = false, parentZoneId = winner.zoneId,
@@ -380,12 +486,124 @@ class ZonePostgresConcurrencyIntegrationTest {
             duration = Duration.ofMinutes(5), graceDuration = Duration.ofMinutes(5)
         ).data!!
 
-        val deleteBlocked = zoneService.deleteZone(winnerLeader, false, winner.zoneId)
-        assertFalse(deleteBlocked.success, "Deleting parent zone while child cabin has active/grace lease must be blocked")
+        // Parent deletion blocked while child lease active
+        assertFalse(zoneService.deleteZone(winnerLeader, false, winner.zoneId).success)
+        // Landlord banning tenant on cabin OR parent ship blocked while active/grace lease exists!
+        assertFalse(zoneService.banPlayer(winnerLeader, false, childCabin.zoneId, tenant, "rugpull").success)
+        assertFalse(zoneService.banPlayer(winnerLeader, false, winner.zoneId, tenant, "parent rugpull").success)
 
-        // After lease is revoked, parent deletion succeeds cleanly
-        assertTrue(zoneService.revokeLease(winnerLeader, false, lease.leaseId).success)
+        // Landlord revoking ACTIVE exclusive CABIN_LEASE transitions into EVICTION_GRACE (>= 24h), NOT immediate revoke!
+        val landlordEarlyEnd = zoneService.revokeLease(winnerLeader, false, lease.leaseId)
+        assertTrue(landlordEarlyEnd.success)
+        val refreshedLease = zoneCache.snapshot().leasesByZone[childCabin.zoneId]!!.first { it.leaseId == lease.leaseId }
+        assertEquals(LeasePhase.EVICTION_GRACE, refreshedLease.phaseAt(Instant.now().plusSeconds(1)))
+
+        // Landlord trying to revoke AGAIN during EVICTION_GRACE is REJECTED!
+        assertFalse(
+            zoneService.revokeLease(winnerLeader, false, lease.leaseId).success,
+            "Landlord must not cut short tenant EVICTION_GRACE window"
+        )
+        // Parent deletion and tenant ban remain blocked during EVICTION_GRACE!
+        assertFalse(zoneService.deleteZone(winnerLeader, false, winner.zoneId).success)
+        assertFalse(zoneService.banPlayer(winnerLeader, false, winner.zoneId, tenant, "grace ban").success)
+
+        // Tenant voluntary self-cancellation succeeds immediately -> landlord can now delete parent zone cleanly!
+        assertTrue(zoneService.revokeLease(tenant, false, lease.leaseId).success)
         assertTrue(zoneService.deleteZone(winnerLeader, false, winner.zoneId).success)
+    }
+
+    @Test
+    fun `2nd-pass DB hardening enforces subzone lease role rules, subzone BREACHED block, matured schedule promotion, removeAcl, and guild cap`() = runBlocking {
+        val leader = UUID.randomUUID()
+        val tenant = UUID.randomUUID()
+        users.upsertOnJoin(leader, "HardeningLeader")
+        users.upsertOnJoin(tenant, "HardeningTenant")
+        val guild = socialService.createGuild(leader, "Bulwark", "BLWK").data!!
+
+        val ship = zoneService.createRootZone(
+            actorUuid = leader, isAdmin = false, rawZoneKey = "bulwark_ship_0", rawDisplayName = "Bulwark 0",
+            zoneType = ZoneType.GUILD_SHIP, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 60, 0, 50, 90, 50), ownerGuildId = guild.guildId
+        ).data!!
+        val bay = zoneService.createSubzone(
+            actorUuid = leader, isAdmin = false, parentZoneId = ship.zoneId,
+            rawZoneKey = "bulwark_bay", rawDisplayName = "Engine Bay",
+            subzoneRole = SubzoneRole.MODULE_BAY, bounds = ZoneBounds.Aabb3D(5, 65, 5, 15, 75, 15)
+        ).data!!
+        val cabin = zoneService.createSubzone(
+            actorUuid = leader, isAdmin = false, parentZoneId = ship.zoneId,
+            rawZoneKey = "bulwark_cabin", rawDisplayName = "Cabin",
+            subzoneRole = SubzoneRole.CABIN, bounds = ZoneBounds.Aabb3D(20, 65, 20, 30, 75, 30)
+        ).data!!
+
+        // 1. Subzone role lease restrictions (High #6)
+        assertFalse(
+            zoneService.grantLease(leader, false, bay.zoneId, tenant, LeaseType.CABIN_LEASE, Duration.ofHours(1)).success,
+            "CABIN_LEASE must be rejected on MODULE_BAY"
+        )
+        assertFalse(
+            zoneService.grantLease(leader, false, cabin.zoneId, tenant, LeaseType.DOCK_LEASE, Duration.ofHours(1)).success,
+            "DOCK_LEASE must be rejected on CABIN"
+        )
+
+        // 2. Non-admin GUILD_SUBZONE direct BREACHED / SHIELD_ENGAGED forbidden (Critical #2)
+        assertFalse(
+            zoneService.transitionOperationalState(leader, false, cabin.zoneId, ZoneOperationalState.BREACHED, ZoneStateReason.MANUAL).success
+        )
+        assertFalse(
+            zoneService.transitionOperationalState(leader, false, cabin.zoneId, ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.DUEL).success
+        )
+
+        // 3. Matured pending Shield Timer auto-promotes on subsequent scheduleShieldWindow call (Medium #11)
+        assertTrue(
+            zoneService.scheduleShieldWindow(leader, false, ship.zoneId, dayMask = 64, startMinuteUtc = 600, durationMinutes = 90).success
+        )
+        // Backdate pending_effective_at into the past so it is matured in PostgreSQL
+        db!!.dbQuery {
+            val jdbc = connection.connection as Connection
+            jdbc.prepareStatement("UPDATE zone_shield_schedules SET pending_effective_at = NOW() - INTERVAL '1 hour' WHERE zone_id = ?").use { stmt ->
+                stmt.setObject(1, ship.zoneId)
+                stmt.executeUpdate()
+            }
+        }
+        val secondSchedule = zoneService.scheduleShieldWindow(leader, false, ship.zoneId, dayMask = 32, startMinuteUtc = 900, durationMinutes = 120)
+        assertTrue(secondSchedule.success)
+        val promoted = secondSchedule.data!!
+        assertEquals(64, promoted.activeDayMask)
+        assertEquals(600, promoted.activeStartMinuteUtc)
+        assertEquals(90, promoted.activeDurationMinutes)
+        assertEquals(32, promoted.pendingDayMask)
+
+        // 4. setAcl + removeAcl cleanly removes ACL from DB & snapshot (Medium #12)
+        assertTrue(
+            zoneService.setAcl(leader, false, ship.zoneId, ZoneAclSubjectType.PLAYER, tenant, null, ZonePermission.ENTRY.bit, AclEffect.ALLOW).success
+        )
+        assertEquals(1, zoneCache.snapshot().aclsByZone[ship.zoneId]?.size)
+        assertTrue(
+            zoneService.removeAcl(leader, false, ship.zoneId, ZoneAclSubjectType.PLAYER, tenant, null).success
+        )
+        assertTrue(zoneCache.snapshot().aclsByZone[ship.zoneId].isNullOrEmpty())
+
+        // 5. Guild root zone cap (MAX_ROOT_ZONES_PER_GUILD = 8): 7 more succeed (total 8), 9th rejected!
+        for (i in 1 until ZoneService.MAX_ROOT_ZONES_PER_GUILD) {
+            val ox = i * 100
+            assertTrue(
+                zoneService.createRootZone(
+                    actorUuid = leader, isAdmin = false, rawZoneKey = "bulwark_ship_$i", rawDisplayName = "Bulwark $i",
+                    zoneType = ZoneType.GUILD_OUTPOST, dimensionId = "minecraft:overworld",
+                    bounds = ZoneBounds.Aabb3D(ox, 60, 0, ox + 20, 80, 20), ownerGuildId = guild.guildId
+                ).success,
+                "Zone #$i within cap must succeed"
+            )
+        }
+        assertFalse(
+            zoneService.createRootZone(
+                actorUuid = leader, isAdmin = false, rawZoneKey = "bulwark_ship_overflow", rawDisplayName = "Overflow",
+                zoneType = ZoneType.GUILD_OUTPOST, dimensionId = "minecraft:overworld",
+                bounds = ZoneBounds.Aabb3D(900, 60, 0, 920, 80, 20), ownerGuildId = guild.guildId
+            ).success,
+            "9th root zone exceeding MAX_ROOT_ZONES_PER_GUILD must be rejected"
+        )
     }
 
     @Test
@@ -411,5 +629,9 @@ class ZonePostgresConcurrencyIntegrationTest {
         )
         assertTrue(created.success)
         assertEquals("mothership_reborn", evaluator.primaryZoneAt("minecraft:overworld", 0.0, 64.0, 0.0)?.zoneKey)
+        // Mothership initializes invulnerable 50,000 HP shield schedule cleanly after V8 re-apply!
+        val msShield = zoneCache.snapshot().shieldSchedulesByZone[created.data!!.zoneId]!!
+        assertTrue(msShield.shieldInvulnerable)
+        assertEquals(ZoneService.MOTHERSHIP_DEFAULT_SHIELD_MAX_HP, msShield.shieldMaxHp)
     }
 }

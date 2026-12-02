@@ -13,7 +13,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable
 import prd.minecraft.suit.world.ZoneBoundaryGuard
 
 /**
- * Blocks piston pushing/pulling across protected zone boundaries (`C-2`, `INV-ZONE-001`).
+ * Blocks piston pushing/pulling across protected zone boundaries while shadowing `pistonDirection`
+ * so retracting sticky pistons flush inside a zone border never falsely check the cell behind the piston (`C-2`, `INV-ZONE-001`).
  */
 @Mixin(PistonStructureResolver::class)
 abstract class ZonePistonMixin {
@@ -24,6 +25,10 @@ abstract class ZonePistonMixin {
     @Shadow
     @Final
     private lateinit var pistonPos: BlockPos
+
+    @Shadow
+    @Final
+    private lateinit var pistonDirection: Direction
 
     @Shadow
     @Final
@@ -40,7 +45,7 @@ abstract class ZonePistonMixin {
     @Inject(method = ["resolve"], at = [At("RETURN")], cancellable = true)
     private fun suitBlockCrossBoundaryPiston(cir: CallbackInfoReturnable<Boolean>) {
         if (!cir.returnValue) return
-        if (!ZoneBoundaryGuard.allowPistonMove(level, pistonPos, pushDirection, toPush, toDestroy)) {
+        if (!ZoneBoundaryGuard.allowPistonMove(level, pistonPos, pistonDirection, pushDirection, toPush, toDestroy)) {
             toPush.clear()
             toDestroy.clear()
             cir.setReturnValue(false)

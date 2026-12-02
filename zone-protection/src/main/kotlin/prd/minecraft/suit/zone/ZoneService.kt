@@ -21,7 +21,8 @@ import java.util.UUID
  */
 class ZoneService(
     private val db: DatabaseHandle,
-    private val snapshotCache: ZoneSnapshotCache
+    private val snapshotCache: ZoneSnapshotCache,
+    private val shieldCombatEngine: ZoneShieldCombatEngine? = null
 ) {
     // -------------------------------------------------------------------------
     // Zone Creation & Subzone Subdivision (INV-ZONE-005)
@@ -80,6 +81,12 @@ class ZoneService(
                     if (!isAdmin && (actorUuid == null || !hasGuildPermission(jdbc, actorUuid, ownerGuildId, leaderUuid, GuildPermission.ZONE_MANAGE))) {
                         return@dbQuery ZoneActionResult.fail("길드 구역 관리(ZONE_MANAGE) 권한이 없습니다.")
                     }
+                    if (!isAdmin) {
+                        val rootCount = countGuildRootZones(jdbc, ownerGuildId)
+                        if (rootCount >= MAX_ROOT_ZONES_PER_GUILD) {
+                            return@dbQuery ZoneActionResult.fail("길드당 최대 루트 구역 개수(${MAX_ROOT_ZONES_PER_GUILD}개)를 초과할 수 없습니다.")
+                        }
+                    }
                 }
 
                 // Serialize bounded root-zone creation per dimension and forbid 3D overlap across root zones (INV-ZONE-005)
@@ -137,17 +144,23 @@ class ZoneService(
                     createdBy = actorUuid
                 )
 
-                // Initialize default Shield Timer schedule for siegeable guild roots (GUILD_SHIP / GUILD_OUTPOST)
-                if (zoneType.isSiegeableGuildRoot()) {
+                // Initialize Protoss Plasma Shield schedule for guild roots & Mothership (Mothership defaults invulnerable until Cataclysm event)
+                if (zoneType.isSiegeableGuildRoot() || zoneType == ZoneType.MOTHERSHIP) {
+                    val isMothership = zoneType == ZoneType.MOTHERSHIP
+                    val initMaxHp = if (isMothership) MOTHERSHIP_DEFAULT_SHIELD_MAX_HP else ZoneShieldEvaluator.DEFAULT_SHIELD_MAX_HP
                     jdbc.prepareStatement(
                         """
                         INSERT INTO zone_shield_schedules
-                            (zone_id, active_day_mask, active_start_minute_utc, active_duration_minutes, war_grace_hours, updated_by, updated_at)
-                        VALUES (?, 127, 720, 120, 24, ?, NOW())
+                            (zone_id, active_day_mask, active_start_minute_utc, active_duration_minutes,
+                             war_grace_hours, shield_max_hp, shield_hp, shield_invulnerable, updated_by, updated_at)
+                        VALUES (?, 127, 720, 120, 24, ?, ?, ?, ?, NOW())
                         """.trimIndent()
                     ).use { stmt ->
                         stmt.setObject(1, zoneId)
-                        stmt.setObject(2, actorUuid)
+                        stmt.setLong(2, initMaxHp)
+                        stmt.setLong(3, initMaxHp)
+                        stmt.setBoolean(4, isMothership)
+                        stmt.setObject(5, actorUuid)
                         stmt.executeUpdate()
                     }
                 }
@@ -254,6 +267,9 @@ class ZoneService(
                 }
 
                 val siblings = loadChildZones(jdbc, parentZoneId)
+                if (!isAdmin && siblings.size >= MAX_SUBZONES_PER_PARENT) {
+                    return@dbQuery ZoneActionResult.fail("부모 구역당 최대 하위 구역 개수(${MAX_SUBZONES_PER_PARENT}개)를 초과할 수 없습니다.")
+                }
                 for (sibling in siblings) {
                     if (sibling.bounds.overlaps(bounds)) {
                         return@dbQuery ZoneActionResult.fail(
@@ -479,6 +495,72 @@ class ZoneService(
         return result
     }
 
+    suspend fun removeAcl(
+        actorUuid: UUID,
+        isAdmin: Boolean,
+        zoneId: UUID,
+        subjectType: ZoneAclSubjectType,
+        subjectId: UUID?,
+        subjectSubId: UUID?,
+        effect: AclEffect? = null
+    ): ZoneActionResult<Unit> {
+        val result: ZoneActionResult<Unit> = db.dbQuery {
+            val jdbc = connection.connection as Connection
+            val preGuildId = findZoneOwnerGuildId(jdbc, zoneId)
+            val leaderUuid = if (preGuildId != null) lockGuildLeader(jdbc, preGuildId) else null
+            val zone = lockZoneForUpdate(jdbc, zoneId)
+                ?: return@dbQuery ZoneActionResult.fail("존재하지 않는 구역입니다.")
+            if (!canManageZone(jdbc, actorUuid, isAdmin, zone, leaderUuid)) {
+                return@dbQuery ZoneActionResult.fail("구역 ACL을 제거할 권한이 없습니다.")
+            }
+
+            val deleted = if (effect != null) {
+                jdbc.prepareStatement(
+                    """
+                    DELETE FROM zone_acls
+                    WHERE zone_id = ?
+                      AND subject_type = ?
+                      AND subject_id IS NOT DISTINCT FROM ?
+                      AND subject_sub_id IS NOT DISTINCT FROM ?
+                      AND effect = ?
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setObject(1, zoneId)
+                    stmt.setString(2, subjectType.name)
+                    stmt.setObject(3, subjectId)
+                    stmt.setObject(4, subjectSubId)
+                    stmt.setString(5, effect.name)
+                    stmt.executeUpdate()
+                }
+            } else {
+                jdbc.prepareStatement(
+                    """
+                    DELETE FROM zone_acls
+                    WHERE zone_id = ?
+                      AND subject_type = ?
+                      AND subject_id IS NOT DISTINCT FROM ?
+                      AND subject_sub_id IS NOT DISTINCT FROM ?
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setObject(1, zoneId)
+                    stmt.setString(2, subjectType.name)
+                    stmt.setObject(3, subjectId)
+                    stmt.setObject(4, subjectSubId)
+                    stmt.executeUpdate()
+                }
+            }
+            if (deleted == 0) {
+                ZoneActionResult.fail("일치하는 구역 ACL 항목을 찾을 수 없습니다.")
+            } else {
+                ZoneActionResult.ok("구역 '${zone.zoneKey}'의 ACL 항목(${deleted}건)을 제거했습니다.")
+            }
+        }
+        if (result.success) {
+            snapshotCache.refreshFromDatabase(db)
+        }
+        return result
+    }
+
     suspend fun banPlayer(
         actorUuid: UUID,
         isAdmin: Boolean,
@@ -505,6 +587,12 @@ class ZoneService(
             }
             if (leaderUuid == targetUserUuid && !isAdmin) {
                 return@dbQuery ZoneActionResult.fail("길드장은 자신의 길드 구역에서 추방할 수 없습니다.")
+            }
+            // Anti-Landlord-Rugpull (INV-ZONE-005): cannot ban an active or EVICTION_GRACE exclusive tenant from the zone or its parent
+            if (!isAdmin && hasUserExclusiveLeaseInSubtree(jdbc, zoneId, targetUserUuid)) {
+                return@dbQuery ZoneActionResult.fail(
+                    "활성 또는 반출 유예 중인 단독 임대 세입자는 물품 회수 기간 동안 추방할 수 없습니다 (INV-ZONE-005)."
+                )
             }
 
             if (duration == null) {
@@ -620,8 +708,20 @@ class ZoneService(
             if (!canManageZone(jdbc, actorUuid, isAdmin, zone, leaderUuid)) {
                 return@dbQuery ZoneActionResult.fail("임대권/승선권을 발급할 권한이 없습니다.")
             }
-            if (leaseType.isExclusiveSubzoneLease() && zone.zoneType != ZoneType.GUILD_SUBZONE) {
-                return@dbQuery ZoneActionResult.fail("객실/도크 단독 임대는 하위 구역(GUILD_SUBZONE)에만 발급할 수 있습니다.")
+            if (leaseType.isExclusiveSubzoneLease()) {
+                if (zone.zoneType != ZoneType.GUILD_SUBZONE) {
+                    return@dbQuery ZoneActionResult.fail("객실/도크 단독 임대는 하위 구역(GUILD_SUBZONE)에만 발급할 수 있습니다.")
+                }
+                val validRole = when (leaseType) {
+                    LeaseType.CABIN_LEASE -> zone.subzoneRole == SubzoneRole.CABIN || zone.subzoneRole == SubzoneRole.GENERAL
+                    LeaseType.DOCK_LEASE -> zone.subzoneRole == SubzoneRole.DOCK
+                    LeaseType.BOARDING_PASS -> true
+                }
+                if (!validRole) {
+                    return@dbQuery ZoneActionResult.fail(
+                        "${leaseType.name}은(는) ${zone.subzoneRole?.name} 역할 구획(MODULE_BAY/VAULT 등)에 발급할 수 없습니다 (INV-ZONE-004)."
+                    )
+                }
             }
 
             // Exclusive subzone lease concurrency guard (INV-ZONE-005): at most 1 active or grace tenant!
@@ -702,6 +802,13 @@ class ZoneService(
         return result
     }
 
+    /**
+     * Terminates a lease while strictly enforcing `INV-ZONE-005` anti-rugpull protection:
+     * - Tenant self-cancellation, admin override, or non-exclusive `BOARDING_PASS`: immediate revocation (`revoked_at = NOW()`).
+     * - Landlord terminating an exclusive `CABIN_LEASE`/`DOCK_LEASE`:
+     *   - While `ACTIVE`: transitions immediately into `EVICTION_GRACE` (`expires_at = NOW()`, preserving >= 24h `WITHDRAW_ONLY` grace).
+     *   - While already in `EVICTION_GRACE`: REJECTED so the landlord cannot strip the tenant's withdrawal window to loot chests!
+     */
     suspend fun revokeLease(actorUuid: UUID, isAdmin: Boolean, leaseId: UUID): ZoneActionResult<Unit> {
         val result: ZoneActionResult<Unit> = db.dbQuery {
             val jdbc = connection.connection as Connection
@@ -729,17 +836,56 @@ class ZoneService(
                 return@dbQuery ZoneActionResult.fail("임대권을 해지할 권한이 없습니다.")
             }
 
-            val updated = jdbc.prepareStatement(
-                "UPDATE zone_leases SET revoked_at = NOW() WHERE lease_id = ? AND revoked_at IS NULL"
+            // Lock and inspect current lease phase under zone lock
+            data class LockedLeaseRow(val type: LeaseType, val expiresAt: Instant, val graceEndsAt: Instant, val revokedAt: Instant?)
+            val row = jdbc.prepareStatement(
+                "SELECT lease_type, expires_at, grace_ends_at, revoked_at FROM zone_leases WHERE lease_id = ? FOR UPDATE"
             ).use { stmt ->
                 stmt.setObject(1, leaseId)
-                stmt.executeUpdate()
+                stmt.executeQuery().use { rs ->
+                    if (!rs.next()) null else LockedLeaseRow(
+                        type = LeaseType.valueOf(rs.getString("lease_type")),
+                        expiresAt = rs.getTimestamp("expires_at").toInstant(),
+                        graceEndsAt = rs.getTimestamp("grace_ends_at").toInstant(),
+                        revokedAt = rs.getTimestamp("revoked_at")?.toInstant()
+                    )
+                }
+            } ?: return@dbQuery ZoneActionResult.fail("임대권을 찾을 수 없습니다.")
+
+            if (row.revokedAt != null) {
+                return@dbQuery ZoneActionResult.fail("이미 해지된 임대권입니다.")
             }
-            if (updated == 0) {
-                ZoneActionResult.fail("이미 해지된 임대권입니다.")
-            } else {
+
+            val now = fetchDbNow(jdbc)
+            val immediateRevokeAllowed = isTenant || isAdmin || !row.type.isExclusiveSubzoneLease() || !now.isBefore(row.graceEndsAt)
+            if (immediateRevokeAllowed) {
+                jdbc.prepareStatement("UPDATE zone_leases SET revoked_at = NOW() WHERE lease_id = ?").use { stmt ->
+                    stmt.setObject(1, leaseId)
+                    stmt.executeUpdate()
+                }
                 recordAudit(jdbc, zoneId, "LEASE_REVOKED", actorUuid, tenantUuid, """{"leaseId":"$leaseId"}""")
                 ZoneActionResult.ok("임대권을 해지했습니다.")
+            } else if (!now.isBefore(row.expiresAt)) {
+                // Already in EVICTION_GRACE: landlord MUST NOT cut short tenant's WITHDRAW_ONLY window!
+                ZoneActionResult.fail("세입자 반출 유예(EVICTION_GRACE) 기간 중에는 임대인이 임대를 강제 종료할 수 없습니다 (INV-ZONE-005).")
+            } else {
+                // Landlord terminating ACTIVE exclusive lease -> cleanly enters EVICTION_GRACE with >= DEFAULT_EVICTION_GRACE
+                val contractedGrace = Duration.between(row.expiresAt, row.graceEndsAt)
+                val effectiveGrace = if (contractedGrace > DEFAULT_EVICTION_GRACE) contractedGrace else DEFAULT_EVICTION_GRACE
+                jdbc.prepareStatement(
+                    """
+                    UPDATE zone_leases
+                    SET expires_at = NOW(),
+                        grace_ends_at = NOW() + (? * INTERVAL '1 millisecond')
+                    WHERE lease_id = ?
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setLong(1, effectiveGrace.toMillis())
+                    stmt.setObject(2, leaseId)
+                    stmt.executeUpdate()
+                }
+                recordAudit(jdbc, zoneId, "LEASE_EVICTION_STARTED", actorUuid, tenantUuid, """{"leaseId":"$leaseId","graceHours":${effectiveGrace.toHours()}}""")
+                ZoneActionResult.ok("단독 임대 조기 종료: 세입자 보호를 위해 ${effectiveGrace.toHours()}시간 반출 유예(WITHDRAW_ONLY) 상태로 전환되었습니다.")
             }
         }
         if (result.success) {
@@ -883,24 +1029,42 @@ class ZoneService(
                 INSERT INTO zone_shield_schedules
                     (zone_id, active_day_mask, active_start_minute_utc, active_duration_minutes,
                      pending_day_mask, pending_start_minute_utc, pending_duration_minutes, pending_effective_at,
-                     war_grace_hours, updated_by, updated_at)
-                VALUES (?, 127, 720, 120, ?, ?, ?, NOW() + INTERVAL '48 hours', 24, ?, NOW())
+                     war_grace_hours, shield_max_hp, shield_hp, shield_invulnerable, updated_by, updated_at)
+                VALUES (?, 127, 720, 120, ?, ?, ?, NOW() + INTERVAL '48 hours', 24, ?, ?, FALSE, ?, NOW())
                 ON CONFLICT (zone_id) DO UPDATE
-                    SET pending_day_mask = EXCLUDED.pending_day_mask,
+                    SET active_day_mask = CASE
+                            WHEN zone_shield_schedules.pending_effective_at IS NOT NULL AND zone_shield_schedules.pending_effective_at <= NOW()
+                            THEN zone_shield_schedules.pending_day_mask
+                            ELSE zone_shield_schedules.active_day_mask
+                        END,
+                        active_start_minute_utc = CASE
+                            WHEN zone_shield_schedules.pending_effective_at IS NOT NULL AND zone_shield_schedules.pending_effective_at <= NOW()
+                            THEN zone_shield_schedules.pending_start_minute_utc
+                            ELSE zone_shield_schedules.active_start_minute_utc
+                        END,
+                        active_duration_minutes = CASE
+                            WHEN zone_shield_schedules.pending_effective_at IS NOT NULL AND zone_shield_schedules.pending_effective_at <= NOW()
+                            THEN zone_shield_schedules.pending_duration_minutes
+                            ELSE zone_shield_schedules.active_duration_minutes
+                        END,
+                        pending_day_mask = EXCLUDED.pending_day_mask,
                         pending_start_minute_utc = EXCLUDED.pending_start_minute_utc,
                         pending_duration_minutes = EXCLUDED.pending_duration_minutes,
                         pending_effective_at = NOW() + INTERVAL '48 hours',
                         updated_by = EXCLUDED.updated_by,
                         updated_at = NOW()
                 RETURNING active_day_mask, active_start_minute_utc, active_duration_minutes,
-                          pending_day_mask, pending_start_minute_utc, pending_duration_minutes, pending_effective_at, war_grace_hours
+                          pending_day_mask, pending_start_minute_utc, pending_duration_minutes, pending_effective_at,
+                          war_grace_hours, shield_max_hp, shield_hp, shield_reboot_locked_until, shield_invulnerable
                 """.trimIndent()
             ).use { stmt ->
                 stmt.setObject(1, zoneId)
                 stmt.setInt(2, dayMask)
                 stmt.setInt(3, startMinuteUtc)
                 stmt.setInt(4, durationMinutes)
-                stmt.setObject(5, actorUuid)
+                stmt.setLong(5, ZoneShieldEvaluator.DEFAULT_SHIELD_MAX_HP)
+                stmt.setLong(6, ZoneShieldEvaluator.DEFAULT_SHIELD_MAX_HP)
+                stmt.setObject(7, actorUuid)
                 stmt.executeQuery().use { rs ->
                     rs.next()
                     ZoneShieldScheduleRecord(
@@ -912,7 +1076,11 @@ class ZoneService(
                         pendingStartMinuteUtc = rs.getInt("pending_start_minute_utc"),
                         pendingDurationMinutes = rs.getInt("pending_duration_minutes"),
                         pendingEffectiveAt = rs.getTimestamp("pending_effective_at").toInstant(),
-                        warGraceHours = rs.getInt("war_grace_hours")
+                        warGraceHours = rs.getInt("war_grace_hours"),
+                        shieldMaxHp = rs.getLong("shield_max_hp"),
+                        shieldHp = rs.getLong("shield_hp"),
+                        shieldRebootLockedUntil = rs.getTimestamp("shield_reboot_locked_until")?.toInstant(),
+                        shieldInvulnerable = rs.getBoolean("shield_invulnerable")
                     )
                 }
             }
@@ -926,12 +1094,12 @@ class ZoneService(
     }
 
     /**
-     * Transitions a zone's [ZoneOperationalState] while strictly enforcing `INV-ZONE-004`:
-     * - For `GUILD_SHIP`/`GUILD_OUTPOST`, entering [ZoneOperationalState.BREACHED] is ONLY permitted via:
-     *   1. `ZoneStateReason.DUEL` (explicit stake duel), OR
-     *   2. `ZoneStateReason.WAR_SHIELD_TIMER` verified in PostgreSQL against `guild_diplomacy` (`WAR` past `war_grace_hours`)
-     *      AND `zone_shield_schedules` (current UTC time inside active vulnerability window), OR
-     *   3. `ZoneStateReason.ADMIN_OVERRIDE` with `isAdmin = true`.
+     * Transitions a zone's [ZoneOperationalState] while strictly enforcing `INV-ZONE-004` & Protoss Plasma Shield rules:
+     * - For ANY guild zone (`GUILD_SHIP`, `GUILD_OUTPOST`, `GUILD_SUBZONE`), non-admin `MANUAL` transition to
+     *   `SHIELD_ENGAGED` or `BREACHED` is strictly forbidden (subzones inherit parent state; blocks landlord cabin rugpull).
+     * - Under `WAR_SHIELD_TIMER`, an enemy warring guild member opens siege into `SHIELD_ENGAGED` (if `shield_hp > 0`)
+     *   or `BREACHED` (only once `shield_hp == 0`), always bounded by `remainingVulnerabilityDuration`.
+     * - Defenders cannot cancel active `SHIELD_ENGAGED`, `BREACHED`, or `DUEL_COMBAT` early via `MANUAL`.
      */
     suspend fun transitionOperationalState(
         actorUuid: UUID?,
@@ -959,12 +1127,14 @@ class ZoneService(
                 zone.operationalState
             }
 
-            // Prevent defenders from canceling an active BREACHED or DUEL_COMBAT state early via MANUAL override (INV-ZONE-004)
-            if ((currentEffectiveState == ZoneOperationalState.BREACHED || currentEffectiveState == ZoneOperationalState.DUEL_COMBAT) &&
+            // Prevent defenders from canceling an active SHIELD_ENGAGED, BREACHED, or DUEL_COMBAT state early via MANUAL (INV-ZONE-004)
+            if ((currentEffectiveState == ZoneOperationalState.SHIELD_ENGAGED ||
+                    currentEffectiveState == ZoneOperationalState.BREACHED ||
+                    currentEffectiveState == ZoneOperationalState.DUEL_COMBAT) &&
                 targetState != currentEffectiveState &&
                 !(isAdmin && reason == ZoneStateReason.ADMIN_OVERRIDE)
             ) {
-                val warAlreadyEnded = currentEffectiveState == ZoneOperationalState.BREACHED &&
+                val warAlreadyEnded = (currentEffectiveState == ZoneOperationalState.BREACHED || currentEffectiveState == ZoneOperationalState.SHIELD_ENGAGED) &&
                     zone.stateReason == ZoneStateReason.WAR_SHIELD_TIMER &&
                     zone.ownerGuildId != null &&
                     !hasAnyActiveWar(jdbc, zone.ownerGuildId)
@@ -975,9 +1145,20 @@ class ZoneService(
                 }
             }
 
+            // Subzones inherit siege/combat states from their parent root; forbid non-admin direct siege transitions on subzones!
+            if (zone.zoneType == ZoneType.GUILD_SUBZONE &&
+                (targetState == ZoneOperationalState.BREACHED || targetState == ZoneOperationalState.SHIELD_ENGAGED) &&
+                !(isAdmin && reason == ZoneStateReason.ADMIN_OVERRIDE)
+            ) {
+                return@dbQuery ZoneActionResult.fail(
+                    "하위 구역(GUILD_SUBZONE)은 직접 ${targetState.name} 상태로 전환할 수 없으며 부모 구역의 방어막 상태를 상속합니다 (INV-ZONE-005)."
+                )
+            }
+
             var effectiveDuration: Duration? = duration
 
-            if (targetState == ZoneOperationalState.BREACHED && zone.zoneType.isSiegeableGuildRoot()) {
+            val isSiegeTarget = targetState == ZoneOperationalState.BREACHED || targetState == ZoneOperationalState.SHIELD_ENGAGED
+            if (isSiegeTarget && zone.zoneType.isSiegeableGuildRoot()) {
                 when (reason) {
                     ZoneStateReason.ADMIN_OVERRIDE -> {
                         if (!isAdmin) return@dbQuery ZoneActionResult.fail("관리자만 ADMIN_OVERRIDE를 사용할 수 있습니다.")
@@ -995,19 +1176,30 @@ class ZoneService(
                             ?: return@dbQuery ZoneActionResult.fail("방어막 취약 시간대 스케줄이 설정되지 않았습니다.")
                         val relevantWarUpdatedAt = if (isAdmin) {
                             findOldestActiveWarUpdatedAt(jdbc, ownerGuildId)
-                                ?: return@dbQuery ZoneActionResult.fail("활성 전쟁(WAR)이 없어 BREACHED로 전환할 수 없습니다 (INV-ZONE-004).")
+                                ?: return@dbQuery ZoneActionResult.fail("활성 전쟁(WAR)이 없어 공성을 개시할 수 없습니다 (INV-ZONE-004).")
                         } else {
                             val caller = actorUuid
                                 ?: return@dbQuery ZoneActionResult.fail("전쟁 공성 전환에는 인증된 공격측 길드원 신원이 필요합니다.")
                             findActiveWarUpdatedAtForActor(jdbc, caller, ownerGuildId)
-                                ?: return@dbQuery ZoneActionResult.fail("대상 길드와 활성 전쟁(WAR) 중인 적대 길드원만 BREACHED 공성을 개시할 수 있습니다 (INV-ZONE-004).")
+                                ?: return@dbQuery ZoneActionResult.fail("대상 길드와 활성 전쟁(WAR) 중인 적대 길드원만 공성을 개시할 수 있습니다 (INV-ZONE-004).")
                         }
                         if (!ZoneShieldEvaluator.isWarPastGrace(relevantWarUpdatedAt, schedule.warGraceHours, now)) {
                             return@dbQuery ZoneActionResult.fail("전쟁 유예 시간(${schedule.warGraceHours}시간)이 아직 종료되지 않았습니다 (INV-ZONE-004).")
                         }
                         val remainingWindow = ZoneShieldEvaluator.remainingVulnerabilityDuration(schedule, now)
                             ?: return@dbQuery ZoneActionResult.fail("현재 시각은 방어측 방어막 취약 시간대(Shield Timer)가 아닙니다 (INV-ZONE-004).")
-                        // Strictly bound BREACHED duration to the remaining Shield Timer window (never permanent NULL!)
+
+                        // Protoss Plasma Shield invariant: cannot jump straight to BREACHED while Shield HP > 0!
+                        if (targetState == ZoneOperationalState.BREACHED && !schedule.shieldInvulnerable && schedule.shieldHp > 0L) {
+                            return@dbQuery ZoneActionResult.fail(
+                                "방어막 잔여 체력(${schedule.shieldHp}/${schedule.shieldMaxHp})이 남아 있습니다. 먼저 SHIELD_ENGAGED로 공성을 개시해 방어막을 파괴하세요!"
+                            )
+                        }
+                        if (schedule.shieldInvulnerable) {
+                            return@dbQuery ZoneActionResult.fail("영구 과충전(무적) 방어막 구역은 공성으로 전환할 수 없습니다.")
+                        }
+
+                        // Strictly bound siege duration to the remaining Shield Timer window (never permanent NULL!)
                         effectiveDuration = if (duration == null) {
                             remainingWindow
                         } else if (duration > remainingWindow) {
@@ -1017,7 +1209,7 @@ class ZoneService(
                         }
                     }
                     ZoneStateReason.MANUAL -> {
-                        return@dbQuery ZoneActionResult.fail("길드 함선/거점은 수동으로 BREACHED 전환할 수 없습니다 (INV-ZONE-004).")
+                        return@dbQuery ZoneActionResult.fail("길드 함선/거점은 수동으로 ${targetState.name} 전환할 수 없습니다 (INV-ZONE-004).")
                     }
                 }
             } else {
@@ -1076,6 +1268,351 @@ class ZoneService(
             ZoneActionResult.ok("구역 '${zone.zoneKey}'의 상태를 ${targetState.name}(으)로 전환했습니다.", targetState)
         }
         if (result.success) {
+            snapshotCache.refreshFromDatabase(db)
+        }
+        return result
+    }
+
+    // -------------------------------------------------------------------------
+    // Protoss Plasma Shield HP Persistence, Collapse & Resource-Powered Battery
+    // -------------------------------------------------------------------------
+
+    /**
+     * Asynchronously checkpoints in-memory shield HP to PostgreSQL without resetting a concurrent DB recharge
+     * (`shield_hp = LEAST(shield_max_hp, GREATEST(0, ?))`).
+     */
+    suspend fun persistShieldHpCheckpoint(zoneId: UUID, currentHp: Long) {
+        db.dbQuery {
+            val jdbc = connection.connection as Connection
+            jdbc.prepareStatement(
+                """
+                UPDATE zone_shield_schedules
+                SET shield_hp = LEAST(shield_max_hp, GREATEST(0, ?)),
+                    updated_at = NOW()
+                WHERE zone_id = ?
+                  AND shield_invulnerable = FALSE
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setLong(1, currentHp.coerceAtLeast(0L))
+                stmt.setObject(2, zoneId)
+                stmt.executeUpdate()
+            }
+        }
+    }
+
+    /**
+     * Atomically collapses a `SHIELD_ENGAGED` (or `DUEL_COMBAT`) zone to `BREACHED` when Protoss Shield HP reaches 0,
+     * setting a 30-second overload reboot lockout (`shield_reboot_locked_until`).
+     */
+    suspend fun collapseShieldToBreached(
+        zoneId: UUID,
+        nowOverride: Instant? = null
+    ): ZoneActionResult<ZoneOperationalState> {
+        val result: ZoneActionResult<ZoneOperationalState> = db.dbQuery {
+            val jdbc = connection.connection as Connection
+            val preGuildId = findZoneOwnerGuildId(jdbc, zoneId)
+            if (preGuildId != null) lockGuildLeader(jdbc, preGuildId)
+            val zone = lockZoneForUpdate(jdbc, zoneId)
+                ?: return@dbQuery ZoneActionResult.fail("존재하지 않는 구역입니다.")
+            val schedule = loadShieldSchedule(jdbc, zoneId)
+                ?: return@dbQuery ZoneActionResult.fail("방어막 스케줄이 존재하지 않습니다.")
+            if (schedule.shieldInvulnerable) {
+                return@dbQuery ZoneActionResult.fail("무적 방어막 구역은 붕괴되지 않습니다.")
+            }
+
+            val now = nowOverride ?: fetchDbNow(jdbc)
+            val effectiveState = if (zone.stateExpiresAt != null && !now.isBefore(zone.stateExpiresAt)) {
+                ZoneOperationalState.SAFE_HARBOR
+            } else {
+                zone.operationalState
+            }
+            if (effectiveState != ZoneOperationalState.SHIELD_ENGAGED && effectiveState != ZoneOperationalState.DUEL_COMBAT) {
+                return@dbQuery ZoneActionResult.fail("현재 방어막 교전 상태가 아닙니다 (${effectiveState.name}).")
+            }
+
+            val lockoutUntil = now.plus(ZoneShieldEvaluator.SHIELD_REBOOT_LOCKOUT)
+            jdbc.prepareStatement(
+                """
+                UPDATE zone_shield_schedules
+                SET shield_hp = 0,
+                    shield_reboot_locked_until = ?,
+                    updated_at = NOW()
+                WHERE zone_id = ?
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setTimestamp(1, Timestamp.from(lockoutUntil))
+                stmt.setObject(2, zoneId)
+                stmt.executeUpdate()
+            }
+
+            jdbc.prepareStatement(
+                """
+                UPDATE zones
+                SET operational_state = 'BREACHED',
+                    updated_at = NOW()
+                WHERE zone_id = ?
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setObject(1, zoneId)
+                stmt.executeUpdate()
+            }
+
+            recordAudit(jdbc, zoneId, "SHIELD_COLLAPSED", null, null, """{"lockoutSeconds":${ZoneShieldEvaluator.SHIELD_REBOOT_LOCKOUT.seconds}}""")
+            ZoneActionResult.ok("구역 '${zone.zoneKey}'의 프로토스 방어막이 붕괴되어 BREACHED 상태에 진입했습니다!", ZoneOperationalState.BREACHED)
+        }
+        if (result.success) {
+            shieldCombatEngine?.applyAuthoritativeHp(zoneId, 0L, shieldCombatEngine.maxHp(zoneId).coerceAtLeast(1L), invulnerable = false)
+            snapshotCache.refreshFromDatabase(db)
+        }
+        return result
+    }
+
+    /**
+     * Resource-powered Protoss Shield Battery recharge (`ADR-016`, `INV-CNC-002`):
+     * - No free auto-regen; defenders spend atomic `users.balance` coins (or future Phase 3B battery cells via [costProvider]).
+     * - Global lock DAG strictly preserved: `users FOR UPDATE` -> `guilds FOR UPDATE` -> `zones FOR UPDATE` -> `zone_shield_schedules`.
+     * - While `BREACHED`: enforces 30s overload lockout (`shield_reboot_locked_until`) and >= 25% minimum reboot threshold;
+     *   upon meeting both, immediately reboots the shield back into `SHIELD_ENGAGED` (if siege/duel window active) or `SAFE_HARBOR`.
+     */
+    suspend fun rechargeShieldBattery(
+        actorUuid: UUID,
+        isAdmin: Boolean,
+        zoneId: UUID,
+        requestedHp: Long,
+        costProvider: ShieldBatteryCostProvider = ShieldBatteryCostProvider.DEFAULT,
+        nowOverride: Instant? = null
+    ): ZoneActionResult<ShieldRechargeResult> {
+        if (requestedHp <= 0L || requestedHp > MAX_SHIELD_HP) {
+            return ZoneActionResult.fail("충전할 실드 HP는 1 이상 ${MAX_SHIELD_HP} 이하여야 합니다.")
+        }
+
+        val result: ZoneActionResult<ShieldRechargeResult> = db.dbQuery {
+            val jdbc = connection.connection as Connection
+            // Global lock order: 1. users (FOR UPDATE for atomic coin debit) -> 2. guilds -> 3. zones -> 4. zone_shield_schedules
+            val currentBalance = lockUserBalanceForUpdate(jdbc, actorUuid)
+                ?: return@dbQuery ZoneActionResult.fail("플레이어 계정을 찾을 수 없습니다.")
+
+            val preGuildId = findZoneOwnerGuildId(jdbc, zoneId)
+            val leaderUuid = if (preGuildId != null) lockGuildLeader(jdbc, preGuildId) else null
+            val zone = lockZoneForUpdate(jdbc, zoneId)
+                ?: return@dbQuery ZoneActionResult.fail("존재하지 않는 구역입니다.")
+
+            val authorized = isAdmin ||
+                canManageZone(jdbc, actorUuid, false, zone, leaderUuid) ||
+                (zone.ownerGuildId != null && isMemberOfGuild(jdbc, actorUuid, zone.ownerGuildId))
+            if (!authorized) {
+                return@dbQuery ZoneActionResult.fail("이 구역의 실드 배터리를 충전할 권한이 없습니다.")
+            }
+
+            val schedule = loadShieldScheduleForUpdate(jdbc, zoneId)
+                ?: return@dbQuery ZoneActionResult.fail("방어막 스케줄이 존재하지 않는 구역입니다.")
+            if (schedule.shieldInvulnerable || schedule.shieldMaxHp <= 0L) {
+                return@dbQuery ZoneActionResult.fail("영구 과충전(무적) 방어막은 별도 충전이 필요하지 않습니다.")
+            }
+
+            // Use the lower of DB HP and live combat HP if combat engine is actively taking hits
+            val effectiveCurrentHp = shieldCombatEngine?.currentHp(zoneId)?.coerceIn(0L, schedule.shieldHp) ?: schedule.shieldHp
+            val missingHp = (schedule.shieldMaxHp - effectiveCurrentHp).coerceAtLeast(0L)
+            if (missingHp <= 0L) {
+                return@dbQuery ZoneActionResult.fail("방어막이 이미 최대치(${schedule.shieldMaxHp} HP)입니다.")
+            }
+            val hpToAdd = requestedHp.coerceAtMost(missingHp)
+            val nextHp = effectiveCurrentHp + hpToAdd
+
+            val now = nowOverride ?: fetchDbNow(jdbc)
+            val isWindowStillActive = zone.stateExpiresAt == null || now.isBefore(zone.stateExpiresAt)
+            val currentEffectiveState = if (!isWindowStillActive) ZoneOperationalState.SAFE_HARBOR else zone.operationalState
+
+            var rebootedState: ZoneOperationalState? = null
+            if (currentEffectiveState == ZoneOperationalState.BREACHED) {
+                val lockedUntil = schedule.shieldRebootLockedUntil
+                if (!isAdmin && lockedUntil != null && now.isBefore(lockedUntil)) {
+                    val remainingSec = Duration.between(now, lockedUntil).seconds.coerceAtLeast(1L)
+                    return@dbQuery ZoneActionResult.fail(
+                        "방어막 붕괴 과부하 락아웃 중입니다 (${remainingSec}초 후 배터리 재가동 가능)."
+                    )
+                }
+                val minReboot = ZoneShieldEvaluator.minRebootHp(schedule.shieldMaxHp)
+                if (nextHp < minReboot) {
+                    return@dbQuery ZoneActionResult.fail(
+                        "붕괴된 방어막을 재가동하려면 최소 ${minReboot} HP(최대 실드의 25%) 이상 일괄 충전해야 합니다."
+                    )
+                }
+                rebootedState = if (isWindowStillActive &&
+                    (zone.stateReason == ZoneStateReason.WAR_SHIELD_TIMER || zone.stateReason == ZoneStateReason.DUEL)
+                ) {
+                    ZoneOperationalState.SHIELD_ENGAGED
+                } else {
+                    ZoneOperationalState.SAFE_HARBOR
+                }
+            }
+
+            val coinCost = if (isAdmin) {
+                0L
+            } else {
+                try {
+                    costProvider.calculateCoinCost(zone, hpToAdd)
+                } catch (_: ArithmeticException) {
+                    return@dbQuery ZoneActionResult.fail("실드 배터리 비용 계산 범위를 초과했습니다.")
+                }
+            }
+            if (coinCost < 0L) {
+                return@dbQuery ZoneActionResult.fail("실드 배터리 비용이 유효하지 않습니다.")
+            }
+            if (coinCost > 0L) {
+                if (currentBalance < coinCost) {
+                    return@dbQuery ZoneActionResult.fail("잔고가 부족합니다 (필요: ${coinCost} 코인, 보유: ${currentBalance} 코인).")
+                }
+                jdbc.prepareStatement("UPDATE users SET balance = balance - ? WHERE uuid = ? AND balance >= ?").use { stmt ->
+                    stmt.setLong(1, coinCost)
+                    stmt.setObject(2, actorUuid)
+                    stmt.setLong(3, coinCost)
+                    val debited = stmt.executeUpdate()
+                    if (debited == 0) {
+                        return@dbQuery ZoneActionResult.fail("잔고 차감에 실패했습니다.")
+                    }
+                }
+            }
+
+            jdbc.prepareStatement(
+                """
+                UPDATE zone_shield_schedules
+                SET shield_hp = ?,
+                    shield_reboot_locked_until = CASE WHEN ? THEN NULL ELSE shield_reboot_locked_until END,
+                    updated_by = ?,
+                    updated_at = NOW()
+                WHERE zone_id = ?
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setLong(1, nextHp)
+                stmt.setBoolean(2, rebootedState != null)
+                stmt.setObject(3, actorUuid)
+                stmt.setObject(4, zoneId)
+                stmt.executeUpdate()
+            }
+
+            if (rebootedState != null) {
+                jdbc.prepareStatement(
+                    """
+                    UPDATE zones
+                    SET operational_state = ?,
+                        updated_at = NOW()
+                    WHERE zone_id = ?
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setString(1, rebootedState.name)
+                    stmt.setObject(2, zoneId)
+                    stmt.executeUpdate()
+                }
+            }
+
+            val eventType = if (rebootedState != null) "SHIELD_REBOOTED" else "SHIELD_RECHARGED"
+            recordAudit(
+                jdbc,
+                zoneId,
+                eventType,
+                actorUuid,
+                null,
+                """{"addedHp":$hpToAdd,"currentHp":$nextHp,"maxHp":${schedule.shieldMaxHp},"cost":$coinCost,"rebooted":"${rebootedState?.name ?: ""}"}"""
+            )
+
+            val msg = if (rebootedState != null) {
+                "실드 배터리 ${hpToAdd} HP 충전(${coinCost} 코인)! 방어막이 ${rebootedState.name} 상태로 재가동되었습니다 (${nextHp}/${schedule.shieldMaxHp} HP)."
+            } else {
+                "실드 배터리 ${hpToAdd} HP 충전 완료(${coinCost} 코인): ${nextHp}/${schedule.shieldMaxHp} HP"
+            }
+            ZoneActionResult.ok(
+                msg,
+                ShieldRechargeResult(
+                    zoneId = zoneId,
+                    previousHp = effectiveCurrentHp,
+                    currentHp = nextHp,
+                    maxHp = schedule.shieldMaxHp,
+                    costPaid = coinCost,
+                    rebootedState = rebootedState
+                )
+            )
+        }
+
+        if (result.success && result.data != null) {
+            val d = result.data
+            shieldCombatEngine?.applyAuthoritativeHp(zoneId, d.currentHp, d.maxHp, invulnerable = false)
+            snapshotCache.refreshFromDatabase(db)
+        }
+        return result
+    }
+
+    /**
+     * Admin configuration for Protoss Plasma Shield capacity/invulnerability (also enables `ADR-012` Mothership Cataclysm defense events).
+     */
+    suspend fun configureShieldParams(
+        actorUuid: UUID,
+        isAdmin: Boolean,
+        zoneId: UUID,
+        maxHp: Long,
+        currentHp: Long = maxHp,
+        invulnerable: Boolean = false
+    ): ZoneActionResult<ZoneShieldScheduleRecord> {
+        if (!isAdmin) return ZoneActionResult.fail("방어막 용량 및 무적 모드는 관리자만 구성할 수 있습니다.")
+        if (maxHp !in 0L..MAX_SHIELD_HP) {
+            return ZoneActionResult.fail("최대 실드 HP는 0~${MAX_SHIELD_HP} 사이여야 합니다.")
+        }
+        val clampedHp = currentHp.coerceIn(0L, maxHp)
+
+        val result = db.dbQuery {
+            val jdbc = connection.connection as Connection
+            val preGuildId = findZoneOwnerGuildId(jdbc, zoneId)
+            if (preGuildId != null) lockGuildLeader(jdbc, preGuildId)
+            val zone = lockZoneForUpdate(jdbc, zoneId)
+                ?: return@dbQuery ZoneActionResult.fail("존재하지 않는 구역입니다.")
+
+            val updated = jdbc.prepareStatement(
+                """
+                INSERT INTO zone_shield_schedules
+                    (zone_id, active_day_mask, active_start_minute_utc, active_duration_minutes,
+                     war_grace_hours, shield_max_hp, shield_hp, shield_reboot_locked_until, shield_invulnerable, updated_by, updated_at)
+                VALUES (?, 127, 720, 120, 24, ?, ?, NULL, ?, ?, NOW())
+                ON CONFLICT (zone_id) DO UPDATE
+                    SET shield_max_hp = EXCLUDED.shield_max_hp,
+                        shield_hp = EXCLUDED.shield_hp,
+                        shield_reboot_locked_until = NULL,
+                        shield_invulnerable = EXCLUDED.shield_invulnerable,
+                        updated_by = EXCLUDED.updated_by,
+                        updated_at = NOW()
+                RETURNING active_day_mask, active_start_minute_utc, active_duration_minutes,
+                          pending_day_mask, pending_start_minute_utc, pending_duration_minutes, pending_effective_at,
+                          war_grace_hours, shield_max_hp, shield_hp, shield_reboot_locked_until, shield_invulnerable
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setObject(1, zoneId)
+                stmt.setLong(2, maxHp)
+                stmt.setLong(3, clampedHp)
+                stmt.setBoolean(4, invulnerable)
+                stmt.setObject(5, actorUuid)
+                stmt.executeQuery().use { rs ->
+                    rs.next()
+                    ZoneShieldScheduleRecord(
+                        zoneId = zoneId,
+                        activeDayMask = rs.getInt("active_day_mask"),
+                        activeStartMinuteUtc = rs.getInt("active_start_minute_utc"),
+                        activeDurationMinutes = rs.getInt("active_duration_minutes"),
+                        pendingDayMask = rs.getObject("pending_day_mask")?.let { (it as Number).toInt() },
+                        pendingStartMinuteUtc = rs.getObject("pending_start_minute_utc")?.let { (it as Number).toInt() },
+                        pendingDurationMinutes = rs.getObject("pending_duration_minutes")?.let { (it as Number).toInt() },
+                        pendingEffectiveAt = rs.getTimestamp("pending_effective_at")?.toInstant(),
+                        warGraceHours = rs.getInt("war_grace_hours"),
+                        shieldMaxHp = rs.getLong("shield_max_hp"),
+                        shieldHp = rs.getLong("shield_hp"),
+                        shieldRebootLockedUntil = rs.getTimestamp("shield_reboot_locked_until")?.toInstant(),
+                        shieldInvulnerable = rs.getBoolean("shield_invulnerable")
+                    )
+                }
+            }
+            recordAudit(jdbc, zoneId, "SHIELD_CONFIGURED", actorUuid, null, """{"maxHp":$maxHp,"hp":$clampedHp,"invulnerable":$invulnerable}""")
+            ZoneActionResult.ok("구역 '${zone.zoneKey}' 방어막 설정 완료 (${clampedHp}/${maxHp} HP, invulnerable=$invulnerable).", updated)
+        }
+        if (result.success && result.data != null) {
+            shieldCombatEngine?.applyAuthoritativeHp(zoneId, result.data.shieldHp, result.data.shieldMaxHp, result.data.shieldInvulnerable)
             snapshotCache.refreshFromDatabase(db)
         }
         return result
@@ -1473,14 +2010,64 @@ class ZoneService(
             }
         }
 
-    private fun loadShieldSchedule(jdbc: Connection, zoneId: UUID): ZoneShieldScheduleRecord? =
+    private fun lockUserBalanceForUpdate(jdbc: Connection, userUuid: UUID): Long? =
+        jdbc.prepareStatement("SELECT balance FROM users WHERE uuid = ? FOR UPDATE").use { stmt ->
+            stmt.setObject(1, userUuid)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) rs.getLong("balance") else null
+            }
+        }
+
+    private fun countGuildRootZones(jdbc: Connection, guildId: UUID): Int =
         jdbc.prepareStatement(
+            "SELECT COUNT(*) AS cnt FROM zones WHERE owner_guild_id = ? AND parent_zone_id IS NULL"
+        ).use { stmt ->
+            stmt.setObject(1, guildId)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) rs.getInt("cnt") else 0
+            }
+        }
+
+    private fun hasUserExclusiveLeaseInSubtree(jdbc: Connection, zoneId: UUID, tenantUuid: UUID): Boolean =
+        jdbc.prepareStatement(
+            """
+            SELECT 1 FROM zone_leases
+            WHERE tenant_uuid = ?
+              AND lease_type IN ('CABIN_LEASE', 'DOCK_LEASE')
+              AND revoked_at IS NULL
+              AND grace_ends_at > NOW()
+              AND (zone_id = ? OR zone_id IN (SELECT zone_id FROM zones WHERE parent_zone_id = ?))
+            LIMIT 1
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, tenantUuid)
+            stmt.setObject(2, zoneId)
+            stmt.setObject(3, zoneId)
+            stmt.executeQuery().use { it.next() }
+        }
+
+    private fun isMemberOfGuild(jdbc: Connection, userUuid: UUID, guildId: UUID): Boolean =
+        jdbc.prepareStatement("SELECT 1 FROM guild_members WHERE guild_id = ? AND user_uuid = ? LIMIT 1").use { stmt ->
+            stmt.setObject(1, guildId)
+            stmt.setObject(2, userUuid)
+            stmt.executeQuery().use { it.next() }
+        }
+
+    private fun loadShieldSchedule(jdbc: Connection, zoneId: UUID): ZoneShieldScheduleRecord? =
+        loadShieldScheduleInternal(jdbc, zoneId, forUpdate = false)
+
+    private fun loadShieldScheduleForUpdate(jdbc: Connection, zoneId: UUID): ZoneShieldScheduleRecord? =
+        loadShieldScheduleInternal(jdbc, zoneId, forUpdate = true)
+
+    private fun loadShieldScheduleInternal(jdbc: Connection, zoneId: UUID, forUpdate: Boolean): ZoneShieldScheduleRecord? {
+        val lockClause = if (forUpdate) " FOR UPDATE" else ""
+        return jdbc.prepareStatement(
             """
             SELECT active_day_mask, active_start_minute_utc, active_duration_minutes,
                    pending_day_mask, pending_start_minute_utc, pending_duration_minutes, pending_effective_at,
-                   war_grace_hours
+                   war_grace_hours, shield_max_hp, shield_hp, shield_reboot_locked_until, shield_invulnerable
             FROM zone_shield_schedules
-            WHERE zone_id = ?
+            WHERE zone_id = ?$lockClause
             """.trimIndent()
         ).use { stmt ->
             stmt.setObject(1, zoneId)
@@ -1495,10 +2082,15 @@ class ZoneService(
                     pendingStartMinuteUtc = rs.getObject("pending_start_minute_utc")?.let { (it as Number).toInt() },
                     pendingDurationMinutes = rs.getObject("pending_duration_minutes")?.let { (it as Number).toInt() },
                     pendingEffectiveAt = rs.getTimestamp("pending_effective_at")?.toInstant(),
-                    warGraceHours = rs.getInt("war_grace_hours")
+                    warGraceHours = rs.getInt("war_grace_hours"),
+                    shieldMaxHp = rs.getLong("shield_max_hp"),
+                    shieldHp = rs.getLong("shield_hp"),
+                    shieldRebootLockedUntil = rs.getTimestamp("shield_reboot_locked_until")?.toInstant(),
+                    shieldInvulnerable = rs.getBoolean("shield_invulnerable")
                 )
             }
         }
+    }
 
     private fun fetchDbNow(jdbc: Connection): Instant =
         jdbc.prepareStatement("SELECT NOW() AS db_now").use { stmt ->
@@ -1553,6 +2145,11 @@ class ZoneService(
         val MAX_BAN_DURATION: Duration = Duration.ofDays(365)
         val MAX_STATE_DURATION: Duration = Duration.ofDays(7)
         val DEFAULT_DUEL_DURATION: Duration = Duration.ofMinutes(30)
+
+        const val MAX_ROOT_ZONES_PER_GUILD: Int = 8
+        const val MAX_SUBZONES_PER_PARENT: Int = 64
+        const val MAX_SHIELD_HP: Long = 10_000_000L
+        const val MOTHERSHIP_DEFAULT_SHIELD_MAX_HP: Long = 50_000L
 
         const val GUILD_MAX_HORIZONTAL_SPAN: Long = 256L
         const val GUILD_MAX_VERTICAL_SPAN: Long = 384L

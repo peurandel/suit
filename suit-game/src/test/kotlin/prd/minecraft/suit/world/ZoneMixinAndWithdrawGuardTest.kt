@@ -127,7 +127,7 @@ class ZoneMixinAndWithdrawGuardTest {
     }
 
     @Test
-    fun `INV-ZONE-001 all 9 zone protection Mixins are compiled and registered in suit mixins json`() {
+    fun `INV-ZONE-001 all 11 zone protection Mixins are compiled and registered in suit mixins json`() {
         val mixinsJson = requireNotNull(this::class.java.classLoader.getResourceAsStream("suit.mixins.json"))
             .bufferedReader().use { it.readText() }
 
@@ -135,7 +135,9 @@ class ZoneMixinAndWithdrawGuardTest {
             "ZonePistonMixin",
             "ZoneExplosionMixin",
             "ZoneFluidMixin",
+            "ZoneLavaMixin",
             "ZoneFireMixin",
+            "ZoneDispenserMixin",
             "ZoneHopperMixin",
             "ZoneProjectileMixin",
             "ZoneTeleportMixin",
@@ -146,6 +148,36 @@ class ZoneMixinAndWithdrawGuardTest {
             assertTrue(mixinsJson.contains("\"$name\""), "suit.mixins.json must register $name")
             val clazz = Class.forName("prd.minecraft.suit.mixin.$name")
             assertTrue(clazz.annotations.isNotEmpty() || clazz.declaredMethods.isNotEmpty(), "$name must load cleanly")
+        }
+
+        // Verify ZoneProjectileMixin injects at non-overridden Projectile.hitTargetOrDeflectSelf (C-1)
+        // (@Inject uses RetentionPolicy.CLASS, so verify directly from compiled bytecode constant pool)
+        val projBytes = requireNotNull(
+            this::class.java.classLoader.getResourceAsStream("prd/minecraft/suit/mixin/ZoneProjectileMixin.class")
+        ).use { it.readBytes() }
+        val projBytecodeText = String(projBytes, Charsets.ISO_8859_1)
+        assertTrue(
+            projBytecodeText.contains("hitTargetOrDeflectSelf"),
+            "ZoneProjectileMixin bytecode must target Projectile.hitTargetOrDeflectSelf"
+        )
+    }
+
+    @Test
+    fun `C-3 PvE damage triggers armor-lock combat tag without triggering PvP safezone entry combat tag`() {
+        val playerUuid = java.util.UUID.randomUUID()
+        val nowMs = 1_000_000L
+        try {
+            // PvE / fall / mob damage -> triggers Suit armor-lock combat tag, NOT PvP zone entry tag!
+            prd.minecraft.suit.exosuit.SuitFlightController.recordCombatActivity(playerUuid, nowMs)
+            assertTrue(prd.minecraft.suit.exosuit.SuitFlightController.isCombatTagged(playerUuid, nowMs + 1_000L))
+            assertFalse(prd.minecraft.suit.exosuit.SuitFlightController.isPvpCombatTagged(playerUuid, nowMs + 1_000L))
+
+            // Real PvP damage -> triggers BOTH armor-lock and PvP zone entry tag!
+            prd.minecraft.suit.exosuit.SuitFlightController.recordPvpCombatActivity(playerUuid, nowMs + 2_000L)
+            assertTrue(prd.minecraft.suit.exosuit.SuitFlightController.isCombatTagged(playerUuid, nowMs + 3_000L))
+            assertTrue(prd.minecraft.suit.exosuit.SuitFlightController.isPvpCombatTagged(playerUuid, nowMs + 3_000L))
+        } finally {
+            prd.minecraft.suit.exosuit.SuitFlightController.clearCombatTagOnDeath(playerUuid)
         }
     }
 }

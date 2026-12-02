@@ -18,9 +18,25 @@ import java.time.ZoneOffset
  */
 object ZoneShieldEvaluator {
     val SCHEDULE_CHANGE_DELAY: Duration = Duration.ofHours(48)
+    val SHIELD_REBOOT_LOCKOUT: Duration = Duration.ofSeconds(30)
+    const val SHIELD_REBOOT_MIN_RATIO: Double = 0.25
+    const val DEFAULT_SHIELD_MAX_HP: Long = 10_000L
+    const val DEFAULT_COIN_PER_HP: Long = 10L
     const val MIN_DURATION_MINUTES: Int = 30
     const val MAX_DURATION_MINUTES: Int = 360
     const val ALL_DAYS_MASK: Int = 0x7F
+
+    fun minRebootHp(maxHp: Long): Long {
+        if (maxHp <= 0L) return 0L
+        return kotlin.math.ceil(maxHp.toDouble() * SHIELD_REBOOT_MIN_RATIO).toLong().coerceIn(1L, maxHp)
+    }
+
+    fun effectiveShieldDamage(rawDamage: Double, kind: ZoneShieldDamageKind): Long {
+        if (!rawDamage.isFinite() || rawDamage <= 0.0) return 0L
+        val scaled = rawDamage * kind.multiplier
+        if (!scaled.isFinite() || scaled <= 0.0) return 0L
+        return kotlin.math.ceil(scaled).toLong().coerceAtLeast(1L)
+    }
 
     data class EffectiveShieldWindow(
         val dayMask: Int,

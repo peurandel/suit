@@ -164,6 +164,7 @@ object Suit : ModInitializer {
             }
             ServerSessionGuard.clearServerThread()
             ioScope.cancel("Minecraft server stopping")
+            ZoneEnforcementController.clearAllState()
             ZoneRuntime.resetForShutdown()
             SocialRuntime.resetForShutdown()
             DatabaseManager.shutdown()

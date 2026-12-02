@@ -197,13 +197,21 @@ class ZoneProtectionEngineTest {
         )
         assertFalse(npcHit.allowed)
 
-        // Combat-tagged player denied entry into safezone
-        val combatEntry = evaluator.evaluateEntry(alice, "minecraft:overworld", 10.0, 64.0, 0.0, isCombatTagged = true)
+        // Combat-tagged player denied crossing border FROM outside into safezone
+        val combatEntry = evaluator.evaluateEntry(alice, "minecraft:overworld", 10.0, 64.0, 0.0, isPvpCombatTagged = true)
         assertInstanceOf(EntryDecision.DenyCombatTag::class.java, combatEntry)
+        // Player ALREADY inside safezone is NEVER evicted even if PvP combat-tagged (C-3)
+        val alreadyInside = evaluator.evaluateEntry(
+            alice, "minecraft:overworld", 10.0, 64.0, 0.0,
+            isPvpCombatTagged = true,
+            wasAlreadyInsideZoneId = mothershipId
+        )
+        assertInstanceOf(EntryDecision.Allow::class.java, alreadyInside)
 
-        // Cross-boundary piston, fluid, fire, explosion, projectile, teleport all blocked (C-2)
+        // Cross-boundary piston, dispenser, fluid, fire, explosion, projectile, teleport all blocked (C-2, C-4)
         for (kind in listOf(
             BoundaryActionKind.PISTON,
+            BoundaryActionKind.DISPENSER,
             BoundaryActionKind.FLUID_FLOW,
             BoundaryActionKind.FIRE_SPREAD,
             BoundaryActionKind.EXPLOSION_BLOCK,
@@ -448,5 +456,261 @@ class ZoneProtectionEngineTest {
             null,
             ZoneShieldEvaluator.remainingVulnerabilityDuration(schedule, Instant.parse("2026-12-03T01:00:00Z"))
         )
+    }
+
+    @Test
+    fun `Protoss Plasma Shield combat engine, asymmetric bunker defense, lock-in CQB, and weapon-tier multipliers`() {
+        val socialCache = SocialSnapshotCache()
+        val iff = SocialIffResolver(PartyManager(), socialCache)
+        val zoneCache = ZoneSnapshotCache()
+        val engine = ZoneShieldCombatEngine(zoneCache)
+        zoneCache.addPublishListener { engine.syncFromSnapshot(it) }
+        val evaluator = ZonePolicyEvaluator(zoneCache, iff)
+
+        val guildId = UUID.randomUUID()
+        val defender = UUID.randomUUID()
+        val raider = UUID.randomUUID()
+        val outsider = UUID.randomUUID()
+        val roleId = UUID.randomUUID()
+        val now = Instant.parse("2026-12-02T12:00:00Z")
+
+        socialCache.publish(
+            SocialSnapshot(
+                guildMemberByUser = mapOf(
+                    defender to GuildMemberSnapshot(defender, guildId, roleId, GuildPermission.ALL_MASK, isLeader = true)
+                ),
+                loadedAt = now
+            )
+        )
+
+        val shipId = UUID.randomUUID()
+        val cabinId = UUID.randomUUID()
+        val mothershipId = UUID.randomUUID()
+        val ship = ZoneRecord(
+            zoneId = shipId, zoneKey = "protoss_carrier", displayName = "Protoss Carrier", zoneType = ZoneType.GUILD_SHIP,
+            subzoneRole = null, parentZoneId = null, ownerGuildId = guildId, ownerUserUuid = null,
+            dimensionId = "minecraft:overworld", bounds = ZoneBounds.Aabb3D(0, 0, 0, 100, 100, 100),
+            priority = 20, operationalState = ZoneOperationalState.SHIELD_ENGAGED, stateReason = ZoneStateReason.WAR_SHIELD_TIMER,
+            stateExpiresAt = now.plusSeconds(3600), trespassPolicy = TrespassPolicy.MARK_TRESPASSER, trespassGraceSeconds = 10, evictionPoint = null
+        )
+        val cabin = ZoneRecord(
+            zoneId = cabinId, zoneKey = "protoss_cabin", displayName = "Bridge Cabin", zoneType = ZoneType.GUILD_SUBZONE,
+            subzoneRole = SubzoneRole.CABIN, parentZoneId = shipId, ownerGuildId = guildId, ownerUserUuid = null,
+            dimensionId = "minecraft:overworld", bounds = ZoneBounds.Aabb3D(10, 10, 10, 30, 30, 30),
+            priority = 80, operationalState = ZoneOperationalState.SAFE_HARBOR, stateReason = null,
+            stateExpiresAt = null, trespassPolicy = TrespassPolicy.MARK_TRESPASSER, trespassGraceSeconds = 10, evictionPoint = null
+        )
+        val mothership = ZoneRecord(
+            zoneId = mothershipId, zoneKey = "invuln_ms", displayName = "Mothership", zoneType = ZoneType.MOTHERSHIP,
+            subzoneRole = null, parentZoneId = null, ownerGuildId = null, ownerUserUuid = null,
+            dimensionId = "minecraft:overworld", bounds = ZoneBounds.Aabb3D(500, 0, 500, 600, 100, 600),
+            priority = 10, operationalState = ZoneOperationalState.SHIELD_ENGAGED, stateReason = ZoneStateReason.ADMIN_OVERRIDE,
+            stateExpiresAt = now.plusSeconds(3600), trespassPolicy = TrespassPolicy.EVICT_TO_POINT, trespassGraceSeconds = 10, evictionPoint = null
+        )
+
+        val shipSchedule = ZoneShieldScheduleRecord(
+            zoneId = shipId, activeDayMask = 127, activeStartMinuteUtc = 720, activeDurationMinutes = 120,
+            pendingDayMask = null, pendingStartMinuteUtc = null, pendingDurationMinutes = null, pendingEffectiveAt = null,
+            warGraceHours = 24, shieldMaxHp = 100L, shieldHp = 100L, shieldRebootLockedUntil = null, shieldInvulnerable = false
+        )
+        val msSchedule = ZoneShieldScheduleRecord(
+            zoneId = mothershipId, activeDayMask = 127, activeStartMinuteUtc = 720, activeDurationMinutes = 120,
+            pendingDayMask = null, pendingStartMinuteUtc = null, pendingDurationMinutes = null, pendingEffectiveAt = null,
+            warGraceHours = 24, shieldMaxHp = 50_000L, shieldHp = 50_000L, shieldRebootLockedUntil = null, shieldInvulnerable = true
+        )
+        zoneCache.publish(
+            ZoneSnapshot.buildFromRecords(
+                zones = listOf(ship, cabin, mothership),
+                shieldSchedules = mapOf(shipId to shipSchedule, mothershipId to msSchedule)
+            )
+        )
+
+        // 1. Subzone inherits SHIELD_ENGAGED from parent ship
+        assertEquals(ZoneOperationalState.SHIELD_ENGAGED, evaluator.effectiveOperationalState(cabin, zoneCache.snapshot(), now))
+
+        // 2. Asymmetric Bunker Defense: authorized defender inside SHIELD_ENGAGED CAN fire outward!
+        val bunkerOut = evaluator.evaluateEntityDamage(
+            attackerUuid = defender, victimUuid = outsider,
+            attackerDim = "minecraft:overworld", attackerX = 15.0, attackerY = 15.0, attackerZ = 15.0,
+            victimDim = "minecraft:overworld", victimX = 150.0, victimY = 15.0, victimZ = 15.0,
+            isVictimPlayer = true, isVictimNonHostile = false, now = now
+        )
+        assertTrue(bunkerOut.allowed, "Authorized defender inside SHIELD_ENGAGED must be able to fire outward")
+
+        // 3. Unauthorized trapped raider inside SHIELD_ENGAGED CANNOT fire outward!
+        val raiderOut = evaluator.evaluateEntityDamage(
+            attackerUuid = raider, victimUuid = outsider,
+            attackerDim = "minecraft:overworld", attackerX = 15.0, attackerY = 15.0, attackerZ = 15.0,
+            victimDim = "minecraft:overworld", victimX = 150.0, victimY = 15.0, victimZ = 15.0,
+            isVictimPlayer = true, isVictimNonHostile = false, now = now
+        )
+        assertFalse(raiderOut.allowed)
+
+        // 4. Outside -> Inside attack is absorbed by the Protoss Plasma Shield ("shield_absorbed")
+        val outToIn = evaluator.evaluateEntityDamage(
+            attackerUuid = outsider, victimUuid = defender,
+            attackerDim = "minecraft:overworld", attackerX = 150.0, attackerY = 15.0, attackerZ = 15.0,
+            victimDim = "minecraft:overworld", victimX = 15.0, victimY = 15.0, victimZ = 15.0,
+            isVictimPlayer = true, isVictimNonHostile = false, now = now
+        )
+        assertFalse(outToIn.allowed)
+        assertEquals("shield_absorbed", outToIn.reason)
+
+        // 5. Lock-in CQB: trapped raider & defender BOTH inside same shield dome fight freely!
+        val cqbHit = evaluator.evaluateEntityDamage(
+            attackerUuid = raider, victimUuid = defender,
+            attackerDim = "minecraft:overworld", attackerX = 50.0, attackerY = 15.0, attackerZ = 50.0,
+            victimDim = "minecraft:overworld", victimX = 15.0, victimY = 15.0, victimZ = 15.0,
+            isVictimPlayer = true, isVictimNonHostile = false, now = now
+        )
+        assertTrue(cqbHit.allowed, "Inside <-> Inside CQB within same shield dome must be allowed")
+
+        // 6. Lock-in Entry: enemy already inside dome stays inside; outside reinforcement is blocked at the dome!
+        assertInstanceOf(
+            EntryDecision.Allow::class.java,
+            evaluator.evaluateEntry(raider, "minecraft:overworld", 15.0, 15.0, 15.0, isPvpCombatTagged = true, now = now, wasAlreadyInsideZoneId = shipId)
+        )
+        assertInstanceOf(
+            EntryDecision.DenyUnauthorized::class.java,
+            evaluator.evaluateEntry(outsider, "minecraft:overworld", 15.0, 15.0, 15.0, isPvpCombatTagged = false, now = now, wasAlreadyInsideZoneId = null)
+        )
+
+        // 7. SF Weapon-Tier Multipliers & Single-Shot Collapse
+        assertEquals(25L, ZoneShieldEvaluator.effectiveShieldDamage(10.0, ZoneShieldDamageKind.SIEGE_EXPLOSION)) // 2.5x
+        assertEquals(20L, ZoneShieldEvaluator.effectiveShieldDamage(10.0, ZoneShieldDamageKind.SUIT_WEAPON))     // 2.0x
+        assertEquals(20L, ZoneShieldEvaluator.effectiveShieldDamage(10.0, ZoneShieldDamageKind.BALLISTIC_HEAVY)) // 2.0x
+        assertEquals(10L, ZoneShieldEvaluator.effectiveShieldDamage(10.0, ZoneShieldDamageKind.BALLISTIC_LIGHT)) // 1.0x
+        assertEquals(4L, ZoneShieldEvaluator.effectiveShieldDamage(10.0, ZoneShieldDamageKind.VANILLA_PROJECTILE)) // 0.35x -> 3.5 -> 4
+        assertEquals(2L, ZoneShieldEvaluator.effectiveShieldDamage(10.0, ZoneShieldDamageKind.MELEE_OR_BLOCK))   // 0.2x
+
+        // Strike cabin -> resolves up to ship root dome!
+        val hit1 = engine.absorbHostileHit(cabin, 20.0, ZoneShieldDamageKind.SUIT_WEAPON, evaluator, now) // 40 dmg -> 60 HP left
+        assertTrue(hit1.absorbed)
+        assertEquals(shipId, hit1.zone?.zoneId)
+        assertEquals(40L, hit1.damageDealt)
+        assertEquals(60L, hit1.remainingHp)
+        assertFalse(hit1.collapsedToBreached)
+
+        val dirty = engine.drainDirtyCheckpoints()
+        assertEquals(60L, dirty[shipId])
+        assertTrue(engine.drainDirtyCheckpoints().isEmpty())
+
+        // Finishing blow -> 0 HP & collapsedToBreached = true ONCE!
+        val hit2 = engine.absorbHostileHit(ship, 30.0, ZoneShieldDamageKind.SIEGE_EXPLOSION, evaluator, now) // 75 dmg -> 0 HP
+        assertEquals(0L, hit2.remainingHp)
+        assertTrue(hit2.collapsedToBreached)
+        // Follow-up hit at 0 HP must NOT re-trigger collapse!
+        val hit3 = engine.absorbHostileHit(ship, 10.0, ZoneShieldDamageKind.SUIT_WEAPON, evaluator, now)
+        assertFalse(hit3.collapsedToBreached)
+
+        // Invulnerable Mothership absorbs with 0 damage dealt and never collapses
+        val msHit = engine.absorbHostileHit(mothership, 1000.0, ZoneShieldDamageKind.SIEGE_EXPLOSION, evaluator, now)
+        assertTrue(msHit.absorbed)
+        assertEquals(0L, msHit.damageDealt)
+        assertEquals(50_000L, msHit.remainingHp)
+        assertFalse(msHit.collapsedToBreached)
+    }
+
+    @Test
+    fun `2nd-pass hardening fixes RESTRICTED parent ship transit, MODULE_BAY BREACHED priority over grace lease, and exact trespass zone match`() {
+        val socialCache = SocialSnapshotCache()
+        val iff = SocialIffResolver(PartyManager(), socialCache)
+        val zoneCache = ZoneSnapshotCache()
+        val evaluator = ZonePolicyEvaluator(zoneCache, iff)
+
+        val guildId = UUID.randomUUID()
+        val tenant = UUID.randomUUID()
+        val raider = UUID.randomUUID()
+        val victim = UUID.randomUUID()
+        val now = Instant.parse("2026-12-02T12:00:00Z")
+
+        val restrictedShipId = UUID.randomUUID()
+        val cabinId = UUID.randomUUID()
+        val breachedShipId = UUID.randomUUID()
+        val moduleBayId = UUID.randomUUID()
+        val otherSafezoneId = UUID.randomUUID()
+
+        val restrictedShip = ZoneRecord(
+            zoneId = restrictedShipId, zoneKey = "vip_carrier", displayName = "VIP Carrier", zoneType = ZoneType.GUILD_SHIP,
+            subzoneRole = null, parentZoneId = null, ownerGuildId = guildId, ownerUserUuid = null,
+            dimensionId = "minecraft:overworld", bounds = ZoneBounds.Aabb3D(0, 0, 0, 80, 80, 80),
+            priority = 20, operationalState = ZoneOperationalState.RESTRICTED, stateReason = ZoneStateReason.MANUAL,
+            stateExpiresAt = null, trespassPolicy = TrespassPolicy.EVICT_TO_POINT, trespassGraceSeconds = 10, evictionPoint = null
+        )
+        val cabin = ZoneRecord(
+            zoneId = cabinId, zoneKey = "vip_cabin", displayName = "VIP Cabin", zoneType = ZoneType.GUILD_SUBZONE,
+            subzoneRole = SubzoneRole.CABIN, parentZoneId = restrictedShipId, ownerGuildId = guildId, ownerUserUuid = null,
+            dimensionId = "minecraft:overworld", bounds = ZoneBounds.Aabb3D(20, 10, 20, 30, 20, 30),
+            priority = 80, operationalState = ZoneOperationalState.SAFE_HARBOR, stateReason = null,
+            stateExpiresAt = null, trespassPolicy = TrespassPolicy.EVICT_TO_POINT, trespassGraceSeconds = 10, evictionPoint = null
+        )
+        val breachedShip = ZoneRecord(
+            zoneId = breachedShipId, zoneKey = "siege_ship", displayName = "Siege Ship", zoneType = ZoneType.GUILD_SHIP,
+            subzoneRole = null, parentZoneId = null, ownerGuildId = guildId, ownerUserUuid = null,
+            dimensionId = "minecraft:overworld", bounds = ZoneBounds.Aabb3D(200, 0, 200, 280, 80, 280),
+            priority = 20, operationalState = ZoneOperationalState.BREACHED, stateReason = ZoneStateReason.WAR_SHIELD_TIMER,
+            stateExpiresAt = now.plusSeconds(3600), trespassPolicy = TrespassPolicy.MARK_TRESPASSER, trespassGraceSeconds = 10, evictionPoint = null
+        )
+        val moduleBay = ZoneRecord(
+            zoneId = moduleBayId, zoneKey = "siege_bay", displayName = "Engine Bay", zoneType = ZoneType.GUILD_SUBZONE,
+            subzoneRole = SubzoneRole.MODULE_BAY, parentZoneId = breachedShipId, ownerGuildId = guildId, ownerUserUuid = null,
+            dimensionId = "minecraft:overworld", bounds = ZoneBounds.Aabb3D(220, 10, 220, 240, 30, 240),
+            priority = 80, operationalState = ZoneOperationalState.SAFE_HARBOR, stateReason = null,
+            stateExpiresAt = null, trespassPolicy = TrespassPolicy.MARK_TRESPASSER, trespassGraceSeconds = 10, evictionPoint = null
+        )
+        val otherSafezone = ZoneRecord(
+            zoneId = otherSafezoneId, zoneKey = "safe_plaza", displayName = "Safe Plaza", zoneType = ZoneType.ADMIN_PUBLIC,
+            subzoneRole = null, parentZoneId = null, ownerGuildId = null, ownerUserUuid = null,
+            dimensionId = "minecraft:overworld", bounds = ZoneBounds.Aabb3D(400, 0, 400, 460, 80, 460),
+            priority = 10, operationalState = ZoneOperationalState.SAFE_HARBOR, stateReason = null,
+            stateExpiresAt = null, trespassPolicy = TrespassPolicy.ALLOW_PASS, trespassGraceSeconds = 0, evictionPoint = null
+        )
+
+        val cabinGraceLease = ZoneLeaseRecord(
+            leaseId = UUID.randomUUID(), zoneId = cabinId, tenantUuid = tenant, leaseType = LeaseType.CABIN_LEASE,
+            permissionsMask = ZonePermission.CABIN_LEASE_DEFAULT_MASK, grantedBy = null,
+            createdAt = now.minusSeconds(7200), expiresAt = now.minusSeconds(60), graceEndsAt = now.plusSeconds(3600),
+            revokedAt = null, evictionDispatchedAt = null
+        )
+        // Simulated legacy/planted grace lease inside MODULE_BAY must NEVER make MODULE_BAY invulnerable during BREACHED!
+        val plantedBayLease = ZoneLeaseRecord(
+            leaseId = UUID.randomUUID(), zoneId = moduleBayId, tenantUuid = tenant, leaseType = LeaseType.CABIN_LEASE,
+            permissionsMask = ZonePermission.CABIN_LEASE_DEFAULT_MASK, grantedBy = null,
+            createdAt = now.minusSeconds(7200), expiresAt = now.minusSeconds(60), graceEndsAt = now.plusSeconds(3600),
+            revokedAt = null, evictionDispatchedAt = null
+        )
+
+        zoneCache.publish(
+            ZoneSnapshot.buildFromRecords(
+                zones = listOf(restrictedShip, cabin, breachedShip, moduleBay, otherSafezone),
+                leasesByZone = mapOf(cabinId to listOf(cabinGraceLease), moduleBayId to listOf(plantedBayLease))
+            )
+        )
+
+        // 1. Child cabin tenant in EVICTION_GRACE can walk through RESTRICTED parent ship hallway to reach their cabin!
+        assertInstanceOf(
+            EntryDecision.Allow::class.java,
+            evaluator.evaluateEntry(tenant, "minecraft:overworld", 5.0, 15.0, 5.0, isPvpCombatTagged = false, now = now)
+        )
+        assertInstanceOf(
+            EntryDecision.DenyUnauthorized::class.java,
+            evaluator.evaluateEntry(raider, "minecraft:overworld", 5.0, 15.0, 5.0, isPvpCombatTagged = false, now = now)
+        )
+
+        // 2. BREACHED MODULE_BAY allows breaking blocks even if a grace lease exists on that subzone (High #6)
+        assertTrue(
+            evaluator.evaluateBlockBreak(raider, "minecraft:overworld", 225, 15, 225, isBreachableBlock = false, now = now).allowed
+        )
+
+        // 3. Trespasser marked in restrictedShip is NOT attackable inside an unrelated SAFE_HARBOR zone (High #9)
+        val crossZoneAttack = evaluator.evaluateEntityDamage(
+            attackerUuid = raider, victimUuid = victim,
+            attackerDim = "minecraft:overworld", attackerX = 420.0, attackerY = 15.0, attackerZ = 420.0,
+            victimDim = "minecraft:overworld", victimX = 425.0, victimY = 15.0, victimZ = 425.0,
+            isVictimPlayer = true, isVictimNonHostile = false,
+            victimTrespassZoneId = restrictedShipId,
+            now = now
+        )
+        assertFalse(crossZoneAttack.allowed, "Trespasser mark from Zone A must never permit PvP inside Zone B")
     }
 }

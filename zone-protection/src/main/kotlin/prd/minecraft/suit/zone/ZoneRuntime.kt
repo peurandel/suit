@@ -15,6 +15,12 @@ object ZoneRuntime {
 
     val snapshotCache: ZoneSnapshotCache = ZoneSnapshotCache()
     val policyEvaluator: ZonePolicyEvaluator = ZonePolicyEvaluator(snapshotCache, SocialRuntime.iffResolver)
+    val shieldCombatEngine: ZoneShieldCombatEngine = ZoneShieldCombatEngine(snapshotCache).also { engine ->
+        snapshotCache.addPublishListener { snap -> engine.syncFromSnapshot(snap) }
+    }
+
+    @Volatile
+    var shieldBatteryCostProvider: ShieldBatteryCostProvider = ShieldBatteryCostProvider.DEFAULT
 
     private val evictionHandlers = CopyOnWriteArrayList<ZoneEvictionHandler>()
 
@@ -40,9 +46,10 @@ object ZoneRuntime {
         snapshotCache.refreshFromDatabase(db)
 
     fun createService(db: DatabaseHandle): ZoneService =
-        ZoneService(db, snapshotCache)
+        ZoneService(db, snapshotCache, shieldCombatEngine)
 
     fun resetForShutdown() {
         snapshotCache.reset()
+        shieldCombatEngine.reset()
     }
 }

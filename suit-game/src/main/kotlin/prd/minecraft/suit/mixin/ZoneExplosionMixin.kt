@@ -9,14 +9,21 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo
 import prd.minecraft.suit.world.ZoneBoundaryGuard
 
 /**
- * Filters explosion block destruction and explosion fire ignition against protected zones (`C-2`, `INV-ZONE-001`).
+ * Filters explosion block destruction and explosion fire ignition against protected zones (`C-2`, `INV-ZONE-001`)
+ * and feeds absorbed blasts into active Protoss Plasma Shields (`SHIELD_ENGAGED`).
  */
 @Mixin(ServerExplosion::class)
 abstract class ZoneExplosionMixin {
     @Inject(method = ["interactWithBlocks"], at = [At("HEAD")])
     private fun suitFilterExplodedBlocks(blocks: MutableList<BlockPos>, ci: CallbackInfo) {
         val self = this as Any as ServerExplosion
-        blocks.removeIf { pos -> !ZoneBoundaryGuard.allowExplosionBlock(self.level(), self.center(), pos) }
+        val level = self.level()
+        val center = self.center()
+        val radius = self.radius().toDouble().coerceAtLeast(1.0)
+        val shieldedZonesHit = HashSet<java.util.UUID>()
+        blocks.removeIf { pos ->
+            !ZoneBoundaryGuard.allowExplosionBlock(level, center, pos, radius, shieldedZonesHit)
+        }
     }
 
     @Inject(method = ["createFire"], at = [At("HEAD")])

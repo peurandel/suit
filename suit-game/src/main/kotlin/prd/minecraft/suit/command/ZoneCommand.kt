@@ -1,7 +1,9 @@
 package prd.minecraft.suit.command
 
 import com.mojang.brigadier.CommandDispatcher
+import com.mojang.brigadier.arguments.BoolArgumentType
 import com.mojang.brigadier.arguments.IntegerArgumentType
+import com.mojang.brigadier.arguments.LongArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
 import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
@@ -10,6 +12,8 @@ import net.minecraft.commands.Commands
 import net.minecraft.commands.arguments.EntityArgument
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.sounds.SoundEvents
+import net.minecraft.sounds.SoundSource
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.social.SocialRuntime
@@ -25,6 +29,8 @@ import prd.minecraft.suit.zone.ZoneFlag
 import prd.minecraft.suit.zone.ZoneOperationalState
 import prd.minecraft.suit.zone.ZonePermission
 import prd.minecraft.suit.zone.ZoneRuntime
+import prd.minecraft.suit.zone.ZoneService
+import prd.minecraft.suit.zone.ZoneShieldEvaluator
 import prd.minecraft.suit.zone.ZoneStateReason
 import prd.minecraft.suit.zone.ZoneType
 import java.time.Duration
@@ -243,6 +249,59 @@ object ZoneCommand {
             .then(
                 Commands.literal("shield")
                     .then(
+                        Commands.literal("status")
+                            .then(
+                                Commands.argument("key", StringArgumentType.word())
+                                    .executes { ctx ->
+                                        handleShieldStatus(ctx.source, StringArgumentType.getString(ctx, "key"))
+                                    }
+                            )
+                    )
+                    .then(
+                        Commands.literal("recharge")
+                            .then(
+                                Commands.argument("key", StringArgumentType.word())
+                                    .then(
+                                        Commands.argument("hp", LongArgumentType.longArg(1L, ZoneService.MAX_SHIELD_HP))
+                                            .executes { ctx ->
+                                                handleShieldRecharge(
+                                                    ctx.source,
+                                                    StringArgumentType.getString(ctx, "key"),
+                                                    LongArgumentType.getLong(ctx, "hp")
+                                                )
+                                            }
+                                    )
+                            )
+                    )
+                    .then(
+                        Commands.literal("config")
+                            .then(
+                                Commands.argument("key", StringArgumentType.word())
+                                    .then(
+                                        Commands.argument("maxHp", LongArgumentType.longArg(0L, ZoneService.MAX_SHIELD_HP))
+                                            .executes { ctx ->
+                                                handleShieldConfig(
+                                                    ctx.source,
+                                                    StringArgumentType.getString(ctx, "key"),
+                                                    LongArgumentType.getLong(ctx, "maxHp"),
+                                                    false
+                                                )
+                                            }
+                                            .then(
+                                                Commands.argument("invulnerable", BoolArgumentType.bool())
+                                                    .executes { ctx ->
+                                                        handleShieldConfig(
+                                                            ctx.source,
+                                                            StringArgumentType.getString(ctx, "key"),
+                                                            LongArgumentType.getLong(ctx, "maxHp"),
+                                                            BoolArgumentType.getBool(ctx, "invulnerable")
+                                                        )
+                                                    }
+                                            )
+                                    )
+                            )
+                    )
+                    .then(
                         Commands.argument("key", StringArgumentType.word())
                             .then(
                                 Commands.argument("dayMask", IntegerArgumentType.integer(1, 127))
@@ -392,6 +451,19 @@ object ZoneCommand {
                 "   슈트 정책: 비행=${suitPolicy.flightAllowed} | 전투모드=${suitPolicy.combatModeAllowed} | 무기고=${suitPolicy.armoryStationAllowed}"
             ).withStyle(ChatFormatting.YELLOW)
         )
+        val primaryRoot = ZoneRuntime.shieldCombatEngine.resolveShieldRoot(zones.first(), snapshot)
+        val shield = snapshot.shieldSchedulesByZone[primaryRoot.zoneId]
+        if (shield != null) {
+            val liveHp = ZoneRuntime.shieldCombatEngine.currentHp(primaryRoot.zoneId)
+            val maxHp = ZoneRuntime.shieldCombatEngine.maxHp(primaryRoot.zoneId).coerceAtLeast(1L)
+            val pct = (liveHp * 100L / maxHp).coerceIn(0L, 100L)
+            val modeLabel = if (shield.shieldInvulnerable) "과충전 무적" else "$liveHp / $maxHp HP ($pct%)"
+            player.sendSystemMessage(
+                Component.literal(
+                    "   플라즈마 방어막 [${primaryRoot.zoneKey}]: $modeLabel | 취약창 UTC ${formatMinuteUtc(shield.activeStartMinuteUtc)} (${shield.activeDurationMinutes}분)"
+                ).withStyle(ChatFormatting.BLUE)
+            )
+        }
         return 1
     }
 
@@ -585,10 +657,16 @@ object ZoneCommand {
         if (subjectType == ZoneAclSubjectType.GUILD_ROLE) {
             return failSync(player, "GUILD_ROLE ACL은 길드 역할 ID 지정이 필요하여 API/GUI로 관리합니다.")
         }
-        val mask = parsePermissionMask(rawPermissions)
-            ?: return failSync(player, "유효한 권한 목록을 콤마로 입력하세요 (ENTRY,BUILD,CONTAINER,INTERACT,COMBAT_BYPASS,MANAGE,ARMORY,ALL).")
-        val effect = runCatching { AclEffect.valueOf(rawEffect.uppercase()) }.getOrNull()
-            ?: return failSync(player, "효과는 ALLOW 또는 DENY여야 합니다.")
+
+        val isRemove = rawPermissions.equals("REMOVE", ignoreCase = true) || rawEffect.equals("REMOVE", ignoreCase = true)
+        val mask = if (isRemove) 0L else {
+            parsePermissionMask(rawPermissions)
+                ?: return failSync(player, "유효한 권한 목록을 콤마로 입력하세요 (ENTRY,BUILD,CONTAINER,INTERACT,COMBAT_BYPASS,MANAGE,ARMORY,ALL 또는 REMOVE).")
+        }
+        val effect = if (isRemove) null else {
+            runCatching { AclEffect.valueOf(rawEffect.uppercase()) }.getOrNull()
+                ?: return failSync(player, "효과는 ALLOW, DENY 또는 REMOVE여야 합니다.")
+        }
 
         val subjectId: UUID? = when (subjectType) {
             ZoneAclSubjectType.EVERYONE -> null
@@ -616,17 +694,30 @@ object ZoneCommand {
 
         Suit.ioScope.launch {
             val res = runCatching {
-                ZoneRuntime.createService(handle).setAcl(
-                    actorUuid = actorUuid,
-                    isAdmin = isAdmin,
-                    zoneId = zone.zoneId,
-                    subjectType = subjectType,
-                    subjectId = subjectId,
-                    subjectSubId = null,
-                    permissionsMask = mask,
-                    effect = effect
-                )
-            }.getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("구역 ACL 설정 중 오류가 발생했습니다.") }
+                val svc = ZoneRuntime.createService(handle)
+                if (isRemove) {
+                    svc.removeAcl(
+                        actorUuid = actorUuid,
+                        isAdmin = isAdmin,
+                        zoneId = zone.zoneId,
+                        subjectType = subjectType,
+                        subjectId = subjectId,
+                        subjectSubId = null,
+                        effect = null
+                    )
+                } else {
+                    svc.setAcl(
+                        actorUuid = actorUuid,
+                        isAdmin = isAdmin,
+                        zoneId = zone.zoneId,
+                        subjectType = subjectType,
+                        subjectId = subjectId,
+                        subjectSubId = null,
+                        permissionsMask = mask,
+                        effect = effect!!
+                    )
+                }
+            }.getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("구역 ACL 처리 중 오류가 발생했습니다.") }
             sendValidatedMessage(server, player, res.success, res.message)
         }
         return 1
@@ -643,7 +734,7 @@ object ZoneCommand {
         val zone = ZoneRuntime.snapshotCache.snapshot().zoneByKey(key)
             ?: return failSync(player, "구역 '$key'을(를) 찾을 수 없습니다.")
         val state = runCatching { ZoneOperationalState.valueOf(rawState.uppercase()) }.getOrNull()
-            ?: return failSync(player, "유효하지 않은 상태입니다 (SAFE_HARBOR, RESTRICTED, DUEL_COMBAT, BREACHED).")
+            ?: return failSync(player, "유효하지 않은 상태입니다 (SAFE_HARBOR, RESTRICTED, SHIELD_ENGAGED, DUEL_COMBAT, BREACHED).")
         val reason = runCatching { ZoneStateReason.valueOf(rawReason.uppercase()) }.getOrNull()
             ?: return failSync(player, "유효하지 않은 사유입니다 (MANUAL, DUEL, WAR_SHIELD_TIMER, ADMIN_OVERRIDE).")
         val handle = DatabaseManager.handleOrNull() ?: return failSync(player, "데이터베이스가 준비되지 않았습니다.")
@@ -696,6 +787,139 @@ object ZoneCommand {
             sendValidatedMessage(server, player, res.success, res.message)
         }
         return 1
+    }
+
+    private fun handleShieldStatus(source: CommandSourceStack, key: String): Int {
+        val player = source.playerOrException
+        val snapshot = ZoneRuntime.snapshotCache.snapshot()
+        val zone = snapshot.zoneByKey(key)
+            ?: return failSync(player, "구역 '$key'을(를) 찾을 수 없습니다.")
+        val root = ZoneRuntime.shieldCombatEngine.resolveShieldRoot(zone, snapshot)
+        val schedule = snapshot.shieldSchedulesByZone[root.zoneId]
+            ?: return failSync(player, "구역 '${root.zoneKey}'에는 프로토스 플라즈마 방어막 스케줄이 설정되지 않았습니다.")
+        val now = Instant.now()
+        val state = ZoneRuntime.policyEvaluator.effectiveOperationalState(root, snapshot, now)
+        val liveHp = ZoneRuntime.shieldCombatEngine.currentHp(root.zoneId)
+        val maxHp = ZoneRuntime.shieldCombatEngine.maxHp(root.zoneId).coerceAtLeast(1L)
+        val pct = (liveHp * 100L / maxHp).coerceIn(0L, 100L)
+        val minReboot = ZoneShieldEvaluator.minRebootHp(schedule.shieldMaxHp)
+
+        player.sendSystemMessage(
+            Component.literal("=== [${root.zoneKey}] 프로토스 플라즈마 방어막 상태 ===").withStyle(ChatFormatting.AQUA)
+        )
+        player.sendSystemMessage(
+            Component.literal(
+                " - 운용 상태: ${state.name} | 무적 모드: ${if (schedule.shieldInvulnerable) "ON (과충전)" else "OFF"}"
+            ).withStyle(ChatFormatting.WHITE)
+        )
+        player.sendSystemMessage(
+            Component.literal(
+                " - 실드 체력: $liveHp / ${schedule.shieldMaxHp} HP ($pct%) | 재가동 최소치: $minReboot HP (25%)"
+            ).withStyle(ChatFormatting.BLUE)
+        )
+        val lockedUntil = schedule.shieldRebootLockedUntil
+        if (lockedUntil != null && now.isBefore(lockedUntil)) {
+            val remSec = Duration.between(now, lockedUntil).seconds.coerceAtLeast(1L)
+            player.sendSystemMessage(
+                Component.literal(" - 과부하 락아웃 남은 시간: ${remSec}초").withStyle(ChatFormatting.RED)
+            )
+        }
+        player.sendSystemMessage(
+            Component.literal(
+                " - 활성 취약 시간대: dayMask=${schedule.activeDayMask}, UTC ${formatMinuteUtc(schedule.activeStartMinuteUtc)} (${schedule.activeDurationMinutes}분)"
+            ).withStyle(ChatFormatting.YELLOW)
+        )
+        val pEff = schedule.pendingEffectiveAt
+        val pStart = schedule.pendingStartMinuteUtc
+        val pDur = schedule.pendingDurationMinutes
+        if (pEff != null && pStart != null && pDur != null) {
+            player.sendSystemMessage(
+                Component.literal(
+                    " - 예약 변경(48h 숙성): dayMask=${schedule.pendingDayMask}, UTC ${formatMinuteUtc(pStart)} (${pDur}분), 적용=$pEff"
+                ).withStyle(ChatFormatting.GRAY)
+            )
+        }
+        return 1
+    }
+
+    private fun handleShieldRecharge(source: CommandSourceStack, key: String, requestedHp: Long): Int {
+        val player = source.playerOrException
+        val snapshot = ZoneRuntime.snapshotCache.snapshot()
+        val zone = snapshot.zoneByKey(key)
+            ?: return failSync(player, "구역 '$key'을(를) 찾을 수 없습니다.")
+        val root = ZoneRuntime.shieldCombatEngine.resolveShieldRoot(zone, snapshot)
+        val handle = DatabaseManager.handleOrNull() ?: return failSync(player, "데이터베이스가 준비되지 않았습니다.")
+        val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
+        val server = source.server
+        val actorUuid = player.uuid
+        val costProvider = ZoneRuntime.shieldBatteryCostProvider
+
+        Suit.ioScope.launch {
+            val res = runCatching {
+                ZoneRuntime.createService(handle).rechargeShieldBattery(
+                    actorUuid = actorUuid,
+                    isAdmin = isAdmin,
+                    zoneId = root.zoneId,
+                    requestedHp = requestedHp,
+                    costProvider = costProvider
+                )
+            }.getOrElse { ex ->
+                Suit.logger.error("Failed to recharge shield battery for zone {}", root.zoneKey, ex)
+                prd.minecraft.suit.zone.ZoneActionResult.fail("실드 배터리 충전 중 오류가 발생했습니다.")
+            }
+            val runtime = ServerSessionGuard.minecraftRuntime(server)
+            ServerSessionGuard.runOnValidatedSession(runtime, actorUuid, player) { livePlayer ->
+                val color = if (res.success) ChatFormatting.AQUA else ChatFormatting.RED
+                livePlayer.sendSystemMessage(Component.literal("[Zone] ${res.message}").withStyle(color))
+                if (res.success && res.data?.rebootedState != null) {
+                    livePlayer.level().playSound(
+                        null, livePlayer.x, livePlayer.y, livePlayer.z,
+                        SoundEvents.BEACON_ACTIVATE, SoundSource.BLOCKS, 1.2f, 1.1f
+                    )
+                }
+            }
+        }
+        return 1
+    }
+
+    private fun handleShieldConfig(
+        source: CommandSourceStack,
+        key: String,
+        maxHp: Long,
+        invulnerable: Boolean
+    ): Int {
+        val player = source.playerOrException
+        val snapshot = ZoneRuntime.snapshotCache.snapshot()
+        val zone = snapshot.zoneByKey(key)
+            ?: return failSync(player, "구역 '$key'을(를) 찾을 수 없습니다.")
+        val root = ZoneRuntime.shieldCombatEngine.resolveShieldRoot(zone, snapshot)
+        val handle = DatabaseManager.handleOrNull() ?: return failSync(player, "데이터베이스가 준비되지 않았습니다.")
+        val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
+        val server = source.server
+        val actorUuid = player.uuid
+
+        Suit.ioScope.launch {
+            val res = runCatching {
+                ZoneRuntime.createService(handle).configureShieldParams(
+                    actorUuid = actorUuid,
+                    isAdmin = isAdmin,
+                    zoneId = root.zoneId,
+                    maxHp = maxHp,
+                    currentHp = maxHp,
+                    invulnerable = invulnerable
+                )
+            }.getOrElse { ex ->
+                Suit.logger.error("Failed to configure shield params for zone {}", root.zoneKey, ex)
+                prd.minecraft.suit.zone.ZoneActionResult.fail("방어막 구성 변경 중 오류가 발생했습니다.")
+            }
+            sendValidatedMessage(server, player, res.success, res.message)
+        }
+        return 1
+    }
+
+    private fun formatMinuteUtc(minuteOfDay: Int): String {
+        val clamped = minuteOfDay.coerceIn(0, 1439)
+        return String.format("%02d:%02d", clamped / 60, clamped % 60)
     }
 
     private fun handleLeaseGrant(

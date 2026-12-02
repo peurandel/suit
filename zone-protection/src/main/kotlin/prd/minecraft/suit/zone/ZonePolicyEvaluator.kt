@@ -44,7 +44,8 @@ enum class BoundaryActionKind {
     EXPLOSION_ENTITY,
     HOPPER_TRANSFER,
     PROJECTILE_ENTRY,
-    CHORUS_PEARL_TELEPORT
+    CHORUS_PEARL_TELEPORT,
+    DISPENSER
 }
 
 /**
@@ -53,9 +54,10 @@ enum class BoundaryActionKind {
  * Reads ONLY from [ZoneSnapshotCache] and [SocialIffResolver] (zero DB I/O on server thread).
  * Enforces:
  * - Hierarchical flag inheritance (`zone -> parent -> ... -> dimension -> type default`)
+ * - Protoss Plasma Shield operational state machine (`SAFE_HARBOR`, `RESTRICTED`, `SHIELD_ENGAGED` [asymmetric bunker + lock-in CQB], `DUEL_COMBAT`, `BREACHED`)
  * - Hull-preserving siege rules (`DUEL_COMBAT` -> `MODULE_BAY` only; `BREACHED` -> containers/interact/breachables/`MODULE_BAY`, hull preserved)
  * - Exact query-time lease phase evaluation (`ACTIVE` -> `EVICTION_GRACE` [`WITHDRAW_ONLY` + landlord blocked] -> `EXPIRED`)
- * - Bidirectional PvP/projectile defense, non-hostile NPC protection, and Suit policy flags.
+ * - Bidirectional safezone PvP/projectile defense, non-hostile NPC protection, and Suit policy flags.
  */
 class ZonePolicyEvaluator(
     private val snapshotCache: ZoneSnapshotCache,
@@ -78,12 +80,13 @@ class ZonePolicyEvaluator(
             zone.operationalState
         }
 
-        // Subzones inherit parent's active combat/siege state (BREACHED / DUEL_COMBAT / RESTRICTED)
+        // Subzones inherit parent's active combat/siege state (BREACHED > SHIELD_ENGAGED > DUEL_COMBAT > RESTRICTED)
         val parentId = zone.parentZoneId ?: return ownState
         val parent = snapshot.zonesById[parentId] ?: return ownState
         val parentState = effectiveOperationalState(parent, snapshot, now)
         return when {
             ownState == ZoneOperationalState.BREACHED || parentState == ZoneOperationalState.BREACHED -> ZoneOperationalState.BREACHED
+            ownState == ZoneOperationalState.SHIELD_ENGAGED || parentState == ZoneOperationalState.SHIELD_ENGAGED -> ZoneOperationalState.SHIELD_ENGAGED
             ownState == ZoneOperationalState.DUEL_COMBAT || parentState == ZoneOperationalState.DUEL_COMBAT -> ZoneOperationalState.DUEL_COMBAT
             ownState == ZoneOperationalState.RESTRICTED || parentState == ZoneOperationalState.RESTRICTED -> ZoneOperationalState.RESTRICTED
             else -> ZoneOperationalState.SAFE_HARBOR
@@ -125,17 +128,7 @@ class ZonePolicyEvaluator(
 
         val state = effectiveOperationalState(primary, snapshot, now)
 
-        // Check exclusive EVICTION_GRACE protection: neither tenant nor landlord may destroy blocks in a grace cabin/dock
-        val graceLease = findAnyExclusiveGraceLease(primary, snapshot, now)
-        if (graceLease != null) {
-            return if (graceLease.tenantUuid == actorUuid) {
-                ZoneDecision(false, "반출 유예 기간 중에는 블록을 파괴할 수 없습니다. 컨테이너에서 물품만 회수하세요.", primary)
-            } else {
-                ZoneDecision(false, "세입자 반출 유예 기간 중에는 해당 구획의 블록을 파괴할 수 없습니다.", primary)
-            }
-        }
-
-        // Siege / Duel hull-preserving rules (ADR-016)
+        // Siege / Duel hull-preserving rules evaluated BEFORE EVICTION_GRACE so fake leases can never make MODULE_BAY invulnerable (INV-ZONE-004)
         if (state == ZoneOperationalState.BREACHED && primary.zoneType.isGuildOwned()) {
             if (primary.subzoneRole == SubzoneRole.MODULE_BAY || isBreachableBlock) {
                 return ZoneDecision(true, "breached_target_allowed", primary)
@@ -152,6 +145,16 @@ class ZonePolicyEvaluator(
             }
         }
 
+        // Check exclusive EVICTION_GRACE protection: neither tenant nor landlord may destroy blocks in a grace cabin/dock
+        val graceLease = findAnyExclusiveGraceLease(primary, snapshot, now)
+        if (graceLease != null) {
+            return if (graceLease.tenantUuid == actorUuid) {
+                ZoneDecision(false, "반출 유예 기간 중에는 블록을 파괴할 수 없습니다. 컨테이너에서 물품만 회수하세요.", primary)
+            } else {
+                ZoneDecision(false, "세입자 반출 유예 기간 중에는 해당 구획의 블록을 파괴할 수 없습니다.", primary)
+            }
+        }
+
         if (hasZonePermission(actorUuid, primary, ZonePermission.BUILD, GuildPermission.ZONE_BUILD, snapshot, now)) {
             return ZoneDecision(true, "authorized_build", primary)
         }
@@ -159,7 +162,12 @@ class ZonePolicyEvaluator(
         return if (flagAllowed) {
             ZoneDecision(true, "flag_allow", primary)
         } else {
-            ZoneDecision(false, "[${primary.displayName}] 구역에서는 블록을 파괴할 수 없습니다.", primary)
+            val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED) {
+                "shield_absorbed"
+            } else {
+                "[${primary.displayName}] 구역에서는 블록을 파괴할 수 없습니다."
+            }
+            ZoneDecision(false, reason, primary)
         }
     }
 
@@ -304,9 +312,14 @@ class ZonePolicyEvaluator(
     }
 
     /**
-     * Bidirectional PvP & non-hostile entity protection (`C-2`, `H-10`, `INV-ZONE-001`):
-     * Blocks attacks if EITHER attacker OR victim is inside a PvP-protected zone (eliminates border camping),
-     * unless the victim is a marked `TRESPASSER` attacked by a zone defender or the zone is in `BREACHED`/`DUEL_COMBAT`.
+     * Bidirectional safezone PvP, Protoss `SHIELD_ENGAGED` asymmetric bunker defense + lock-in CQB,
+     * and non-hostile entity protection (`C-2`, `H-10`, `INV-ZONE-001`, `ADR-016`):
+     * - `SAFE_HARBOR` / `RESTRICTED`: blocks PvP if EITHER attacker or victim is protected (blocks border camping).
+     * - `SHIELD_ENGAGED`:
+     *   - Outside -> Inside: blocked with `"shield_absorbed"` so caller deducts live Protoss Shield HP.
+     *   - Inside (authorized defender) -> Outside: ALLOWED (asymmetric bunker defense).
+     *   - Inside <-> Inside (same shield root, e.g., trapped raiders after reboot): ALLOWED (lock-in CQB).
+     * - `BREACHED` / `DUEL_COMBAT`: PvP allowed.
      */
     fun evaluateEntityDamage(
         attackerUuid: UUID?,
@@ -321,7 +334,7 @@ class ZonePolicyEvaluator(
         victimZ: Double,
         isVictimPlayer: Boolean,
         isVictimNonHostile: Boolean,
-        isVictimActiveTrespasser: Boolean = false,
+        victimTrespassZoneId: UUID? = null,
         isAdminBypass: Boolean = false,
         now: Instant = Instant.now()
     ): ZoneDecision {
@@ -339,6 +352,10 @@ class ZonePolicyEvaluator(
             null
         }
 
+        val victimRootId = victimPrimary?.let { rootZoneIdOf(it, snapshot) }
+        val attackerRootId = attackerPrimary?.let { rootZoneIdOf(it, snapshot) }
+        val sameShieldDome = victimRootId != null && victimRootId == attackerRootId
+
         // 1. Non-hostile entity protection (villagers, pets, iron golems, armor stands, item frames — H-10)
         if (!isVictimPlayer && isVictimNonHostile && victimPrimary != null) {
             val state = effectiveOperationalState(victimPrimary, snapshot, now)
@@ -347,27 +364,56 @@ class ZonePolicyEvaluator(
                 val allowedByOwner = attackerUuid != null &&
                     hasZonePermission(attackerUuid, victimPrimary, ZonePermission.BUILD, GuildPermission.ZONE_BUILD, snapshot, now)
                 if (!allowedByOwner) {
-                    return ZoneDecision(false, "[${victimPrimary.displayName}] 구역의 비적대 엔티티는 보호됩니다.", victimPrimary)
+                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED && !sameShieldDome) {
+                        "shield_absorbed"
+                    } else {
+                        "[${victimPrimary.displayName}] 구역의 비적대 엔티티는 보호됩니다."
+                    }
+                    return ZoneDecision(false, reason, victimPrimary)
                 }
             }
         }
 
-        // 2. Player-vs-Player bidirectional safezone check (C-2 / H-10)
+        // 2. Player-vs-Player evaluation (bidirectional safezone + SHIELD_ENGAGED asymmetric bunker & lock-in CQB)
         if (isVictimPlayer && attackerUuid != null) {
-            // Check victim zone
-            if (victimPrimary != null && !isPvpAllowedInZone(victimPrimary, attackerUuid, isVictimActiveTrespasser, snapshot, now)) {
-                return ZoneDecision(false, "[${victimPrimary.displayName}] 안전구역 내에서는 PvP 공격이 차단됩니다.", victimPrimary)
+            if (victimPrimary != null) {
+                val victimState = effectiveOperationalState(victimPrimary, snapshot, now)
+                if (victimState == ZoneOperationalState.SHIELD_ENGAGED) {
+                    // Inside <-> Inside within same shield dome: CQB continues uninterrupted (e.g., trapped raiders after shield reboot!)
+                    if (!sameShieldDome) {
+                        // Outside -> Inside absorbed by active Protoss Plasma Shield!
+                        return ZoneDecision(false, "shield_absorbed", victimPrimary)
+                    }
+                } else if (!isPvpAllowedInZone(victimPrimary, attackerUuid, victimTrespassZoneId, snapshot, now)) {
+                    return ZoneDecision(false, "[${victimPrimary.displayName}] 안전구역 내에서는 PvP 공격이 차단됩니다.", victimPrimary)
+                }
             }
-            // Check attacker zone (out-from-safezone camping blocked!)
-            if (attackerPrimary != null && !isPvpAllowedInZone(attackerPrimary, attackerUuid, isVictimActiveTrespasser, snapshot, now)) {
-                return ZoneDecision(false, "[${attackerPrimary.displayName}] 안전구역 경계 안에서 외부로 공격할 수 없습니다.", attackerPrimary)
+
+            if (attackerPrimary != null) {
+                val attackerState = effectiveOperationalState(attackerPrimary, snapshot, now)
+                if (attackerState == ZoneOperationalState.SHIELD_ENGAGED) {
+                    if (!sameShieldDome) {
+                        // Asymmetric bunker defense: authorized defenders inside SHIELD_ENGAGED may fire outward!
+                        val isAuthorizedDefender = hasZonePermission(attackerUuid, attackerPrimary, ZonePermission.ENTRY, null, snapshot, now)
+                        if (!isAuthorizedDefender) {
+                            return ZoneDecision(false, "[${attackerPrimary.displayName}] 방어막 내부의 비인가 침입자는 외부로 사격할 수 없습니다.", attackerPrimary)
+                        }
+                    }
+                } else if (!isPvpAllowedInZone(attackerPrimary, attackerUuid, victimTrespassZoneId, snapshot, now)) {
+                    return ZoneDecision(false, "[${attackerPrimary.displayName}] 안전구역 경계 안에서 외부로 공격할 수 없습니다.", attackerPrimary)
+                }
             }
         } else if (isVictimPlayer && attackerUuid == null) {
             // PvE / mob / environmental attacker damaging a player inside safezone
             if (victimPrimary != null) {
                 val state = effectiveOperationalState(victimPrimary, snapshot, now)
                 if (state != ZoneOperationalState.BREACHED && !resolveFlag(victimPrimary, ZoneFlag.PVE_DAMAGE, snapshot)) {
-                    return ZoneDecision(false, "[${victimPrimary.displayName}] 안전구역 내에서는 PvE 피해가 차단됩니다.", victimPrimary)
+                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED) {
+                        "shield_absorbed"
+                    } else {
+                        "[${victimPrimary.displayName}] 안전구역 내에서는 PvE 피해가 차단됩니다."
+                    }
+                    return ZoneDecision(false, reason, victimPrimary)
                 }
             }
         }
@@ -377,9 +423,11 @@ class ZonePolicyEvaluator(
 
     /**
      * Checkpoint & border entry evaluation (`ADR-016`, `INV-ZONE-001`):
-     * - Combat-tagged players cannot flee into a PvP-protected safezone.
+     * - PvP combat-tagged players cannot FLEE across the border into a PvP-protected safezone (never evicts players already inside!).
      * - Banned players are blocked at the border.
-     * - Restricted zones (`RESTRICTED` or `ENTRY=DENY`) require guild membership, ACL `ENTRY`, or active/grace lease.
+     * - `SHIELD_ENGAGED`: blocks unauthorized enemies crossing FROM outside, while allowing enemies already caught
+     *   inside (e.g., after mid-combat shield reboot) to stay inside for CQB.
+     * - `RESTRICTED` / `ENTRY=DENY`: requires guild membership, ACL `ENTRY`, active/grace lease, OR active/grace lease on a child subzone.
      */
     fun evaluateEntry(
         playerUuid: UUID,
@@ -387,15 +435,20 @@ class ZonePolicyEvaluator(
         x: Double,
         y: Double,
         z: Double,
-        isCombatTagged: Boolean,
+        isPvpCombatTagged: Boolean,
         isAdminBypass: Boolean = false,
-        now: Instant = Instant.now()
+        now: Instant = Instant.now(),
+        wasAlreadyInsideZoneId: UUID? = null
     ): EntryDecision {
         val snapshot = snapshotCache.snapshot()
         val primary = snapshot.zonesAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
             .firstOrNull() ?: return EntryDecision.Allow(null)
 
         if (isAdminBypass) return EntryDecision.Allow(primary)
+
+        val alreadyInsideSameDome = wasAlreadyInsideZoneId != null &&
+            (wasAlreadyInsideZoneId == primary.zoneId ||
+                (snapshot.zonesById[wasAlreadyInsideZoneId]?.let { rootZoneIdOf(it, snapshot) } == rootZoneIdOf(primary, snapshot)))
 
         // 1. Explicit zone ban (Mothership exile / guild ban)
         val ban = isBannedInHierarchy(playerUuid, primary, snapshot, now)
@@ -405,8 +458,13 @@ class ZonePolicyEvaluator(
 
         val state = effectiveOperationalState(primary, snapshot, now)
 
-        // 2. Combat-tag safezone flee prevention (C-2 / H-10)
-        if (isCombatTagged && state != ZoneOperationalState.BREACHED && state != ZoneOperationalState.DUEL_COMBAT) {
+        // 2. PvP combat-tag safezone flee prevention (border entry ONLY — never evicts defenders or players already inside!)
+        if (isPvpCombatTagged &&
+            !alreadyInsideSameDome &&
+            state != ZoneOperationalState.BREACHED &&
+            state != ZoneOperationalState.DUEL_COMBAT &&
+            state != ZoneOperationalState.SHIELD_ENGAGED
+        ) {
             if (!resolveFlag(primary, ZoneFlag.PVP_DAMAGE, snapshot)) {
                 return EntryDecision.DenyCombatTag(primary)
             }
@@ -417,12 +475,27 @@ class ZonePolicyEvaluator(
             return EntryDecision.Allow(primary)
         }
 
-        // 4. Entry authorization check (RESTRICTED state or ENTRY=DENY flag)
+        // 4. SHIELD_ENGAGED Protoss plasma barrier:
+        //    - Unauthorized enemies attempting to cross FROM outside are blocked at the dome.
+        //    - Enemies already inside when the shield rebooted remain inside for lock-in CQB!
+        if (state == ZoneOperationalState.SHIELD_ENGAGED) {
+            val authorized = hasZonePermission(playerUuid, primary, ZonePermission.ENTRY, null, snapshot, now) ||
+                findPersonalGraceLease(primary, playerUuid, ZonePermission.ENTRY, snapshot, now) != null ||
+                findPersonalGraceLease(primary, playerUuid, ZonePermission.CONTAINER, snapshot, now) != null ||
+                hasActiveOrGraceChildLease(primary, playerUuid, snapshot, now)
+            if (!authorized && !alreadyInsideSameDome) {
+                return EntryDecision.DenyUnauthorized(primary)
+            }
+            return EntryDecision.Allow(primary)
+        }
+
+        // 5. Entry authorization check (RESTRICTED state or ENTRY=DENY flag)
         val entryRestricted = (state == ZoneOperationalState.RESTRICTED) || !resolveFlag(primary, ZoneFlag.ENTRY, snapshot)
         if (entryRestricted) {
             val authorized = hasZonePermission(playerUuid, primary, ZonePermission.ENTRY, null, snapshot, now) ||
                 findPersonalGraceLease(primary, playerUuid, ZonePermission.ENTRY, snapshot, now) != null ||
-                findPersonalGraceLease(primary, playerUuid, ZonePermission.CONTAINER, snapshot, now) != null
+                findPersonalGraceLease(primary, playerUuid, ZonePermission.CONTAINER, snapshot, now) != null ||
+                hasActiveOrGraceChildLease(primary, playerUuid, snapshot, now)
             if (!authorized) {
                 return EntryDecision.DenyUnauthorized(primary)
             }
@@ -465,6 +538,7 @@ class ZonePolicyEvaluator(
         val combatBypass = hasZonePermission(playerUuid, primary, ZonePermission.COMBAT_BYPASS, null, snapshot, now)
         val flightAllowed = resolveFlag(primary, ZoneFlag.SUIT_FLIGHT, snapshot)
         val combatModeAllowed = state == ZoneOperationalState.BREACHED ||
+            state == ZoneOperationalState.SHIELD_ENGAGED ||
             state == ZoneOperationalState.DUEL_COMBAT ||
             combatBypass ||
             resolveFlag(primary, ZoneFlag.SUIT_COMBAT_MODE, snapshot)
@@ -480,8 +554,8 @@ class ZonePolicyEvaluator(
     }
 
     /**
-     * Evaluates cross-boundary physical interactions (pistons, fluids, fire, explosions, hoppers, projectiles, teleports)
-     * (`C-2`, `H-10`, `INV-ZONE-001`, `INV-ZONE-005`).
+     * Evaluates cross-boundary physical interactions (pistons, fluids, fire, explosions, hoppers, projectiles,
+     * teleports, dispensers) (`C-2`, `H-10`, `INV-ZONE-001`, `INV-ZONE-005`).
      */
     fun evaluateBoundaryCross(
         dimensionId: String,
@@ -499,7 +573,7 @@ class ZonePolicyEvaluator(
         val fromPrimary = snapshot.zonesAt(dimensionId, fromX, fromY, fromZ, virtualFallback).firstOrNull()
         val toPrimary = snapshot.zonesAt(dimensionId, toX, toY, toZ, virtualFallback).firstOrNull()
 
-        val targetZone = toPrimary ?: fromPrimary ?: return ZoneDecision(true)
+        if (toPrimary == null && fromPrimary == null) return ZoneDecision(true)
         val crossesDifferentZones = fromPrimary?.zoneId != toPrimary?.zoneId
 
         return when (kind) {
@@ -508,6 +582,15 @@ class ZonePolicyEvaluator(
                     ZoneDecision(false, "구역 경계를 넘는 피스톤 작동이 차단됩니다.", toPrimary)
                 } else if (fromPrimary != null && !resolveFlag(fromPrimary, ZoneFlag.PISTON_CROSS_BOUNDARY, snapshot) && crossesDifferentZones) {
                     ZoneDecision(false, "구역 경계를 넘는 피스톤 작동이 차단됩니다.", fromPrimary)
+                } else {
+                    ZoneDecision(true)
+                }
+            }
+            BoundaryActionKind.DISPENSER -> {
+                if (toPrimary != null && crossesDifferentZones &&
+                    (!resolveFlag(toPrimary, ZoneFlag.BLOCK_PLACE, snapshot) || !resolveFlag(toPrimary, ZoneFlag.PISTON_CROSS_BOUNDARY, snapshot))
+                ) {
+                    ZoneDecision(false, "구역 경계로의 디스펜서 발사가 차단됩니다.", toPrimary)
                 } else {
                     ZoneDecision(true)
                 }
@@ -528,14 +611,18 @@ class ZonePolicyEvaluator(
             }
             BoundaryActionKind.EXPLOSION_BLOCK -> {
                 if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.EXPLOSION_BLOCK_DAMAGE, snapshot)) {
-                    ZoneDecision(false, "구역 내 폭발 블록 피해가 차단됩니다.", toPrimary)
+                    val state = effectiveOperationalState(toPrimary, snapshot, now)
+                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED) "shield_absorbed" else "구역 내 폭발 블록 피해가 차단됩니다."
+                    ZoneDecision(false, reason, toPrimary)
                 } else {
                     ZoneDecision(true)
                 }
             }
             BoundaryActionKind.EXPLOSION_ENTITY -> {
                 if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.EXPLOSION_ENTITY_DAMAGE, snapshot)) {
-                    ZoneDecision(false, "구역 내 폭발 엔티티 피해가 차단됩니다.", toPrimary)
+                    val state = effectiveOperationalState(toPrimary, snapshot, now)
+                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED) "shield_absorbed" else "구역 내 폭발 엔티티 피해가 차단됩니다."
+                    ZoneDecision(false, reason, toPrimary)
                 } else {
                     ZoneDecision(true)
                 }
@@ -561,13 +648,21 @@ class ZonePolicyEvaluator(
             BoundaryActionKind.PROJECTILE_ENTRY -> {
                 if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.PROJECTILE_ENTRY, snapshot)) {
                     val state = effectiveOperationalState(toPrimary, snapshot, now)
-                    if (state != ZoneOperationalState.BREACHED && state != ZoneOperationalState.DUEL_COMBAT) {
+                    val sameDome = fromPrimary != null && rootZoneIdOf(fromPrimary, snapshot) == rootZoneIdOf(toPrimary, snapshot)
+                    if (state == ZoneOperationalState.SHIELD_ENGAGED) {
+                        if (!sameDome) {
+                            return ZoneDecision(false, "shield_absorbed", toPrimary)
+                        }
+                    } else if (state != ZoneOperationalState.BREACHED && state != ZoneOperationalState.DUEL_COMBAT) {
                         return ZoneDecision(false, "안전구역으로의 투사체 진입이 차단됩니다.", toPrimary)
                     }
                 }
                 if (fromPrimary != null && crossesDifferentZones && !resolveFlag(fromPrimary, ZoneFlag.PROJECTILE_ENTRY, snapshot)) {
                     val state = effectiveOperationalState(fromPrimary, snapshot, now)
-                    if (state != ZoneOperationalState.BREACHED && state != ZoneOperationalState.DUEL_COMBAT) {
+                    if (state != ZoneOperationalState.BREACHED &&
+                        state != ZoneOperationalState.DUEL_COMBAT &&
+                        state != ZoneOperationalState.SHIELD_ENGAGED
+                    ) {
                         return ZoneDecision(false, "안전구역에서 외부로의 투사체 발사가 차단됩니다.", fromPrimary)
                     }
                 }
@@ -588,12 +683,13 @@ class ZonePolicyEvaluator(
         toX: Double,
         toY: Double,
         toZ: Double,
-        isCombatTagged: Boolean,
+        isPvpCombatTagged: Boolean,
         isAdminBypass: Boolean = false,
         now: Instant = Instant.now()
     ): ZoneDecision {
         if (isAdminBypass) return ZoneDecision(true)
-        val entry = evaluateEntry(playerUuid, dimensionId, toX, toY, toZ, isCombatTagged, false, now)
+        // Teleports always evaluate as fresh exterior border entries (wasAlreadyInsideZoneId = null)
+        val entry = evaluateEntry(playerUuid, dimensionId, toX, toY, toZ, isPvpCombatTagged, false, now, wasAlreadyInsideZoneId = null)
         when (entry) {
             is EntryDecision.DenyCombatTag -> return ZoneDecision(false, "전투 태그 활성 중에는 안전구역으로 텔레포트할 수 없습니다.", entry.zone)
             is EntryDecision.DenyBanned -> return ZoneDecision(false, entry.reason, entry.zone)
@@ -616,10 +712,22 @@ class ZonePolicyEvaluator(
     // Internal Authorization & Inheritance Helpers
     // -------------------------------------------------------------------------
 
+    private fun rootZoneIdOf(zone: ZoneRecord, snapshot: ZoneSnapshot): UUID {
+        var cur = zone
+        val visited = HashSet<UUID>()
+        visited.add(cur.zoneId)
+        while (cur.parentZoneId != null) {
+            val parent = snapshot.zonesById[cur.parentZoneId] ?: break
+            if (!visited.add(parent.zoneId)) break
+            cur = parent
+        }
+        return cur.zoneId
+    }
+
     private fun isPvpAllowedInZone(
         zone: ZoneRecord,
         attackerUuid: UUID,
-        isVictimActiveTrespasser: Boolean,
+        victimTrespassZoneId: UUID?,
         snapshot: ZoneSnapshot,
         now: Instant
     ): Boolean {
@@ -627,8 +735,11 @@ class ZonePolicyEvaluator(
         if (state == ZoneOperationalState.BREACHED || state == ZoneOperationalState.DUEL_COMBAT) {
             return true
         }
-        if (isVictimActiveTrespasser && zone.trespassPolicy == TrespassPolicy.MARK_TRESPASSER) {
-            // Zone defenders may engage marked trespassers inside their guild zone
+        if (victimTrespassZoneId != null &&
+            victimTrespassZoneId == zone.zoneId &&
+            zone.trespassPolicy == TrespassPolicy.MARK_TRESPASSER
+        ) {
+            // Zone defenders may engage marked trespassers inside the exact zone they are trespassing in
             if (hasZonePermission(attackerUuid, zone, ZonePermission.ENTRY, null, snapshot, now)) {
                 return true
             }
@@ -659,6 +770,30 @@ class ZonePolicyEvaluator(
             }
         }
         return null
+    }
+
+    /**
+     * Allows a tenant holding an `ACTIVE` or `EVICTION_GRACE` lease on a child subzone (e.g., CABIN/DOCK)
+     * to transit through a `RESTRICTED` parent ship zone to reach their leased space.
+     */
+    private fun hasActiveOrGraceChildLease(
+        parentZone: ZoneRecord,
+        userUuid: UUID,
+        snapshot: ZoneSnapshot,
+        now: Instant
+    ): Boolean {
+        val children = snapshot.childZoneIdsByParent[parentZone.zoneId] ?: return false
+        for (childId in children) {
+            for (lease in snapshot.leasesForZone(childId)) {
+                if (lease.tenantUuid == userUuid) {
+                    val phase = lease.phaseAt(now)
+                    if (phase == LeasePhase.ACTIVE || phase == LeasePhase.EVICTION_GRACE) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private fun findActiveLease(
