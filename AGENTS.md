@@ -25,12 +25,28 @@
    - `.agent/memory/context.md` (현재 구현 및 검증 상태)
    - `.agent/plans/roadmap.md` (단계별 로드맵 및 남은 태스크)
    - `.agent/architecture.md` (인증·스레드·트랜잭션·스키마 경계)
-2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 작업**:
-   - `.agent/invariants.md` (28개 `INV-*` 불변조건 및 추적표)
+2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 / 보호구역 작업**:
+   - `.agent/invariants.md` (35개 `INV-*` 불변조건 — 전체 읽기 대신 `python3 scripts/code_map.py invariants <ID|키워드>`로 관련 항목만 우선 조회)
    - `.agent/testing.md` (DoD 및 필수 동시성 테스트 트리거)
-   - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 감사 기준선 및 전 항목 해결 이력)
+   - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (전 항목 종결된 초기 감사 기준선 — 과거 감사 근거가 필요할 때만 참조)
 3. **Git 브랜치·커밋·동기화·릴리스 작업**:
    - `.agent/git/workflow.md`
+
+---
+
+## 2.5. 저토큰 코드 탐색 프로토콜 (Low-Token Navigation — `ADR-017`)
+
+원격 VM·로컬 에이전트 모두 외부 데몬/MCP 없이 `scripts/code_map.py`(Python 3 stdlib 전용)와 `rg`로 탐색 토큰·시간을 최소화합니다.
+
+1. **대형 파일(`>= 400줄`) 전체 읽기 금지**: `ZoneService.kt`, `SocialService.kt`, `ZoneEnforcementController.kt`, `BazaarService.kt` 등 대형 파일은 통째로 `view_file` 하지 않고, 먼저 `python3 scripts/code_map.py outline <파일명> [--public-only]`로 심볼·라인 범위를 확인한 뒤 필요한 구간만 `view_file(StartLine, EndLine)` 또는 `python3 scripts/code_map.py symbol <Class.method> --body`로 읽습니다.
+2. **구조·호출자·불변조건 1회 조회**:
+   - 모듈/파일 맵: `python3 scripts/code_map.py summary [모듈명] [--large-only]`
+   - 심볼 정의·본문: `python3 scripts/code_map.py symbol <심볼명|Class.method> [--body]`
+   - 호출자 추적(소속 함수별 그룹화): `python3 scripts/code_map.py usages <심볼명> [--module 모듈명] [--exclude-tests]`
+   - 불변조건 필터: `python3 scripts/code_map.py invariants [ID|키워드]`
+3. **대형 문서 선택 읽기**: `.agent/specs/*`, `.agent/plans/*`, `.agent/invariants.md` 등 큰 문서는 `rg -n`으로 관련 섹션/REQ/INV 라인을 먼저 찾고 해당 구간만 읽습니다.
+4. **병렬 호출**: 서로 독립적인 파일 읽기·검색·`code_map.py` 호출은 한 턴에 병렬 실행해 왕복 지연을 줄입니다.
+5. **안전성 우선 예외**: DB 트랜잭션·락 순서(`FOR UPDATE` DAG)·에스크로·정산·실드 상태 전이 등 `INV-*`가 걸린 코드를 **수정**할 때는 대상 함수 본문뿐 아니라 같은 파일의 인접 락/트랜잭션 헬퍼와 호출 경계를 반드시 확인합니다.
 
 ---
 

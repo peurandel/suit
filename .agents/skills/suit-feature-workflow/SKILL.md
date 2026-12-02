@@ -13,7 +13,8 @@ Follow this procedure for any non-trivial feature or bug fix in the Suit reposit
 ## Steps
 
 1. **Load current context**:
-   - Read `.agent/memory/context.md`, `.agent/plans/roadmap.md`, and `.agent/architecture.md`.
+   - Read `.agent/memory/context.md`, `.agent/plans/roadmap.md`, and `.agent/architecture.md` in parallel.
+   - Explore code via `scripts/code_map.py` (`summary`, `outline`, `symbol`, `usages`, `invariants`) per `AGENTS.md` §2.5 before opening large files.
    - If working with Git branches or commits, read `.agent/git/workflow.md` and run `git status -sb` and `git branch --show-current`.
 2. **Draft spec & plan before coding**:
    - For new features, create a spec under `.agent/specs/` using `.agent/templates/spec.md`.
