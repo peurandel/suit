@@ -481,7 +481,7 @@ class ZoneSnapshotCache {
                 """
                 SELECT zone_id, active_day_mask, active_start_minute_utc, active_duration_minutes,
                        pending_day_mask, pending_start_minute_utc, pending_duration_minutes, pending_effective_at,
-                       war_grace_hours, shield_max_hp, shield_hp, shield_reboot_locked_until, shield_invulnerable
+                       war_grace_hours, shield_max_hp, shield_hp, shield_reboot_locked_until, shield_invulnerable, shield_epoch
                 FROM zone_shield_schedules
                 """.trimIndent()
             ).use { stmt ->
@@ -501,7 +501,8 @@ class ZoneSnapshotCache {
                             shieldMaxHp = rs.getLong("shield_max_hp"),
                             shieldHp = rs.getLong("shield_hp"),
                             shieldRebootLockedUntil = rs.getTimestamp("shield_reboot_locked_until")?.toInstant(),
-                            shieldInvulnerable = rs.getBoolean("shield_invulnerable")
+                            shieldInvulnerable = rs.getBoolean("shield_invulnerable"),
+                            shieldEpoch = rs.getLong("shield_epoch")
                         )
                     }
                 }

@@ -618,12 +618,17 @@ object ZoneEnforcementController {
                 }
             }
             val handle = DatabaseManager.handleOrNull()
-            if (handle != null && !Suit.isShuttingDown) {
+            if (handle == null || Suit.isShuttingDown) {
+                ZoneRuntime.shieldCombatEngine.markCollapseFailed(root.zoneId)
+            } else {
                 Suit.ioScope.launch {
-                    runCatching {
-                        ZoneRuntime.createService(handle).collapseShieldToBreached(root.zoneId)
+                    val persisted = runCatching {
+                        ZoneRuntime.createService(handle).collapseShieldToBreached(root.zoneId).success
                     }.onFailure { ex ->
                         Suit.logger.error("Failed to persist shield collapse for zone {}", root.zoneKey, ex)
+                    }.getOrDefault(false)
+                    if (!persisted) {
+                        ZoneRuntime.shieldCombatEngine.markCollapseFailed(root.zoneId)
                     }
                 }
             }
@@ -856,6 +861,10 @@ object ZoneEnforcementController {
 
         // 3. Bidirectional PvP, PvE, Explosion entity damage, Non-hostile NPC protection, Protoss Shield & Flight Disarm fall grace
         ServerLivingEntityEvents.ALLOW_DAMAGE.register { entity, damageSource, amount ->
+            // Audit C-07: Never block /kill or void (BYPASSES_INVULNERABILITY) in safezones or drain shields with Float.MAX_VALUE!
+            if (damageSource.`is`(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
+                return@register true
+            }
             val nowMs = System.currentTimeMillis()
             if (entity is ServerPlayer && damageSource.`is`(DamageTypeTags.IS_FALL)) {
                 val graceUntil = flightDisarmFallGraceUntilMs[entity.uuid]
@@ -872,9 +881,14 @@ object ZoneEnforcementController {
                 ?: ((rawAttacker as? OwnableEntity)?.owner as? ServerPlayer)
 
             if (damageSource.`is`(DamageTypeTags.IS_EXPLOSION)) {
+                // Audit H-18: Pass true explosion origin (sourcePosition) so interior explosions never trigger shield_absorbed!
+                val srcPos = damageSource.sourcePosition ?: damageSource.directEntity?.position() ?: rawAttacker?.position()
+                val fromX = srcPos?.x ?: entity.x
+                val fromY = srcPos?.y ?: entity.y
+                val fromZ = srcPos?.z ?: entity.z
                 val expDecision = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
                     dimId,
-                    entity.x, entity.y, entity.z,
+                    fromX, fromY, fromZ,
                     entity.x, entity.y, entity.z,
                     BoundaryActionKind.EXPLOSION_ENTITY
                 )
@@ -1419,16 +1433,31 @@ object ZoneEnforcementController {
 
     private fun flushDirtyShieldCheckpoints() {
         if (Suit.isShuttingDown) return
-        val dirty = ZoneRuntime.shieldCombatEngine.drainDirtyCheckpoints()
-        if (dirty.isEmpty()) return
-        val handle = DatabaseManager.handleOrNull() ?: return
+        val dirty = ZoneRuntime.shieldCombatEngine.drainDirtyCheckpointsWithEpoch()
+        val stuckCollapses = ZoneRuntime.shieldCombatEngine.claimStuckZeroHpCollapseZones(ZoneRuntime.policyEvaluator)
+        if (dirty.isEmpty() && stuckCollapses.isEmpty()) return
+        val handle = DatabaseManager.handleOrNull()
+        if (handle == null) {
+            stuckCollapses.forEach { ZoneRuntime.shieldCombatEngine.markCollapseFailed(it.zoneId) }
+            return
+        }
         Suit.ioScope.launch {
             val svc = ZoneRuntime.createService(handle)
-            for ((zoneId, hp) in dirty) {
+            for ((zoneId, checkpoint) in dirty) {
                 runCatching {
-                    svc.persistShieldHpCheckpoint(zoneId, hp)
+                    svc.persistShieldHpCheckpoint(zoneId, checkpoint.hp, expectedEpoch = checkpoint.epoch)
                 }.onFailure { ex ->
                     Suit.logger.error("Failed to checkpoint shield HP for zone {}", zoneId, ex)
+                }
+            }
+            for (zone in stuckCollapses) {
+                val ok = runCatching {
+                    svc.collapseShieldToBreached(zone.zoneId).success
+                }.onFailure { ex ->
+                    Suit.logger.error("Failed to retry stuck 0-HP shield collapse for zone {}", zone.zoneKey, ex)
+                }.getOrDefault(false)
+                if (!ok) {
+                    ZoneRuntime.shieldCombatEngine.markCollapseFailed(zone.zoneId)
                 }
             }
         }

@@ -124,12 +124,26 @@ object SuitWeaponController {
     private fun canShooterHarm(shooter: ServerPlayer, target: LivingEntity): Boolean {
         // M-7: Exclude armor stands, non-pickable/marker entities, invulnerable entities, and own/allied pets.
         if (target is ArmorStand || !target.isPickable || target.isInvulnerable) return false
+        val iffResolver = prd.minecraft.suit.social.SocialRuntime.iffResolver
+        val now = java.time.Instant.now()
         if (target is OwnableEntity) {
             val owner = target.owner
             if (owner === shooter) return false
-            if (owner is ServerPlayer && !shooter.canHarmPlayer(owner)) return false
+            if (owner is ServerPlayer) {
+                if (!shooter.canHarmPlayer(owner)) return false
+                // Audit C-10: Do not harm friendly party/guild/mercenary/ALLY pets either.
+                if (iffResolver.resolve(shooter.uuid, owner.uuid, prd.minecraft.suit.social.IffContext.COMBAT_DAMAGE, now).friendlyFireBlocked) {
+                    return false
+                }
+            }
         }
         val targetPlayer = target as? ServerPlayer
+        if (targetPlayer != null && targetPlayer !== shooter) {
+            // Audit C-10 / INV-SOC-002: Enforce deterministic Social IFF friendly-fire block on all Suit weapons!
+            if (iffResolver.resolve(shooter.uuid, targetPlayer.uuid, prd.minecraft.suit.social.IffContext.COMBAT_DAMAGE, now).friendlyFireBlocked) {
+                return false
+            }
+        }
         return canTargetEntity(
             isSelf = target === shooter,
             isAlive = target.isAlive,
@@ -170,15 +184,17 @@ object SuitWeaponController {
     }
 
     /**
-     * M-7 / Phase 3P Stage 2 (ADR-016): Protects players and non-hostile entities across ALL protected zones,
-     * and channels hostile Suit weapon fire into active Protoss Plasma Shields (`SHIELD_ENGAGED`).
+     * M-7 / Phase 3P Stage 2 (ADR-016) / H-07: Protects players and non-hostile entities across ALL protected zones,
+     * and channels hostile Suit weapon fire into active Protoss Plasma Shields (`SHIELD_ENGAGED`), deduplicating
+     * per root zone when [dedupShieldRootIds] is supplied (prevents AoE N× shield damage multiplication).
      */
     private fun isProtectedInSafezone(
         level: ServerLevel,
         dimId: String,
         shooter: ServerPlayer,
         target: LivingEntity,
-        rawDamage: Double
+        rawDamage: Double,
+        dedupShieldRootIds: MutableSet<UUID>? = null
     ): Boolean {
         val decision = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateEntityDamage(
             attackerUuid = shooter.uuid,
@@ -197,20 +213,25 @@ object SuitWeaponController {
             isAdminBypass = prd.minecraft.suit.world.ZoneEnforcementController.isZoneAdmin(shooter)
         )
         if (!decision.allowed && decision.reason == "shield_absorbed" && decision.zone != null) {
-            prd.minecraft.suit.world.ZoneEnforcementController.handleShieldImpact(
-                level = level,
-                targetZone = decision.zone!!,
-                impactPos = target.boundingBox.center,
-                rawDamage = rawDamage,
-                kind = prd.minecraft.suit.zone.ZoneShieldDamageKind.SUIT_WEAPON,
-                attacker = shooter
-            )
+            val snapshot = prd.minecraft.suit.zone.ZoneRuntime.snapshotCache.snapshot()
+            val rootId = prd.minecraft.suit.zone.ZoneRuntime.shieldCombatEngine.resolveShieldRoot(decision.zone!!, snapshot).zoneId
+            if (dedupShieldRootIds == null || dedupShieldRootIds.add(rootId)) {
+                prd.minecraft.suit.world.ZoneEnforcementController.handleShieldImpact(
+                    level = level,
+                    targetZone = decision.zone!!,
+                    impactPos = target.boundingBox.center,
+                    rawDamage = rawDamage,
+                    kind = prd.minecraft.suit.zone.ZoneShieldDamageKind.SUIT_WEAPON,
+                    attacker = shooter
+                )
+            }
         }
         return !decision.allowed
     }
 
     /**
      * Channels hostile Suit weapon rays hitting blocks/hull inside a `SHIELD_ENGAGED` zone into its Protoss Plasma Shield.
+     * Audit C-10: Excludes self-guild, active hired mercenaries, and `ALLY` guild members from draining friendly shields!
      */
     private fun tryAbsorbShieldBlockHit(
         level: ServerLevel,
@@ -236,12 +257,18 @@ object SuitWeaponController {
         val shooterRootId = shooterPrimary?.let {
             prd.minecraft.suit.zone.ZoneRuntime.shieldCombatEngine.resolveShieldRoot(it, snapshot).zoneId
         }
-        // Only exterior strikes drain the dome; also skip accidental self-guild friendly fire on own shield
+        // Only exterior strikes drain the dome; also skip self-guild, active mercenaries, and ALLY guild friendly fire!
         if (shooterRootId == hitRoot.zoneId) return
-        if (hitRoot.ownerGuildId != null &&
-            prd.minecraft.suit.social.SocialRuntime.iffResolver.guildIdOf(shooter.uuid) == hitRoot.ownerGuildId
-        ) {
-            return
+        val ownerGuildId = hitRoot.ownerGuildId
+        if (ownerGuildId != null) {
+            val iff = prd.minecraft.suit.social.SocialRuntime.iffResolver
+            if (iff.isInGuildOrActiveMercenary(shooter.uuid, ownerGuildId, now)) return
+            val shooterGuildId = iff.guildIdOf(shooter.uuid)
+            if (shooterGuildId != null &&
+                iff.diplomacyBetween(shooterGuildId, ownerGuildId) == prd.minecraft.suit.social.DiplomacyStatus.ALLY
+            ) {
+                return
+            }
         }
         prd.minecraft.suit.world.ZoneEnforcementController.handleShieldImpact(
             level = level,
@@ -636,17 +663,19 @@ object SuitWeaponController {
                 }
                 var affectedCount = 0
                 var blockedByZone = false
+                val hitShieldRoots = HashSet<UUID>()
                 for (target in candidates) {
-                    if (isProtectedInSafezone(level, dimId, player, target, dmg.toDouble())) {
-                        blockedByZone = true
-                        continue
-                    }
+                    // Audit H-07: Enforce spherical radius and solid-wall LOS BEFORE checking safezone / draining shields!
                     val targetCenter = target.boundingBox.center
                     val unobstructed = isWithinUnobstructedAoe(center, targetCenter, radius) { from, to ->
                         level.clip(ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
                             .type == HitResult.Type.MISS
                     }
                     if (!unobstructed) continue
+                    if (isProtectedInSafezone(level, dimId, player, target, dmg.toDouble(), dedupShieldRootIds = hitShieldRoots)) {
+                        blockedByZone = true
+                        continue
+                    }
                     if (target.hurtServer(level, level.damageSources().indirectMagic(player, player), dmg)) {
                         target.addEffect(MobEffectInstance(MobEffects.GLOWING, 120, 0))
                         target.addEffect(MobEffectInstance(MobEffects.WEAKNESS, 120, 0))

@@ -2,6 +2,7 @@ package prd.minecraft.suit.zone
 
 import prd.minecraft.suit.social.DiplomacyStatus
 import prd.minecraft.suit.social.GuildPermission
+import prd.minecraft.suit.social.IffContext
 import prd.minecraft.suit.social.SocialIffResolver
 import java.time.Instant
 import java.util.UUID
@@ -177,6 +178,12 @@ class ZonePolicyEvaluator(
             }
         }
 
+        // Audit C-06 / INV-ZONE-005: Active exclusive cabin/dock lease excludes landlord & guild from breaking tenant blocks/chests!
+        val activeExclusive = findAnyExclusiveActiveLease(primary, snapshot, now)
+        if (activeExclusive != null && activeExclusive.tenantUuid != actorUuid && state != ZoneOperationalState.BREACHED) {
+            return ZoneDecision(false, "단독 임대 중인 구획의 블록은 임차인 외에는 파괴할 수 없습니다.", primary)
+        }
+
         if (hasZonePermission(actorUuid, primary, ZonePermission.BUILD, GuildPermission.ZONE_BUILD, snapshot, now)) {
             return ZoneDecision(true, "authorized_build", primary)
         }
@@ -217,6 +224,13 @@ class ZonePolicyEvaluator(
             return ZoneDecision(false, "반출 유예 기간 중에는 블록을 설치할 수 없습니다.", primary)
         }
 
+        // Audit C-06 / INV-ZONE-005: Active exclusive cabin/dock lease excludes landlord & guild from placing blocks inside leased space!
+        val state = effectiveOperationalState(primary, snapshot, now)
+        val activeExclusive = findAnyExclusiveActiveLease(primary, snapshot, now)
+        if (activeExclusive != null && activeExclusive.tenantUuid != actorUuid && state != ZoneOperationalState.BREACHED) {
+            return ZoneDecision(false, "단독 임대 중인 구획에는 임차인 외에는 블록을 설치할 수 없습니다.", primary)
+        }
+
         if (hasZonePermission(actorUuid, primary, ZonePermission.BUILD, GuildPermission.ZONE_BUILD, snapshot, now)) {
             return ZoneDecision(true, "authorized_build", primary)
         }
@@ -230,7 +244,8 @@ class ZonePolicyEvaluator(
 
     /**
      * Evaluates container opening/access, enforcing precise `WITHDRAW_ONLY` and mutual landlord protection
-     * during [LeasePhase.EVICTION_GRACE] (`INV-ZONE-002`, `INV-ZONE-005`, `ADR-016`), and full looting during `BREACHED`.
+     * during [LeasePhase.EVICTION_GRACE] and [LeasePhase.ACTIVE] exclusive leases (`C-06`, `INV-ZONE-002`, `INV-ZONE-005`),
+     * and full looting during genuine `BREACHED` sieges.
      */
     fun evaluateContainerAccess(
         actorUuid: UUID,
@@ -275,7 +290,22 @@ class ZonePolicyEvaluator(
             }
         }
 
-        // Active exclusive cabin/dock lease: tenant gets full access; check normal permissions otherwise
+        // Audit C-06 / INV-ZONE-005: Active exclusive CABIN_LEASE / DOCK_LEASE excludes landlord & guild from looting tenant chests!
+        val exclusiveActive = findAnyExclusiveActiveLease(primary, snapshot, now)
+        if (exclusiveActive != null) {
+            return if (exclusiveActive.tenantUuid == actorUuid &&
+                ZonePermission.hasPermission(exclusiveActive.permissionsMask, ZonePermission.CONTAINER)
+            ) {
+                ContainerAccessDecision.AllowFull(primary)
+            } else {
+                ContainerAccessDecision.Deny(
+                    "단독 임대 중인 구획의 컨테이너는 임차인만 접근할 수 있습니다.",
+                    primary
+                )
+            }
+        }
+
+        // Non-exclusive active lease: tenant gets full access; check normal permissions otherwise
         val activeTenantLease = findActiveLease(primary, actorUuid, ZonePermission.CONTAINER, snapshot, now)
         if (activeTenantLease != null) {
             return ContainerAccessDecision.AllowFull(primary)
@@ -340,13 +370,16 @@ class ZonePolicyEvaluator(
 
     /**
      * Bidirectional safezone PvP, Protoss `SHIELD_ENGAGED` asymmetric bunker defense + lock-in CQB,
-     * and non-hostile entity protection (`C-2`, `H-10`, `INV-ZONE-001`, `ADR-016`):
+     * Social IFF friendly-fire enforcement (`C-10`, `ADR-015`), and non-hostile entity protection
+     * (`C-2`, `H-10`, `C-07`, `INV-SOC-002`, `INV-ZONE-001`, `ADR-016`):
+     * - Social IFF (`SAME_PARTY`[FF off], `SAME_GUILD_OR_MERC`, `ALLY`): blocked everywhere (wilderness + zones).
      * - `SAFE_HARBOR` / `RESTRICTED`: blocks PvP if EITHER attacker or victim is protected (blocks border camping).
      * - `SHIELD_ENGAGED`:
      *   - Outside -> Inside: blocked with `"shield_absorbed"` so caller deducts live Protoss Shield HP.
      *   - Inside (authorized defender) -> Outside: ALLOWED (asymmetric bunker defense).
      *   - Inside <-> Inside (same shield root, e.g., trapped raiders after reboot): ALLOWED (lock-in CQB).
-     * - `BREACHED` / `DUEL_COMBAT`: PvP allowed.
+     *   - Interior environmental/PvE (`attackerUuid == null`): blocked WITHOUT draining own Plasma Shield (`C-07`).
+     * - `BREACHED` / `DUEL_COMBAT`: PvP allowed (respecting IFF friendly fire).
      */
     fun evaluateEntityDamage(
         attackerUuid: UUID?,
@@ -379,6 +412,14 @@ class ZonePolicyEvaluator(
             null
         }
 
+        // Audit C-10 / INV-SOC-002: Enforce deterministic Social IFF friendly-fire protection across wilderness & all zones!
+        if (isVictimPlayer && attackerUuid != null && victimUuid != null) {
+            val iff = iffResolver.resolve(attackerUuid, victimUuid, IffContext.COMBAT_DAMAGE, now)
+            if (iff.friendlyFireBlocked) {
+                return ZoneDecision(false, "아군(${iff.relation.name})에게는 피해를 줄 수 없습니다.", victimPrimary)
+            }
+        }
+
         val victimRootId = victimPrimary?.let { rootZoneIdOf(it, snapshot) }
         val attackerRootId = attackerPrimary?.let { rootZoneIdOf(it, snapshot) }
         val sameShieldDome = victimRootId != null && victimRootId == attackerRootId
@@ -391,7 +432,8 @@ class ZonePolicyEvaluator(
                 val allowedByOwner = attackerUuid != null &&
                     hasZonePermission(attackerUuid, victimPrimary, ZonePermission.BUILD, GuildPermission.ZONE_BUILD, snapshot, now)
                 if (!allowedByOwner) {
-                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED && !sameShieldDome) {
+                    // Audit C-07: Never drain own Plasma Shield from environmental/non-player damage (attackerUuid == null)
+                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED && !sameShieldDome && attackerUuid != null) {
                         "shield_absorbed"
                     } else {
                         "[${victimPrimary.displayName}] 구역의 비적대 엔티티는 보호됩니다."
@@ -431,16 +473,12 @@ class ZonePolicyEvaluator(
                 }
             }
         } else if (isVictimPlayer && attackerUuid == null) {
-            // PvE / mob / environmental attacker damaging a player inside safezone
+            // Audit C-07: PvE / mob / environmental attacker damaging a player inside safezone MUST NEVER emit "shield_absorbed"
+            // (prevents 20-TPS lava self-drain, defender fall drain, and /kill one-shot shield collapse).
             if (victimPrimary != null) {
                 val state = effectiveOperationalState(victimPrimary, snapshot, now)
                 if (state != ZoneOperationalState.BREACHED && !resolveFlag(victimPrimary, ZoneFlag.PVE_DAMAGE, snapshot)) {
-                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED) {
-                        "shield_absorbed"
-                    } else {
-                        "[${victimPrimary.displayName}] 안전구역 내에서는 PvE 피해가 차단됩니다."
-                    }
-                    return ZoneDecision(false, reason, victimPrimary)
+                    return ZoneDecision(false, "[${victimPrimary.displayName}] 안전구역 내에서는 PvE 피해가 차단됩니다.", victimPrimary)
                 }
             }
         }
@@ -582,7 +620,7 @@ class ZonePolicyEvaluator(
 
     /**
      * Evaluates cross-boundary physical interactions (pistons, fluids, fire, explosions, hoppers, projectiles,
-     * teleports, dispensers) (`C-2`, `H-10`, `INV-ZONE-001`, `INV-ZONE-005`).
+     * teleports, dispensers) (`C-2`, `H-10`, `C-06`, `C-11`, `H-18`, `INV-ZONE-001`, `INV-ZONE-005`).
      */
     fun evaluateBoundaryCross(
         dimensionId: String,
@@ -602,10 +640,25 @@ class ZonePolicyEvaluator(
 
         if (toPrimary == null && fromPrimary == null) return ZoneDecision(true)
         val crossesDifferentZones = fromPrimary?.zoneId != toPrimary?.zoneId
+        val sameDome = fromPrimary != null && toPrimary != null &&
+            rootZoneIdOf(fromPrimary, snapshot) == rootZoneIdOf(toPrimary, snapshot)
+
+        // Audit C-06 / C-11: Active or EVICTION_GRACE exclusive leases (CABIN_LEASE / DOCK_LEASE) are immune to
+        // environmental/mechanical rugpull (explosions, same-zone pistons, dispensers, fire, fluid, hoppers) unless BREACHED.
+        val toHasProtectedExclusiveLease = toPrimary != null &&
+            effectiveOperationalState(toPrimary, snapshot, now) != ZoneOperationalState.BREACHED &&
+            findAnyExclusiveActiveOrGraceLease(toPrimary, snapshot, now) != null
+        val fromHasProtectedExclusiveLease = fromPrimary != null &&
+            effectiveOperationalState(fromPrimary, snapshot, now) != ZoneOperationalState.BREACHED &&
+            findAnyExclusiveActiveOrGraceLease(fromPrimary, snapshot, now) != null
 
         return when (kind) {
             BoundaryActionKind.PISTON -> {
-                if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.PISTON_CROSS_BOUNDARY, snapshot) && crossesDifferentZones) {
+                if (toHasProtectedExclusiveLease) {
+                    ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획에서는 피스톤 작동이 차단됩니다.", toPrimary)
+                } else if (fromHasProtectedExclusiveLease) {
+                    ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획에서는 피스톤 작동이 차단됩니다.", fromPrimary)
+                } else if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.PISTON_CROSS_BOUNDARY, snapshot) && crossesDifferentZones) {
                     ZoneDecision(false, "구역 경계를 넘는 피스톤 작동이 차단됩니다.", toPrimary)
                 } else if (fromPrimary != null && !resolveFlag(fromPrimary, ZoneFlag.PISTON_CROSS_BOUNDARY, snapshot) && crossesDifferentZones) {
                     ZoneDecision(false, "구역 경계를 넘는 피스톤 작동이 차단됩니다.", fromPrimary)
@@ -614,7 +667,9 @@ class ZonePolicyEvaluator(
                 }
             }
             BoundaryActionKind.DISPENSER -> {
-                if (toPrimary != null && crossesDifferentZones &&
+                if (toHasProtectedExclusiveLease && crossesDifferentZones) {
+                    ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획으로의 디스펜서 발사가 차단됩니다.", toPrimary)
+                } else if (toPrimary != null && crossesDifferentZones &&
                     (!resolveFlag(toPrimary, ZoneFlag.BLOCK_PLACE, snapshot) || !resolveFlag(toPrimary, ZoneFlag.PISTON_CROSS_BOUNDARY, snapshot))
                 ) {
                     ZoneDecision(false, "구역 경계로의 디스펜서 발사가 차단됩니다.", toPrimary)
@@ -623,44 +678,76 @@ class ZonePolicyEvaluator(
                 }
             }
             BoundaryActionKind.FLUID_FLOW -> {
-                if (toPrimary != null && crossesDifferentZones && !resolveFlag(toPrimary, ZoneFlag.FLUID_FLOW, snapshot)) {
+                if (toHasProtectedExclusiveLease && crossesDifferentZones) {
+                    ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획으로의 유체 유입이 차단됩니다.", toPrimary)
+                } else if (toPrimary != null && crossesDifferentZones && !resolveFlag(toPrimary, ZoneFlag.FLUID_FLOW, snapshot)) {
                     ZoneDecision(false, "구역 경계로의 유체 유입이 차단됩니다.", toPrimary)
                 } else {
                     ZoneDecision(true)
                 }
             }
             BoundaryActionKind.FIRE_SPREAD -> {
-                if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.FIRE_SPREAD, snapshot)) {
+                if (toHasProtectedExclusiveLease) {
+                    ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획에서는 화재 확산이 차단됩니다.", toPrimary)
+                } else if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.FIRE_SPREAD, snapshot)) {
                     ZoneDecision(false, "구역 내 화재 확산이 차단됩니다.", toPrimary)
                 } else {
                     ZoneDecision(true)
                 }
             }
             BoundaryActionKind.EXPLOSION_BLOCK -> {
-                if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.EXPLOSION_BLOCK_DAMAGE, snapshot)) {
+                if (toHasProtectedExclusiveLease) {
+                    val target = checkNotNull(toPrimary)
+                    val state = effectiveOperationalState(target, snapshot, now)
+                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED && !sameDome) {
+                        "shield_absorbed"
+                    } else {
+                        "단독 임대 또는 반출 유예 중인 구획에서는 폭발 블록 피해가 차단됩니다."
+                    }
+                    ZoneDecision(false, reason, target)
+                } else if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.EXPLOSION_BLOCK_DAMAGE, snapshot)) {
                     val state = effectiveOperationalState(toPrimary, snapshot, now)
-                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED) "shield_absorbed" else "구역 내 폭발 블록 피해가 차단됩니다."
+                    // Audit H-18: Only exterior explosions (!sameDome) drain the Protoss Plasma Shield!
+                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED && !sameDome) {
+                        "shield_absorbed"
+                    } else {
+                        "구역 내 폭발 블록 피해가 차단됩니다."
+                    }
                     ZoneDecision(false, reason, toPrimary)
                 } else {
                     ZoneDecision(true)
                 }
             }
             BoundaryActionKind.EXPLOSION_ENTITY -> {
-                if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.EXPLOSION_ENTITY_DAMAGE, snapshot)) {
+                if (toHasProtectedExclusiveLease) {
+                    val target = checkNotNull(toPrimary)
+                    val state = effectiveOperationalState(target, snapshot, now)
+                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED && !sameDome) {
+                        "shield_absorbed"
+                    } else {
+                        "단독 임대 또는 반출 유예 중인 구획에서는 폭발 엔티티 피해가 차단됩니다."
+                    }
+                    ZoneDecision(false, reason, target)
+                } else if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.EXPLOSION_ENTITY_DAMAGE, snapshot)) {
                     val state = effectiveOperationalState(toPrimary, snapshot, now)
-                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED) "shield_absorbed" else "구역 내 폭발 엔티티 피해가 차단됩니다."
+                    // Audit H-18: Only exterior explosions (!sameDome) drain the Protoss Plasma Shield!
+                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED && !sameDome) {
+                        "shield_absorbed"
+                    } else {
+                        "구역 내 폭발 엔티티 피해가 차단됩니다."
+                    }
                     ZoneDecision(false, reason, toPrimary)
                 } else {
                     ZoneDecision(true)
                 }
             }
             BoundaryActionKind.HOPPER_TRANSFER -> {
-                // Block cross-zone hopper siphoning/injection AND any hopper touching a zone with an active EVICTION_GRACE lease!
-                if (toPrimary != null && findAnyExclusiveGraceLease(toPrimary, snapshot, now) != null) {
-                    return ZoneDecision(false, "반출 유예 중인 구역의 컨테이너 호퍼 이동이 차단됩니다.", toPrimary)
+                // Block cross-zone hopper siphoning/injection AND any hopper touching a zone with an ACTIVE or EVICTION_GRACE exclusive lease!
+                if (toHasProtectedExclusiveLease) {
+                    return ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획의 컨테이너 호퍼 이동이 차단됩니다.", toPrimary)
                 }
-                if (fromPrimary != null && findAnyExclusiveGraceLease(fromPrimary, snapshot, now) != null) {
-                    return ZoneDecision(false, "반출 유예 중인 구역의 컨테이너 호퍼 추출이 차단됩니다.", fromPrimary)
+                if (fromHasProtectedExclusiveLease) {
+                    return ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획의 컨테이너 호퍼 추출이 차단됩니다.", fromPrimary)
                 }
                 if (crossesDifferentZones) {
                     if (fromPrimary != null && !resolveFlag(fromPrimary, ZoneFlag.CONTAINER_ACCESS, snapshot)) {
@@ -675,7 +762,6 @@ class ZonePolicyEvaluator(
             BoundaryActionKind.PROJECTILE_ENTRY -> {
                 if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.PROJECTILE_ENTRY, snapshot)) {
                     val state = effectiveOperationalState(toPrimary, snapshot, now)
-                    val sameDome = fromPrimary != null && rootZoneIdOf(fromPrimary, snapshot) == rootZoneIdOf(toPrimary, snapshot)
                     if (state == ZoneOperationalState.SHIELD_ENGAGED) {
                         if (!sameDome) {
                             return ZoneDecision(false, "shield_absorbed", toPrimary)
@@ -799,6 +885,27 @@ class ZonePolicyEvaluator(
         return null
     }
 
+    private fun findAnyExclusiveActiveLease(zone: ZoneRecord, snapshot: ZoneSnapshot, now: Instant): ZoneLeaseRecord? {
+        for (lease in snapshot.leasesForZone(zone.zoneId)) {
+            if (lease.leaseType.isExclusiveSubzoneLease() && lease.phaseAt(now) == LeasePhase.ACTIVE) {
+                return lease
+            }
+        }
+        return null
+    }
+
+    private fun findAnyExclusiveActiveOrGraceLease(zone: ZoneRecord, snapshot: ZoneSnapshot, now: Instant): ZoneLeaseRecord? {
+        for (lease in snapshot.leasesForZone(zone.zoneId)) {
+            if (lease.leaseType.isExclusiveSubzoneLease()) {
+                val phase = lease.phaseAt(now)
+                if (phase == LeasePhase.ACTIVE || phase == LeasePhase.EVICTION_GRACE) {
+                    return lease
+                }
+            }
+        }
+        return null
+    }
+
     /**
      * Allows a tenant holding an `ACTIVE` or `EVICTION_GRACE` lease on a child subzone (e.g., CABIN/DOCK)
      * to transit through a `RESTRICTED` parent ship zone to reach their leased space.
@@ -870,7 +977,8 @@ class ZonePolicyEvaluator(
     }
 
     /**
-     * Checks explicit ACL DENY > ACL ALLOW > Active Lease > Guild Ownership/RBAC along the zone hierarchy.
+     * Checks Active Exclusive Lease > Explicit ACL DENY > Active Non-Exclusive Lease > ACL ALLOW > Guild Ownership/RBAC
+     * along the zone hierarchy (`C-06`: landlords cannot use `ACL DENY` to lock out an active paying exclusive tenant).
      * Note: Friends (`IffRelation.FRIEND`) NEVER bypass zone protection (`ADR-014` §3.2).
      */
     fun hasZonePermission(
@@ -881,13 +989,20 @@ class ZonePolicyEvaluator(
         snapshot: ZoneSnapshot,
         now: Instant
     ): Boolean {
-        // 1. Explicit ACL DENY on zone or ancestors takes highest precedence
+        // 0. Audit C-06: Active exclusive lease (CABIN_LEASE / DOCK_LEASE) takes precedence over ACL DENY
+        //    so a landlord cannot lock an active paying tenant out of their leased cabin/dock.
+        val activeLease = findActiveLease(zone, actorUuid, permission, snapshot, now)
+        if (activeLease != null && activeLease.leaseType.isExclusiveSubzoneLease()) {
+            return true
+        }
+
+        // 1. Explicit ACL DENY on zone or ancestors
         if (matchesAcl(actorUuid, zone, permission, AclEffect.DENY, snapshot, now)) {
             return false
         }
 
-        // 2. Active non-expired lease (query-time INV-ZONE-002 check)
-        if (findActiveLease(zone, actorUuid, permission, snapshot, now) != null) {
+        // 2. Active non-exclusive lease (query-time INV-ZONE-002 check)
+        if (activeLease != null) {
             return true
         }
 

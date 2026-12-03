@@ -168,7 +168,7 @@ class ZonePostgresConcurrencyIntegrationTest {
                     tenantUuid = tenant,
                     leaseType = LeaseType.CABIN_LEASE,
                     duration = Duration.ofSeconds(10),
-                    graceDuration = Duration.ofSeconds(10)
+                    graceDuration = ZoneService.DEFAULT_EVICTION_GRACE
                 )
             }
         }.awaitAll()
@@ -483,7 +483,7 @@ class ZonePostgresConcurrencyIntegrationTest {
         val lease = zoneService.grantLease(
             actorUuid = winnerLeader, isAdmin = false, zoneId = childCabin.zoneId,
             tenantUuid = tenant, leaseType = LeaseType.CABIN_LEASE,
-            duration = Duration.ofMinutes(5), graceDuration = Duration.ofMinutes(5)
+            duration = Duration.ofMinutes(5), graceDuration = ZoneService.DEFAULT_EVICTION_GRACE
         ).data!!
 
         // Parent deletion blocked while child lease active
@@ -611,12 +611,14 @@ class ZonePostgresConcurrencyIntegrationTest {
         val handle = db!!
         val rollbackV8 = readClasspathResource("db/rollback/V8__rollback_zone_protection_tables.sql")
         val forwardV8 = readClasspathResource("db/migration/V8__create_zone_protection_tables.sql")
+        val forwardV83 = readClasspathResource("db/migration/V8_3__zone_shield_epoch.sql")
 
         handle.dbQuery {
             val jdbc = connection.connection as Connection
             jdbc.createStatement().use { stmt ->
                 stmt.execute(rollbackV8)
                 stmt.execute(forwardV8)
+                stmt.execute(forwardV83)
             }
         }
 
