@@ -2,7 +2,7 @@
 
 경제·인벤토리·주문·정산 변경은 아래 불변조건을 의무적으로 보존한다. ID는 안정적인 추적 키이며 의미를 다른 규칙으로 재사용하지 않는다. 변경 작업은 관련 ID를 스펙, 구현 주석 또는 테스트 이름, 추적표에 기록한다.
 
-상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-12-02` Phase 3P Stage 2 `:zone-protection` 기준: **36/36 VERIFIED**)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`는 초기 감사 기준선과 해결 이력을 보존한다.
+상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-12-03` 5모듈 전수 감사 57/57 하드닝·최적화 완료 기준: **36/36 VERIFIED**, **45개 스위트 185/185**)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`와 `.agent/audit/2026-12-03-full-codebase-audit.md`는 각 감사 기준선과 해결 이력을 보존한다.
 
 ## Identity and availability
 

@@ -1,6 +1,6 @@
 # Platform Foundation Plan — 통합 사회·보호구역·전투(TaCZ) 멀티모듈 플랫폼 설계서
 
-> 작성일: `2026-12-01` (개정 `2026-12-02` — Stage 0~2 완료 및 `ADR-016` 프로토스 실드·Stage 3 착수 기준 최신화) | 상태: **Stage 0~2 완료 · Stage 3 (`combat-ballistics`) 착수 대기**
+> 작성일: `2026-12-01` (개정 `2026-12-03` — Stage 0~2 완료 + 2026-12-03 전수 감사 57/57 하드닝·최적화 반영 및 Stage 3 착수 기준 최신화) | 상태: **Stage 0~2 + 57/57 감사 하드닝 완료 · Stage 3 (`combat-ballistics`) 착수 대기**
 > 선행 문서: [decisions.md](../memory/decisions.md) (`ADR-010 ~ ADR-016`), [suit_and_weapon_design_v1.1.md](../specs/suit_and_weapon_design_v1.1.md), [masterplan_v3.md](../specs/masterplan_v3.md)
 
 ---
@@ -47,7 +47,7 @@ flowchart TD
 
 ---
 
-## 3. Stage 1 — `social`: 통합 사회적 관계 및 IFF 서비스 (✅ 구현 완료 — PR #2/#3, `V7`/`V7_1`, `INV-SOC-001 ~ 002 VERIFIED`)
+## 3. Stage 1 — `social`: 통합 사회적 관계 및 IFF 서비스 (✅ 구현 완료 — PR #2/#3 + PR #10 하드닝, `V7`/`V7_1`/`V8_2`, `INV-SOC-001 ~ 002 VERIFIED`)
 
 ### 3.1. 4계층 관계 모델
 > `ADR-015`: 길드 RBAC·외교·용병 계약은 이 Stage가 단독 소유한다(구 `Phase 3B` 범위에서 이관). 길드 공동 금고·함선 인스턴스는 `Phase 3B`에 남는다.
@@ -56,7 +56,7 @@ flowchart TD
 |---|---|---|---|
 | **친구 (Friend)** | 영구 1:1 양방향 소셜 | PostgreSQL (`social_friends`, `social_blocks`) | 접속 알림, DM, 파티/승선 초대, 차단(DM·초대 원천 차단) |
 | **파티 / 소대 (Party / Squad)** | 임시 전투·탐사 분대 (최대 4~8인, 타 길드원 합류 가능) | 인메모리(서버 런타임, 재접속 유예) | 소대 채팅, 소대원 HUD/위치 공유, 오사(Friendly Fire) 기본 차단(파티장 토글) |
-| **길드 (Guild)** | 영구 산업·군사 조직 (`ADR-012` 의회와 분리) | PostgreSQL (`guilds`, `guild_roles`, `guild_members`) | 커스텀 역할(RBAC 권한 비트마스크: `ZONE_BUILD`, `ZONE_CONTAINER`, `ZONE_MANAGE`, `SHIP_PILOT`, `DIPLOMACY`, `TREASURY`, `RECRUIT`, `KICK`), 길드 금고·함선 소유 주체 |
+| **길드 (Guild)** | 영구 산업·군사 조직 (`ADR-012` 의회와 분리) | PostgreSQL (`guilds`, `guild_roles`, `guild_members`, `guild_invitations`) | 커스텀 역할(RBAC 권한 비트마스크: `ZONE_BUILD`, `ZONE_CONTAINER`, `ZONE_MANAGE`, `SHIP_PILOT`, `DIPLOMACY`, `TREASURY`, `RECRUIT`, `KICK`), 2단계 초대(`V8_2`), `GuildDisbandGuard` SPI, 길드 금고·함선 소유 주체 |
 | **길드 외교 (Diplomacy)** | 길드↔길드 관계 및 용병 계약 | PostgreSQL (`guild_diplomacy`, `guild_mercenary_contracts`) | `ALLY`(동맹), `NEUTRAL`(중립), `HOSTILE`(적대), `WAR`(선전포고/전쟁), `MERCENARY`(기간제 용병 계약 — 만료 시각 포함) |
 
 ### 3.2. 결정론적 IFF (아군/오사) 우선순위 규칙
@@ -69,17 +69,17 @@ flowchart TD
 5. **적대/전쟁 (`HOSTILE` / `WAR`) 및 중립 (`NEUTRAL`)**: 기본 교전 가능.
 
 ### 3.3. 예정 DB 마이그레이션 및 불변조건
-- `social_friends`, `social_blocks`, `guilds`, `guild_roles`, `guild_members`, `guild_diplomacy`, `guild_mercenary_contracts` (Flyway 마이그레이션 + 롤백 SQL).
+- `social_friends`, `social_blocks`, `guilds`, `guild_roles`, `guild_members`, `guild_diplomacy`, `guild_mercenary_contracts`, `guild_diplomacy_proposals`(`V7_1`), `guild_invitations`(`V8_2`) (Flyway 마이그레이션 + 롤백 SQL).
 - **`INV-SOC-001`**: 1인 1길드 소속, 길드장 위임/해산 시 `FOR UPDATE` 원자성 보장(고아 길드 방지).
 - **`INV-SOC-002`**: IFF 조회는 서버 스레드에서 DB I/O 없이 O(1) 스냅샷 캐시로 결정론적 반환.
 
 ---
 
-## 4. Stage 2 — `zone-protection`: 통합 계층형 3D 보호구역 및 함선 보호 엔진 (✅ 구현 완료 — PR #4 `28b399a`)
+## 4. Stage 2 — `zone-protection`: 통합 계층형 3D 보호구역 및 함선 보호 엔진 (✅ 구현 완료 — PR #4 `28b399a` + PR #10 `6ac7db7` 하드닝)
 
 > 이 단계 구현 완료 시 글리치 감사의 보류 항목 **`C-2` (모선 안전구역 전면 보호)** 및 **`H-10` 안전구역 경계 캠핑·NPC 보호**를 완전히 종결하고 기존 `MothershipSafezone`을 이 엔진으로 대체한다.
 >
-> **구현 결과 (`ADR-016`)**: 아래 4.1~4.4는 최초 설계 기록이며, 실제 구현은 이를 확장했다 — 형상 `CYLINDER_Y` 추가(4종), 구역 타입 6종(`DIMENSION`/`MOTHERSHIP`/`ADMIN_PUBLIC`/`GUILD_SHIP`/`GUILD_OUTPOST`/`GUILD_SUBZONE`), 상태 머신에 **`SHIELD_ENGAGED`(프로토스 플라즈마 방어막)** 추가(5상태), 자원 소모형 실드 배터리·30초 과부하 락아웃·25% 재가동, 선체 보존형 약탈, 검문소, 정밀 `WITHDRAW_ONLY` 임대(`INV-ZONE-005`), 11종 경계 방어 Mixin. `MothershipSafezone`은 DB `MOTHERSHIP` 구역 부재 시 가상 `CYLINDER_Y` 구역으로 투영되는 하위 호환 브릿지로 유지된다. 상세 구현 계획·추적표는 [phase3p_stage2_zone_protection_plan.md](../history/plans/phase3p_stage2_zone_protection_plan.md), 검증 이력은 [phases.md](../history/phases.md)를 따른다.
+> **구현 결과 (`ADR-016` + PR #10 하드닝)**: 아래 4.1~4.4는 최초 설계 기록이며, 실제 구현은 이를 확장했다 — 형상 `CYLINDER_Y` 추가(4종), 구역 타입 6종(`DIMENSION`/`MOTHERSHIP`/`ADMIN_PUBLIC`/`GUILD_SHIP`/`GUILD_OUTPOST`/`GUILD_SUBZONE`), 상태 머신에 **`SHIELD_ENGAGED`(프로토스 플라즈마 방어막)** 추가(5상태), `V8_3` `shield_epoch` CAS·자원 소모형 실드 배터리(`users FOR NO KEY UPDATE`)·30초 과부하 락아웃·25% 재가동, `ZoneDuelVerifier`/`GuildDisbandGuard` SPI, 선체 보존형 약탈, 검문소, `ACTIVE`/`EVICTION_GRACE` 배타 임대 최우선 보호 및 정밀 `WITHDRAW_ONLY` 임대(`INV-ZONE-005`), **19종 구역 경계 방어 Mixin**(Stage 2 초기 11종 + PR #10 8종 추가, 전체 24종 Mixin). `MothershipSafezone`은 DB `MOTHERSHIP` 구역 부재 시 가상 `CYLINDER_Y` 구역으로 투영되는 하위 호환 브릿지로 유지된다. 상세 구현 계획·추적표는 [phase3p_stage2_zone_protection_plan.md](../history/plans/phase3p_stage2_zone_protection_plan.md) 및 [audit_hardening_52_plan.md](../history/plans/audit_hardening_52_plan.md), 검증 이력은 [phases.md](../history/phases.md)를 따른다.
 
 ### 4.1. 공간 모델 및 계층 구조
 - **지원 형상**:
@@ -140,12 +140,12 @@ flowchart TD
 > **클라이언트 원칙**: 순수 바닐라 클라이언트 + Polymer + 서버 리소스팩(`ADR-012` 유지).
 > **통합 대상**: 외골격 슈트 포구 무장 · 독립 보병 총기 · 설치형 포탑 · 함선 무장 전부를 단일 탄도·피해 파이프라인으로 통합한다.
 
-### 5.0. 착수 기준선 및 Stage 1/2 연동 계약 (`2026-12-02` 최신화)
-- **현재 모듈 상태**: `:combat-ballistics`는 마커(`CombatBallisticsModule`)와 스모크 테스트만 존재한다. 다음 Flyway 버전은 **`V9`** (`V1`~`V8` + `V7_1` 사용 중, 롤백 SQL `rollback/V9__*.sql` 동시 작성).
+### 5.0. 착수 기준선 및 Stage 1/2 연동 계약 (`2026-12-03` 최신화)
+- **현재 모듈 상태**: `:combat-ballistics`는 마커(`CombatBallisticsModule`)와 스모크 테스트만 존재한다. 다음 Flyway 버전은 **`V9`** (`V1`~`V8`, `V7_1`, `V8_1`~`V8_4` 사용 중, 롤백 SQL `rollback/V9__*.sql` 동시 작성).
 - **이관 대상 기존 코드 (`:suit-game`)**:
-  - `SuitWeaponController` — 포구 무장 스윕 AABB 판정, `ZoneRuntime` 사격자/대상자 검사, `SHIELD_ENGAGED` 비대칭 벙커 판정 및 `ZoneShieldDamageKind.SUIT_WEAPON` 실드 흡수 호출.
+  - `SuitWeaponController` — 포구 무장 스윕 AABB 판정, `SocialIffResolver` 아군 오사 차단(`C-10`), `ZoneRuntime` 사격자/대상자 검사, `SHIELD_ENGAGED` 비대칭 벙커 판정, `CORROSIVE_AOE` LoS+샷당 실드 1회 중복 제거(`H-07`) 및 `ZoneShieldDamageKind.SUIT_WEAPON` 실드 흡수 호출.
   - `SuitDefenseMitigation` — `applyBallisticMitigation`/`applyExplosionMitigation`/`computeRecoilVelocityScale`(슈트 장갑 경감·반동 저감). 5.1 `armor_ignore` 단일 공식으로 흡수·통합한다.
-  - `LivingEntityHurtMixin` — `hurtServer` `HEAD` 피해량 경감(`@ModifyVariable`) + `RETURN` 전투/PvP 태그 기록. 5.3 탄환 i-frame 우회는 이 Mixin을 확장하되 **PvP/PvE 태그 분리(`recordPvpCombatActivity`) 계약을 보존**한다.
+  - `LivingEntityHurtMixin` — `hurtServer` `applyItemBlocking` 직전(`ALLOW_DAMAGE` 이후, `H-18`) 피해량 경감(`@ModifyVariable`) + `RETURN` 전투/PvP 태그 기록. 5.3 탄환 i-frame 우회는 이 Mixin을 확장하되 **안전구역/실드/IFF 차단 피해에 대한 미소비 계약과 PvP/PvE 태그 분리(`recordPvpCombatActivity`) 계약을 보존**한다.
 - **`zone-protection` 연동 (`ADR-016`)**:
   - 사수/피격자 구역 판정은 `ZoneRuntime`·`ZonePolicyEvaluator.evaluateEntityDamage`/`evaluateBoundaryCross`의 O(1) 스냅샷만 사용한다(`INV-ZONE-003`, 서버 스레드 DB I/O 0건).
   - `SHIELD_ENGAGED` 구역 경계에 닿는 적대 탄도는 `ZoneShieldCombatEngine.absorbHostileHit`로 흡수하며, 탄종 → `ZoneShieldDamageKind` 매핑을 데이터로 정의한다: 경화기(`9mm`/`5.56mm`) → `BALLISTIC_LIGHT(1.0x)`, 중화기(`.50 BMG`/`Rail Slug`) → `BALLISTIC_HEAVY(2.0x)`, 폭발탄·함포 → `SIEGE_EXPLOSION(2.5x)`, 슈트 포구 → `SUIT_WEAPON(2.0x)`.
@@ -224,8 +224,9 @@ flowchart TD
 ## 7. 전체 구현 로드맵 및 의존성 순서
 
 1. ✅ **Stage 0 — Gradle 멀티모듈 전환**: 기존 `suit` 코드를 `suit-game`으로 재배치하고 `core-design`, `social`, `zone-protection`, `combat-ballistics` 빈 모듈·빌드·테스트 하네스 검증 (29개 스위트 121/121, 회귀 0건).
-2. ✅ **Stage 1 — `social` 구현 & 검증**: DB 마이그레이션(`V7`/`V7_1`), 친구·차단·파티·길드 RBAC·외교·용병 계약, O(1) IFF 리졸버, 동시성 PostgreSQL 테스트 (31개 스위트 133/133).
-3. ✅ **Stage 2 — `zone-protection` 구현 & 검증**: DB 마이그레이션(`V8`), 계층형 3D 구역·청크 공간 인덱스·프로토스 실드 5상태 머신·만료형 임대/승선권·11종 경계 교차 방어 Mixin, `MothershipSafezone` 브릿지(`C-2`, `H-10` 안전구역 완전 종결) (34개 스위트 152/152, `36/36 INV VERIFIED`).
-4. ⏳ **Stage 3 — `combat-ballistics` 구현 & 검증 (다음 착수)**: DB 마이그레이션(`V9` 탄약/총기/부착물 정의 + 롤백), 가상 탄도 시뮬레이터·히트박스·관통·장전/ADS/반동·i-frame 우회·150ms 핑 보정, 5.0 연동 계약에 따른 `SuitWeaponController`/`SuitDefenseMitigation`/`LivingEntityHurtMixin` 통합 파이프라인 이관 및 실드 흡수 연동, 단위·동시성 테스트.
-5. **후속 단계**: `Phase 3A-2` (나노입자·4대 전개 모드·비전투 유틸 모듈) 및 `core-design` 디자인 언어 정렬.
-   - *(글리치 감사 `MEDIUM` `M-1 ~ M-9` 및 `LOW` `L-3`/`L-4`는 `80bdc27`에서 처리 완료. 계획 작성 시점에 집계된 `MEDIUM` 11건 / `LOW` 6건 중 나머지 항목은 원 감사 목록과 대조해 재확인한 뒤 관련 모듈 이관 시 병행 정리)*
+2. ✅ **Stage 1 — `social` 구현 & 검증**: DB 마이그레이션(`V7`/`V7_1`), 친구·차단·파티·길드 RBAC·외교·용병 계약, O(1) IFF 리졸버, 동시성 PostgreSQL 테스트 (PR #2/#3, 31개 스위트 133/133).
+3. ✅ **Stage 2 — `zone-protection` 구현 & 검증**: DB 마이그레이션(`V8`), 계층형 3D 구역·청크 공간 인덱스·프로토스 실드 5상태 머신·만료형 임대/승선권·11종 경계 교차 방어 Mixin, `MothershipSafezone` 브릿지(`C-2`, `H-10` 안전구역 완전 종결) (PR #4, 34개 스위트 152/152, `36/36 INV VERIFIED`).
+4. ✅ **2026-12-03 전수 감사 하드닝·최적화 (57/57 전 항목 완료)**: PR #10(`6ac7db7`)에서 `V8_1`~`V8_4`(+롤백), `users FOR NO KEY UPDATE` 전역 락 DAG, `PROD` fail-closed/종료 드레인, Fabric JiJ 16 JAR(`verifyJarInJar`), `GuildDisbandGuard`/`ZoneDuelVerifier` SPI, 구역 방어 Mixin 19종 확장(총 24종), 핫패스 최적화 완결 (**45개 스위트 185/185, `36/36 INV VERIFIED`**).
+5. ⏳ **Stage 3 — `combat-ballistics` 구현 & 검증 (다음 착수)**: DB 마이그레이션(`V9` 탄약/총기/부착물 정의 + 롤백), 가상 탄도 시뮬레이터·히트박스·관통·장전/ADS/반동·i-frame 우회·150ms 핑 보정, 5.0 연동 계약에 따른 `SuitWeaponController`/`SuitDefenseMitigation`/`LivingEntityHurtMixin` 통합 파이프라인 이관 및 실드 흡수 연동, 단위·동시성 테스트.
+6. **후속 단계**: `Phase 3A-2` (나노입자·4대 전개 모드·비전투 유틸 모듈) 및 `core-design` 디자인 언어 정렬.
+   - *(글리치 감사 `MEDIUM` `M-1 ~ M-9` 및 `LOW` `L-3`/`L-4`는 `80bdc27`에서 처리 완료; 2026-12-03 5모듈 전수 감사 57건은 PR #10 `6ac7db7`에서 전수 종결)*

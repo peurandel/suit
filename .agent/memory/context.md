@@ -3,14 +3,14 @@
 > 완료된 Phase별 구현 상세와 과거 테스트 스위트 내역은 [phases.md](../history/phases.md)에 보관합니다. 이 문서는 **현재 활성 상태**만 간결하게 유지합니다.
 
 ## 현재 단계 (Phase)
-- **현재 위치**: `Phase 3P Stage 0~2` 완료 + **2026-12-03 5모듈 전수 감사 57/57 전 항목 하드닝·최적화 완료** (`C-01~11`, `H-01~18`, `M-01~17`, `L-01`, `O-01~10` — Batch 1~5 전체 완료·검증)
-- **작업 브랜치**: `fix/audit-hardening-remaining-52` (`develop` `997af1b` 기반, Batch 1 `f4f05b6` → Batch 2 `aeb1211` → Batch 3 `b08dcac` → Batch 4 `4302597` → Batch 5 커밋)
+- **현재 위치**: `Phase 3P Stage 0~2` 완료 + **2026-12-03 5모듈 전수 감사 57/57 전 항목 하드닝·최적화 완료** (`C-01~11`, `H-01~18`, `M-01~17`, `L-01`, `O-01~10` — PR #10 `6ac7db7`로 `develop` 병합 완료)
+- **기준 브랜치**: `develop` (`6ac7db7`, PR #10 병합 완료 — Batch 1 `f4f05b6` → Batch 2 `aeb1211` → Batch 3 `b08dcac` → Batch 4 `4302597` → Batch 5 `99d7bf3`)
 - **다음 구현 대상**:
   - **기능 최우선 — `Phase 3P Stage 3` (`:combat-ballistics`)** ([platform_foundation_plan.md](../plans/platform_foundation_plan.md) §5, `ADR-014`/`ADR-016`): `V9` TaCZ 기반 통합 서버사이드 탄도 물리(가상 탄도체·거리 감쇠·부위별 히트박스·`armor_ignore`·엄폐물 관통·히트스캔)·실물 탄약/약실(+1)/재장전(`F`)/ADS/반동/5부착물·탄환 전용 i-frame 우회·150ms 핑 보정으로 슈트 포구·보병 총기·포탑·함선 무장 통합. §5.0 연동 계약(탄종→`ZoneShieldDamageKind` 실드 흡수, `SuitWeaponController`/`SuitDefenseMitigation`/`LivingEntityHurtMixin` 이관) 및 예정 `INV-CMB-001 ~ 005` 기준 → 이후 `Phase 3A-2` 및 `core-design`
 
 ## 런타임 스택 & 현재 코드베이스 요약
 - **플랫폼**: Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar()`), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Loom `1.19.4`, Gradle `9.8.2`, Java `25`, Kotlin `2.4.21`
-- **데이터·UI**: PostgreSQL 16 + Exposed `1.6.1` + Flyway `11.20.3` (`V1 ~ V8`, `V8_1 ~ V8_4` + `rollback/V4 ~ V8_4`) + HikariCP `6.2.1` (Fabric JiJ 16개 중첩 JAR 번들 및 `verifyJarInJar` 자동 검증) / Polymer `0.18.7+26.3` + sgui `2.2.1+26.3`
+- **데이터·UI**: PostgreSQL 16 + Exposed `1.6.1` + Flyway `11.20.3` (`V1 ~ V8`, `V7_1`, `V8_1 ~ V8_4` + `rollback/V4 ~ V8_4`) + HikariCP `6.2.1` (Fabric JiJ 16개 중첩 JAR 번들 및 `verifyJarInJar` 자동 검증) / Polymer `0.18.7+26.3` + sgui `2.2.1+26.3`
 - **로컬 테스트 환경**: 격리 PostgreSQL 16 (`SUIT_TEST_DB_*` 전용, 클라우드 자동 구성 `scripts/setup-cloud-env.sh`)
 - **멀티모듈 구성 (`ADR-014`/`ADR-016`)**:
   - `:core-design`: `database`(`DatabaseConfig`/`DatabaseManager`/`UsersTable`/`UserRepository`, `V1`), `thread`(`ServerSessionGuard`), `CoreDesignModule`
@@ -24,6 +24,6 @@
 - **불변조건**: [invariants.md](../invariants.md) 기준 **36/36 `VERIFIED`** (`C-01~11`, `H-01~18`, `M-01~17`, `L-01`, `O-01~10` 회귀·동시성·롤백·최적화 검증 반영 완료)
 
 ## 활성 계획·스펙 인덱스
-- **활성 계획서**: [platform_foundation_plan.md](../plans/platform_foundation_plan.md) · [roadmap.md](../plans/roadmap.md) · [phase3a_redesign_plan.md](../plans/phase3a_redesign_plan.md) · [audit_hardening_52_plan.md](../plans/audit_hardening_52_plan.md) (57/57 완료)
+- **활성 계획서**: [platform_foundation_plan.md](../plans/platform_foundation_plan.md) · [roadmap.md](../plans/roadmap.md) · [phase3a_redesign_plan.md](../plans/phase3a_redesign_plan.md)
 - **핵심 스펙**: [phase3_core_armory_and_parts_spec.md](../specs/phase3_core_armory_and_parts_spec.md) · [phase2_5_data_driven_and_cipher_spec.md](../specs/phase2_5_data_driven_and_cipher_spec.md) · [feature_space_and_suit.md](../specs/feature_space_and_suit.md) · [system_design_v2.md](../specs/system_design_v2.md) · [masterplan_v3.md](../specs/masterplan_v3.md) · [suit_and_weapon_design_v1.1.md](../specs/suit_and_weapon_design_v1.1.md)
-- **완료 히스토리·아카이브**: [phases.md](../history/phases.md) · [decisions_archive.md](../history/decisions_archive.md) · `.agent/history/plans/`
+- **완료 히스토리·아카이브**: [phases.md](../history/phases.md) · [decisions_archive.md](../history/decisions_archive.md) · `.agent/history/plans/` ([audit_hardening_52_plan.md](../history/plans/audit_hardening_52_plan.md) 포함)

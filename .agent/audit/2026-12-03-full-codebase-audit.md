@@ -1,5 +1,16 @@
 # Suit Full-Codebase Audit & 5-Agent Verification Report
 
+> [!NOTE]
+> **상태 업데이트 (2026-12-03, PR #10 `6ac7db7` `develop` 병합 기준 — 57/57 전 항목 해결 완료)**: 아래 본문은 `develop` @ `80fae16` 시점의 5인 검증 게이트 + Victory Audit 기준선(historical baseline)을 원형 그대로 보존한 기록입니다.
+> - **전 항목 해결 완료 (`C-01~11`, `H-01~18`, `M-01~17`, `L-01`, `O-01~10` = 57/57)**:
+>   - Batch 1 (`f4f05b6`): `C-01` ~ `C-05`
+>   - Batch 2 (`aeb1211`): `C-06` ~ `C-11`, `H-07`, `H-18` (`V8_3`)
+>   - Batch 3 (`b08dcac`): `H-01..05`, `H-14`, `H-17`, `M-01..02`, `M-04..05`, `M-12..13`, `M-16..17`, `O-03..04` (`V8_2`, `V8_4`)
+>   - Batch 4 (`4302597`): `H-06`, `H-08..13`, `H-15..16`, `M-03`, `M-06..11`, `M-14..15`, `L-01` (구역 방어 Mixin 19종/총 24종)
+>   - Batch 5 (`99d7bf3`): `O-01..02`, `O-05..10`
+> - **최종 검증**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`) **45개 스위트 185/185 통과, 0 skipped, Kotlin 경고 0건, `verifyJarInJar` 16개 중첩 JAR 통과, `36/36 INV-* VERIFIED`**.
+> - 상세 이행 추적표와 이력은 [audit_hardening_52_plan.md](../history/plans/audit_hardening_52_plan.md), [phases.md](../history/phases.md), [invariants.md](../invariants.md)를 참조하세요.
+
 - **Repository**: `peurandel/suit`
 - **Branch / HEAD**: `develop` @ `80fae160021ffec079978bdcbba689e4ff953706` (working tree clean, `git diff --check` passed — read-only audit, 0 files modified)
 - **Audited Scope**: All 5 Gradle modules (`core-design`, `social`, `zone-protection`, `combat-ballistics`, `suit-game` — **96** main Kotlin files / **30,576** lines, **15** SQL migration/rollback files, **16** Mixins, built Jar-in-Jar artifacts, and MC 26.3 bytecode verification)

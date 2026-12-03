@@ -13,13 +13,13 @@ Use this workflow for any change touching economy, Bazaar, inventory delivery, o
 ## Steps
 
 1. **Read authoritative references**:
-   - Read `.agent/invariants.md` (all 28 `INV-*` IDs and traceability table).
+   - Read `.agent/invariants.md` (all 36 `INV-*` IDs and traceability table).
    - Read `.agent/testing.md` (Mandatory Concurrency Trigger and required scenarios).
-   - Read `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (historical audit baseline and full `A-01 ~ A-05` resolution history).
+   - Read `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (initial Bazaar audit baseline and `A-01 ~ A-05` resolution history) and `.agent/audit/2026-12-03-full-codebase-audit.md` (5-module 57-item audit baseline and full resolution history).
 2. **Map affected invariants**:
    - List every impacted `INV-*` ID in the spec/plan and link each to its implementation function, PostgreSQL lock/SQL boundary, and test name.
 3. **Enforce concurrency & recovery rules**:
-   - Confirm PostgreSQL row locking (`FOR UPDATE`) and conditional updates protect the final state transition (do not rely solely on in-process mutexes).
+   - Confirm PostgreSQL row locking (`SELECT ... FOR UPDATE` / `users FOR NO KEY UPDATE` under the global lock DAG) and conditional updates protect the final state transition (do not rely solely on in-process mutexes).
    - Confirm item settlements strictly follow `AVAILABLE -> DELIVERING -> DELIVERED` with no automatic reissue of stale `DELIVERING` rows.
 4. **Write and run mandatory concurrency tests**:
    - Name tests starting with the primary invariant ID (e.g., `` `INV-CONS-004 concurrent fills cannot overfill an order` ``).

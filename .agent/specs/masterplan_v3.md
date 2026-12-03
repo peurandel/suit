@@ -20,9 +20,10 @@
 - **완료 내용**: PostgreSQL 부품 레지스트리(`V5`), 거래 가능 물리 코어·부품·4부위 실물 갑옷, Polymer 무기고 설비(`suit:armory_station`) 단일 TX 원자성(`armory_deliveries`, `V6`), `웅크리기+F` 가상 핫바 전투 모드(`INV-COMBAT-HUD-SAFE`), 확정 사망 코어 영구 파괴 + 갑옷/부품 1회 드롭(`INV-DEATH-LOOT-ONCE`), 글리치 감사 `CRITICAL`/`HIGH`/`MEDIUM` 하드닝.
 
 ### ■ Phase 3P: 5모듈 플랫폼 기반 — 사회 · 보호구역 · TaCZ 전투 (진행 중 — `ADR-014 ~ ADR-016`)
-- **Stage 0 (완료)**: Gradle 5모듈 단방향 DAG 전환 및 Fabric JiJ 통합.
-- **Stage 1 — `:social` (완료, `V7`/`V7_1`)**: 친구·차단·파티·길드 8비트 RBAC·상호 동의 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`)·용병 계약·O(1) 무잠금 `SocialIffResolver` (`INV-SOC-001 ~ 002`).
-- **Stage 2 — `:zone-protection` (완료, `V8`, `ADR-016`)**: 4종 3D 형상·O(1) 청크 인덱스·프로토스 플라즈마 방어막 5상태 머신(`SHIELD_ENGAGED`·실드 배터리·48h Shield Timer·30s 락아웃·25% 재가동)·비대칭 벙커 방어/Lock-in CQB·선체 보존형 약탈·자치 Sub-zone & 정밀 `WITHDRAW_ONLY` 임대·11종 경계 방어 Mixin (`INV-ZONE-001 ~ 005`).
+- **Stage 0 (완료)**: Gradle 5모듈 단방향 DAG 전환 및 Fabric JiJ 통합(PostgreSQL 스택 포함 16개 중첩 JAR 번들링·`verifyJarInJar` 검증).
+- **Stage 1 — `:social` (완료, `V7`/`V7_1`/`V8_2`)**: 친구·차단·파티·길드 8비트 RBAC·2단계 초대·상호 동의 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`)·용병 계약·`GuildDisbandGuard` SPI·O(1) 무잠금 `SocialIffResolver` (`INV-SOC-001 ~ 002`).
+- **Stage 2 — `:zone-protection` (완료, `V8`/`V8_3`, `ADR-016`)**: 4종 3D 형상·O(1) 청크 인덱스·프로토스 플라즈마 방어막 5상태 머신(`SHIELD_ENGAGED`·`shield_epoch` CAS·실드 배터리·48h Shield Timer·30s 락아웃·25% 재가동)·비대칭 벙커 방어/Lock-in CQB·선체 보존형 약탈·자치 Sub-zone & 배타/정밀 `WITHDRAW_ONLY` 임대·19종 구역 경계 방어 Mixin (`INV-ZONE-001 ~ 005`).
+- **전수 감사 하드닝·최적화 (완료, PR #10 `6ac7db7`, `V8_1 ~ V8_4`)**: 5모듈 전수 감사 57/57 전 항목 해결·전역 락 DAG(`users FOR NO KEY UPDATE`)·`PROD` fail-closed 부트스트랩/종료 드레인·핫패스 최적화 (`45개 스위트 185/185`, `36/36 INV-* VERIFIED`).
 - **Stage 3 — `:combat-ballistics` (다음 최우선 예정, `V9`)**: TaCZ 이론 기반 서버사이드 가상 탄도체·히트박스·`armor_ignore`·엄폐물 관통·실물 탄약/약실(+1)/재장전(`F`)/ADS/5부착물·탄환 전용 i-frame 우회·150ms 핑 보정으로 슈트 포구·보병 총기·포탑·함선 무장 통합.
 - **Stage 4 (후속 보류 — `:core-design`)**: 디자인 언어·컬러 토큰·HUD 채널 규격·리소스팩 글리프.
 

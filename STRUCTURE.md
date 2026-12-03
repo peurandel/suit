@@ -11,7 +11,7 @@
 :core-design  ←  :social  ←  :zone-protection  ←  :combat-ballistics  ←  :suit-game
 ```
 
-하위 모듈은 절대 `:suit-game`에 의존하지 않으며, 통합은 포트/SPI(`ZoneEvictionHandler`, `ShieldBatteryCostProvider` 등)로 수행합니다.
+하위 모듈은 절대 `:suit-game`에 의존하지 않으며, 통합은 포트/SPI(`GuildDisbandGuard`, `ZoneEvictionHandler`, `ShieldBatteryCostProvider`, `ZoneDuelVerifier` 등)로 수행합니다.
 
 | 모듈 | 상태 | Flyway 마이그레이션 | 핵심 파일 & 책임 |
 |---|---|---|---|
