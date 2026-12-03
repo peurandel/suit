@@ -127,7 +127,9 @@ data class SuitPartLoadout(
 
             val bakedParts = mutableMapOf<String, SuitPartDefinition>()
             obj.getAsJsonObject("baked_parts")?.entrySet()?.forEach { (key, value) ->
-                SuitPartDefinition.fromFullJson(value.toString())?.let { bakedParts[key] = it }
+                if (value.isJsonObject) {
+                    SuitPartDefinition.fromFullJsonObject(value.asJsonObject)?.let { bakedParts[key] = it }
+                }
             }
 
             SuitPartLoadout(

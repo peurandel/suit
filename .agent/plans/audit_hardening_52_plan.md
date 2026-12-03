@@ -77,7 +77,19 @@
 
 ---
 
-## 3. 완료 기준 (배치별 DoD)
+## 3. 완료 기준 (배치별 DoD) & 최종 이행 결과 (**57/57 완료**)
 - 각 배치 완료 시 `SUIT_TEST_DB_*` 격리 PostgreSQL 16에서 `./gradlew test build --no-daemon --rerun-tasks` (skipped 0건, Kotlin 경고 0건) 및 `git diff --check` 통과.
 - 모든 스키마 변경은 롤백 SQL 포함 및 실제 PostgreSQL 롤백→재적용 테스트 통과.
 - 각 배치 종료 시 `.agent/memory/context.md`, `.agent/plans/roadmap.md`, `.agent/invariants.md` 동기화.
+
+### 최종 배치별 완료 이력 (`fix/audit-hardening-remaining-52`)
+
+| 배치 | 범위 (건수) | 커밋 | 검증 결과 (PostgreSQL 16 `SUIT_TEST_DB_*`) |
+|---|---|---|---|
+| **Batch 1** | `C-01` ~ `C-05` (5건) | `f4f05b6` | 36 스위트 `160/160` 통과, 0 skipped, 0 경고 |
+| **Batch 2** | `C-06` ~ `C-11`, `H-07`, `H-18` (8건) | `aeb1211` | `V8_3`(+롤백) + 실드/임대/IFF/AoE 테스트 통과, 0 skipped, 0 경고 |
+| **Batch 3** | `H-01..05`, `H-14`, `H-17`, `M-01..02`, `M-04..05`, `M-12..13`, `M-16..17`, `O-03..04` (17건) | `b08dcac` | 39 스위트 `168/168` 통과 (`V8_2`/`V8_4` 롤백·전역 락 DAG·길드 해산 SPI), 0 skipped, 0 경고 |
+| **Batch 4** | `H-06`, `H-08..13`, `H-15..16`, `M-03`, `M-06..11`, `M-14..15`, `L-01` (19건) | `4302597` | 42 스위트 `179/179` 통과 (8종 신규 Mixin·도형/정책·슈트/무기고/바자 하드닝), 0 skipped, 0 경고 |
+| **Batch 5** | `O-01..02`, `O-05..10` (8건) + 문서 동기화 | *(Batch 5 커밋)* | **45 스위트 `185/185` 통과**, 0 skipped, Kotlin 경고 0건, `verifyJarInJar` 16 JAR 통과, `git diff --check` 통과 |
+
+> **누적 합계**: `5 + 8 + 17 + 19 + 8 = 57/57` 전수 감사 항목 100% 해결 완료.

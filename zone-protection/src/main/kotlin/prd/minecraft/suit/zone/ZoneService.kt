@@ -1547,6 +1547,41 @@ class ZoneService(
     }
 
     /**
+     * Persists multiple dirty shield HP checkpoints in a single PostgreSQL transaction using JDBC batching (`O-09`),
+     * ordered deterministically by `zone_id` to prevent lock-order inversions.
+     */
+    suspend fun persistShieldHpCheckpointsBatch(
+        checkpoints: Map<UUID, ShieldCheckpoint>
+    ): Int {
+        if (checkpoints.isEmpty()) return 0
+        return db.dbQuery {
+            val jdbc = connection.connection as Connection
+            val ordered = checkpoints.entries.sortedBy { it.key }
+            jdbc.prepareStatement(
+                """
+                UPDATE zone_shield_schedules
+                SET shield_hp = LEAST(shield_max_hp, GREATEST(0, ?)),
+                    updated_at = NOW()
+                WHERE zone_id = ?
+                  AND shield_invulnerable = FALSE
+                  AND shield_epoch = ?
+                  AND shield_hp > LEAST(shield_max_hp, GREATEST(0, ?))
+                """.trimIndent()
+            ).use { stmt ->
+                for ((zoneId, cp) in ordered) {
+                    val clampedHp = cp.hp.coerceAtLeast(0L)
+                    stmt.setLong(1, clampedHp)
+                    stmt.setObject(2, zoneId)
+                    stmt.setLong(3, cp.epoch)
+                    stmt.setLong(4, clampedHp)
+                    stmt.addBatch()
+                }
+                stmt.executeBatch().count { it > 0 }
+            }
+        }
+    }
+
+    /**
      * Atomically collapses a `SHIELD_ENGAGED` (or `DUEL_COMBAT`) zone to `BREACHED` when Protoss Shield HP reaches 0,
      * setting a 30-second overload reboot lockout (`shield_reboot_locked_until`) and advancing `shield_epoch` (`C-08`).
      */

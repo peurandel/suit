@@ -7,8 +7,10 @@ import org.slf4j.LoggerFactory
 import prd.minecraft.suit.database.DatabaseHandle
 import java.sql.Connection
 import java.time.Instant
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 data class GuildMemberSnapshot(
@@ -31,7 +33,7 @@ data class ActiveMercenaryWindow(
 
 /**
  * Immutable point-in-time snapshot of persisted social relationships for O(1) lock-free
- * server-thread lookups (`INV-SOC-002`, `INV-THR-001`).
+ * server-thread lookups (`INV-SOC-002`, `INV-THR-001`, `O-01`, `O-02`).
  */
 data class SocialSnapshot(
     val acceptedFriendsByUser: Map<UUID, Set<UUID>> = emptyMap(),
@@ -39,7 +41,8 @@ data class SocialSnapshot(
     val guildMemberByUser: Map<UUID, GuildMemberSnapshot> = emptyMap(),
     val diplomacyByPair: Map<CanonicalUuidPair, DiplomacyStatus> = emptyMap(),
     val mercenaryByUser: Map<UUID, List<ActiveMercenaryWindow>> = emptyMap(),
-    val loadedAt: Instant = Instant.EPOCH
+    val loadedAt: Instant = Instant.EPOCH,
+    val diplomacyByGuild: Map<UUID, Map<UUID, DiplomacyStatus>> = buildDiplomacyAdjacency(diplomacyByPair)
 ) {
     fun areFriends(a: UUID, b: UUID): Boolean =
         acceptedFriendsByUser[a]?.contains(b) == true
@@ -59,9 +62,12 @@ data class SocialSnapshot(
         return member.guildId == guildId && member.hasPermission(permission)
     }
 
+    /**
+     * Zero-allocation O(1) guild diplomacy lookup via precomputed adjacency map (`O-01`).
+     */
     fun diplomacyBetween(guildA: UUID, guildB: UUID): DiplomacyStatus {
         if (guildA == guildB) return DiplomacyStatus.ALLY
-        return diplomacyByPair[CanonicalUuidPair.of(guildA, guildB)] ?: DiplomacyStatus.NEUTRAL
+        return diplomacyByGuild[guildA]?.get(guildB) ?: DiplomacyStatus.NEUTRAL
     }
 
     fun activeMercenaryGuilds(userUuid: UUID, now: Instant): Set<UUID> {
@@ -93,18 +99,46 @@ data class SocialSnapshot(
     fun isInGuildOrActiveMercenary(userUuid: UUID, guildId: UUID, now: Instant): Boolean {
         if (guildIdOf(userUuid) == guildId) return true
         val windows = mercenaryByUser[userUuid] ?: return false
-        return windows.any { it.employerGuildId == guildId && it.isActiveAt(now) }
+        for (i in 0 until windows.size) {
+            val w = windows[i]
+            if (w.employerGuildId == guildId && w.isActiveAt(now)) return true
+        }
+        return false
+    }
+
+    companion object {
+        fun buildDiplomacyAdjacency(
+            byPair: Map<CanonicalUuidPair, DiplomacyStatus>
+        ): Map<UUID, Map<UUID, DiplomacyStatus>> {
+            if (byPair.isEmpty()) return emptyMap()
+            val adj = HashMap<UUID, HashMap<UUID, DiplomacyStatus>>()
+            for ((pair, status) in byPair) {
+                if (status == DiplomacyStatus.NEUTRAL) continue
+                adj.computeIfAbsent(pair.first) { HashMap() }[pair.second] = status
+                adj.computeIfAbsent(pair.second) { HashMap() }[pair.first] = status
+            }
+            val result = HashMap<UUID, Map<UUID, DiplomacyStatus>>(adj.size)
+            for ((guildId, inner) in adj) {
+                result[guildId] = Collections.unmodifiableMap(inner)
+            }
+            return Collections.unmodifiableMap(result)
+        }
     }
 }
 
 /**
  * Lock-free O(1) read cache for [SocialSnapshot], backed by PostgreSQL SSOT.
- * Concurrent refreshes are serialized via [refreshMutex] so stale DB reads never overwrite newer commits.
+ * Concurrent refreshes are serialized and coalesced via monotonic `requestedVersion`/`loadedVersion` (`O-02`)
+ * so `K` concurrent commits never trigger `5 * K` redundant full-table scans while guaranteeing every caller
+ * observes at least its own committed state.
  */
 class SocialSnapshotCache {
     private val current = AtomicReference(SocialSnapshot())
     private val refreshMutex = Mutex()
     private val dirty = AtomicBoolean(false)
+    private val requestedVersion = AtomicLong(0L)
+    private val loadedVersion = AtomicLong(0L)
+    internal val refreshDbQueryCount = AtomicLong(0L)
 
     fun snapshot(): SocialSnapshot = current.get()
 
@@ -122,20 +156,31 @@ class SocialSnapshotCache {
     fun reset() {
         current.set(SocialSnapshot())
         dirty.set(false)
+        requestedVersion.set(0L)
+        loadedVersion.set(0L)
     }
 
-    suspend fun refreshFromDatabase(db: DatabaseHandle): SocialSnapshot = refreshMutex.withLock {
-        dirty.set(false)
-        try {
-            val loaded = db.dbQuery {
-                val jdbc = connection.connection as Connection
-                loadSnapshotFromConnection(jdbc)
+    suspend fun refreshFromDatabase(db: DatabaseHandle): SocialSnapshot {
+        val targetVersion = requestedVersion.incrementAndGet()
+        return refreshMutex.withLock {
+            if (loadedVersion.get() >= targetVersion && !dirty.get()) {
+                return@withLock current.get()
             }
-            current.set(loaded)
-            loaded
-        } catch (ex: Throwable) {
-            dirty.set(true)
-            throw ex
+            val versionAtStart = requestedVersion.get()
+            dirty.set(false)
+            try {
+                refreshDbQueryCount.incrementAndGet()
+                val loaded = db.dbQuery {
+                    val jdbc = connection.connection as Connection
+                    loadSnapshotFromConnection(jdbc)
+                }
+                current.set(loaded)
+                loadedVersion.set(versionAtStart)
+                loaded
+            } catch (ex: Throwable) {
+                dirty.set(true)
+                throw ex
+            }
         }
     }
 
@@ -222,6 +267,7 @@ class SocialSnapshotCache {
             }
 
             val diplomacy = HashMap<CanonicalUuidPair, DiplomacyStatus>()
+            val diplomacyAdj = HashMap<UUID, HashMap<UUID, DiplomacyStatus>>()
             jdbc.prepareStatement(
                 "SELECT guild_a, guild_b, status FROM guild_diplomacy WHERE status <> 'NEUTRAL'"
             ).use { stmt ->
@@ -231,6 +277,8 @@ class SocialSnapshotCache {
                         val b = rs.getObject("guild_b", UUID::class.java)
                         val status = DiplomacyStatus.valueOf(rs.getString("status"))
                         diplomacy[CanonicalUuidPair.of(a, b)] = status
+                        diplomacyAdj.computeIfAbsent(a) { HashMap() }[b] = status
+                        diplomacyAdj.computeIfAbsent(b) { HashMap() }[a] = status
                     }
                 }
             }
@@ -254,13 +302,27 @@ class SocialSnapshotCache {
                 }
             }
 
+            // O-02: Wrap inner private collections in place without copying elements a second time.
+            val immutableFriends = HashMap<UUID, Set<UUID>>(friends.size)
+            for ((k, v) in friends) immutableFriends[k] = Collections.unmodifiableSet(v)
+
+            val immutableBlocks = HashMap<UUID, Set<UUID>>(blocks.size)
+            for ((k, v) in blocks) immutableBlocks[k] = Collections.unmodifiableSet(v)
+
+            val immutableMercs = HashMap<UUID, List<ActiveMercenaryWindow>>(mercenaries.size)
+            for ((k, v) in mercenaries) immutableMercs[k] = Collections.unmodifiableList(v)
+
+            val immutableDiplomacyAdj = HashMap<UUID, Map<UUID, DiplomacyStatus>>(diplomacyAdj.size)
+            for ((k, v) in diplomacyAdj) immutableDiplomacyAdj[k] = Collections.unmodifiableMap(v)
+
             return SocialSnapshot(
-                acceptedFriendsByUser = friends.mapValues { it.value.toSet() },
-                blocksByBlocker = blocks.mapValues { it.value.toSet() },
-                guildMemberByUser = members,
-                diplomacyByPair = diplomacy,
-                mercenaryByUser = mercenaries.mapValues { it.value.toList() },
-                loadedAt = Instant.now()
+                acceptedFriendsByUser = Collections.unmodifiableMap(immutableFriends),
+                blocksByBlocker = Collections.unmodifiableMap(immutableBlocks),
+                guildMemberByUser = Collections.unmodifiableMap(members),
+                diplomacyByPair = Collections.unmodifiableMap(diplomacy),
+                mercenaryByUser = Collections.unmodifiableMap(immutableMercs),
+                loadedAt = Instant.now(),
+                diplomacyByGuild = Collections.unmodifiableMap(immutableDiplomacyAdj)
             )
         }
     }

@@ -7,8 +7,10 @@ import org.slf4j.LoggerFactory
 import prd.minecraft.suit.database.DatabaseHandle
 import java.sql.Connection
 import java.time.Instant
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -25,7 +27,7 @@ data class VirtualMothershipFallback(
 )
 
 /**
- * Immutable O(1) spatial & policy snapshot of all zones (`INV-ZONE-003`, `INV-THR-001`).
+ * Immutable O(1) spatial & policy snapshot of all zones (`INV-ZONE-003`, `INV-THR-001`, `O-08`, `O-09`, `O-10`).
  */
 data class ZoneSnapshot(
     val zonesById: Map<UUID, ZoneRecord> = emptyMap(),
@@ -40,8 +42,12 @@ data class ZoneSnapshot(
     val leasesByZone: Map<UUID, List<ZoneLeaseRecord>> = emptyMap(),
     val bansByZoneAndUser: Map<Pair<UUID, UUID>, ZoneBanRecord> = emptyMap(),
     val shieldSchedulesByZone: Map<UUID, ZoneShieldScheduleRecord> = emptyMap(),
-    val loadedAt: Instant = Instant.EPOCH
+    val loadedAt: Instant = Instant.EPOCH,
+    val shieldRootZones: List<ZoneRecord> = extractShieldRootZones(zonesById, shieldSchedulesByZone)
 ) {
+    // O-08: Precomputed Comparator reused across all lookups (zero per-lookup Comparator allocation).
+    private val cachedComparator: Comparator<ZoneRecord> = zoneComparator(depthByZoneId)
+
     fun zoneByKey(key: String): ZoneRecord? = zonesByKey[key.lowercase()]
 
     fun hierarchyDepth(zoneId: UUID): Int = depthByZoneId[zoneId] ?: 0
@@ -50,6 +56,91 @@ data class ZoneSnapshot(
         bansByZoneAndUser[zoneId to userUuid]?.takeIf { it.isActiveAt(now) }
 
     fun leasesForZone(zoneId: UUID): List<ZoneLeaseRecord> = leasesByZone[zoneId].orEmpty()
+
+    /**
+     * Fast-path O(1) check whether a chunk could possibly intersect ANY zone (including dimension-wide
+     * or virtual Mothership fallback), letting wilderness hoppers skip `getBlockState()` (`O-08`).
+     */
+    fun hasPotentialZoneAt(
+        dimensionId: String,
+        blockX: Int,
+        blockZ: Int,
+        virtualMothership: VirtualMothershipFallback? = null
+    ): Boolean {
+        val chunkKey = ZoneBounds.packChunkKey(Math.floorDiv(blockX, 16), Math.floorDiv(blockZ, 16))
+        if (chunkIndexByDim[dimensionId]?.get(chunkKey) != null) return true
+        if (dimensionZonesByDim[dimensionId] != null) return true
+        if (virtualMothership != null &&
+            virtualMothership.enabled &&
+            virtualMothership.radius > 0.0 &&
+            virtualMothership.dimensionId == dimensionId &&
+            !hasExplicitMothershipByDim.contains(dimensionId)
+        ) {
+            val dx = (blockX + 0.5) - virtualMothership.centerX
+            val dz = (blockZ + 0.5) - virtualMothership.centerZ
+            val r = virtualMothership.radius + 2.0
+            if ((dx * dx + dz * dz) <= r * r) return true
+        }
+        return false
+    }
+
+    /**
+     * Zero-allocation O(1) lookup for the single highest-priority zone containing `(x, y, z)` (`O-08`).
+     * Identical tie-breaking order to `zonesAt(...).firstOrNull()` (`priority DESC, depth DESC, zoneId ASC`).
+     */
+    fun primaryZoneAt(
+        dimensionId: String,
+        x: Double,
+        y: Double,
+        z: Double,
+        virtualMothership: VirtualMothershipFallback? = null
+    ): ZoneRecord? {
+        val cx = ZoneBounds.chunkCoord(x)
+        val cz = ZoneBounds.chunkCoord(z)
+        val chunkKey = ZoneBounds.packChunkKey(cx, cz)
+        val chunkCandidates = chunkIndexByDim[dimensionId]?.get(chunkKey)
+        val dimCandidates = dimensionZonesByDim[dimensionId]
+
+        var best: ZoneRecord? = null
+
+        if (chunkCandidates != null) {
+            // chunkCandidates are already pre-sorted by cachedComparator, so the FIRST matching chunk candidate
+            // is guaranteed to beat all later chunk candidates!
+            for (i in 0 until chunkCandidates.size) {
+                val zone = chunkCandidates[i]
+                if (zone.bounds.contains(x, y, z)) {
+                    best = zone
+                    break
+                }
+            }
+        }
+
+        if (virtualMothership != null &&
+            virtualMothership.enabled &&
+            virtualMothership.radius > 0.0 &&
+            virtualMothership.dimensionId == dimensionId &&
+            !hasExplicitMothershipByDim.contains(dimensionId)
+        ) {
+            val dx = x - virtualMothership.centerX
+            val dz = z - virtualMothership.centerZ
+            if ((dx * dx + dz * dz) <= virtualMothership.radius * virtualMothership.radius) {
+                val virtualZone = buildVirtualMothershipZone(virtualMothership)
+                if (best == null || cachedComparator.compare(virtualZone, best) < 0) {
+                    best = virtualZone
+                }
+            }
+        }
+
+        if (dimCandidates != null && dimCandidates.isNotEmpty()) {
+            // dimCandidates are already pre-sorted by cachedComparator, so only dimCandidates[0] can win.
+            val topDim = dimCandidates[0]
+            if (best == null || cachedComparator.compare(topDim, best) < 0) {
+                best = topDim
+            }
+        }
+
+        return best
+    }
 
     /**
      * Returns all zones containing `(x, y, z)` in [dimensionId], sorted deterministically by
@@ -73,7 +164,8 @@ data class ZoneSnapshot(
         var matched: MutableList<ZoneRecord>? = null
 
         if (chunkCandidates != null) {
-            for (zone in chunkCandidates) {
+            for (i in 0 until chunkCandidates.size) {
+                val zone = chunkCandidates[i]
                 if (zone.bounds.contains(x, y, z)) {
                     if (matched == null) matched = ArrayList(4)
                     matched.add(zone)
@@ -98,15 +190,15 @@ data class ZoneSnapshot(
         }
 
         if (dimCandidates != null) {
-            for (zone in dimCandidates) {
+            for (i in 0 until dimCandidates.size) {
                 if (matched == null) matched = ArrayList(2)
-                matched.add(zone)
+                matched.add(dimCandidates[i])
             }
         }
 
         if (matched == null) return emptyList()
         if (matched.size > 1) {
-            matched.sortWith(zoneComparator(depthByZoneId))
+            matched.sortWith(cachedComparator)
         }
         return matched
     }
@@ -145,32 +237,59 @@ data class ZoneSnapshot(
     companion object {
         val VIRTUAL_MOTHERSHIP_ID: UUID = UUID.fromString("00000000-0000-4000-8000-501700000001")
 
-        fun buildVirtualMothershipZone(cfg: VirtualMothershipFallback): ZoneRecord = ZoneRecord(
-            zoneId = VIRTUAL_MOTHERSHIP_ID,
-            zoneKey = "mothership_default",
-            displayName = "Mothership Safezone",
-            zoneType = ZoneType.MOTHERSHIP,
-            subzoneRole = null,
-            parentZoneId = null,
-            ownerGuildId = null,
-            ownerUserUuid = null,
-            dimensionId = cfg.dimensionId,
-            bounds = ZoneBounds.CylinderY(
-                centerX = cfg.centerX,
-                centerZ = cfg.centerZ,
-                radius = cfg.radius,
-                minY = -2048,
-                maxY = 2048
-            ),
-            priority = 50,
-            operationalState = ZoneOperationalState.SAFE_HARBOR,
-            stateReason = ZoneStateReason.MANUAL,
-            stateExpiresAt = null,
-            trespassPolicy = TrespassPolicy.ALLOW_PASS,
-            trespassGraceSeconds = 0,
-            evictionPoint = null,
-            isVirtualFallback = true
-        )
+        // O-08: Cache the synthesized virtual Mothership ZoneRecord keyed by VirtualMothershipFallback equality.
+        @Volatile
+        private var cachedVirtualEntry: Pair<VirtualMothershipFallback, ZoneRecord>? = null
+
+        fun buildVirtualMothershipZone(cfg: VirtualMothershipFallback): ZoneRecord {
+            val cached = cachedVirtualEntry
+            if (cached != null && cached.first == cfg) {
+                return cached.second
+            }
+            val built = ZoneRecord(
+                zoneId = VIRTUAL_MOTHERSHIP_ID,
+                zoneKey = "mothership_default",
+                displayName = "Mothership Safezone",
+                zoneType = ZoneType.MOTHERSHIP,
+                subzoneRole = null,
+                parentZoneId = null,
+                ownerGuildId = null,
+                ownerUserUuid = null,
+                dimensionId = cfg.dimensionId,
+                bounds = ZoneBounds.CylinderY(
+                    centerX = cfg.centerX,
+                    centerZ = cfg.centerZ,
+                    radius = cfg.radius,
+                    minY = -2048,
+                    maxY = 2048
+                ),
+                priority = 50,
+                operationalState = ZoneOperationalState.SAFE_HARBOR,
+                stateReason = ZoneStateReason.MANUAL,
+                stateExpiresAt = null,
+                trespassPolicy = TrespassPolicy.ALLOW_PASS,
+                trespassGraceSeconds = 0,
+                evictionPoint = null,
+                isVirtualFallback = true
+            )
+            cachedVirtualEntry = cfg to built
+            return built
+        }
+
+        private fun extractShieldRootZones(
+            zonesById: Map<UUID, ZoneRecord>,
+            shieldSchedulesByZone: Map<UUID, ZoneShieldScheduleRecord>
+        ): List<ZoneRecord> {
+            if (shieldSchedulesByZone.isEmpty()) return emptyList()
+            val roots = ArrayList<ZoneRecord>(shieldSchedulesByZone.size)
+            for (zoneId in shieldSchedulesByZone.keys) {
+                val zone = zonesById[zoneId]
+                if (zone != null && zone.parentZoneId == null) {
+                    roots.add(zone)
+                }
+            }
+            return Collections.unmodifiableList(roots)
+        }
 
         fun buildFromRecords(
             zones: List<ZoneRecord>,
@@ -196,12 +315,16 @@ data class ZoneSnapshot(
                 }
             }
 
-            // Compute hierarchy depth safely (guarding against any hypothetical cycles)
+            // Compute hierarchy depth safely (O-08: skip HashSet allocation for depth-0 root zones).
             val depthById = HashMap<UUID, Int>(zones.size)
             for (z in zones) {
-                var depth = 0
                 var cursor = z.parentZoneId
-                val visited = HashSet<UUID>()
+                if (cursor == null) {
+                    depthById[z.zoneId] = 0
+                    continue
+                }
+                var depth = 0
+                val visited = HashSet<UUID>(4)
                 visited.add(z.zoneId)
                 while (cursor != null && visited.add(cursor)) {
                     depth++
@@ -220,14 +343,30 @@ data class ZoneSnapshot(
                 } else {
                     val dimChunks = chunkIndex.computeIfAbsent(z.dimensionId) { HashMap() }
                     for (chunkKey in z.bounds.chunkKeys()) {
-                        dimChunks.computeIfAbsent(chunkKey) { ArrayList() }.add(z)
+                        dimChunks.computeIfAbsent(chunkKey) { ArrayList(1) }.add(z)
                     }
                 }
             }
 
-            val sortedDimZones = dimZones.mapValues { (_, list) -> list.sortedWith(comp) }
-            val sortedChunkIndex = chunkIndex.mapValues { (_, byChunk) ->
-                byChunk.mapValues { (_, list) -> list.sortedWith(comp) }
+            // O-10: Sort in place ONLY when list.size > 1 and wrap with unmodifiableList (zero second-copy per chunk).
+            val sortedDimZones = HashMap<String, List<ZoneRecord>>(dimZones.size)
+            for ((dim, list) in dimZones) {
+                if (list.size > 1) list.sortWith(comp)
+                sortedDimZones[dim] = Collections.unmodifiableList(list)
+            }
+            val sortedChunkIndex = HashMap<String, Map<Long, List<ZoneRecord>>>(chunkIndex.size)
+            for ((dim, byChunk) in chunkIndex) {
+                val immutableByChunk = HashMap<Long, List<ZoneRecord>>(byChunk.size)
+                for ((chunkKey, list) in byChunk) {
+                    if (list.size > 1) list.sortWith(comp)
+                    immutableByChunk[chunkKey] = Collections.unmodifiableList(list)
+                }
+                sortedChunkIndex[dim] = Collections.unmodifiableMap(immutableByChunk)
+            }
+
+            val immutableChildren = HashMap<UUID, List<UUID>>(childrenByParent.size)
+            for ((parentId, children) in childrenByParent) {
+                immutableChildren[parentId] = Collections.unmodifiableList(children)
             }
 
             val bansMap = HashMap<Pair<UUID, UUID>, ZoneBanRecord>(bans.size)
@@ -236,19 +375,20 @@ data class ZoneSnapshot(
             }
 
             return ZoneSnapshot(
-                zonesById = zonesById,
-                zonesByKey = zonesByKey,
-                childZoneIdsByParent = childrenByParent.mapValues { (_, v) -> v.toList() },
-                depthByZoneId = depthById,
-                dimensionZonesByDim = sortedDimZones,
-                chunkIndexByDim = sortedChunkIndex,
-                hasExplicitMothershipByDim = mothershipDims,
+                zonesById = Collections.unmodifiableMap(zonesById),
+                zonesByKey = Collections.unmodifiableMap(zonesByKey),
+                childZoneIdsByParent = Collections.unmodifiableMap(immutableChildren),
+                depthByZoneId = Collections.unmodifiableMap(depthById),
+                dimensionZonesByDim = Collections.unmodifiableMap(sortedDimZones),
+                chunkIndexByDim = Collections.unmodifiableMap(sortedChunkIndex),
+                hasExplicitMothershipByDim = Collections.unmodifiableSet(mothershipDims),
                 flagsByZone = flagsByZone,
                 aclsByZone = aclsByZone,
                 leasesByZone = leasesByZone,
-                bansByZoneAndUser = bansMap,
+                bansByZoneAndUser = Collections.unmodifiableMap(bansMap),
                 shieldSchedulesByZone = shieldSchedules,
-                loadedAt = loadedAt
+                loadedAt = loadedAt,
+                shieldRootZones = extractShieldRootZones(zonesById, shieldSchedules)
             )
         }
 
@@ -258,18 +398,23 @@ data class ZoneSnapshot(
                 if (p != 0) return@Comparator p
                 val d = (depthById[b.zoneId] ?: 0).compareTo(depthById[a.zoneId] ?: 0)
                 if (d != 0) return@Comparator d
-                a.zoneId.toString().compareTo(b.zoneId.toString())
+                a.zoneId.compareTo(b.zoneId)
             }
     }
 }
 
 /**
- * Lock-free O(1) spatial snapshot cache backed by PostgreSQL SSOT (`INV-ZONE-003`, `INV-THR-001`).
+ * Lock-free O(1) spatial snapshot cache backed by PostgreSQL SSOT (`INV-ZONE-003`, `INV-THR-001`, `O-10`).
+ * Coalesces concurrent refreshes via monotonic `requestedVersion`/`loadedVersion` so `K` concurrent mutations
+ * never execute `6 * K` redundant full-table scans & spatial index rebuilds.
  */
 class ZoneSnapshotCache {
     private val current = AtomicReference(ZoneSnapshot())
     private val refreshMutex = Mutex()
     private val dirty = AtomicBoolean(false)
+    private val requestedVersion = AtomicLong(0L)
+    private val loadedVersion = AtomicLong(0L)
+    internal val refreshDbQueryCount = AtomicLong(0L)
     private val publishListeners = java.util.concurrent.CopyOnWriteArrayList<(ZoneSnapshot) -> Unit>()
 
     @Volatile
@@ -302,21 +447,32 @@ class ZoneSnapshotCache {
     }
 
     fun reset() {
+        requestedVersion.set(0L)
+        loadedVersion.set(0L)
         publish(ZoneSnapshot())
     }
 
-    suspend fun refreshFromDatabase(db: DatabaseHandle): ZoneSnapshot = refreshMutex.withLock {
-        dirty.set(false)
-        try {
-            val loaded = db.dbQuery {
-                val jdbc = connection.connection as Connection
-                loadSnapshotFromConnection(jdbc)
+    suspend fun refreshFromDatabase(db: DatabaseHandle): ZoneSnapshot {
+        val targetVersion = requestedVersion.incrementAndGet()
+        return refreshMutex.withLock {
+            if (loadedVersion.get() >= targetVersion && !dirty.get()) {
+                return@withLock current.get()
             }
-            publish(loaded)
-            loaded
-        } catch (ex: Throwable) {
-            dirty.set(true)
-            throw ex
+            val versionAtStart = requestedVersion.get()
+            dirty.set(false)
+            try {
+                refreshDbQueryCount.incrementAndGet()
+                val loaded = db.dbQuery {
+                    val jdbc = connection.connection as Connection
+                    loadSnapshotFromConnection(jdbc)
+                }
+                publish(loaded)
+                loadedVersion.set(versionAtStart)
+                loaded
+            } catch (ex: Throwable) {
+                dirty.set(true)
+                throw ex
+            }
         }
     }
 

@@ -66,8 +66,7 @@ class ZonePolicyEvaluator(
 ) {
     fun primaryZoneAt(dimensionId: String, x: Double, y: Double, z: Double): ZoneRecord? =
         snapshotCache.snapshot()
-            .zonesAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
-            .firstOrNull()
+            .primaryZoneAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
 
     fun zonesAt(dimensionId: String, x: Double, y: Double, z: Double): List<ZoneRecord> =
         snapshotCache.snapshot()
@@ -119,12 +118,27 @@ class ZonePolicyEvaluator(
     fun resolveFlag(zone: ZoneRecord, flag: ZoneFlag, snapshot: ZoneSnapshot): Boolean {
         val virtualFallback = snapshotCache.currentVirtualMothership()
         var current: ZoneRecord? = zone
-        val visited = HashSet<UUID>()
-        while (current != null && visited.add(current.zoneId)) {
+        var visited: HashSet<UUID>? = null
+        var steps = 0
+        while (current != null) {
+            if (steps >= 2) {
+                val set = visited ?: HashSet<UUID>(4).also {
+                    it.add(zone.zoneId)
+                    zone.parentZoneId?.let { pid -> it.add(pid) }
+                    visited = it
+                }
+                if (!set.add(current.zoneId)) break
+            } else if (steps == 1 && current.zoneId == zone.zoneId) {
+                break
+            }
             when (snapshot.flagOf(current, flag, virtualFallback)) {
                 FlagValue.ALLOW -> return true
                 FlagValue.DENY -> return false
-                FlagValue.INHERIT -> current = current.parentZoneId?.let { snapshot.zonesById[it] }
+                FlagValue.INHERIT -> {
+                    val parentId = current.parentZoneId ?: break
+                    current = snapshot.zonesById[parentId]
+                    steps++
+                }
             }
         }
         return defaultFlagForZoneType(zone.zoneType, flag)
@@ -142,8 +156,8 @@ class ZonePolicyEvaluator(
     ): ZoneDecision {
         if (isAdminBypass) return ZoneDecision(true)
         val snapshot = snapshotCache.snapshot()
-        val zones = snapshot.zonesAt(dimensionId, bx + 0.5, by + 0.5, bz + 0.5, snapshotCache.currentVirtualMothership())
-        val primary = zones.firstOrNull() ?: return ZoneDecision(true)
+        val primary = snapshot.primaryZoneAt(dimensionId, bx + 0.5, by + 0.5, bz + 0.5, snapshotCache.currentVirtualMothership())
+            ?: return ZoneDecision(true)
 
         if (isBannedInHierarchy(actorUuid, primary, snapshot, now) != null) {
             return ZoneDecision(false, "이 구역에서 추방된 상태입니다.", primary)
@@ -405,9 +419,9 @@ class ZonePolicyEvaluator(
 
         val snapshot = snapshotCache.snapshot()
         val virtualFallback = snapshotCache.currentVirtualMothership()
-        val victimPrimary = snapshot.zonesAt(victimDim, victimX, victimY, victimZ, virtualFallback).firstOrNull()
+        val victimPrimary = snapshot.primaryZoneAt(victimDim, victimX, victimY, victimZ, virtualFallback)
         val attackerPrimary = if (attackerDim != null && attackerX != null && attackerY != null && attackerZ != null) {
-            snapshot.zonesAt(attackerDim, attackerX, attackerY, attackerZ, virtualFallback).firstOrNull()
+            snapshot.primaryZoneAt(attackerDim, attackerX, attackerY, attackerZ, virtualFallback)
         } else {
             null
         }
@@ -582,13 +596,24 @@ class ZonePolicyEvaluator(
         now: Instant = Instant.now()
     ): SuitZonePolicy {
         val snapshot = snapshotCache.snapshot()
-        val primary = snapshot.zonesAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
-            .firstOrNull() ?: return SuitZonePolicy(
-            flightAllowed = true,
-            combatModeAllowed = true,
-            armoryStationAllowed = false,
-            primaryZone = null
-        )
+        val primary = snapshot.primaryZoneAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
+        return evaluateSuitPolicyForZone(playerUuid, primary, snapshot, isAdminBypass, now)
+    }
+
+    /**
+     * Evaluates Suit & Armory policies directly for an already-resolved [primary] zone (`O-08`),
+     * avoiding a second chunk-index + geometry lookup during the 2-tick player checkpoint loop.
+     */
+    fun evaluateSuitPolicyForZone(
+        playerUuid: UUID,
+        primary: ZoneRecord?,
+        snapshot: ZoneSnapshot = snapshotCache.snapshot(),
+        isAdminBypass: Boolean = false,
+        now: Instant = Instant.now()
+    ): SuitZonePolicy {
+        if (primary == null) {
+            return WILDERNESS_SUIT_POLICY
+        }
 
         if (isAdminBypass) {
             return SuitZonePolicy(
@@ -635,8 +660,8 @@ class ZonePolicyEvaluator(
     ): ZoneDecision {
         val snapshot = snapshotCache.snapshot()
         val virtualFallback = snapshotCache.currentVirtualMothership()
-        val fromPrimary = snapshot.zonesAt(dimensionId, fromX, fromY, fromZ, virtualFallback).firstOrNull()
-        val toPrimary = snapshot.zonesAt(dimensionId, toX, toY, toZ, virtualFallback).firstOrNull()
+        val fromPrimary = snapshot.primaryZoneAt(dimensionId, fromX, fromY, fromZ, virtualFallback)
+        val toPrimary = snapshot.primaryZoneAt(dimensionId, toX, toY, toZ, virtualFallback)
 
         if (toPrimary == null && fromPrimary == null) return ZoneDecision(true)
         val crossesDifferentZones = fromPrimary?.zoneId != toPrimary?.zoneId
@@ -949,10 +974,17 @@ class ZonePolicyEvaluator(
 
     private fun rootZoneIdOf(zone: ZoneRecord, snapshot: ZoneSnapshot): UUID {
         var cur = zone
-        val visited = HashSet<UUID>()
+        val firstParentId = cur.parentZoneId ?: return cur.zoneId
+        var parent = snapshot.zonesById[firstParentId] ?: return cur.zoneId
+        if (parent.zoneId == cur.zoneId) return cur.zoneId
+        cur = parent
+        if (cur.parentZoneId == null) return cur.zoneId
+
+        val visited = HashSet<UUID>(4)
+        visited.add(zone.zoneId)
         visited.add(cur.zoneId)
         while (cur.parentZoneId != null) {
-            val parent = snapshot.zonesById[cur.parentZoneId] ?: break
+            parent = snapshot.zonesById[cur.parentZoneId] ?: break
             if (!visited.add(parent.zoneId)) break
             cur = parent
         }
@@ -988,12 +1020,26 @@ class ZonePolicyEvaluator(
         snapshot: ZoneSnapshot,
         now: Instant
     ): ZoneBanRecord? {
+        if (snapshot.bansByZoneAndUser.isEmpty()) return null
         var cur: ZoneRecord? = zone
-        val visited = HashSet<UUID>()
-        while (cur != null && visited.add(cur.zoneId)) {
+        var visited: HashSet<UUID>? = null
+        var steps = 0
+        while (cur != null) {
+            if (steps >= 2) {
+                val set = visited ?: HashSet<UUID>(4).also {
+                    it.add(zone.zoneId)
+                    zone.parentZoneId?.let { pid -> it.add(pid) }
+                    visited = it
+                }
+                if (!set.add(cur.zoneId)) break
+            } else if (steps == 1 && cur.zoneId == zone.zoneId) {
+                break
+            }
             val ban = snapshot.activeBan(cur.zoneId, userUuid, now)
             if (ban != null) return ban
-            cur = cur.parentZoneId?.let { snapshot.zonesById[it] }
+            val parentId = cur.parentZoneId ?: break
+            cur = snapshot.zonesById[parentId]
+            steps++
         }
         return null
     }
@@ -1059,9 +1105,21 @@ class ZonePolicyEvaluator(
         snapshot: ZoneSnapshot,
         now: Instant
     ): ZoneLeaseRecord? {
+        if (snapshot.leasesByZone.isEmpty()) return null
         var cur: ZoneRecord? = zone
-        val visited = HashSet<UUID>()
-        while (cur != null && visited.add(cur.zoneId)) {
+        var visited: HashSet<UUID>? = null
+        var steps = 0
+        while (cur != null) {
+            if (steps >= 2) {
+                val set = visited ?: HashSet<UUID>(4).also {
+                    it.add(zone.zoneId)
+                    zone.parentZoneId?.let { pid -> it.add(pid) }
+                    visited = it
+                }
+                if (!set.add(cur.zoneId)) break
+            } else if (steps == 1 && cur.zoneId == zone.zoneId) {
+                break
+            }
             for (lease in snapshot.leasesForZone(cur.zoneId)) {
                 if (lease.tenantUuid == userUuid &&
                     lease.phaseAt(now) == LeasePhase.ACTIVE &&
@@ -1070,7 +1128,9 @@ class ZonePolicyEvaluator(
                     return lease
                 }
             }
-            cur = cur.parentZoneId?.let { snapshot.zonesById[it] }
+            val parentId = cur.parentZoneId ?: break
+            cur = snapshot.zonesById[parentId]
+            steps++
         }
         return null
     }
@@ -1082,9 +1142,21 @@ class ZonePolicyEvaluator(
         snapshot: ZoneSnapshot,
         now: Instant
     ): ZoneLeaseRecord? {
+        if (snapshot.leasesByZone.isEmpty()) return null
         var cur: ZoneRecord? = zone
-        val visited = HashSet<UUID>()
-        while (cur != null && visited.add(cur.zoneId)) {
+        var visited: HashSet<UUID>? = null
+        var steps = 0
+        while (cur != null) {
+            if (steps >= 2) {
+                val set = visited ?: HashSet<UUID>(4).also {
+                    it.add(zone.zoneId)
+                    zone.parentZoneId?.let { pid -> it.add(pid) }
+                    visited = it
+                }
+                if (!set.add(cur.zoneId)) break
+            } else if (steps == 1 && cur.zoneId == zone.zoneId) {
+                break
+            }
             for (lease in snapshot.leasesForZone(cur.zoneId)) {
                 if (lease.tenantUuid == userUuid &&
                     lease.phaseAt(now) == LeasePhase.EVICTION_GRACE &&
@@ -1093,7 +1165,9 @@ class ZonePolicyEvaluator(
                     return lease
                 }
             }
-            cur = cur.parentZoneId?.let { snapshot.zonesById[it] }
+            val parentId = cur.parentZoneId ?: break
+            cur = snapshot.zonesById[parentId]
+            steps++
         }
         return null
     }
@@ -1169,11 +1243,23 @@ class ZonePolicyEvaluator(
         snapshot: ZoneSnapshot,
         now: Instant
     ): Boolean {
+        if (snapshot.aclsByZone.isEmpty()) return false
         val actorGuildId = iffResolver.guildIdOf(actorUuid)
         val actorParty = iffResolver.partyOf(actorUuid)
         var cur: ZoneRecord? = zone
-        val visited = HashSet<UUID>()
-        while (cur != null && visited.add(cur.zoneId)) {
+        var visited: HashSet<UUID>? = null
+        var steps = 0
+        while (cur != null) {
+            if (steps >= 2) {
+                val set = visited ?: HashSet<UUID>(4).also {
+                    it.add(zone.zoneId)
+                    zone.parentZoneId?.let { pid -> it.add(pid) }
+                    visited = it
+                }
+                if (!set.add(cur.zoneId)) break
+            } else if (steps == 1 && cur.zoneId == zone.zoneId) {
+                break
+            }
             val acls = snapshot.aclsByZone[cur.zoneId]
             if (acls != null) {
                 for (acl in acls) {
@@ -1197,7 +1283,9 @@ class ZonePolicyEvaluator(
                     if (subjectMatched) return true
                 }
             }
-            cur = cur.parentZoneId?.let { snapshot.zonesById[it] }
+            val parentId = cur.parentZoneId ?: break
+            cur = snapshot.zonesById[parentId]
+            steps++
         }
         return false
     }
@@ -1206,6 +1294,13 @@ class ZonePolicyEvaluator(
         iffResolver.hasGuildRole(actorUuid, guildId, roleId)
 
     companion object {
+        private val WILDERNESS_SUIT_POLICY = SuitZonePolicy(
+            flightAllowed = true,
+            combatModeAllowed = true,
+            armoryStationAllowed = false,
+            primaryZone = null
+        )
+
         fun defaultFlagForZoneType(zoneType: ZoneType, flag: ZoneFlag): Boolean = when (zoneType) {
             ZoneType.DIMENSION -> when (flag) {
                 ZoneFlag.NON_HOSTILE_ENTITY_PROTECT -> false

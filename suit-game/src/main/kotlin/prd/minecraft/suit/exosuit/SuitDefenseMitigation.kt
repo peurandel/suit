@@ -83,11 +83,17 @@ object SuitDefenseMitigation {
      */
     fun resolveAuthorizedLoadout(player: ServerPlayer): SuitPartLoadout? {
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
-        val carrier = SuitCarrierCodec.readActiveFromStack(chest) ?: return null
+        val carrier = SuitFlightController.getCachedWornCarrier(player, chest) ?: return null
         val isAuthorized = SuitFlightController.isActiveAuthorizedWearer(player, carrier.identity.suitUuid)
+        if (!isAuthorized) return null
         val warmupRemaining = SuitFlightController.getRemainingEquipWarmupMs(player)
-        val heldKeys = if (carrier.cipher.isEncrypted) CipherKeyAuthorization.collectHeldKeyUuids(player) else emptySet()
-        return resolveMitigationLoadout(carrier, isAuthorized, heldKeys, warmupRemaining)
+        if (warmupRemaining > 0L) return null
+        val loadout = carrier.loadout ?: return null
+        val requiredKey = carrier.cipher.encryptionUuid
+        if (requiredKey != null && !CipherKeyAuthorization.hasMatchingKey(player, requiredKey)) {
+            return null
+        }
+        return loadout
     }
 
     /**

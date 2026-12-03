@@ -375,7 +375,7 @@ object SuitWeaponController {
             return false
         }
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
-        val carrier = SuitCarrierCodec.readActiveFromStack(chest)
+        val carrier = SuitFlightController.getCachedWornCarrier(player, chest, nowMs)
         if (carrier == null) {
             player.sendOverlayMessage(Component.literal("[Suit] 활성 외골격 슈트를 착용해야 사격할 수 있습니다.").withStyle(ChatFormatting.RED))
             return false
@@ -389,7 +389,8 @@ object SuitWeaponController {
             player.sendOverlayMessage(Component.literal("[Suit] 중복 식별자 슈트는 무장을 발사할 수 없습니다.").withStyle(ChatFormatting.RED))
             return false
         }
-        if (!CipherKeyAuthorization.canOperateSuit(carrier.cipher, CipherKeyAuthorization.collectHeldKeyUuids(player))) {
+        val requiredKey = carrier.cipher.encryptionUuid
+        if (requiredKey != null && !CipherKeyAuthorization.hasMatchingKey(player, requiredKey)) {
             player.sendOverlayMessage(Component.literal("[Suit] 암호화 키가 없어 무장이 잠겨 있습니다.").withStyle(ChatFormatting.RED))
             return false
         }
@@ -514,7 +515,7 @@ object SuitWeaponController {
             return false
         }
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
-        val carrier = SuitCarrierCodec.readActiveFromStack(chest)
+        val carrier = SuitFlightController.getCachedWornCarrier(player, chest, nowMs)
         if (carrier == null) {
             player.sendOverlayMessage(Component.literal("[Suit] 활성 외골격 슈트를 착용해야 합니다.").withStyle(ChatFormatting.RED))
             return false
@@ -535,7 +536,8 @@ object SuitWeaponController {
             player.sendOverlayMessage(Component.literal("[Suit] 중복 식별자 슈트는 전술 모듈을 발동할 수 없습니다.").withStyle(ChatFormatting.RED))
             return false
         }
-        if (!CipherKeyAuthorization.canOperateSuit(carrier.cipher, CipherKeyAuthorization.collectHeldKeyUuids(player))) {
+        val requiredKey = carrier.cipher.encryptionUuid
+        if (requiredKey != null && !CipherKeyAuthorization.hasMatchingKey(player, requiredKey)) {
             player.sendOverlayMessage(Component.literal("[Suit] 암호화 키가 없어 전술 모듈이 잠겨 있습니다.").withStyle(ChatFormatting.RED))
             return false
         }
@@ -717,7 +719,7 @@ object SuitWeaponController {
                     var cooledTargetPair: Pair<net.minecraft.world.item.ItemStack, SuitFlightState>? = null
                     if (target is ServerPlayer) {
                         val targetChest = target.getItemBySlot(EquipmentSlot.CHEST)
-                        val targetCarrier = SuitCarrierCodec.readActiveFromStack(targetChest)
+                        val targetCarrier = SuitFlightController.getCachedWornCarrier(target, targetChest, nowMs)
                         if (targetCarrier != null) {
                             val targetState = ImpulseThrusterPhysics.advanceState(
                                 targetCarrier.runtimeState, nowMs, targetCarrier.bakedSpec

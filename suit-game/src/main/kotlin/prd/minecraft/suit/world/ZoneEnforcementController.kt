@@ -353,18 +353,37 @@ object ZoneBoundaryGuard {
     fun allowHopperTransfer(level: Level, fromPos: BlockPos, toPos: BlockPos): Boolean {
         if (level.isClientSide) return true
         val dimId = level.dimension().identifier().toString()
-        val fromList = listOfNotNull(fromPos, connectedDoubleChestPartner(level, fromPos))
-        val toList = listOfNotNull(toPos, connectedDoubleChestPartner(level, toPos))
-        for (fp in fromList) {
-            for (tp in toList) {
-                val ok = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
-                    dimId,
-                    fp.x + 0.5, fp.y + 0.5, fp.z + 0.5,
-                    tp.x + 0.5, tp.y + 0.5, tp.z + 0.5,
-                    BoundaryActionKind.HOPPER_TRANSFER
-                ).allowed
-                if (!ok) return false
-            }
+        val snapshot = ZoneRuntime.snapshotCache.snapshot()
+        val virtualFallback = ZoneRuntime.snapshotCache.currentVirtualMothership()
+        // O-08: Fast-path wilderness hoppers before calling level.getBlockState() for double-chest partners!
+        // Check a 1-block margin (in case a connected double-chest half crosses a chunk border).
+        val fromNearZone = snapshot.hasPotentialZoneAt(dimId, fromPos.x, fromPos.z, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, fromPos.x + 1, fromPos.z, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, fromPos.x - 1, fromPos.z, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, fromPos.x, fromPos.z + 1, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, fromPos.x, fromPos.z - 1, virtualFallback)
+        val toNearZone = snapshot.hasPotentialZoneAt(dimId, toPos.x, toPos.z, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, toPos.x + 1, toPos.z, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, toPos.x - 1, toPos.z, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, toPos.x, toPos.z + 1, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, toPos.x, toPos.z - 1, virtualFallback)
+        if (!fromNearZone && !toNearZone) {
+            return true
+        }
+        val fromPartner = connectedDoubleChestPartner(level, fromPos)
+        val toPartner = connectedDoubleChestPartner(level, toPos)
+        val evaluator = ZoneRuntime.policyEvaluator
+        if (!evaluator.evaluateBoundaryCross(dimId, fromPos.x + 0.5, fromPos.y + 0.5, fromPos.z + 0.5, toPos.x + 0.5, toPos.y + 0.5, toPos.z + 0.5, BoundaryActionKind.HOPPER_TRANSFER).allowed) {
+            return false
+        }
+        if (fromPartner != null && !evaluator.evaluateBoundaryCross(dimId, fromPartner.x + 0.5, fromPartner.y + 0.5, fromPartner.z + 0.5, toPos.x + 0.5, toPos.y + 0.5, toPos.z + 0.5, BoundaryActionKind.HOPPER_TRANSFER).allowed) {
+            return false
+        }
+        if (toPartner != null && !evaluator.evaluateBoundaryCross(dimId, fromPos.x + 0.5, fromPos.y + 0.5, fromPos.z + 0.5, toPartner.x + 0.5, toPartner.y + 0.5, toPartner.z + 0.5, BoundaryActionKind.HOPPER_TRANSFER).allowed) {
+            return false
+        }
+        if (fromPartner != null && toPartner != null && !evaluator.evaluateBoundaryCross(dimId, fromPartner.x + 0.5, fromPartner.y + 0.5, fromPartner.z + 0.5, toPartner.x + 0.5, toPartner.y + 0.5, toPartner.z + 0.5, BoundaryActionKind.HOPPER_TRANSFER).allowed) {
+            return false
         }
         return true
     }
@@ -697,7 +716,7 @@ object ZoneEnforcementController {
     private val shieldBossBars = ConcurrentHashMap<UUID, ServerBossEvent>() // rootZoneId -> BossBar
 
     fun isZoneAdmin(player: ServerPlayer): Boolean {
-        val perms = player.createCommandSourceStack().permissions()
+        val perms = player.permissions()
         return perms.hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
             perms.hasPermission(Permissions.COMMANDS_ADMIN)
     }
@@ -1383,8 +1402,8 @@ object ZoneEnforcementController {
                 }
             }
 
-            // Graceful Disarm Suit Policy enforcement (ADR-016)
-            val suitPolicy = evaluator.evaluateSuitPolicy(uuid, dimId, player.x, player.y, player.z, isAdmin, now)
+            // Graceful Disarm Suit Policy enforcement (ADR-016, O-08: reuse already-resolved entry.primaryZone)
+            val suitPolicy = evaluator.evaluateSuitPolicyForZone(uuid, entry.primaryZone, snapshot, isAdmin, now)
             if (!suitPolicy.combatModeAllowed && SuitCombatModeController.isInCombatMode(uuid)) {
                 SuitCombatModeController.exitCombatMode(player, notify = false)
                 warnPlayer(player, "[${suitPolicy.primaryZone?.displayName ?: "Zone"}] 무장 해제 구역: 전투 모드가 안전하게 종료되었습니다.")
@@ -1527,6 +1546,8 @@ object ZoneEnforcementController {
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
         val virtualFallback = ZoneRuntime.snapshotCache.currentVirtualMothership()
         val evaluator = ZoneRuntime.policyEvaluator
+        val maxDistSq = 64.0 * 64.0
+        val maxPacketsPerViewer = 120
 
         val iter = activeVisualizersUntilMs.entries.iterator()
         while (iter.hasNext()) {
@@ -1543,7 +1564,23 @@ object ZoneEnforcementController {
             val level = player.level()
             val dimId = level.dimension().identifier().toString()
             val nearby = collectNearbyZones(dimId, player.x, player.z, snapshot, virtualFallback)
+            var sentForViewer = 0
             for (zone in nearby.take(4)) {
+                if (sentForViewer >= maxPacketsPerViewer) break
+                val bounds = zone.bounds
+                // O-09: Pre-cull zones whose AABB is beyond 64 blocks before sampling wireframe points.
+                val bx = when {
+                    player.x < bounds.minBlockX.toDouble() -> bounds.minBlockX.toDouble() - player.x
+                    player.x > bounds.maxBlockX + 1.0 -> player.x - (bounds.maxBlockX + 1.0)
+                    else -> 0.0
+                }
+                val bz = when {
+                    player.z < bounds.minBlockZ.toDouble() -> bounds.minBlockZ.toDouble() - player.z
+                    player.z > bounds.maxBlockZ + 1.0 -> player.z - (bounds.maxBlockZ + 1.0)
+                    else -> 0.0
+                }
+                if (bx * bx + bz * bz > maxDistSq) continue
+
                 val state = evaluator.effectiveOperationalState(zone, snapshot, now)
                 val particle = when (state) {
                     ZoneOperationalState.BREACHED -> ParticleTypes.FLAME
@@ -1552,12 +1589,15 @@ object ZoneEnforcementController {
                     ZoneOperationalState.DUEL_COMBAT -> ParticleTypes.CRIT
                     ZoneOperationalState.SAFE_HARBOR -> ParticleTypes.END_ROD
                 }
-                val pts = zone.bounds.sampleWireframePoints(player.y + 1.0, maxPoints = 120)
+                val budget = (maxPacketsPerViewer - sentForViewer).coerceAtMost(60)
+                val pts = bounds.sampleWireframePoints(player.y + 1.0, maxPoints = budget)
                 for (pt in pts) {
+                    if (sentForViewer >= maxPacketsPerViewer) break
                     val dx = pt.x - player.x
                     val dz = pt.z - player.z
-                    if (dx * dx + dz * dz <= 64.0 * 64.0) {
+                    if (dx * dx + dz * dz <= maxDistSq) {
                         level.sendParticles(player, particle, true, false, pt.x, pt.y, pt.z, 1, 0.0, 0.0, 0.0, 0.0)
+                        sentForViewer++
                     }
                 }
             }
@@ -1565,17 +1605,29 @@ object ZoneEnforcementController {
     }
 
     /**
-     * Renders real-time Protoss Plasma Shield BossBars (`SHIELD_ENGAGED` / `BREACHED`) for players within 64 blocks (`ADR-016`).
+     * Renders real-time Protoss Plasma Shield BossBars (`SHIELD_ENGAGED` / `BREACHED`) for players within 64 blocks (`ADR-016`, `O-09`).
      */
     private fun tickShieldBossBars(server: MinecraftServer) {
-        val now = Instant.now()
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
+        val shieldRoots = snapshot.shieldRootZones
+        if (shieldRoots.isEmpty()) {
+            if (shieldBossBars.isNotEmpty()) {
+                for (bar in shieldBossBars.values) {
+                    bar.removeAllPlayers()
+                }
+                shieldBossBars.clear()
+            }
+            return
+        }
+
+        val now = Instant.now()
         val evaluator = ZoneRuntime.policyEvaluator
         val engine = ZoneRuntime.shieldCombatEngine
-        val activeZoneIds = HashSet<UUID>()
+        val activeZoneIds = HashSet<UUID>(shieldRoots.size)
 
-        for (zone in snapshot.zonesById.values) {
-            if (zone.parentZoneId != null) continue
+        // O-09: Iterate precomputed shieldRootZones instead of full snapshot.zonesById.values scan.
+        for (i in 0 until shieldRoots.size) {
+            val zone = shieldRoots[i]
             val schedule = snapshot.shieldSchedulesByZone[zone.zoneId] ?: continue
             val state = evaluator.effectiveOperationalState(zone, snapshot, now)
             if (state != ZoneOperationalState.SHIELD_ENGAGED && state != ZoneOperationalState.BREACHED) continue
@@ -1663,19 +1715,26 @@ object ZoneEnforcementController {
         }
         Suit.ioScope.launch {
             val svc = ZoneRuntime.createService(handle)
-            for ((zoneId, checkpoint) in dirty) {
-                runCatching {
-                    svc.persistShieldHpCheckpoint(zoneId, checkpoint.hp, expectedEpoch = checkpoint.epoch)
-                }.onFailure { ex ->
-                    Suit.logger.error("Failed to checkpoint shield HP for zone {}", zoneId, ex)
+            if (dirty.isNotEmpty()) {
+                try {
+                    // O-09: Persist all dirty shield HP checkpoints in a single batched PostgreSQL transaction.
+                    svc.persistShieldHpCheckpointsBatch(dirty)
+                } catch (ex: kotlinx.coroutines.CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Suit.logger.error("Failed to batch checkpoint {} dirty shield HP rows", dirty.size, ex)
                 }
             }
             for (zone in stuckCollapses) {
-                val ok = runCatching {
+                val ok = try {
                     svc.collapseShieldToBreached(zone.zoneId).success
-                }.onFailure { ex ->
+                } catch (ex: kotlinx.coroutines.CancellationException) {
+                    ZoneRuntime.shieldCombatEngine.markCollapseFailed(zone.zoneId)
+                    throw ex
+                } catch (ex: Exception) {
                     Suit.logger.error("Failed to retry stuck 0-HP shield collapse for zone {}", zone.zoneKey, ex)
-                }.getOrDefault(false)
+                    false
+                }
                 if (!ok) {
                     ZoneRuntime.shieldCombatEngine.markCollapseFailed(zone.zoneId)
                 }
@@ -1714,6 +1773,7 @@ object ZoneEnforcementController {
     }
 
     private val snapshotReconcileInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val leaseEvictionInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun reconcileDirtySnapshots() {
         if (Suit.isShuttingDown) return
@@ -1739,6 +1799,8 @@ object ZoneEnforcementController {
     private fun triggerAsyncLeaseEvictions() {
         if (Suit.isShuttingDown) return
         val handle = DatabaseManager.handleOrNull() ?: return
+        // O-09: Single-flight guard prevents overlapping lease eviction scans under slow DB load.
+        if (!leaseEvictionInFlight.compareAndSet(false, true)) return
         Suit.ioScope.launch {
             try {
                 ZoneRuntime.createService(handle).dispatchExpiredLeaseEvictions(ZoneRuntime.compositeEvictionHandler)
@@ -1746,6 +1808,8 @@ object ZoneEnforcementController {
                 throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to dispatch expired zone lease evictions", ex)
+            } finally {
+                leaseEvictionInFlight.set(false)
             }
         }
     }

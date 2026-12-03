@@ -27,38 +27,72 @@ class SocialIffResolver(
         context: IffContext = IffContext.COMBAT_DAMAGE,
         now: Instant = Instant.now()
     ): IffResolution {
-        if (actorUuid == targetUuid) {
-            return IffResolution(
-                relation = IffRelation.SELF,
-                friendlyFireBlocked = false,
-                guildZoneFriendly = true,
-                detail = "self"
-            )
-        }
+        if (actorUuid == targetUuid) return SELF_RESOLUTION
 
         val partySnapshot = partyManager.snapshot()
         val socialSnapshot = snapshotCache.snapshot()
 
-        val actorGuilds = socialSnapshot.affiliatedGuildIds(actorUuid, now)
-        val targetGuilds = socialSnapshot.affiliatedGuildIds(targetUuid, now)
+        val actorOwnGuild = socialSnapshot.guildIdOf(actorUuid)
+        val targetOwnGuild = socialSnapshot.guildIdOf(targetUuid)
+        val actorMercs = socialSnapshot.mercenaryByUser[actorUuid]
+        val targetMercs = socialSnapshot.mercenaryByUser[targetUuid]
 
         var sameGuildOrMerc = false
         var sawAlly = false
         var sawWar = false
         var sawHostile = false
 
-        if (actorGuilds.isNotEmpty() && targetGuilds.isNotEmpty()) {
-            for (ag in actorGuilds) {
-                for (tg in targetGuilds) {
-                    if (ag == tg) {
-                        sameGuildOrMerc = true
-                    } else {
-                        when (socialSnapshot.diplomacyBetween(ag, tg)) {
-                            DiplomacyStatus.ALLY -> sawAlly = true
-                            DiplomacyStatus.WAR -> sawWar = true
-                            DiplomacyStatus.HOSTILE -> sawHostile = true
-                            DiplomacyStatus.NEUTRAL -> Unit
+        // O-01: Zero-allocation fast path for the common case (neither player holds active mercenary contracts).
+        if (actorMercs == null && targetMercs == null) {
+            if (actorOwnGuild != null && targetOwnGuild != null) {
+                if (actorOwnGuild == targetOwnGuild) {
+                    sameGuildOrMerc = true
+                } else {
+                    when (socialSnapshot.diplomacyBetween(actorOwnGuild, targetOwnGuild)) {
+                        DiplomacyStatus.ALLY -> sawAlly = true
+                        DiplomacyStatus.WAR -> sawWar = true
+                        DiplomacyStatus.HOSTILE -> sawHostile = true
+                        DiplomacyStatus.NEUTRAL -> Unit
+                    }
+                }
+            }
+        } else {
+            // Zero-allocation mercenary comparison loop (no intermediate HashSet/SingletonSet allocations).
+            fun comparePair(ag: UUID, tg: UUID) {
+                if (ag == tg) {
+                    sameGuildOrMerc = true
+                } else {
+                    when (socialSnapshot.diplomacyBetween(ag, tg)) {
+                        DiplomacyStatus.ALLY -> sawAlly = true
+                        DiplomacyStatus.WAR -> sawWar = true
+                        DiplomacyStatus.HOSTILE -> sawHostile = true
+                        DiplomacyStatus.NEUTRAL -> Unit
+                    }
+                }
+            }
+
+            fun compareAgainstTarget(ag: UUID) {
+                if (targetOwnGuild != null) {
+                    comparePair(ag, targetOwnGuild)
+                }
+                if (targetMercs != null) {
+                    for (j in 0 until targetMercs.size) {
+                        val tw = targetMercs[j]
+                        if (tw.isActiveAt(now)) {
+                            comparePair(ag, tw.employerGuildId)
                         }
+                    }
+                }
+            }
+
+            if (actorOwnGuild != null) {
+                compareAgainstTarget(actorOwnGuild)
+            }
+            if (actorMercs != null) {
+                for (i in 0 until actorMercs.size) {
+                    val aw = actorMercs[i]
+                    if (aw.isActiveAt(now)) {
+                        compareAgainstTarget(aw.employerGuildId)
                     }
                 }
             }
@@ -74,79 +108,116 @@ class SocialIffResolver(
         // Priority 1: Same party / squad (even across different or hostile guilds)
         val sharedParty = partySnapshot.sameParty(actorUuid, targetUuid)
         if (sharedParty != null) {
-            return IffResolution(
-                relation = IffRelation.SAME_PARTY,
-                friendlyFireBlocked = !sharedParty.friendlyFireAllowed,
-                guildZoneFriendly = guildZoneFriendly,
-                detail = if (sharedParty.friendlyFireAllowed) "same_party_ff_allowed" else "same_party_ff_blocked"
-            )
+            return if (sharedParty.friendlyFireAllowed) {
+                if (guildZoneFriendly) SAME_PARTY_FF_ALLOWED_ZONE_FRIENDLY else SAME_PARTY_FF_ALLOWED_ZONE_NEUTRAL
+            } else {
+                if (guildZoneFriendly) SAME_PARTY_FF_BLOCKED_ZONE_FRIENDLY else SAME_PARTY_FF_BLOCKED_ZONE_NEUTRAL
+            }
         }
 
         // Priority 2: Same guild or active mercenary contract linking actor and target (without WAR conflict)
-        if (effectiveSameGuildOrMerc) {
-            return IffResolution(
-                relation = IffRelation.SAME_GUILD_OR_MERC,
-                friendlyFireBlocked = true,
-                guildZoneFriendly = true,
-                detail = "same_guild_or_mercenary"
-            )
-        }
+        if (effectiveSameGuildOrMerc) return SAME_GUILD_OR_MERC_RESOLUTION
 
         // Priority 3: Allied guild (ALLY diplomacy without WAR conflict)
-        if (isAllied) {
-            return IffResolution(
-                relation = IffRelation.ALLIED_GUILD,
-                friendlyFireBlocked = true,
-                guildZoneFriendly = true,
-                detail = "allied_guild"
-            )
-        }
+        if (isAllied) return ALLIED_GUILD_RESOLUTION
 
         val areFriends = socialSnapshot.areFriends(actorUuid, targetUuid)
 
         // In SOCIAL_INTERACTION, report FRIEND before WAR/HOSTILE (still zero combat/zone bypass).
-        if (context == IffContext.SOCIAL_INTERACTION && areFriends) {
-            return IffResolution(
-                relation = IffRelation.FRIEND,
-                friendlyFireBlocked = false,
-                guildZoneFriendly = false,
-                detail = "friend_social_only"
-            )
-        }
+        if (context == IffContext.SOCIAL_INTERACTION && areFriends) return FRIEND_RESOLUTION
 
         // In COMBAT_DAMAGE and ZONE_ACCESS, WAR / HOSTILE are NEVER masked by FRIEND.
-        if (sawWar) {
-            return IffResolution(
-                relation = IffRelation.WAR,
-                friendlyFireBlocked = false,
-                guildZoneFriendly = false,
-                detail = "guild_war"
-            )
-        }
-        if (sawHostile) {
-            return IffResolution(
-                relation = IffRelation.HOSTILE,
-                friendlyFireBlocked = false,
-                guildZoneFriendly = false,
-                detail = "guild_hostile"
-            )
-        }
+        if (sawWar) return WAR_RESOLUTION
+        if (sawHostile) return HOSTILE_RESOLUTION
 
         // FRIEND — social convenience ONLY, NEVER bypasses combat IFF or zone ACL!
-        if (areFriends) {
-            return IffResolution(
-                relation = IffRelation.FRIEND,
-                friendlyFireBlocked = false,
-                guildZoneFriendly = false,
-                detail = "friend_social_only"
-            )
-        }
+        if (areFriends) return FRIEND_RESOLUTION
 
-        return IffResolution(
+        return when (context) {
+            IffContext.COMBAT_DAMAGE -> NEUTRAL_COMBAT_DAMAGE
+            IffContext.ZONE_ACCESS -> NEUTRAL_ZONE_ACCESS
+            IffContext.SOCIAL_INTERACTION -> NEUTRAL_SOCIAL_INTERACTION
+        }
+    }
+
+    companion object {
+        private val SELF_RESOLUTION = IffResolution(
+            relation = IffRelation.SELF,
+            friendlyFireBlocked = false,
+            guildZoneFriendly = true,
+            detail = "self"
+        )
+        private val SAME_GUILD_OR_MERC_RESOLUTION = IffResolution(
+            relation = IffRelation.SAME_GUILD_OR_MERC,
+            friendlyFireBlocked = true,
+            guildZoneFriendly = true,
+            detail = "same_guild_or_mercenary"
+        )
+        private val ALLIED_GUILD_RESOLUTION = IffResolution(
+            relation = IffRelation.ALLIED_GUILD,
+            friendlyFireBlocked = true,
+            guildZoneFriendly = true,
+            detail = "allied_guild"
+        )
+        private val FRIEND_RESOLUTION = IffResolution(
+            relation = IffRelation.FRIEND,
+            friendlyFireBlocked = false,
+            guildZoneFriendly = false,
+            detail = "friend_social_only"
+        )
+        private val WAR_RESOLUTION = IffResolution(
+            relation = IffRelation.WAR,
+            friendlyFireBlocked = false,
+            guildZoneFriendly = false,
+            detail = "guild_war"
+        )
+        private val HOSTILE_RESOLUTION = IffResolution(
+            relation = IffRelation.HOSTILE,
+            friendlyFireBlocked = false,
+            guildZoneFriendly = false,
+            detail = "guild_hostile"
+        )
+        private val SAME_PARTY_FF_BLOCKED_ZONE_FRIENDLY = IffResolution(
+            relation = IffRelation.SAME_PARTY,
+            friendlyFireBlocked = true,
+            guildZoneFriendly = true,
+            detail = "same_party_ff_blocked"
+        )
+        private val SAME_PARTY_FF_BLOCKED_ZONE_NEUTRAL = IffResolution(
+            relation = IffRelation.SAME_PARTY,
+            friendlyFireBlocked = true,
+            guildZoneFriendly = false,
+            detail = "same_party_ff_blocked"
+        )
+        private val SAME_PARTY_FF_ALLOWED_ZONE_FRIENDLY = IffResolution(
+            relation = IffRelation.SAME_PARTY,
+            friendlyFireBlocked = false,
+            guildZoneFriendly = true,
+            detail = "same_party_ff_allowed"
+        )
+        private val SAME_PARTY_FF_ALLOWED_ZONE_NEUTRAL = IffResolution(
+            relation = IffRelation.SAME_PARTY,
+            friendlyFireBlocked = false,
+            guildZoneFriendly = false,
+            detail = "same_party_ff_allowed"
+        )
+        private val NEUTRAL_COMBAT_DAMAGE = IffResolution(
             relation = IffRelation.NEUTRAL,
             friendlyFireBlocked = false,
             guildZoneFriendly = false,
-            detail = "neutral:${context.name.lowercase()}"
+            detail = "neutral:combat_damage"
+        )
+        private val NEUTRAL_ZONE_ACCESS = IffResolution(
+            relation = IffRelation.NEUTRAL,
+            friendlyFireBlocked = false,
+            guildZoneFriendly = false,
+            detail = "neutral:zone_access"
+        )
+        private val NEUTRAL_SOCIAL_INTERACTION = IffResolution(
+            relation = IffRelation.NEUTRAL,
+            friendlyFireBlocked = false,
+            guildZoneFriendly = false,
+            detail = "neutral:social_interaction"
         )
     }
 

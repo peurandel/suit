@@ -264,6 +264,59 @@ object SuitCarrierCodec {
     fun readSuitUuid(stack: ItemStack): UUID? =
         readActiveFromStack(stack)?.identity?.suitUuid
 
+    /**
+     * Lightweight Polymer hot-path reader (`O-06`): reads ONLY `suit.identity.projection_item_id`
+     * without parsing `baked_spec`, `runtime_state`, `cipher`, or `loadout_json` (Gson).
+     */
+    fun readProjectionItemIdFromRootTag(rootTag: CompoundTag): String? {
+        val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return null
+        val idTag = suitCompound.getCompound(KEY_IDENTITY).orElse(null) ?: return null
+        return idTag.getString("projection_item_id").orElse("").takeIf { it.isNotBlank() }
+    }
+
+    fun readProjectionItemId(stack: ItemStack): String? {
+        if (stack.isEmpty) return null
+        val customData = stack.get(DataComponents.CUSTOM_DATA) ?: return null
+        return readProjectionItemIdFromRootTag(customData.copyTag())
+    }
+
+    /**
+     * Lightweight Polymer hot-path reader (`O-06`): reads ONLY `suit.identity` (name, tint, trim)
+     * without parsing `loadout_json` (Gson) or `armor_snapshot`.
+     */
+    fun readIdentityFromRootTag(rootTag: CompoundTag): SuitCarrierIdentity? {
+        val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return null
+        val idTag = suitCompound.getCompound(KEY_IDENTITY).orElse(null) ?: return null
+        val suitUuid = idTag.getString("suit_uuid").orElse("")
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+            ?: return null
+        val blueprintId = idTag.getString("blueprint_id").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val blueprintRevision = idTag.getIntOr("blueprint_revision", 0)
+        if (blueprintRevision < 1) return null
+        val displayName = idTag.getString("display_name").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val projectionItemId = idTag.getString("projection_item_id").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val tintRgb = if (idTag.contains("tint_rgb")) idTag.getIntOr("tint_rgb", 0) else null
+        val trimPattern = idTag.getString("trim_pattern").orElse("").takeIf { it.isNotBlank() }
+        val trimMaterial = idTag.getString("trim_material").orElse("").takeIf { it.isNotBlank() }
+        return SuitCarrierIdentity(
+            suitUuid = suitUuid,
+            blueprintId = blueprintId,
+            blueprintRevision = blueprintRevision,
+            displayName = displayName,
+            projectionItemId = projectionItemId,
+            tintRgb = tintRgb,
+            trimPattern = trimPattern,
+            trimMaterial = trimMaterial
+        )
+    }
+
+    fun readIdentity(stack: ItemStack): SuitCarrierIdentity? {
+        if (stack.isEmpty) return null
+        val customData = stack.get(DataComponents.CUSTOM_DATA) ?: return null
+        return readIdentityFromRootTag(customData.copyTag())
+    }
+
     fun updateRuntimeState(stack: ItemStack, runtimeState: SuitFlightState): Boolean {
         if (stack.isEmpty) return false
         var updated = false

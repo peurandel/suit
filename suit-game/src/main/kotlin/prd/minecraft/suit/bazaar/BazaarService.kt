@@ -225,6 +225,7 @@ class BazaarService(
             lastBatchOrder = orders.last()
 
             var batchFilled = 0
+            val pendingFills = ArrayList<PendingOrderFill>(orders.size)
             for (order in orders) {
                 if (remainingToBuy <= 0) break
                 val orderRemaining = order.remainingAmount
@@ -255,41 +256,43 @@ class BazaarService(
 
                 val newFilled = order.filledAmount + fillQty
                 val newStatus = if (newFilled == order.initialAmount) OrderStatus.FILLED else OrderStatus.ACTIVE
-                updateOrderFill(conn, order.id, newFilled, newStatus)
-                consumeEscrowLedger(conn, order.id, fillQty)
-
-                val trade = insertTrade(
-                    conn = conn,
-                    orderId = order.id,
-                    itemId = itemId,
-                    makerUuid = order.ownerUuid,
-                    takerUuid = takerUuid,
-                    makerSide = OrderSide.SELL,
-                    quantity = fillQty,
-                    unitPrice = order.unitPrice,
-                    totalPrice = grossProceeds,
-                    storageFee = feeResult.storageFee,
-                    tradeTax = effectiveTax,
-                    createdAt = fillTime
-                )
-                trades += trade
-
-                if (netProceeds > 0L) {
-                    insertCoinSettlement(
-                        conn = conn,
-                        ownerUuid = order.ownerUuid,
-                        reason = SettlementReason.MAKER_SELL_PROCEEDS,
-                        coinAmount = netProceeds,
-                        orderId = order.id,
-                        tradeId = trade.id
+                pendingFills.add(
+                    PendingOrderFill(
+                        order = order,
+                        fillQty = fillQty,
+                        newFilled = newFilled,
+                        newStatus = newStatus,
+                        totalPrice = grossProceeds,
+                        storageFee = feeResult.storageFee,
+                        tradeTax = effectiveTax,
+                        netProceeds = netProceeds
                     )
-                }
+                )
 
                 availableBalance -= grossProceeds
                 totalSpent = Math.addExact(totalSpent, grossProceeds)
                 totalFilled += fillQty
                 batchFilled += fillQty
                 remainingToBuy -= fillQty
+                // O-05: Break immediately when balance is exhausted to avoid an extra lockActiveOrders batch round-trip.
+                if (availableBalance <= 0L) {
+                    stoppedByBalance = true
+                    break
+                }
+            }
+            if (pendingFills.isNotEmpty()) {
+                batchUpdateOrderFills(conn, pendingFills)
+                batchConsumeEscrowLedgers(conn, pendingFills)
+                val batchTrades = insertTradesBatch(
+                    conn = conn,
+                    itemId = itemId,
+                    takerUuid = takerUuid,
+                    makerSide = OrderSide.SELL,
+                    fills = pendingFills,
+                    createdAt = fillTime
+                )
+                trades.addAll(batchTrades)
+                batchInsertCoinSettlements(conn, pendingFills, batchTrades, fillTime)
             }
             if (batchFilled == 0) break
         }
@@ -390,6 +393,7 @@ class BazaarService(
             lastBatchOrder = orders.last()
 
             var batchFilled = 0
+            val pendingFills = ArrayList<PendingOrderFill>(orders.size)
             for (order in orders) {
                 if (remainingToSell <= 0) break
                 val orderRemaining = order.remainingAmount
@@ -402,39 +406,36 @@ class BazaarService(
 
                 val newFilled = order.filledAmount + fillQty
                 val newStatus = if (newFilled == order.initialAmount) OrderStatus.FILLED else OrderStatus.ACTIVE
-                updateOrderFill(conn, order.id, newFilled, newStatus)
-
-                val trade = insertTrade(
-                    conn = conn,
-                    orderId = order.id,
-                    itemId = itemId,
-                    makerUuid = order.ownerUuid,
-                    takerUuid = takerUuid,
-                    makerSide = OrderSide.BUY,
-                    quantity = fillQty,
-                    unitPrice = order.unitPrice,
-                    totalPrice = totalPrice,
-                    storageFee = 0L,
-                    tradeTax = tradeTax,
-                    createdAt = fillTime
-                )
-                trades += trade
-
-                insertItemSettlement(
-                    conn = conn,
-                    ownerUuid = order.ownerUuid,
-                    reason = SettlementReason.MAKER_BUY_ITEMS,
-                    itemId = itemId,
-                    quantity = fillQty,
-                    orderId = order.id,
-                    tradeId = trade.id,
-                    parentSettlementId = null
+                pendingFills.add(
+                    PendingOrderFill(
+                        order = order,
+                        fillQty = fillQty,
+                        newFilled = newFilled,
+                        newStatus = newStatus,
+                        totalPrice = totalPrice,
+                        storageFee = 0L,
+                        tradeTax = tradeTax,
+                        netProceeds = netEarned
+                    )
                 )
 
                 totalEarned = Math.addExact(totalEarned, netEarned)
                 totalFilled += fillQty
                 batchFilled += fillQty
                 remainingToSell -= fillQty
+            }
+            if (pendingFills.isNotEmpty()) {
+                batchUpdateOrderFills(conn, pendingFills)
+                val batchTrades = insertTradesBatch(
+                    conn = conn,
+                    itemId = itemId,
+                    takerUuid = takerUuid,
+                    makerSide = OrderSide.BUY,
+                    fills = pendingFills,
+                    createdAt = fillTime
+                )
+                trades.addAll(batchTrades)
+                batchInsertItemSettlements(conn, itemId, pendingFills, batchTrades, fillTime)
             }
             if (batchFilled == 0) break
         }
@@ -1248,45 +1249,230 @@ class BazaarService(
         }
     }
 
+    private data class PendingOrderFill(
+        val order: BazaarOrderRecord,
+        val fillQty: Int,
+        val newFilled: Int,
+        val newStatus: OrderStatus,
+        val totalPrice: Long,
+        val storageFee: Long,
+        val tradeTax: Long,
+        val netProceeds: Long
+    )
+
     private fun consumeEscrowLedger(conn: Connection, orderId: Long, consumedQty: Int) {
-        val selectSql = "SELECT remaining_qty FROM bazaar_escrow_ledger WHERE order_id = ? FOR UPDATE"
-        val currentRemaining = conn.prepareStatement(selectSql).use { stmt ->
-            stmt.setLong(1, orderId)
-            stmt.executeQuery().use { rs ->
-                check(rs.next()) { "Missing SELL escrow ledger for order $orderId" }
-                rs.getInt("remaining_qty")
-            }
-        }
-        val nextRemaining = currentRemaining - consumedQty
-        require(nextRemaining >= 0) { "Escrow underflow for order $orderId" }
-        val nextStatus = if (nextRemaining == 0) EscrowStatus.CONSUMED else EscrowStatus.LOCKED
-        conn.prepareStatement(
-            "UPDATE bazaar_escrow_ledger SET remaining_qty = ?, status = ?, updated_at = NOW() WHERE order_id = ?"
-        ).use { stmt ->
-            stmt.setInt(1, nextRemaining)
-            stmt.setString(2, nextStatus.name)
+        // O-05: Parent order row is already locked FOR UPDATE; collapse SELECT+UPDATE to 1 conditional UPDATE.
+        val sql = """
+            UPDATE bazaar_escrow_ledger
+            SET remaining_qty = remaining_qty - ?,
+                status = CASE WHEN remaining_qty - ? = 0 THEN 'CONSUMED' ELSE 'LOCKED' END,
+                updated_at = NOW()
+            WHERE order_id = ? AND remaining_qty >= ?
+        """.trimIndent()
+        conn.prepareStatement(sql).use { stmt ->
+            stmt.setInt(1, consumedQty)
+            stmt.setInt(2, consumedQty)
             stmt.setLong(3, orderId)
-            stmt.executeUpdate()
+            stmt.setInt(4, consumedQty)
+            check(stmt.executeUpdate() == 1) {
+                "Escrow underflow or missing SELL escrow ledger for order $orderId (consumedQty=$consumedQty)"
+            }
         }
     }
 
     private fun releaseEscrowLedger(conn: Connection, orderId: Long, expectedRemaining: Int) {
-        val selectSql = "SELECT remaining_qty FROM bazaar_escrow_ledger WHERE order_id = ? FOR UPDATE"
-        val currentRemaining = conn.prepareStatement(selectSql).use { stmt ->
+        // O-05: Parent order row is already locked FOR UPDATE; collapse SELECT+UPDATE to 1 conditional UPDATE.
+        val sql = """
+            UPDATE bazaar_escrow_ledger
+            SET remaining_qty = 0, status = 'RELEASED', updated_at = NOW()
+            WHERE order_id = ? AND remaining_qty = ?
+        """.trimIndent()
+        conn.prepareStatement(sql).use { stmt ->
             stmt.setLong(1, orderId)
-            stmt.executeQuery().use { rs ->
-                check(rs.next()) { "Missing SELL escrow ledger for order $orderId" }
-                rs.getInt("remaining_qty")
+            stmt.setInt(2, expectedRemaining)
+            check(stmt.executeUpdate() == 1) {
+                "Escrow mismatch or missing SELL escrow ledger on cancel for order $orderId (expected=$expectedRemaining)"
             }
         }
-        check(currentRemaining == expectedRemaining) {
-            "Escrow mismatch on cancel for order $orderId: escrow=$currentRemaining, orderRemaining=$expectedRemaining"
+    }
+
+    private fun batchUpdateOrderFills(conn: Connection, fills: List<PendingOrderFill>) {
+        if (fills.size == 1) {
+            val f = fills[0]
+            updateOrderFill(conn, f.order.id, f.newFilled, f.newStatus)
+            return
         }
         conn.prepareStatement(
-            "UPDATE bazaar_escrow_ledger SET remaining_qty = 0, status = 'RELEASED', updated_at = NOW() WHERE order_id = ?"
+            "UPDATE bazaar_orders SET filled_amount = ?, status = ?, updated_at = NOW() WHERE id = ? AND status = 'ACTIVE'"
         ).use { stmt ->
-            stmt.setLong(1, orderId)
-            stmt.executeUpdate()
+            for (f in fills) {
+                stmt.setInt(1, f.newFilled)
+                stmt.setString(2, f.newStatus.name)
+                stmt.setLong(3, f.order.id)
+                stmt.addBatch()
+            }
+            val counts = stmt.executeBatch()
+            for (i in counts.indices) {
+                check(counts[i] == 1) { "Concurrent modification detected on order ${fills[i].order.id}" }
+            }
+        }
+    }
+
+    private fun batchConsumeEscrowLedgers(conn: Connection, fills: List<PendingOrderFill>) {
+        if (fills.size == 1) {
+            val f = fills[0]
+            consumeEscrowLedger(conn, f.order.id, f.fillQty)
+            return
+        }
+        val sql = """
+            UPDATE bazaar_escrow_ledger
+            SET remaining_qty = remaining_qty - ?,
+                status = CASE WHEN remaining_qty - ? = 0 THEN 'CONSUMED' ELSE 'LOCKED' END,
+                updated_at = NOW()
+            WHERE order_id = ? AND remaining_qty >= ?
+        """.trimIndent()
+        conn.prepareStatement(sql).use { stmt ->
+            for (f in fills) {
+                stmt.setInt(1, f.fillQty)
+                stmt.setInt(2, f.fillQty)
+                stmt.setLong(3, f.order.id)
+                stmt.setInt(4, f.fillQty)
+                stmt.addBatch()
+            }
+            val counts = stmt.executeBatch()
+            for (i in counts.indices) {
+                check(counts[i] == 1) { "Escrow underflow or missing SELL escrow ledger for order ${fills[i].order.id}" }
+            }
+        }
+    }
+
+    private fun insertTradesBatch(
+        conn: Connection,
+        itemId: String,
+        takerUuid: UUID,
+        makerSide: OrderSide,
+        fills: List<PendingOrderFill>,
+        createdAt: Instant
+    ): List<BazaarTradeRecord> {
+        if (fills.size == 1) {
+            val f = fills[0]
+            return listOf(
+                insertTrade(
+                    conn = conn,
+                    orderId = f.order.id,
+                    itemId = itemId,
+                    makerUuid = f.order.ownerUuid,
+                    takerUuid = takerUuid,
+                    makerSide = makerSide,
+                    quantity = f.fillQty,
+                    unitPrice = f.order.unitPrice,
+                    totalPrice = f.totalPrice,
+                    storageFee = f.storageFee,
+                    tradeTax = f.tradeTax,
+                    createdAt = createdAt
+                )
+            )
+        }
+        val n = fills.size
+        val orderIds = Array<Any>(n) { fills[it].order.id }
+        val makerUuids = Array<Any>(n) { fills[it].order.ownerUuid }
+        val quantities = Array<Any>(n) { fills[it].fillQty }
+        val unitPrices = Array<Any>(n) { fills[it].order.unitPrice }
+        val totalPrices = Array<Any>(n) { fills[it].totalPrice }
+        val storageFees = Array<Any>(n) { fills[it].storageFee }
+        val tradeTaxes = Array<Any>(n) { fills[it].tradeTax }
+
+        val sql = """
+            INSERT INTO bazaar_trades (
+                order_id, item_id, maker_uuid, taker_uuid, maker_side,
+                quantity, unit_price, total_price, storage_fee, trade_tax, created_at
+            )
+            SELECT t.order_id, ?, t.maker_uuid, ?, ?, t.quantity, t.unit_price, t.total_price, t.storage_fee, t.trade_tax, ?
+            FROM UNNEST(?::bigint[], ?::uuid[], ?::int4[], ?::bigint[], ?::bigint[], ?::bigint[], ?::bigint[])
+                 WITH ORDINALITY AS t(order_id, maker_uuid, quantity, unit_price, total_price, storage_fee, trade_tax, ord)
+            ORDER BY t.ord
+            RETURNING *
+        """.trimIndent()
+
+        return conn.prepareStatement(sql).use { stmt ->
+            stmt.setString(1, itemId)
+            stmt.setObject(2, takerUuid)
+            stmt.setString(3, makerSide.name)
+            stmt.setTimestamp(4, Timestamp.from(createdAt))
+            stmt.setArray(5, conn.createArrayOf("bigint", orderIds))
+            stmt.setArray(6, conn.createArrayOf("uuid", makerUuids))
+            stmt.setArray(7, conn.createArrayOf("int4", quantities))
+            stmt.setArray(8, conn.createArrayOf("bigint", unitPrices))
+            stmt.setArray(9, conn.createArrayOf("bigint", totalPrices))
+            stmt.setArray(10, conn.createArrayOf("bigint", storageFees))
+            stmt.setArray(11, conn.createArrayOf("bigint", tradeTaxes))
+            stmt.executeQuery().use { rs ->
+                val out = ArrayList<BazaarTradeRecord>(n)
+                while (rs.next()) out.add(rs.toTradeRecord())
+                check(out.size == n) { "Expected $n trade rows from UNNEST batch insert, got ${out.size}" }
+                out
+            }
+        }
+    }
+
+    private fun batchInsertCoinSettlements(
+        conn: Connection,
+        fills: List<PendingOrderFill>,
+        batchTrades: List<BazaarTradeRecord>,
+        createdAt: Instant
+    ) {
+        val sql = """
+            INSERT INTO bazaar_settlements (owner_uuid, kind, reason, coin_amount, initial_item_amount, item_amount, order_id, trade_id, status, created_at)
+            VALUES (?, 'COIN', ?, ?, 0, 0, ?, ?, 'AVAILABLE', ?)
+        """.trimIndent()
+        val ts = Timestamp.from(createdAt)
+        var added = 0
+        conn.prepareStatement(sql).use { stmt ->
+            for (i in fills.indices) {
+                val f = fills[i]
+                if (f.netProceeds <= 0L) continue
+                stmt.setObject(1, f.order.ownerUuid)
+                stmt.setString(2, SettlementReason.MAKER_SELL_PROCEEDS.name)
+                stmt.setLong(3, f.netProceeds)
+                stmt.setLong(4, f.order.id)
+                stmt.setLong(5, batchTrades[i].id)
+                stmt.setTimestamp(6, ts)
+                stmt.addBatch()
+                added++
+            }
+            if (added > 0) stmt.executeBatch()
+        }
+    }
+
+    private fun batchInsertItemSettlements(
+        conn: Connection,
+        itemId: String,
+        fills: List<PendingOrderFill>,
+        batchTrades: List<BazaarTradeRecord>,
+        createdAt: Instant
+    ) {
+        val sql = """
+            INSERT INTO bazaar_settlements (
+                owner_uuid, kind, reason, item_id, coin_amount, initial_item_amount, item_amount,
+                order_id, trade_id, parent_settlement_id, status, created_at
+            )
+            VALUES (?, 'ITEM', ?, ?, 0, ?, ?, ?, ?, NULL, 'AVAILABLE', ?)
+        """.trimIndent()
+        val ts = Timestamp.from(createdAt)
+        conn.prepareStatement(sql).use { stmt ->
+            for (i in fills.indices) {
+                val f = fills[i]
+                stmt.setObject(1, f.order.ownerUuid)
+                stmt.setString(2, SettlementReason.MAKER_BUY_ITEMS.name)
+                stmt.setString(3, itemId)
+                stmt.setInt(4, f.fillQty)
+                stmt.setInt(5, f.fillQty)
+                stmt.setLong(6, f.order.id)
+                stmt.setLong(7, batchTrades[i].id)
+                stmt.setTimestamp(8, ts)
+                stmt.addBatch()
+            }
+            stmt.executeBatch()
         }
     }
 
