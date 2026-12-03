@@ -9,7 +9,7 @@
 >   - `A-04`: `initial_item_amount` & `parent_settlement_id`
 >   - `A-05`: `SuitEnvironmentMode.PROD` (`SUIT_ENV=prod` 시 명시적 `SUIT_DB_URL`/`SUIT_DB_USER`/`SUIT_DB_PASSWORD` 필수 검증) + `DatabaseConfig.redactJdbcUrl` 비밀정보 마스킹 로그 (`DatabaseConfigTest` 6/6)
 >   - 12개 필수 바자 동시성/보존 시나리오 (`BazaarPostgresConcurrencyIntegrationTest` 9/9, `InventoryDeliveryTest` 4/4, `SuitPostgresConcurrencyIntegrationTest` 5/5) 및 `INV-THR-001 ~ 003` 자동화 검증 (`ServerSessionGuard`, `ServerSessionGuardTest` 4/4, `ServerThreadSessionPostgresIntegrationTest` 2/2)
-> - 최신 추적 판정은 [invariants.md](file:///home/peurandel/suit/.agent/invariants.md) 및 [pre_phase3_hardening.md](file:///home/peurandel/suit/.agent/specs/pre_phase3_hardening.md)를 참조하세요.
+> - 최신 추적 판정은 [invariants.md](../invariants.md) 및 [pre_phase3_hardening.md](../specs/pre_phase3_hardening.md)를 참조하세요.
 
 ## 목적과 범위
 

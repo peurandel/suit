@@ -13,7 +13,7 @@ Follow this procedure for any non-trivial feature or bug fix in the Suit reposit
 ## Steps
 
 1. **Load current context**:
-   - Read `.agent/memory/context.md`, `.agent/plans/roadmap.md`, and `.agent/architecture.md`.
+   - Read `STRUCTURE.md`, `.agent/memory/context.md`, `.agent/plans/roadmap.md`, and `.agent/architecture.md`.
    - If working with Git branches or commits, read `.agent/git/workflow.md` and run `git status -sb` and `git branch --show-current`.
 2. **Draft spec & plan before coding**:
    - For new features, create a spec under `.agent/specs/` using `.agent/templates/spec.md`.
@@ -27,5 +27,6 @@ Follow this procedure for any non-trivial feature or bug fix in the Suit reposit
    - Never report skipped DB integration tests as passed; report them as **미검증** and record follow-up tasks.
 5. **Sync `.agent/` memory**:
    - Update `.agent/memory/context.md` and `.agent/plans/roadmap.md`.
+   - Archive completed phase details in `.agent/history/phases.md` (and move completed plans to `.agent/history/plans/`).
    - Append an ADR to `.agent/memory/decisions.md` if an architectural decision was made.
 

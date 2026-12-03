@@ -1,5 +1,6 @@
-# Phase 3P Stage 2 Implementation Plan — `:zone-protection` (`ADR-014` / `ADR-015` / `ADR-016`)
+# [ARCHIVED] Phase 3P Stage 2 Implementation Plan — `:zone-protection` (`ADR-014` / `ADR-015` / `ADR-016`)
 
+> **[완료·보관 — COMPLETED (`2026-12-02`, PR #4 `28b399a`)]** 전 항목 구현 및 격리 PostgreSQL 16 검증 완료(`34개 스위트 152/152 통과, skipped 0건`, `36/36 INV VERIFIED`; 이후 PR #10 `6ac7db7`에서 `V8_3` `shield_epoch` CAS·구역 방어 Mixin 19종 확장). 상세 요약은 [phases.md](../phases.md)를 참조하세요.
 > 작성일: `2026-12-02` | 브랜치: `feature/phase3p-stage2-zone-protection` | 선행: `Phase 3P Stage 1 (:social, PR #3)`
 
 ## 1. 목표 및 범위

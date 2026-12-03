@@ -11,11 +11,14 @@
 | **Phase 1** | 바자 체결·에스크로·3단계 정산함·지연 보관료·stale 감시·`sgui` | `V2` / 감사 `A-01~04` 해결 | [phases.md](../history/phases.md#phase-1-경제-원장--바자-코어) |
 | **Phase 2 & 하드닝** | 표준 슈트 Mk.1 MVP·Impulse 비행·안전구역·`PROD` DB 가드(`A-05`)·`ServerSessionGuard` | `V3` / `41/41` (`23/23 INV`) | [phases.md](../history/phases.md#phase-2-최소-플레이-루프-mvp--pre-phase-3-하드닝) |
 | **Phase 2.5** | 캐리어 `CUSTOM_DATA["suit"]` 자기완결, `SBP1:` 설계도, 동적 변수 엔진, 물리 암호화 키 & 명령어 | `V4` / `48/48` | [phases.md](../history/phases.md#phase-25-데이터-주도-기반-개편--암호화-키-adr-010) |
-| **Phase 3A-1** | 데이터 주도 부품 레지스트리, 물리 코어·부품·4부위 갑옷 무기고 설비, `웅크리기+F` 전투 핫바, 사망 드롭 | `V5` / `64/64` (`28/28 INV`) | [phases.md](../history/phases.md#phase-3a-1-물리-무기고데이터-주도-부품전투-모드사망-드롭-adr-011) |
+| **Phase 3A-1** | 데이터 주도 부품 레지스트리, 물리 코어·부품·4부위 갑옷 무기고 설비, `웅크리기+F` 전투 핫바, 사망 드롭 | `V5` / `64/64` (`29/29 INV`) | [phases.md](../history/phases.md#phase-3a-1-물리-무기고데이터-주도-부품전투-모드사망-드롭-adr-011) |
 | **비전 정렬** | `ADR-012` 마스터 비전 정렬 & `.agent/history/` 아카이브 체계 도입 | `4091919`, `db06aab` | [phases.md](../history/phases.md#adr-012-마스터-비전로드맵-문서-동기화-2026-12-01) |
-| **Phase 3A-1.5** | 무기고 DB↔GUI 원자성(`armory_deliveries`), `V6` 양방향 FK·`DESTROYED` CHECK, 워크벤치 4분할, `ADR-011/012` 정합화 및 Mixin/암호키/CAS 하드닝 | `V6` / `81/81` (`28/28 INV`) | [phases.md](../history/phases.md#phase-3a-15-무기고-원자성-하드닝--책임-분리--v6-db-무결성--adr-011012-기획-정합화-adr-013-2026-12-01) |
-| **기획 최신화** | `Phase 3P` 착수 전 `ADR-015`(행성 길드 거점 보호·길드 RBAC/외교 이관·핫바 표기 통일) 및 기준선 `116/116` 반영 | 문서 전용 | [phases.md](../history/phases.md#adr-015-phase-3p-착수-전-기획-최신화-2026-12-02) |
-| **기획 최신화 (Stage 3 착수 전)** | Stage 0~2 완료 반영, Stage 3 착수 기준선·Stage 1/2 연동 계약·`INV-CMB-005` 추가, Stage 2 계획서 아카이브 | 문서 전용 | [phases.md](../history/phases.md#stage-3-착수-전-기획-최신화-2026-12-02) |
+| **Phase 3A-1.5** | 무기고 DB↔GUI 원자성(`armory_deliveries`), `V6` 양방향 FK·`DESTROYED` CHECK, 워크벤치 4분할, `ADR-011/012` 정합화 및 Mixin/암호키/CAS 하드닝 | `V6` / `81/81` (`29/29 INV`) | [phases.md](../history/phases.md#phase-3a-15-무기고-원자성-하드닝--책임-분리--v6-db-무결성--adr-011012-기획-정합화-adr-013-2026-12-01) |
+| **글리치 감사 하드닝** | `CRITICAL` (`C-1`, `C-3~9`) · `HIGH` (`H-1~10`) · `MEDIUM` (`M-1~9`) · `LOW` (`L-3`/`L-4`) 수정 | PR #1 `736284c` / `116/116` (`29/29 INV`) | [phases.md](../history/phases.md#글리치-감사-보안-하드닝-critical--high--medium--low-일부-2026-12-01--02-pr-1) |
+| **기획 최신화** | `Phase 3P` 착수 전 `ADR-015`(행성 길드 거점 보호·길드 RBAC/외교 이관·핫바 표기 통일) 및 기준선 `116/116` 반영 | `825ad31` / 문서 전용 | [phases.md](../history/phases.md#adr-015-phase-3p-착수-전-기획-최신화-2026-12-02) |
+| **기획 최신화 (Stage 3 착수 전)** | Stage 0~2 완료 반영, Stage 3 착수 기준선·Stage 1/2 연동 계약·`INV-CMB-005` 추가, Stage 2 계획서 아카이브 | PR #6 `6203656` / 문서 전용 | [phases.md](../history/phases.md#stage-3-착수-전-기획-최신화-2026-12-02) |
+| **개발 인프라·문서·전수 감사 기준선** | `STRUCTURE.md`/`code_map.py`, `setup-cloud-env.sh`, README·스펙·36 `INV-*` 정합화 및 5인 검증 57건 전수 감사 보고서 | PR #7 `e58fd56` · PR #8 `80fae16` · PR #9 `997af1b` | [phases.md](../history/phases.md#개발-인프라문서-정합화--2026-12-03-전수-감사-기준선-수립-pr-7--9) |
+| **2026-12-03 전수 감사 하드닝 (57/57)** | 5모듈 전수 감사 57/57 전 항목 하드닝·최적화(Batch 1~5), `V8_1 ~ V8_4`(+롤백), JiJ 16 JAR, 구역 방어 Mixin 19종(총 24종) | PR #10 `6ac7db7` / `V8_1~V8_4` / `185/185` (`36/36 INV`) | [phases.md](../history/phases.md#2026-12-03-5모듈-전수-감사-하드닝최적화-완결-5757--batch-15-pr-10) |
 
 ---
 
@@ -23,9 +26,9 @@
 
 ### Phase 3P (Platform Foundation): 멀티모듈 · 통합 사회 · 보호구역 · TaCZ 전투 플랫폼 (최우선 다음 구현 대상 — `ADR-014`)
 > 상세 계획서: [platform_foundation_plan.md](platform_foundation_plan.md)
-- [x] **Stage 0 — Gradle 멀티모듈 전환**: `core-design` / `social` / `zone-protection` / `combat-ballistics` / `suit-game` 단방향 DAG 분리 및 Fabric JiJ 패키징 완료 (`feature/phase3p-stage0-multimodule`, OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 `SUIT_TEST_DB_*` 기준 **29개 스위트 121/121 통과, 0 skipped, Kotlin 경고 0건**)
-- [x] **Stage 1 — `social` (통합 사회적 관계 & IFF)**: `:core-design` 공용 DB/스레드/`V1` 추출 + `V7`/`V7_1`(+롤백) 친구·차단·파티/소대(4~8인)·길드 RBAC(8비트)·상호 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`)·용병 수락 계약(`ADR-015`), O(1) 결정론적 IFF 우선순위 리졸버 + 코드 리뷰 하드닝 (`feature/phase3p-stage1-social` → `fix/social-review-hardening`, **31개 스위트 133/133 통과, 0 skipped, `INV-SOC-001 ~ 002 VERIFIED`**)
-- [x] **Stage 2 — `zone-protection` (계층형 3D 보호구역 & 함선·행성 길드 거점 보호, `ADR-016`)**: `V8`(+롤백) 4종 형상·O(1) 청크 공간 인덱스·가상 모선 브릿지·프로토스 플라즈마 방어막(`SHIELD_ENGAGED`·실드 배터리·30초 락아웃·25% 재가동)·Shield Timer 공성(48h 지연·`WAR` 잠금)·선체 보존형 약탈·유저 자치 Sub-zone & 정밀 `WITHDRAW_ONLY` 임대 유예·검문소·슈트 안전 전환·11종 경계 방어 Mixin·`/zone` 명령어 & 3D 파티클 UX 완료 (PR #4 `28b399a`, **34개 스위트 152/152 통과, 0 skipped, `INV-ZONE-001 ~ 005 VERIFIED`**, `C-2`/`H-10` 완전 종결)
+- [x] **Stage 0 — Gradle 멀티모듈 전환**: `core-design` / `social` / `zone-protection` / `combat-ballistics` / `suit-game` 단방향 DAG 분리 및 Fabric JiJ 패키징 완료 (`77f900b`, `4f930c9`, OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 `SUIT_TEST_DB_*` 기준 **29개 스위트 121/121 통과, 0 skipped, Kotlin 경고 0건**)
+- [x] **Stage 1 — `social` (통합 사회적 관계 & IFF)**: `:core-design` 공용 DB/스레드/`V1` 추출 + `V7`/`V7_1`(+롤백) 친구·차단·파티/소대(4~8인)·길드 RBAC(8비트)·상호 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`)·용병 수락 계약(`ADR-015`), O(1) 결정론적 IFF 우선순위 리졸버 + 코드 리뷰 하드닝 (PR #2 `80e33c8` → PR #3 `3174064`, **31개 스위트 133/133 통과, 0 skipped, `INV-SOC-001 ~ 002 VERIFIED`**; 이후 PR #10 `V8_2` 2단계 초대·`GuildDisbandGuard` SPI·IFF 실전 집행으로 확장)
+- [x] **Stage 2 — `zone-protection` (계층형 3D 보호구역 & 함선·행성 길드 거점 보호, `ADR-016`)**: `V8`(+롤백) 4종 형상·O(1) 청크 공간 인덱스·가상 모선 브릿지·프로토스 플라즈마 방어막(`SHIELD_ENGAGED`·실드 배터리·30초 락아웃·25% 재가동)·Shield Timer 공성(48h 지연·`WAR` 잠금)·선체 보존형 약탈·유저 자치 Sub-zone & 정밀 `WITHDRAW_ONLY` 임대 유예·검문소·슈트 안전 전환·11종 경계 방어 Mixin·`/zone` 명령어 & 3D 파티클 UX 완료 (PR #4 `28b399a`, **34개 스위트 152/152 통과, 0 skipped, `INV-ZONE-001 ~ 005 VERIFIED`**, `C-2`/`H-10` 완전 종결; 이후 PR #10 `V8_3` `shield_epoch` CAS·구역 방어 Mixin 19종 확장)
 - [ ] **Stage 3 — `combat-ballistics` (TaCZ 기반 통합 서버사이드 전투)**: 순수 바닐라+Polymer 가상 탄도체(탄속·낙차·거리 감쇠·부위별 히트박스·`armor_ignore`·엄폐물 관통·히트스캔), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물, 탄환 전용 i-frame 우회 및 150ms 핑 보정, 슈트 포구/보병 총기/포탑/함선 무장 통합 (`V9`) — 착수 기준선·Stage 1/2 연동 계약(탄종→실드 배율 흡수)·예정 `INV-CMB-001 ~ 005`는 [platform_foundation_plan.md §5.0/5.4](platform_foundation_plan.md) 참조
 - [ ] **Stage 4 (후속 보류) — `core-design` (디자인 언어 & 텔레메트리 UX)**: 시각 톤·컬러 토큰·HUD 채널 규격·리소스팩 글리프(핵심 3축 구축 후 `/grill-me` 정렬)
 
@@ -50,15 +53,15 @@
 - [ ] 대격변 방어전 계승형 소프트 시즌 파이프라인
 
 ### 별도 백로그 (보안 하드닝 · 기술 부채 · 개발 인프라)
-- [x] 글리치 감사 `CRITICAL` 8건 수정 및 검증 (`C-1`, `C-3 ~ C-9` — `fix/critical-glitch-hardening`, `20개 스위트 91/91 통과`)
-- [x] 글리치 감사 `HIGH` 10건 수정 및 검증 (`H-1 ~ H-10`, 모선 안전구역 제외 — `fix/critical-glitch-hardening`, `22개 스위트 100/100 통과`)
-- [x] 글리치 감사 `MEDIUM` (`M-1 ~ M-9`) 및 `LOW` (`L-3`/`L-4`) 수정 및 검증 (`fix/critical-glitch-hardening`, `24개 스위트 116/116 통과, 0 skipped, Kotlin 경고 0건`)
-- [x] **함선·모선 보호 체계 (`C-2`, `H-10` 안전구역 항목)** → `Phase 3P Stage 2 (:zone-protection, ADR-016)` 통합 보호구역 엔진 및 11종 경계 방어 Mixin으로 완전 종결 (`34개 스위트 152/152 통과`)
-- [x] 코드 탐색 도구 `scripts/code_map.py` · 5모듈 구조 지도 `STRUCTURE.md` · `AGENTS.md §2.5` (PR #7 `e58fd56`) 및 클라우드 개발환경 부트스트랩 `scripts/setup-cloud-env.sh` (PR #8 `80fae16`) 완료
+- [x] 글리치 감사 `CRITICAL` 8건 수정 및 검증 (`C-1`, `C-3 ~ C-9` — PR #1 `b996d6c`, `20개 스위트 91/91 통과`)
+- [x] 글리치 감사 `HIGH` 10건 수정 및 검증 (`H-1 ~ H-10`, 모선 안전구역 제외 — PR #1 `cc0af0a`, `22개 스위트 100/100 통과`)
+- [x] 글리치 감사 `MEDIUM` (`M-1 ~ M-9`) 및 `LOW` (`L-3`/`L-4`) 수정 및 검증 (PR #1 `80bdc27` → `736284c`, `24개 스위트 116/116 통과, 0 skipped, Kotlin 경고 0건`)
+- [x] **함선·모선 보호 체계 (`C-2`, `H-10` 안전구역 항목)** → `Phase 3P Stage 2 (:zone-protection, ADR-016)` 통합 보호구역 엔진 및 경계 방어 Mixin(초기 11종 → PR #10 19종)으로 완전 종결 (`34개 스위트 152/152` → PR #10 `185/185`)
+- [x] 코드 탐색 도구 `scripts/code_map.py` · 5모듈 구조 지도 `STRUCTURE.md` · `AGENTS.md §2.5` (PR #7 `e58fd56`), 클라우드 개발환경 부트스트랩 `scripts/setup-cloud-env.sh` (PR #8 `80fae16`), README·스펙·36 `INV-*` 정합화 및 2026-12-03 전수 감사 기준선 (PR #9 `997af1b`) 완료
 - [x] **[2026-12-03 전수 감사 하드닝 — CRITICAL 1차 배치 (`C-01` ~ `C-05`)](../audit/2026-12-03-full-codebase-audit.md)** (`f4f05b6`, **36개 스위트 160/160 통과, 0 skipped, Kotlin 경고 0건**): 종료 `managedBlock` 태스크 펌핑 드레인 및 종료 IO 단락(`C-01`) · `PROD` fail-closed 부트스트랩/접속 차단(`C-02`) · Fabric JiJ PostgreSQL 스택 16종 번들링 및 `verifyJarInJar`(`C-03`) · `V8_1` 바자 매도 멱등키/원자적 `DELIVERING` 반환 정산/예외 3분기 조정(`C-04`) · `DUEL`/`DUEL_COMBAT` 검증 SPI·동일 상태 단축 차단·`WAR` 선점(`C-05`) 완료
-- [x] **[2026-12-03 전수 감사 하드닝 — 잔여 52건 전수 완료 (Batch 2~5, 누적 57/57)](../plans/audit_hardening_52_plan.md)** (`fix/audit-hardening-remaining-52`, `aeb1211` · `b08dcac` · `4302597` · Batch 5, **45개 스위트 185/185 통과, 0 skipped, Kotlin 경고 0건, `verifyJarInJar` 16 JAR 통과**):
-  - **Batch 2 (`C-06~11`, `H-07`, `H-18`)**: `V8_3` `shield_epoch` CAS·활성/유예 배타 임대 보호·`BYPASSES_INVULNERABILITY`·`deleteZone` 공성/전쟁 차단·`SocialIffResolver` 실전 연동·`CORROSIVE_AOE` LoS+중복제거·`!sameDome` 폭발/실드 보호
-  - **Batch 3 (`H-01..05`, `H-14`, `H-17`, `M-01..02`, `M-04..05`, `M-12..13`, `M-16..17`, `O-03..04`)**: 전 서비스 `users FOR NO KEY UPDATE` 및 전역 락 DAG·`V8_2`/`V8_4`(+롤백)·`GuildDisbandGuard` SPI·길드 2단계 초대·단조 keyset 커서·스냅샷 dirty 재동기화
-  - **Batch 4 (`H-06`, `H-08..13`, `H-15..16`, `M-03`, `M-06..11`, `M-14..15`, `L-01`)**: 구역 방어 Mixin 8종 추가(총 24종)·도형 `±30M`/오목변/반개구간·`BigDecimal`/`CEILING` 보관료·캐리어 `authorized_wearer_uuid` 영속화·`WorkbenchEscrow` 동기화·`BazaarReadGuard`/정산함 정렬·`SuitPartRegistry` 직렬화
-  - **Batch 5 (`O-01..02`, `O-05..10`)**: IFF 무할당 패스트패스·스냅샷 단일비행 코얼레싱·바자 JDBC batch/`UNNEST` 체결·슈트 경량 NBT/`timesChanged` 키 캐시·구역 야생 호퍼/2틱 캐시/실드 배치 체크포인트·시각화 패킷 상한
+- [x] **[2026-12-03 전수 감사 하드닝 — 잔여 52건 전수 완료 (Batch 2~5, 누적 57/57)](../history/plans/audit_hardening_52_plan.md)** (PR #10 `6ac7db7` `develop` 병합 완료 — `aeb1211` · `b08dcac` · `4302597` · `99d7bf3`, **45개 스위트 185/185 통과, 0 skipped, Kotlin 경고 0건, `verifyJarInJar` 16 JAR 통과**):
+  - **Batch 2 (`aeb1211`, `C-06~11`, `H-07`, `H-18`)**: `V8_3` `shield_epoch` CAS·활성/유예 배타 임대 보호·`BYPASSES_INVULNERABILITY`·`deleteZone` 공성/전쟁 차단·`SocialIffResolver` 실전 연동·`CORROSIVE_AOE` LoS+중복제거·`!sameDome` 폭발/실드 보호
+  - **Batch 3 (`b08dcac`, `H-01..05`, `H-14`, `H-17`, `M-01..02`, `M-04..05`, `M-12..13`, `M-16..17`, `O-03..04`)**: 전 서비스 `users FOR NO KEY UPDATE` 및 전역 락 DAG·`V8_2`/`V8_4`(+롤백)·`GuildDisbandGuard` SPI·길드 2단계 초대·단조 keyset 커서·스냅샷 dirty 재동기화
+  - **Batch 4 (`4302597`, `H-06`, `H-08..13`, `H-15..16`, `M-03`, `M-06..11`, `M-14..15`, `L-01`)**: 구역 방어 Mixin 8종 추가(총 24종)·도형 `±30M`/오목변/반개구간·`BigDecimal`/`CEILING` 보관료·캐리어 `authorized_wearer_uuid` 영속화·`WorkbenchEscrow` 동기화·`BazaarReadGuard`/정산함 정렬·`SuitPartRegistry` 직렬화
+  - **Batch 5 (`99d7bf3`, `O-01..02`, `O-05..10`)**: IFF 무할당 패스트패스·스냅샷 단일비행 코얼레싱·바자 JDBC batch/`UNNEST` 체결·슈트 경량 NBT/`timesChanged` 키 캐시·구역 야생 호퍼/2틱 캐시/실드 배치 체크포인트·시각화 패킷 상한
 - [ ] 대형 파일 책임 분리 검토: `ZoneService.kt`, `SocialService.kt`, `ZoneEnforcementController.kt`, `BazaarService.kt`, `BazaarCoordinator.kt` (동시성 회귀 방지를 위해 별도 PR로 분리 수행)

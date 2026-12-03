@@ -1,6 +1,6 @@
 # [ARCHIVED] Implementation Plan: Phase 3A-1.5 무기고 제작 시스템 원자성 하드닝 · 책임 분리 · 데이터 주도 경계 & V6 DB 무결성 보강
 
-> **[완료·보관 — COMPLETED (`2026-12-01`)]** 전 항목 구현 및 격리 PostgreSQL 16 검증 완료(`18개 스위트 77/77 통과, skipped 0건`, `28/28 INV VERIFIED`, `ADR-013`). 상세 요약은 [phases.md](../phases.md)를 참조하세요.
+> **[완료·보관 — COMPLETED (`2026-12-01`)]** 전 항목 구현 및 격리 PostgreSQL 16 검증 완료(`18개 스위트 81/81 통과, skipped 0건`, `29/29 INV VERIFIED`, `ADR-013`). 상세 요약은 [phases.md](../phases.md)를 참조하세요.
 
 - **관련 스펙**: `.agent/specs/phase3_core_armory_and_parts_spec.md`, `.agent/architecture.md`, `.agent/invariants.md`
 - **브랜치**: `fix/phase3a-armory-hardening`

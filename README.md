@@ -25,14 +25,14 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **바자(Bazaar) 거래소
 - **설계도 코덱 (`suit_blueprints`)**: CRC32 체크섬이 포함된 `SBP1:<Base64Url>` 형식으로 슈트 설계도를 내보내기/가져오기/단종 처리합니다.
 - **물리 암호화 키 (`suit:cipher_key`)**: 비소모 키 아이템(`Items.TRIAL_KEY` 투영) 기반 소유권 검증(`INV-CIPHER-KEY`), 1회 해독 완료 차단, Rekey(소유권/진행도 초기화) 및 물리 키 자동 발급을 지원합니다.
 
-### 4. 통합 사회적 관계 및 O(1) IFF (`:social`, `V7`/`V7_1`, `ADR-014`/`ADR-015`)
-- **4계층 소셜 그래프**: 친구·차단(`social_friends`/`social_blocks`), 임시 파티/소대(`PartyManager`, 4~8인), 길드 커스텀 RBAC(8비트 권한 마스크: `ZONE_BUILD`·`ZONE_CONTAINER`·`ZONE_MANAGE`·`SHIP_PILOT`·`DIPLOMACY`·`TREASURY`·`RECRUIT`·`KICK`), 상호 동의 기반 길드 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`) 및 기간제 용병 계약(`guild_mercenary_contracts`).
-- **결정론적 O(1) IFF (`SocialIffResolver`, `INV-SOC-001 ~ 002`)**: `AtomicReference` 무잠금 스냅샷(`SocialSnapshotCache`)으로 서버 스레드 DB I/O 0건의 결정론적 아군/적군 판정을 제공하며 `FRIEND`는 전투·보호구역 IFF를 우회하지 않습니다.
+### 4. 통합 사회적 관계 및 O(1) IFF (`:social`, `V7`/`V7_1`/`V8_2`, `ADR-014`/`ADR-015`)
+- **4계층 소셜 그래프**: 친구·차단(`social_friends`/`social_blocks`), 임시 파티/소대(`PartyManager`, 4~8인), 길드 커스텀 RBAC(8비트 권한 마스크: `ZONE_BUILD`·`ZONE_CONTAINER`·`ZONE_MANAGE`·`SHIP_PILOT`·`DIPLOMACY`·`TREASURY`·`RECRUIT`·`KICK`) 및 2단계 길드 초대(`guild_invitations`, `V8_2`), 상호 동의 기반 길드 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`), 기간제 용병 계약(`guild_mercenary_contracts`, 적대 길드 이중 고용 차단) 및 `GuildDisbandGuard` SPI를 제공합니다.
+- **결정론적 O(1) IFF (`SocialIffResolver`, `INV-SOC-001 ~ 002`)**: `AtomicReference` 무잠금 스냅샷(`SocialSnapshotCache`, 단일비행 코얼레싱)으로 서버 스레드 DB I/O 0건의 결정론적 아군/적군 판정을 제공하며 야생·구역·슈트 전 경로에 집행되고 `FRIEND`는 전투·보호구역 IFF를 우회하지 않습니다.
 
-### 5. 계층형 3D 보호구역 & 프로토스 플라즈마 방어막 (`:zone-protection`, `/zone`, `V8`, `ADR-016`)
+### 5. 계층형 3D 보호구역 & 프로토스 플라즈마 방어막 (`:zone-protection`, `/zone`, `V8`/`V8_3`, `ADR-016`)
 - **계층형 3D 공간 엔진 (`INV-ZONE-001 ~ 005`)**: 4종 형상(`DIMENSION`, `AABB_3D`, `CYLINDER_Y`, `POLYGON_2D_WITH_Y`), 6종 구역 타입(`MOTHERSHIP`, `ADMIN_PUBLIC`, `GUILD_SHIP`, `GUILD_OUTPOST`, `GUILD_SUBZONE`, `DIMENSION`), O(1) 청크 공간 인덱스(`ZoneSnapshotCache`), 가상 `MothershipSafezone` 하위 호환 브릿지를 제공합니다.
-- **프로토스 플라즈마 방어막 5상태 머신 (`SHIELD_ENGAGED`)**: `SAFE_HARBOR`/`RESTRICTED`/`SHIELD_ENGAGED`/`DUEL_COMBAT`/`BREACHED` 상태 머신, 48시간 지연 Shield Timer(`zone_shield_schedules`), 무잠금 20 TPS 실드 HP 엔진(`ZoneShieldCombatEngine`), SF 무기군 차등 배율, 자원 소모형 실드 배터리 충전(`/zone shield recharge`, 30초 락아웃·25% 재가동), 비대칭 벙커 방어/Lock-in CQB, 선체 보존형 약탈, 실시간 `ServerBossEvent` BossBar 및 `/zone view` 3D 파티클 시각화를 지원합니다.
-- **자치 Sub-zone·정밀 `WITHDRAW_ONLY` 임대 & 11종 경계 방어 Mixin**: `CABIN_LEASE`/`DOCK_LEASE` 조기 해지 시 24h `EVICTION_GRACE` 및 `WITHDRAW_ONLY` 반출 보호, 1회성 `ZoneEvictionHandler` SPI, 폭발·피스톤·디스펜서·유체·용암·화재·호퍼·투사체·엔더진주·후렴과·컨테이너 11종 경계 방어 Mixin을 제공합니다.
+- **프로토스 플라즈마 방어막 5상태 머신 (`SHIELD_ENGAGED`)**: `SAFE_HARBOR`/`RESTRICTED`/`SHIELD_ENGAGED`/`DUEL_COMBAT`/`BREACHED` 상태 머신, 48시간 지연 Shield Timer(`zone_shield_schedules` + `shield_epoch` CAS, `V8_3`), 무잠금 20 TPS 실드 HP 엔진(`ZoneShieldCombatEngine`), SF 무기군 차등 배율, 자원 소모형 실드 배터리 충전(`/zone shield recharge`, 30초 락아웃·25% 재가동), 비대칭 벙커 방어/Lock-in CQB, 선체 보존형 약탈, 실시간 `ServerBossEvent` BossBar 및 `/zone view` 3D 파티클 시각화를 지원합니다.
+- **자치 Sub-zone·정밀 `WITHDRAW_ONLY` 임대 & 19종 경계 방어 Mixin**: `CABIN_LEASE`/`DOCK_LEASE` 활성/조기 해지(24h `EVICTION_GRACE`) 배타 임대 보호 및 `WITHDRAW_ONLY` 반출 보장, 1회성 `ZoneEvictionHandler` SPI, 폭발·피스톤·디스펜서·드로퍼·크래프터·유체·용암·화재·호퍼·투사체·엔더진주·후렴과·무작위 텔레포트·말 인벤토리·아이템 줍기/드롭·위더/낙하블록/스펀지·컨테이너 19종 경계 방어 Mixin을 제공합니다.
 
 ---
 
@@ -42,9 +42,9 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **바자(Bazaar) 거래소
 |---|---|
 | **Platform** | Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar`), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Fabric Loom `1.19.4` |
 | **Language / Runtime** | Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`), Java `25`, Gradle `9.8.2` |
-| **Database** | PostgreSQL `16`, Exposed ORM `1.6.1`, Flyway `11.20.3` (`V1 ~ V8`, `V7_1` + 롤백 `V4 ~ V8`), HikariCP `6.2.1` |
+| **Database** | PostgreSQL `16`, Exposed ORM `1.6.1`, Flyway `11.20.3` (`V1 ~ V8`, `V7_1`, `V8_1 ~ V8_4` + 롤백 `V4 ~ V8_4`), HikariCP `6.2.1` (Fabric JiJ 16개 중첩 JAR 번들링 & `verifyJarInJar` 검증) |
 | **Server UI & Items** | `polymer-core` `0.18.7+26.3`, `sgui` `2.2.1+26.3` |
-| **Testing** | JUnit `6.1.3` (단위 테스트 + 격리 PostgreSQL 통합/동시성 테스트 — 34개 스위트 `152/152`) |
+| **Testing** | JUnit `6.1.3` (단위 테스트 + 격리 PostgreSQL 통합/동시성 테스트 — 45개 스위트 `185/185`) |
 
 ---
 
@@ -57,11 +57,11 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **바자(Bazaar) 거래소
 ```text
 suit/
 ├── core-design/        # 공용 DB(HikariCP/Flyway/Exposed, V1 users), ServerSessionGuard (스레드/세션 경계)
-├── social/             # 친구·차단·파티·길드 RBAC·상호 외교·용병(V7/V7_1), O(1) SocialIffResolver
-├── zone-protection/    # 계층형 3D 구역(V8), 프로토스 실드 엔진, 청크 공간 인덱스, 정책/임대/퇴거 SPI
+├── social/             # 친구·차단·파티·길드 RBAC·2단계 초대·외교·용병(V7/V7_1/V8_2), O(1) SocialIffResolver
+├── zone-protection/    # 계층형 3D 구역(V8/V8_3), 프로토스 실드 엔진, 청크 공간 인덱스, 정책/임대/퇴거 SPI
 ├── combat-ballistics/  # (Stage 3 대기) TaCZ 기반 서버사이드 통합 탄도·총기·부착물 파이프라인
-├── suit-game/          # Fabric 통합 엔트리포인트(Suit.kt), 바자, 외골격 슈트·무기고·암호키, 구역 집행,
-│                       # 16종 Mixin(슈트 5종 + 구역 방어 11종), /balance·/bazaar·/suit·/zone, sgui, V2~V6
+├── suit-game/          # Fabric 통합 엔트리포인트(Suit.kt, JiJ 16 JAR), 바자, 외골격 슈트·무기고·암호키, 구역 집행,
+│                       # 24종 Mixin(슈트 5종 + 구역 방어 19종), /balance·/bazaar·/suit·/zone, sgui, V2~V6·V8_1·V8_4
 ├── scripts/            # code_map.py (심볼/아웃라인/불변조건 탐색), setup-cloud-env.sh (클라우드 테스트 DB 부트스트랩)
 ├── STRUCTURE.md        # 5모듈 DAG·핵심 파일·명령어 1장 구조 지도
 └── AGENTS.md           # AI 에이전트 규칙 단일 진실 원천 (SSOT)
@@ -93,7 +93,7 @@ export SUIT_TEST_DB_PASSWORD=<password>
 ### 실행 명령어
 
 ```bash
-# 전체 단위·통합 테스트 및 빌드 (격리 테스트 DB 설정 시 34개 스위트 전체 실행)
+# 전체 단위·통합 테스트 및 빌드 (격리 테스트 DB 설정 시 45개 스위트 전체 실행)
 ./gradlew test build --no-daemon
 
 # 코드 탐색 도우미 (5모듈 요약 / 아웃라인 / 심볼 / 참조 / 불변조건)
@@ -112,7 +112,8 @@ git diff --check
 - [x] **Phase 2 & Pre-Phase 3 Hardening**: 표준 슈트 Mk.1 MVP(`V3`), Impulse 비행, 모선 안전구역, Permadeath 루프, `PROD` DB 가드(`A-05`), `ServerSessionGuard`
 - [x] **Phase 2.5**: 데이터 주도 설계도(`SBP1:`)·동적 설정(`V4`)·캐리어 모델·물리 암호화 키/Rekey 명령어
 - [x] **Phase 3A-1 & 3A-1.5**: 데이터 주도 부품 레지스트리(`V5`), 물리 코어/부품·4부위 갑옷, Polymer 무기고 워크벤치 단일 TX 원자성(`armory_deliveries`, `V6`), `웅크리기+F` 가상 핫바 전투 모드, 확정 사망 코어 영구 파괴 + 1회 드롭, 글리치 감사 `CRITICAL`/`HIGH`/`MEDIUM` 하드닝
-- [x] **Phase 3P Stage 0 ~ 2 (`ADR-014 ~ ADR-016`)**: 5모듈 Gradle DAG 전환(`Stage 0`) · `:social` 4계층 소셜/길드 RBAC/외교/용병/O(1) IFF(`Stage 1`, `V7`/`V7_1`) · `:zone-protection` 계층형 3D 보호구역·프로토스 플라즈마 방어막·실드 배터리·정밀 `WITHDRAW_ONLY` 임대·11종 경계 방어 Mixin(`Stage 2`, `V8`, `34개 스위트 152/152 통과`, `36/36 INV-* VERIFIED`)
+- [x] **Phase 3P Stage 0 ~ 2 (`ADR-014 ~ ADR-016`)**: 5모듈 Gradle DAG 전환(`Stage 0`) · `:social` 4계층 소셜/길드 RBAC/외교/용병/O(1) IFF(`Stage 1`, `V7`/`V7_1`) · `:zone-protection` 계층형 3D 보호구역·프로토스 플라즈마 방어막·실드 배터리·정밀 `WITHDRAW_ONLY` 임대·경계 방어 Mixin(`Stage 2`, `V8`)
+- [x] **2026-12-03 5모듈 전수 감사 하드닝·최적화 (57/57 전 항목 완료)**: 전역 락 DAG(`users FOR NO KEY UPDATE`)·`PROD` fail-closed 부트스트랩/종료 드레인·Fabric JiJ 16개 JAR 번들링(`verifyJarInJar`)·`V8_1 ~ V8_4` 마이그레이션(+롤백)·구역 방어 Mixin 19종 확장(총 24종)·핫패스 배치/무할당 최적화 (**45개 스위트 `185/185` 통과, `36/36 INV-* VERIFIED`**)
 - [ ] **Phase 3P Stage 3 (다음 최우선 예정 — `:combat-ballistics`)**: TaCZ 총기 이론 기반 서버사이드 가상 탄도체·히트박스·`armor_ignore`·엄폐물 관통·실물 탄약/재장전(`F`)/ADS/5부착물·탄환 전용 i-frame 우회·150ms 핑 보정(`V9`) 및 `SuitWeaponController`/실드 배율 흡수 통합
 - [ ] **Phase 3A-2 (예정)**: 나노입자 제3 자원, 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK`, `ARMORY_GANTRY`, `REMOTE_PARTS_SUMMON`), 다목적 비전투 유틸리티 슈트 모듈 기초
 - [ ] **Phase 3B (예정)**: 모선 소형 개인 락커, 복호화/Rekey 설비, 무법자 누더기 리그, 비정형 경매장, 길드 공동 금고 & 3계층 함선 인스턴스(길드 함선·소형 개인정), 노-레드스톤 Polymer 산업 설비 기초
