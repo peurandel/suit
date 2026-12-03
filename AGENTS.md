@@ -27,9 +27,10 @@
    - `.agent/plans/roadmap.md` (단계별 로드맵 및 남은 태스크)
    - `.agent/architecture.md` (인증·스레드·트랜잭션·스키마 경계)
 2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 / 보호구역 / 전투 작업**:
-   - `.agent/invariants.md` (35개 `INV-*` 불변조건 및 추적표)
+   - `.agent/invariants.md` (36개 `INV-*` 불변조건 및 추적표)
    - `.agent/testing.md` (DoD 및 필수 동시성 테스트 트리거)
    - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 감사 기준선 및 전 항목 해결 이력)
+   - `.agent/audit/2026-12-03-full-codebase-audit.md` (5모듈 전수 감사 57건 — 5인 검증 게이트 + Victory Audit 기준선)
 3. **Git 브랜치·커밋·동기화·릴리스 작업**:
    - `.agent/git/workflow.md`
 
@@ -61,7 +62,7 @@
    - 즉시 구매는 전체 요청량이 메인 인벤토리 36칸에 수용 가능한지 DB 변경 전에 사전 검사하며, 용량 부족을 이유로 자동 부분 구매로 전환하지 않습니다.
    - 체결 후 레이스로 미지급된 잔여분은 드롭하지 않고 `AVAILABLE` 정산으로 보존합니다.
 6. **스키마 변경 안전성**:
-   - 스키마 버전 관리는 `Flyway` (`src/main/resources/db/migration/V*__*.sql`)로 일원화합니다 (`ADR-007`). `SchemaUtils.create`는 버전 마이그레이션 도구가 아니므로 사용하지 않으며, 기존 제약 변경이나 비호환 스키마 변경은 반드시 새 버전 마이그레이션과 명시적 롤백 SQL 계획을 먼저 작성합니다.
+   - 스키마 버전 관리는 `Flyway` (`<module>/src/main/resources/db/migration/V*__*.sql`)로 일원화합니다 (`ADR-007`). `SchemaUtils.create`는 버전 마이그레이션 도구가 아니므로 사용하지 않으며, 기존 제약 변경이나 비호환 스키마 변경은 반드시 새 버전 마이그레이션과 명시적 롤백 SQL 계획을 먼저 작성합니다.
 
 ---
 

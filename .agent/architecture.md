@@ -26,7 +26,7 @@
 - Exosuit item delivery (`suits.delivery_status`: `AVAILABLE -> DELIVERING -> DELIVERED` with a single `delivery_token`) follows the identical reservation, `AVAILABLE` fallback, and non-auto-reissue manual audit contract (`ADR-008`).
 
 ## Schema management
-- Flyway (`src/main/resources/db/migration/V*__*.sql`) is the authoritative versioned schema migration system (`ADR-007`). `SchemaUtils.create` is not a versioned migration system and is not used for runtime or test schema evolution.
+- Flyway (`<module>/src/main/resources/db/migration/V*__*.sql`) is the authoritative versioned schema migration system (`ADR-007`). `SchemaUtils.create` is not a versioned migration system and is not used for runtime or test schema evolution.
 - Destructive or incompatible schema changes require a new versioned Flyway migration and an explicit rollback plan.
 
 ## Suit carrier data and dynamic parameter boundary (Phase 2.5+)

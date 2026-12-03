@@ -1,10 +1,10 @@
 # Feature Spec: Phase 3A — 물리 코어·부품·4부위 갑옷 무기고 워크벤치, 4대 전개 모드, 나노입자 및 전투 모드 핫바 체계
 
-- **상태**: `Phase 3A-1` 구현·검증 완료 (`64/64` 통과) / `Phase 3A-2` 구현 대기 (`ADR-012` 다목적 유틸 모듈 반영)
-- **작성일**: 2026-11-29 (철학 재정렬 개정) / 2026-12-01 (`ADR-012` 동기화)
-- **관련 로드맵 Phase**: Phase 3A (`Phase 3A-1` 완료 → `Phase 3A-2` 4대 전개 모드·나노입자·비전투 유틸 슈트 모듈 기초)
+- **상태**: `Phase 3A-1` (`64/64`) 및 `Phase 3A-1.5` (`ADR-013`, `81/81`) 구현·검증 완료 / `Phase 3A-2` 구현 대기 (`Phase 3P Stage 3` 완료 후 착수, `ADR-012` 다목적 유틸 모듈 반영)
+- **작성일**: 2026-11-29 (철학 재정렬 개정) / 2026-12-02 (`ADR-012 ~ ADR-016` 동기화)
+- **관련 로드맵 Phase**: Phase 3A (`Phase 3A-1`/`3A-1.5` 완료 → `Phase 3P Stage 3` 후 `Phase 3A-2` 4대 전개 모드·나노입자·비전투 유틸 슈트 모듈 기초)
 - **상위 기획서**: [suit_and_weapon_design_v1.1.md](suit_and_weapon_design_v1.1.md), [system_design_v2.md](system_design_v2.md), [phase2_5_data_driven_and_cipher_spec.md](phase2_5_data_driven_and_cipher_spec.md)
-- **선행 결정 기록**: [ADR-011](../memory/decisions.md) (원형 철학 복원 및 Phase 3A 재설계), [ADR-012](../memory/decisions.md) (마스터 비전·다목적 슈트 플랫폼 정렬)
+- **선행 결정 기록**: [ADR-011 ~ ADR-016](../memory/decisions.md) (물리 무기고·마스터 비전·단일 TX 하드닝·5모듈 플랫폼·보호구역/플라즈마 방어막)
 
 ---
 

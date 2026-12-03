@@ -69,7 +69,7 @@ git diff --check
 ## 4. `.agent/` 핵심 문서 인덱스
 
 - **항상 먼저 읽기**: `.agent/memory/context.md` · `.agent/plans/roadmap.md` · `.agent/architecture.md`
-- **불변조건·검증**: `.agent/invariants.md` (35개 `INV-*` 추적표) · `.agent/testing.md`
+- **불변조건·검증**: `.agent/invariants.md` (36개 `INV-*` 추적표) · `.agent/testing.md`
 - **활성 계획서**: `.agent/plans/platform_foundation_plan.md` · `.agent/plans/phase3a_redesign_plan.md`
 - **Git 규칙**: `.agent/git/workflow.md` (`main`/`develop` 직접 커밋 금지)
 - **아카이브 (필요 시만)**: `.agent/history/phases.md` · `.agent/history/decisions_archive.md` · `.agent/history/plans/`

@@ -1,63 +1,41 @@
-# [마스터플랜] 우주 SF 판타지 서버 통합 구축 마스터플랜 (v3.1 — `ADR-011`/`ADR-012` 반영)
+# [마스터플랜] 우주 SF 판타지 서버 통합 구축 마스터플랜 (v3.2 — `ADR-011 ~ ADR-016` 반영)
+
+> 세부 실행 로드맵은 [roadmap.md](../plans/roadmap.md), 멀티모듈 플랫폼 설계서는 [platform_foundation_plan.md](../plans/platform_foundation_plan.md), 현재 활성 검증 상태는 [context.md](../memory/context.md)를 기준으로 합니다.
 
 ## 1. 프로젝트 비전 및 핵심 철학
 
-본 프로젝트는 바닐라 클라이언트 무결성을 완벽히 유지(Server-side Fabric 중심, MC 26.3)하면서, MMORPG의 고질적인 문제인 인플레이션, 후발 주자 진입 장벽, 고인물 경제·정치 독점을 구조적으로 해결하는 **살아있는 SF 가상 사회**(기술 개척·경제 순환 중심) 구축을 목표로 한다.
+본 프로젝트는 바닐라 클라이언트 무결성을 완벽히 유지(Server-side Fabric 중심, Minecraft `26.3` Unobfuscated)하면서, MMORPG의 고질적인 문제인 인플레이션, 후발 주자 진입 장벽, 고인물 경제·정치 독점을 구조적으로 해결하는 **살아있는 SF 가상 사회**(기술 개척·경제 순환 중심) 구축을 목표로 한다.
 
-- 결정론적 안정성 + AI 자율성 분리: 경제 트랜잭션과 물리 법칙은 철저한 DB 트랜잭션과 룰 엔진으로 보장하고, 거시 경제 시장 조성(공장 AI) 및 공개 원장 기반 중립 연대기(크로니클러 AI)에만 LLM(Hermes)을 배치하여 환각·경제 붕괴·비밀 정보 유출을 원천 차단.
+- **결정론적 안정성 + AI 자율성 분리**: 경제 트랜잭션과 물리 법칙은 철저한 PostgreSQL SSOT·트랜잭션·룰 엔진으로 보장하고, 거시 경제 시장 조성(공장 AI) 및 공개 원장 기반 중립 연대기(크로니클러 AI)에만 LLM(Hermes)을 배치하여 환각·경제 붕괴·비밀 정보 유출을 원천 차단한다.
+- **엄격한 정합성 보장**: 금융권 원장 수준의 도메인 불변조건(`INV-*`, 현재 36개 `VERIFIED`)과 실제 경쟁 요청 기반 P0 동시성 테스트를 기반으로 시스템 신뢰성을 확보한다.
+- **대격변 소프트 시즌 & 경쟁/분업 생태계 (`ADR-012`)**: 시즌 말 대격변 방어전으로 핵심 유산(기록보관소·공장·박물관·문화재)을 계승하고 일반 경제·장비를 리셋하며, 모선 공장 AI(기본 보급·탄력 통화 Faucet)와 길드 함선 Polymer 산업 설비(노-레드스톤 지연 연산, 특화 부품 공급)가 공존하고, 길드(산업·군사·경제)와 의회(개인 1인 1표/명성)를 분리한다.
+- **단방향 5모듈 플랫폼 아키텍처 (`ADR-014 ~ ADR-016`)**: `:core-design ← :social ← :zone-protection ← :combat-ballistics ← :suit-game` 단방향 DAG로 통합 사회/IFF, 계층형 3D 보호구역·프로토스 플라즈마 방어막, TaCZ 기반 서버사이드 탄도 전투를 재사용 가능한 플랫폼 계층으로 구축한다.
 
-- 엄격한 정합성 보장: 금융권 원장 수준의 도메인 불변조건(INV-*)과 P0 동시성 테스트를 기반으로 시스템 신뢰성 확보.
+## 2. 단계별 구현 마일스톤 현황 (Roadmap Alignment)
 
-- 대격변 소프트 시즌 & 경쟁/분업 생태계 (`ADR-012`): 시즌 말 대격변 방어전으로 핵심 유산(기록보관소·공장·박물관·문화재)을 계승하고 일반 경제·장비를 리셋하며, 모선 공장 AI(기본 보급·탄력 통화 Faucet)와 길드 함선 Polymer 산업 설비(노-레드스톤 지연 연산, 특화 부품 공급)가 공존하고, 길드(산업·군사·경제)와 의회(개인 1인 1표/명성)를 분리한다.
+### ■ Phase 0 ~ Phase 2.5: 기반 인프라·바자 경제·데이터 주도 슈트 (완료)
+- **완료 내용**: MC `26.3`/Java `25`/Kotlin `2.4.21` + PostgreSQL 16/Flyway(`V1 ~ V4`), 바자 지정가·즉시 거래·SELL 에스크로(`bazaar_escrow_ledger`)·3단계 정산함·지연 보관료·Stale 복구, `PROD` DB 가드(`A-05`), `ServerSessionGuard`, 캐리어 자기완결 `CUSTOM_DATA["suit"]`, `SBP1:` 설계도, 무잠금 동적 변수(`system_parameters`), 물리 암호화 키(`suit:cipher_key`).
 
-## 2. 3단계 MVP 구현 및 출시 로드맵 (Roadmap)
+### ■ Phase 3A-1 & 3A-1.5: 물리 무기고·전투 HUD·사망 드롭 & 보안 하드닝 (완료 — `ADR-011`, `ADR-013`)
+- **완료 내용**: PostgreSQL 부품 레지스트리(`V5`), 거래 가능 물리 코어·부품·4부위 실물 갑옷, Polymer 무기고 설비(`suit:armory_station`) 단일 TX 원자성(`armory_deliveries`, `V6`), `웅크리기+F` 가상 핫바 전투 모드(`INV-COMBAT-HUD-SAFE`), 확정 사망 코어 영구 파괴 + 갑옷/부품 1회 드롭(`INV-DEATH-LOOT-ONCE`), 글리치 감사 `CRITICAL`/`HIGH`/`MEDIUM` 하드닝.
 
-### ■ Phase 1: 기반 인프라 및 핵심 경제 레이어 완성 (현재 단계 ~ 안정화)
+### ■ Phase 3P: 5모듈 플랫폼 기반 — 사회 · 보호구역 · TaCZ 전투 (진행 중 — `ADR-014 ~ ADR-016`)
+- **Stage 0 (완료)**: Gradle 5모듈 단방향 DAG 전환 및 Fabric JiJ 통합.
+- **Stage 1 — `:social` (완료, `V7`/`V7_1`)**: 친구·차단·파티·길드 8비트 RBAC·상호 동의 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`)·용병 계약·O(1) 무잠금 `SocialIffResolver` (`INV-SOC-001 ~ 002`).
+- **Stage 2 — `:zone-protection` (완료, `V8`, `ADR-016`)**: 4종 3D 형상·O(1) 청크 인덱스·프로토스 플라즈마 방어막 5상태 머신(`SHIELD_ENGAGED`·실드 배터리·48h Shield Timer·30s 락아웃·25% 재가동)·비대칭 벙커 방어/Lock-in CQB·선체 보존형 약탈·자치 Sub-zone & 정밀 `WITHDRAW_ONLY` 임대·11종 경계 방어 Mixin (`INV-ZONE-001 ~ 005`).
+- **Stage 3 — `:combat-ballistics` (다음 최우선 예정, `V9`)**: TaCZ 이론 기반 서버사이드 가상 탄도체·히트박스·`armor_ignore`·엄폐물 관통·실물 탄약/약실(+1)/재장전(`F`)/ADS/5부착물·탄환 전용 i-frame 우회·150ms 핑 보정으로 슈트 포구·보병 총기·포탑·함선 무장 통합.
+- **Stage 4 (후속 보류 — `:core-design`)**: 디자인 언어·컬러 토큰·HUD 채널 규격·리소스팩 글리프.
 
-- 목표: 데이터 무결성 및 바자 거래소 동시성 안정화 검증.
+### ■ Phase 3A-2 · Phase 3B · Phase 4: 슈트 완결 · 3계층 함선/산업 · AI/거버넌스/대격변 (예정)
+- **Phase 3A-2**: 나노 코어 전용 제3 자원 나노입자, 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK`, `ARMORY_GANTRY`, `REMOTE_PARTS_SUMMON`), 다목적 비전투 슈트 유틸 모듈 기초(채굴·건축·공병).
+- **Phase 3B**: 모선 소형 개인 락커, 복호화/Rekey 설비, 무법자 누더기 리그, 비정형 경매장, 길드 공동 금고 & 3계층 함선 인스턴스(길드 함선·소형 개인정·선체 영속 결투), 노-레드스톤 Polymer 산업 설비 기초.
+- **Phase 4**: 등급별 외부 행성·환경 기믹, 공장 AI 2-Tier(하위 룰 엔진 + 하드 가드레일 → Hermes LLM) & 탄력 통화(중앙은행), 개인 기반 모선 의회, 이원화 언론(크로니클러 AI + 플레이어 언론), 틱 분할 청사진·제한적 구조물 이설, 대격변 방어전 계승형 소프트 시즌.
 
-- 핵심 과제:
+## 3. 물리 엔진 및 네트워크 최적화 지침
 
-  - 격리된 테스트 DB(SUIT_TEST_DB_*) 환경에서 4대 P0 동시성 테스트(초과 체결 방지, 체결 대 취소 경합 등) 실제 실행 및 통과.
-
-  - PostgreSQL `CHECK` 제약조건 적용 및 명시적 `bazaar_escrow_ledger` 테이블 마이그레이션.
-
-  - Stale `DELIVERING` 고착 건 탐지 백그라운드 태스크 및 관리자 수동 복구 명령어(/bazaar admin stale ...) 구현.
-
-  - 판매 보관료 무잠금 지연 정산(Lock-Free Lazy Settlement) 로직 구현.
-
-### ■ Phase 2: 최소 플레이 루프 (Core Gameplay Loop) 구축
-
-- 목표: '채굴 → 바자 매각 → 공장 가공 → 슈트 보급/소모'의 경제 선순환 검증.
-
-- 핵심 과제:
-
-  - 슈트 UUID 영속화 및 착용 사망 시 영구 파괴(Permadeath) 파이프라인 구현.
-
-  - 위험 행성 환경 기믹 및 채굴 촉매 경제 도입.
-
-  - 공장 AI 하위 결정론적 룰 엔진(고정 전략 파라미터 버전) 가동 및 가드레일(지출 10%, 창고 20% 제한) 적용.
-
-### ■ Phase 3: AI 오케스트레이션 및 거시 확장 (Endgame)
-
-- 목표: LLM 전략 계층 및 길드 함선 간 대규모 콘텐츠 개방.
-
-- 핵심 과제:
-
-  - Hermes LLM 전략 계층 및 크로니클러 AI(야간 배치 뉴스/히스토리 요약) 연동.
-
-  - 길드 함선 인스턴스, 차원추진체, 판돈 기반 함선 결투 시스템 구현.
-
-  - 청사진 자동 시공(틱 분할 방식) 및 보존 문화재 현상금·토벌전 시스템 도입.
-
-## 3. 물리 엔진 및 네트워크 최적화 지침 (개선 반영)
-
-- 러버밴딩 방지 (Impulse 기반 비행 제어):
-
-  - 매 틱(20 TPS) 강제 위치/속도 동기화 패킷 전송을 전면 금지하고, 기어 변속 또는 추진체 점화 순간에만 가속도 벡터(Impulse)를 부여.
-
-  - 행성별 중력·항력 차이는 마인크래프트 1.21+ 엔티티 속성(Attribute) 및 상태 효과를 활용해 클라이언트가 자연스럽게 연산하도록 위임.
-
-- 대규모 로그 테이블 성능 관리:
-
-  - BazaarTrades, bazaar_escrow_ledger, 그리고 Ledger 블록 로그 테이블에 (created_at, total_price) 복합 인덱스를 기본 적용하여 크로니클러 AI의 일일 집계 시 풀 테이블 스캔 원천 방지.
+- **러버밴딩 방지 (Impulse 기반 비행 제어)**:
+  - 매 틱(20 TPS) 강제 위치/속도 동기화 패킷 전송을 금지하고, 기어 변속 또는 추진체 점화 순간에만 가속도 벡터(Impulse)를 부여한다.
+  - 행성별 중력·항력 차이는 Minecraft `26.3` 엔티티 속성(`Attribute`, `generic.scale` 등) 및 상태 효과를 활용해 클라이언트가 자연스럽게 연산하도록 위임한다.
+- **서버 스레드 20 TPS 무잠금 핫패스 & DB 인덱스 관리**:
+  - IFF(`SocialSnapshotCache`), 구역 공간 인덱스(`ZoneSnapshotCache`), 실드 HP(`ZoneShieldCombatEngine`), 동적 파라미터(`DynamicParameterRegistry`), 부품 레지스트리(`SuitPartRegistry`)는 모두 `AtomicReference` / `AtomicLong` 무잠금 구조로 서버 스레드 DB I/O를 0건으로 유지한다(`INV-THR-001`).
+  - `bazaar_orders`, `bazaar_trades`, `bazaar_escrow_ledger`, `bazaar_settlements` 및 크로니클러 AI 집계 테이블은 부분/복합 인덱스를 유지해 풀 테이블 스캔을 방지한다.

@@ -4,8 +4,9 @@
 - **관련 ADR**: `ADR-011`, `ADR-012` (`.agent/memory/decisions.md`)
 - **선행 단계**:
   - `Phase 3A-1` (물리 무기고·데이터 주도 부품·전투 모드·사망 드롭): **완료** (`b345286`, `64/64` 통과)
-  - `Phase 3A-1.5` (무기고 원자성 하드닝 · `V6` · `ADR-011/012` 정합화): **완료** (`77/77` 통과, `ADR-013` — [phase3a_hardening_plan.md](../history/plans/phase3a_hardening_plan.md))
-- **상태**: **`Phase 3A-2` 착수 준비 완료**
+  - `Phase 3A-1.5` (무기고 원자성 하드닝 · `V6` · `ADR-011/012` 정합화): **완료** (`81/81` 통과, `ADR-013` — [phase3a_hardening_plan.md](../history/plans/phase3a_hardening_plan.md))
+  - `Phase 3P Stage 0 ~ 2` (5모듈 DAG · `:social` · `:zone-protection`): **완료** (`152/152`, `36/36 INV-* VERIFIED`) / `Stage 3 (:combat-ballistics)` 선행 예정
+- **상태**: **`Phase 3P Stage 3` 완료 후 착수 예정**
 
 ---
 
