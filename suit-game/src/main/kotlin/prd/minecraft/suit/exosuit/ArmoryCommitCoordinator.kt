@@ -84,12 +84,37 @@ class ArmoryCommitCoordinator<S : Any>(
         reservation: ArmoryDeliveryReservation,
         onComplete: ((validSession: Boolean, deliveredCount: Int, remainingCount: Int) -> Unit)? = null
     ) {
+        // C-01 defense-in-depth: during shutdown, release DELIVERING -> AVAILABLE directly on IO scope without server.execute bounce.
+        if (Suit.isShuttingDown) {
+            scope.launch {
+                try {
+                    armoryService.finishArmoryDelivery(
+                        deliveryId = reservation.deliveryId,
+                        deliveryToken = reservation.deliveryToken,
+                        deliveredEntries = 0,
+                        remainingPayload = reservation.payload
+                    )
+                } catch (ex: Exception) {
+                    Suit.logger.error(
+                        "CRITICAL: finishArmoryDelivery shutdown release failed (deliveryId={}, token={})",
+                        reservation.deliveryId, reservation.deliveryToken, ex
+                    )
+                }
+                onComplete?.invoke(false, 0, reservation.payload.items.size)
+            }
+            return
+        }
+
         ServerSessionGuard.runWithSessionCheck(
             runtime = runtime,
             playerUuid = playerUuid,
             expectedSession = expectedSession,
             onValidSession = { active ->
-                adapter.insertDeliveryPayload(active, reservation.payload)
+                if (Suit.isShuttingDown) {
+                    PayloadInsertOutcome(0, reservation.payload.items)
+                } else {
+                    adapter.insertDeliveryPayload(active, reservation.payload)
+                }
             },
             onInvalidSession = {
                 PayloadInsertOutcome(0, reservation.payload.items)
@@ -174,7 +199,11 @@ class ArmoryCommitCoordinator<S : Any>(
             expectedSession = expectedSession,
             onValidSession = { active ->
                 workbench.markCommitted()
-                adapter.insertSuitReservation(active, assembled.reservation)
+                if (Suit.isShuttingDown) {
+                    false
+                } else {
+                    adapter.insertSuitReservation(active, assembled.reservation)
+                }
             },
             onInvalidSession = {
                 workbench.markCommitted()
@@ -298,7 +327,11 @@ class ArmoryCommitCoordinator<S : Any>(
                     expectedSession = expectedSession,
                     onValidSession = { active ->
                         workbench.markCommitted()
-                        adapter.insertDeliveryPayload(active, tuneResult.delivery.payload)
+                        if (Suit.isShuttingDown) {
+                            PayloadInsertOutcome(0, tuneResult.delivery.payload.items)
+                        } else {
+                            adapter.insertDeliveryPayload(active, tuneResult.delivery.payload)
+                        }
                     },
                     onInvalidSession = {
                         workbench.markCommitted()

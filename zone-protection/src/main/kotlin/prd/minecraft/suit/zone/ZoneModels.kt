@@ -291,6 +291,18 @@ fun interface ZoneEvictionHandler {
     fun onLeaseEvictionFinalized(event: LeaseEvictionEvent)
 }
 
+/**
+ * SPI verifying mutual duel consent before non-admin transitions to [ZoneOperationalState.DUEL_COMBAT] (`C-05`, `INV-ZONE-004`).
+ * Defaults to fail-closed [DENY_ALL] until Phase 3B mutual ship-duel contracts are wired.
+ */
+fun interface ZoneDuelVerifier {
+    fun isMutualDuelAuthorized(zoneId: UUID, actorUuid: UUID, now: Instant): Boolean
+
+    companion object {
+        val DENY_ALL: ZoneDuelVerifier = ZoneDuelVerifier { _, _, _ -> false }
+    }
+}
+
 data class LeaseEvictionEvent(
     val leaseId: UUID,
     val zoneId: UUID,

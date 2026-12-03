@@ -41,6 +41,37 @@ object BazaarCoordinator {
         inFlightPlayers.clear()
     }
 
+    internal fun clearInFlightForShutdown() {
+        inFlightPlayers.clear()
+    }
+
+    internal sealed interface SellErrorProbeOutcome {
+        data class AlreadyCommitted(val committed: CommittedSellOperation) : SellErrorProbeOutcome
+        data object ConfirmedRolledBack : SellErrorProbeOutcome
+        data class IndeterminateDbUnreachable(val probeError: Throwable) : SellErrorProbeOutcome
+    }
+
+    /**
+     * Probes PostgreSQL after an ambiguous sell exception using its client-generated [idempotencyKey] (`C-04`).
+     * Prevents 100% item duplication when PostgreSQL committed before a post-commit JDBC/socket failure.
+     */
+    internal suspend fun probeSellErrorOutcome(
+        service: BazaarService,
+        ownerUuid: UUID,
+        idempotencyKey: UUID
+    ): SellErrorProbeOutcome = try {
+        val committed = service.findCommittedSellOperation(ownerUuid, idempotencyKey)
+        if (committed != null) {
+            SellErrorProbeOutcome.AlreadyCommitted(committed)
+        } else {
+            SellErrorProbeOutcome.ConfirmedRolledBack
+        }
+    } catch (ex: CancellationException) {
+        throw ex
+    } catch (ex: Throwable) {
+        SellErrorProbeOutcome.IndeterminateDbUnreachable(ex)
+    }
+
     fun serviceOrNull(): BazaarService? {
         val handle = DatabaseManager.handleOrNull() ?: return null
         return BazaarService(handle, pricingProvider = { DynamicParameterRegistry.snapshot().bazaarPricing })
@@ -136,6 +167,25 @@ object BazaarCoordinator {
                     runOnValidatedPlayer(server, playerUuid, player) {
                         player.sendSystemMessage(Component.literal("[Bazaar] 즉시 구매 정산 예약 오류가 발생했습니다. 관리자에게 문의하세요."))
                         onComplete()
+                    }
+                    return@launch
+                }
+
+                // C-01 defense-in-depth: during shutdown, release DELIVERING -> AVAILABLE directly on ioScope.
+                if (Suit.isShuttingDown) {
+                    try {
+                        service.finishItemDelivery(
+                            settlementId = reservation.settlementId,
+                            deliveryToken = reservation.deliveryToken,
+                            deliveredQuantity = 0
+                        )
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        Suit.logger.error(
+                            "CRITICAL: instantBuy shutdown release failed (settlementId={}, token={}) for {}",
+                            reservation.settlementId, reservation.deliveryToken, playerUuid, ex
+                        )
                     }
                     return@launch
                 }
@@ -317,41 +367,42 @@ object BazaarCoordinator {
                         return@runWithSessionCheck
                     }
                     Suit.ioScope.launch {
+                        val idempotencyKey = UUID.randomUUID()
                         var handoffToFallback = false
                         try {
-                            val result = service.instantSell(playerUuid, itemId, requestedQuantity, minUnitPrice)
-                            if (result.unfilledQuantity > 0) {
+                            val result = service.instantSell(
+                                takerUuid = playerUuid,
+                                itemId = itemId,
+                                requestedQuantity = requestedQuantity,
+                                minUnitPrice = minUnitPrice,
+                                idempotencyKey = idempotencyKey
+                            )
+                            val returnReservation = result.returnReservation
+                            if (result.unfilledQuantity > 0 && returnReservation != null) {
                                 handoffToFallback = true
-                                deliverOrFallback(
+                                deliverReservedInstantSellReturn(
                                     server = server,
                                     service = service,
                                     player = player,
                                     playerUuid = playerUuid,
                                     itemId = itemId,
                                     template = template,
-                                    quantity = result.unfilledQuantity,
-                                    fallbackReason = SettlementReason.INSTANT_SELL_RETURN,
-                                    orderId = null,
-                                    tradeId = null,
-                                    onDone = { releaseInFlight(playerUuid) }
-                                ) { returned, remainder, fallbackSaved ->
-                                    val remainderMsg = when {
-                                        remainder <= 0 -> ""
-                                        fallbackSaved -> " (인벤토리 부족분 ${remainder}개는 정산함 보관)"
-                                        else -> " (경고: 인벤토리 부족분 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
-                                    }
-                                    if (result.filledQuantity > 0) {
-                                        player.sendSystemMessage(
-                                            Component.literal(
-                                                "[Bazaar] 즉시 판매 완료: $itemId ${result.filledQuantity}개 판매 (+${result.totalEarned} 코인), 미체결 ${returned}개 반환$remainderMsg"
-                                            )
-                                        )
-                                    } else {
-                                        val priceHint = minUnitPrice?.let { " (최소 허용 단가: $it 코인)" } ?: ""
-                                        player.sendSystemMessage(
-                                            Component.literal("[Bazaar] 즉시 판매 가능한 매수 주문이 없어 ${returned}개를 반환했습니다.$priceHint$remainderMsg")
-                                        )
-                                    }
+                                    reservation = returnReservation,
+                                    filledQuantity = result.filledQuantity,
+                                    totalEarned = result.totalEarned,
+                                    minUnitPrice = minUnitPrice,
+                                    onDone = { releaseInFlight(playerUuid) },
+                                    onComplete = onComplete
+                                )
+                            } else if (result.unfilledQuantity > 0) {
+                                Suit.logger.error(
+                                    "CRITICAL: instantSell returned unfilledQuantity={} without returnReservation for {} ({})",
+                                    result.unfilledQuantity, playerUuid, itemId
+                                )
+                                runOnValidatedPlayer(server, playerUuid, player) {
+                                    player.sendSystemMessage(
+                                        Component.literal("[Bazaar] 미체결 아이템 반환 예약 오류가 발생했습니다. 관리자에게 문의하세요.")
+                                    )
                                     onComplete()
                                 }
                             } else {
@@ -369,30 +420,87 @@ object BazaarCoordinator {
                             Suit.logger.warn("instantSell coroutine cancelled during shutdown for {} ({}); skipping automatic return to prevent duplication", playerUuid, itemId)
                             throw ex
                         } catch (ex: Exception) {
-                            Suit.logger.error("Instant sell failed for {} ({}); returning {} items", playerUuid, itemId, requestedQuantity, ex)
-                            handoffToFallback = true
-                            deliverOrFallback(
-                                server = server,
-                                service = service,
-                                player = player,
-                                playerUuid = playerUuid,
-                                itemId = itemId,
-                                template = template,
-                                quantity = requestedQuantity,
-                                fallbackReason = SettlementReason.INSTANT_SELL_RETURN,
-                                orderId = null,
-                                tradeId = null,
-                                onDone = { releaseInFlight(playerUuid) }
-                            ) { _, remainder, fallbackSaved ->
-                                val suffix = when {
-                                    remainder <= 0 -> ""
-                                    fallbackSaved -> " (정산함에 ${remainder}개 보관)"
-                                    else -> " (경고: 미반환 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
+                            // C-04: Never blindly refund on ambiguous DB/JDBC exceptions — probe PostgreSQL by idempotencyKey first!
+                            when (val probe = probeSellErrorOutcome(service, playerUuid, idempotencyKey)) {
+                                is SellErrorProbeOutcome.AlreadyCommitted -> {
+                                    val committed = probe.committed
+                                    Suit.logger.warn(
+                                        "instantSell threw post-commit exception for {} ({}, key={}); DB commit confirmed (filled={}, earned={}, unfilled={}) — suppressing duplicate refund",
+                                        playerUuid, itemId, idempotencyKey, committed.filledQuantity, committed.totalEarned, committed.unfilledQuantity, ex
+                                    )
+                                    val committedReturn = committed.returnReservation
+                                    if (committed.unfilledQuantity > 0 && committedReturn != null) {
+                                        handoffToFallback = true
+                                        deliverReservedInstantSellReturn(
+                                            server = server,
+                                            service = service,
+                                            player = player,
+                                            playerUuid = playerUuid,
+                                            itemId = itemId,
+                                            template = template,
+                                            reservation = committedReturn,
+                                            filledQuantity = committed.filledQuantity,
+                                            totalEarned = committed.totalEarned,
+                                            minUnitPrice = minUnitPrice,
+                                            onDone = { releaseInFlight(playerUuid) },
+                                            onComplete = onComplete
+                                        )
+                                    } else {
+                                        runOnValidatedPlayer(server, playerUuid, player) {
+                                            player.sendSystemMessage(
+                                                Component.literal(
+                                                    "[Bazaar] 즉시 판매가 DB에 정상 반영되었습니다: $itemId ${committed.filledQuantity}개 (+${committed.totalEarned} 코인)"
+                                                )
+                                            )
+                                            onComplete()
+                                        }
+                                    }
                                 }
-                                player.sendSystemMessage(
-                                    Component.literal("[Bazaar] 판매 실패(${formatSafeOrderError(ex)}): 아이템을 반환했습니다.$suffix")
-                                )
-                                onComplete()
+                                SellErrorProbeOutcome.ConfirmedRolledBack -> {
+                                    Suit.logger.error(
+                                        "Instant sell failed and confirmed rolled back for {} ({}, key={}); safely returning {} items",
+                                        playerUuid, itemId, idempotencyKey, requestedQuantity, ex
+                                    )
+                                    handoffToFallback = true
+                                    deliverOrFallback(
+                                        server = server,
+                                        service = service,
+                                        player = player,
+                                        playerUuid = playerUuid,
+                                        itemId = itemId,
+                                        template = template,
+                                        quantity = requestedQuantity,
+                                        fallbackReason = SettlementReason.INSTANT_SELL_RETURN,
+                                        orderId = null,
+                                        tradeId = null,
+                                        onDone = { releaseInFlight(playerUuid) }
+                                    ) { _, remainder, fallbackSaved ->
+                                        val suffix = when {
+                                            remainder <= 0 -> ""
+                                            fallbackSaved -> " (정산함에 ${remainder}개 보관)"
+                                            else -> " (경고: 미반환 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
+                                        }
+                                        player.sendSystemMessage(
+                                            Component.literal("[Bazaar] 판매 실패(${formatSafeOrderError(ex)}): 아이템을 반환했습니다.$suffix")
+                                        )
+                                        onComplete()
+                                    }
+                                }
+                                is SellErrorProbeOutcome.IndeterminateDbUnreachable -> {
+                                    // INV-CNC-005 / C-04: Do NOT auto-refund when DB reachability is lost; audit for manual reconciliation.
+                                    Suit.logger.error(
+                                        "CRITICAL: instantSell failed with indeterminate commit state (DB unreachable on probe) for {} (itemId={}, qty={}, key={}) — manual audit required; auto-refund suppressed to prevent duplication",
+                                        playerUuid, itemId, requestedQuantity, idempotencyKey, probe.probeError
+                                    )
+                                    runOnValidatedPlayer(server, playerUuid, player) {
+                                        player.sendSystemMessage(
+                                            Component.literal(
+                                                "[Bazaar] 데이터베이스 연결 불안정으로 판매 결과를 즉시 확인할 수 없습니다. 중복 방지를 위해 자동 환불을 보류했으니 관리자에게 문의하세요. (추적키: ${idempotencyKey.toString().take(8)})"
+                                            )
+                                        )
+                                        onComplete()
+                                    }
+                                }
                             }
                         } finally {
                             if (!handoffToFallback) {
@@ -564,9 +672,16 @@ object BazaarCoordinator {
                         return@runWithSessionCheck
                     }
                     Suit.ioScope.launch {
+                        val idempotencyKey = UUID.randomUUID()
                         var handoffToFallback = false
                         try {
-                            val order = service.placeSellOrder(playerUuid, itemId, quantity, unitPrice)
+                            val order = service.placeSellOrder(
+                                ownerUuid = playerUuid,
+                                itemId = itemId,
+                                quantity = quantity,
+                                unitPrice = unitPrice,
+                                idempotencyKey = idempotencyKey
+                            )
                             runOnValidatedPlayer(server, playerUuid, player) {
                                 player.sendSystemMessage(
                                     Component.literal(
@@ -580,30 +695,67 @@ object BazaarCoordinator {
                             Suit.logger.warn("placeSellOrder coroutine cancelled during shutdown for {} ({}); skipping automatic return to prevent duplication", playerUuid, itemId)
                             throw ex
                         } catch (ex: Exception) {
-                            Suit.logger.error("placeSellOrder failed for {} ({}); returning {} items", playerUuid, itemId, quantity, ex)
-                            handoffToFallback = true
-                            deliverOrFallback(
-                                server = server,
-                                service = service,
-                                player = player,
-                                playerUuid = playerUuid,
-                                itemId = itemId,
-                                template = template,
-                                quantity = quantity,
-                                fallbackReason = SettlementReason.CANCEL_SELL_RETURN,
-                                orderId = null,
-                                tradeId = null,
-                                onDone = { releaseInFlight(playerUuid) }
-                            ) { _, remainder, fallbackSaved ->
-                                val suffix = when {
-                                    remainder <= 0 -> ""
-                                    fallbackSaved -> " (정산함에 ${remainder}개 보관)"
-                                    else -> " (경고: 미반환 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
+                            // C-04: Never blindly refund on ambiguous DB/JDBC exceptions — probe PostgreSQL by idempotencyKey first!
+                            when (val probe = probeSellErrorOutcome(service, playerUuid, idempotencyKey)) {
+                                is SellErrorProbeOutcome.AlreadyCommitted -> {
+                                    val committed = probe.committed
+                                    Suit.logger.warn(
+                                        "placeSellOrder threw post-commit exception for {} ({}, key={}); DB commit confirmed (orderId={}) — suppressing duplicate refund",
+                                        playerUuid, itemId, idempotencyKey, committed.orderId, ex
+                                    )
+                                    runOnValidatedPlayer(server, playerUuid, player) {
+                                        player.sendSystemMessage(
+                                            Component.literal(
+                                                "[Bazaar] 매도 주문 #${committed.orderId ?: "-"} 이(가) DB에 정상 등록되었습니다: $itemId ${quantity}개 @ ${unitPrice} 코인"
+                                            )
+                                        )
+                                        onComplete()
+                                    }
                                 }
-                                player.sendSystemMessage(
-                                    Component.literal("[Bazaar] 매도 주문 등록 실패(${formatSafeOrderError(ex)}): 아이템을 반환했습니다.$suffix")
-                                )
-                                onComplete()
+                                SellErrorProbeOutcome.ConfirmedRolledBack -> {
+                                    Suit.logger.error(
+                                        "placeSellOrder failed and confirmed rolled back for {} ({}, key={}); safely returning {} items",
+                                        playerUuid, itemId, idempotencyKey, quantity, ex
+                                    )
+                                    handoffToFallback = true
+                                    deliverOrFallback(
+                                        server = server,
+                                        service = service,
+                                        player = player,
+                                        playerUuid = playerUuid,
+                                        itemId = itemId,
+                                        template = template,
+                                        quantity = quantity,
+                                        fallbackReason = SettlementReason.CANCEL_SELL_RETURN,
+                                        orderId = null,
+                                        tradeId = null,
+                                        onDone = { releaseInFlight(playerUuid) }
+                                    ) { _, remainder, fallbackSaved ->
+                                        val suffix = when {
+                                            remainder <= 0 -> ""
+                                            fallbackSaved -> " (정산함에 ${remainder}개 보관)"
+                                            else -> " (경고: 미반환 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
+                                        }
+                                        player.sendSystemMessage(
+                                            Component.literal("[Bazaar] 매도 주문 등록 실패(${formatSafeOrderError(ex)}): 아이템을 반환했습니다.$suffix")
+                                        )
+                                        onComplete()
+                                    }
+                                }
+                                is SellErrorProbeOutcome.IndeterminateDbUnreachable -> {
+                                    Suit.logger.error(
+                                        "CRITICAL: placeSellOrder failed with indeterminate commit state (DB unreachable on probe) for {} (itemId={}, qty={}, unitPrice={}, key={}) — manual audit required; auto-refund suppressed to prevent duplication",
+                                        playerUuid, itemId, quantity, unitPrice, idempotencyKey, probe.probeError
+                                    )
+                                    runOnValidatedPlayer(server, playerUuid, player) {
+                                        player.sendSystemMessage(
+                                            Component.literal(
+                                                "[Bazaar] 데이터베이스 연결 불안정으로 매도 주문 등록 결과를 확인할 수 없습니다. 중복 방지를 위해 자동 환불을 보류했으니 관리자에게 문의하세요. (추적키: ${idempotencyKey.toString().take(8)})"
+                                            )
+                                        )
+                                        onComplete()
+                                    }
+                                }
                             }
                         } finally {
                             if (!handoffToFallback) {
@@ -876,6 +1028,23 @@ object BazaarCoordinator {
                 return@launch
             }
 
+            // C-01 defense-in-depth: release DELIVERING -> AVAILABLE directly on ioScope during shutdown.
+            if (Suit.isShuttingDown) {
+                try {
+                    service.finishItemDelivery(reservation.settlementId, reservation.deliveryToken, 0)
+                } catch (ex: CancellationException) {
+                    onDone()
+                    throw ex
+                } catch (ex: Exception) {
+                    Suit.logger.error(
+                        "CRITICAL: finishItemDelivery shutdown release failed (settlementId={}, token={})",
+                        reservation.settlementId, reservation.deliveryToken, ex
+                    )
+                }
+                onDone()
+                return@launch
+            }
+
             ServerSessionGuard.runWithSessionCheck(
                 runtime = ServerSessionGuard.minecraftRuntime(server),
                 playerUuid = playerUuid,
@@ -954,6 +1123,27 @@ object BazaarCoordinator {
             return
         }
 
+        // C-01 defense-in-depth: release DELIVERING -> AVAILABLE directly on ioScope during shutdown.
+        if (Suit.isShuttingDown) {
+            try {
+                service.finishItemDelivery(
+                    settlementId = reservation.settlementId,
+                    deliveryToken = reservation.deliveryToken,
+                    deliveredQuantity = 0
+                )
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Suit.logger.error(
+                    "CRITICAL: finishItemDelivery shutdown release failed (settlementId={}, token={})",
+                    reservation.settlementId, reservation.deliveryToken, ex
+                )
+            } finally {
+                onDone()
+            }
+            return
+        }
+
         ServerSessionGuard.runWithSessionCheck(
             runtime = ServerSessionGuard.minecraftRuntime(server),
             playerUuid = playerUuid,
@@ -1021,6 +1211,114 @@ object BazaarCoordinator {
         }
     }
 
+    /**
+     * Delivers unfilled items from an atomic `INSTANT_SELL_RETURN` `DELIVERING` reservation (`C-04`, `C-01`).
+     * Releases directly to `AVAILABLE` on `ioScope` if the server is shutting down.
+     */
+    private suspend fun deliverReservedInstantSellReturn(
+        server: MinecraftServer,
+        service: BazaarService,
+        player: ServerPlayer,
+        playerUuid: UUID,
+        itemId: String,
+        template: ItemStack,
+        reservation: ItemReservation,
+        filledQuantity: Int,
+        totalEarned: Long,
+        minUnitPrice: Long?,
+        onDone: () -> Unit,
+        onComplete: () -> Unit
+    ) {
+        if (Suit.isShuttingDown) {
+            try {
+                service.finishItemDelivery(
+                    settlementId = reservation.settlementId,
+                    deliveryToken = reservation.deliveryToken,
+                    deliveredQuantity = 0
+                )
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Suit.logger.error(
+                    "CRITICAL: instantSell return shutdown release failed (settlementId={}, token={}) for {}",
+                    reservation.settlementId, reservation.deliveryToken, playerUuid, ex
+                )
+            } finally {
+                onDone()
+            }
+            return
+        }
+
+        ServerSessionGuard.runWithSessionCheck(
+            runtime = ServerSessionGuard.minecraftRuntime(server),
+            playerUuid = playerUuid,
+            expectedSession = player,
+            onValidSession = { activePlayer ->
+                if (Suit.isShuttingDown) {
+                    DeliveryInsertResult(requested = reservation.itemAmount, inserted = 0, remainder = reservation.itemAmount)
+                } else {
+                    InventoryDelivery.insertUpTo(activePlayer.inventory, template, reservation.itemAmount)
+                }
+            },
+            onInvalidSession = {
+                DeliveryInsertResult(requested = reservation.itemAmount, inserted = 0, remainder = reservation.itemAmount)
+            }
+        ) { stillSameSession, insertResult ->
+            Suit.ioScope.launch {
+                try {
+                    val completion = service.finishItemDelivery(
+                        settlementId = reservation.settlementId,
+                        deliveryToken = reservation.deliveryToken,
+                        deliveredQuantity = insertResult.inserted
+                    )
+                    if (stillSameSession) {
+                        runOnValidatedPlayer(server, playerUuid, player) {
+                            val remainderMsg = when {
+                                insertResult.remainder <= 0 -> ""
+                                completion != null -> " (인벤토리 부족분 ${insertResult.remainder}개는 정산함으로 안전 보관됨)"
+                                else -> " (경고: 정산 확정 기록 확인 필요 #${reservation.settlementId})"
+                            }
+                            if (filledQuantity > 0) {
+                                player.sendSystemMessage(
+                                    Component.literal(
+                                        "[Bazaar] 즉시 판매 완료: $itemId ${filledQuantity}개 판매 (+${totalEarned} 코인), 미체결 ${insertResult.inserted}개 반환$remainderMsg"
+                                    )
+                                )
+                            } else {
+                                val priceHint = minUnitPrice?.let { " (최소 허용 단가: $it 코인)" } ?: ""
+                                player.sendSystemMessage(
+                                    Component.literal(
+                                        "[Bazaar] 즉시 판매 가능한 매수 주문이 없어 ${insertResult.inserted}개를 반환했습니다.$priceHint$remainderMsg"
+                                    )
+                                )
+                            }
+                            onComplete()
+                        }
+                    }
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Suit.logger.error(
+                        "CRITICAL: finishItemDelivery failed after instantSell return insert ({} of {}, settlementId={}, token={}) for {}",
+                        insertResult.inserted, reservation.itemAmount, reservation.settlementId, reservation.deliveryToken, playerUuid, ex
+                    )
+                    if (stillSameSession) {
+                        runOnValidatedPlayer(server, playerUuid, player) {
+                            player.sendSystemMessage(
+                                Component.literal(
+                                    "[Bazaar] 미체결 반환 정산 확정 중 오류가 발생했습니다. 관리자에게 문의하세요. (#${reservation.settlementId})"
+                                )
+                            )
+                            onComplete()
+                        }
+                    }
+                } finally {
+                    onDone()
+                }
+            }
+        }
+    }
+
     private fun deliverOrFallback(
         server: MinecraftServer,
         service: BazaarService,
@@ -1035,6 +1333,32 @@ object BazaarCoordinator {
         onDone: () -> Unit = {},
         onValidatedServerResult: (delivered: Int, remainder: Int, fallbackSaved: Boolean) -> Unit
     ) {
+        // C-01 / C-04 defense-in-depth: during shutdown, persist fallback settlement directly on ioScope without server.execute bounce.
+        if (Suit.isShuttingDown) {
+            Suit.ioScope.launch {
+                try {
+                    service.createFallbackItemSettlement(
+                        ownerUuid = playerUuid,
+                        itemId = itemId,
+                        quantity = quantity,
+                        reason = fallbackReason,
+                        orderId = orderId,
+                        tradeId = tradeId
+                    )
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Suit.logger.error(
+                        "CRITICAL: failed to persist shutdown fallback settlement for {} (itemId={}, qty={}, reason={}, orderId={}, tradeId={})",
+                        playerUuid, itemId, quantity, fallbackReason, orderId, tradeId, ex
+                    )
+                } finally {
+                    onDone()
+                }
+            }
+            return
+        }
+
         ServerSessionGuard.runWithSessionCheck(
             runtime = ServerSessionGuard.minecraftRuntime(server),
             playerUuid = playerUuid,

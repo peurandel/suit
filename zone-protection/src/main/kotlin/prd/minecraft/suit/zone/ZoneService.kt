@@ -22,7 +22,8 @@ import java.util.UUID
 class ZoneService(
     private val db: DatabaseHandle,
     private val snapshotCache: ZoneSnapshotCache,
-    private val shieldCombatEngine: ZoneShieldCombatEngine? = null
+    private val shieldCombatEngine: ZoneShieldCombatEngine? = null,
+    private val duelVerifier: ZoneDuelVerifier = ZoneDuelVerifier.DENY_ALL
 ) {
     // -------------------------------------------------------------------------
     // Zone Creation & Subzone Subdivision (INV-ZONE-005)
@@ -1127,31 +1128,43 @@ class ZoneService(
                 zone.operationalState
             }
 
-            // Prevent defenders from canceling an active SHIELD_ENGAGED, BREACHED, or DUEL_COMBAT state early via MANUAL (INV-ZONE-004)
+            val isAdminOverride = isAdmin && reason == ZoneStateReason.ADMIN_OVERRIDE
+
+            // Audit C-05 / INV-ZONE-004: Protect active SHIELD_ENGAGED, BREACHED, and DUEL_COMBAT from early cancel,
+            // reason overwrite, OR same-state expiry shortening (e.g., 60s siege abortion via `SHIELD_ENGAGED DUEL 1`).
+            // Only exceptions for non-admins:
+            // (1) Active WAR already ended for a WAR_SHIELD_TIMER siege, or
+            // (2) Valid hostile WAR_SHIELD_TIMER -> SHIELD_ENGAGED preempting an active DUEL_COMBAT.
             if ((currentEffectiveState == ZoneOperationalState.SHIELD_ENGAGED ||
                     currentEffectiveState == ZoneOperationalState.BREACHED ||
                     currentEffectiveState == ZoneOperationalState.DUEL_COMBAT) &&
-                targetState != currentEffectiveState &&
-                !(isAdmin && reason == ZoneStateReason.ADMIN_OVERRIDE)
+                !isAdminOverride
             ) {
-                val warAlreadyEnded = (currentEffectiveState == ZoneOperationalState.BREACHED || currentEffectiveState == ZoneOperationalState.SHIELD_ENGAGED) &&
+                val warAlreadyEnded = (currentEffectiveState == ZoneOperationalState.BREACHED ||
+                        currentEffectiveState == ZoneOperationalState.SHIELD_ENGAGED) &&
                     zone.stateReason == ZoneStateReason.WAR_SHIELD_TIMER &&
                     zone.ownerGuildId != null &&
-                    !hasAnyActiveWar(jdbc, zone.ownerGuildId)
-                if (!warAlreadyEnded) {
+                    !hasAnyActiveWar(jdbc, zone.ownerGuildId) &&
+                    targetState != currentEffectiveState
+                val warPreemptingDuel = currentEffectiveState == ZoneOperationalState.DUEL_COMBAT &&
+                    targetState == ZoneOperationalState.SHIELD_ENGAGED &&
+                    reason == ZoneStateReason.WAR_SHIELD_TIMER
+                if (!warAlreadyEnded && !warPreemptingDuel) {
                     return@dbQuery ZoneActionResult.fail(
-                        "진행 중인 ${currentEffectiveState.name} 상태는 종료 시각 이전에 수동으로 해제할 수 없습니다 (INV-ZONE-004)."
+                        "진행 중인 ${currentEffectiveState.name} 상태는 종료 시각 이전에 수동 해제·덮어쓰기·단축할 수 없습니다 (INV-ZONE-004)."
                     )
                 }
             }
 
-            // Subzones inherit siege/combat states from their parent root; forbid non-admin direct siege transitions on subzones!
+            // Subzones inherit siege/combat states from their parent root; forbid non-admin direct siege/duel transitions on subzones!
             if (zone.zoneType == ZoneType.GUILD_SUBZONE &&
-                (targetState == ZoneOperationalState.BREACHED || targetState == ZoneOperationalState.SHIELD_ENGAGED) &&
-                !(isAdmin && reason == ZoneStateReason.ADMIN_OVERRIDE)
+                (targetState == ZoneOperationalState.BREACHED ||
+                        targetState == ZoneOperationalState.SHIELD_ENGAGED ||
+                        targetState == ZoneOperationalState.DUEL_COMBAT) &&
+                !isAdminOverride
             ) {
                 return@dbQuery ZoneActionResult.fail(
-                    "하위 구역(GUILD_SUBZONE)은 직접 ${targetState.name} 상태로 전환할 수 없으며 부모 구역의 방어막 상태를 상속합니다 (INV-ZONE-005)."
+                    "하위 구역(GUILD_SUBZONE)은 직접 ${targetState.name} 상태로 전환할 수 없으며 부모 구역의 상태를 상속합니다 (INV-ZONE-005)."
                 )
             }
 
@@ -1164,10 +1177,10 @@ class ZoneService(
                         if (!isAdmin) return@dbQuery ZoneActionResult.fail("관리자만 ADMIN_OVERRIDE를 사용할 수 있습니다.")
                     }
                     ZoneStateReason.DUEL -> {
-                        if (!isAdmin && (actorUuid == null || !canManageZone(jdbc, actorUuid, false, zone, leaderUuid))) {
-                            return@dbQuery ZoneActionResult.fail("결투 상태 전환 권한이 없습니다.")
-                        }
-                        effectiveDuration = duration ?: DEFAULT_DUEL_DURATION
+                        // Audit C-05: DUEL can NEVER directly set BREACHED or SHIELD_ENGAGED (prevents landlord tenant-loot rugpull & siege bypass).
+                        return@dbQuery ZoneActionResult.fail(
+                            "결투(DUEL) 사유로는 ${targetState.name} 상태를 직접 설정할 수 없습니다. 결투는 검증된 DUEL_COMBAT만 허용됩니다 (INV-ZONE-004, INV-ZONE-005)."
+                        )
                     }
                     ZoneStateReason.WAR_SHIELD_TIMER -> {
                         val ownerGuildId = zone.ownerGuildId
@@ -1212,12 +1225,32 @@ class ZoneService(
                         return@dbQuery ZoneActionResult.fail("길드 함선/거점은 수동으로 ${targetState.name} 전환할 수 없습니다 (INV-ZONE-004).")
                     }
                 }
+            } else if (targetState == ZoneOperationalState.DUEL_COMBAT && !isAdminOverride) {
+                // Audit C-05: Non-admin DUEL_COMBAT requires DUEL reason, verified mutual-duel SPI, no active WAR, and bounded duration.
+                if (reason != ZoneStateReason.DUEL) {
+                    return@dbQuery ZoneActionResult.fail(
+                        "DUEL_COMBAT 상태는 수동(MANUAL)으로 설정할 수 없으며 상호 합의된 결투(DUEL)를 통해서만 진입할 수 있습니다 (INV-ZONE-004)."
+                    )
+                }
+                if (actorUuid == null || !canManageZone(jdbc, actorUuid, false, zone, leaderUuid)) {
+                    return@dbQuery ZoneActionResult.fail("결투 상태 전환 권한이 없습니다.")
+                }
+                if (zone.ownerGuildId != null && hasAnyActiveWar(jdbc, zone.ownerGuildId)) {
+                    return@dbQuery ZoneActionResult.fail("활성 전쟁(WAR) 중인 길드 구역은 결투(DUEL_COMBAT)를 개시할 수 없습니다 (INV-ZONE-004).")
+                }
+                if (!duelVerifier.isMutualDuelAuthorized(zoneId, actorUuid, now)) {
+                    return@dbQuery ZoneActionResult.fail("상호 합의된 유효 결투 계약이 확인되지 않아 DUEL_COMBAT으로 전환할 수 없습니다 (INV-ZONE-004).")
+                }
+                val requestedDuelDuration = duration ?: DEFAULT_DUEL_DURATION
+                if (requestedDuelDuration > MAX_DUEL_DURATION) {
+                    return@dbQuery ZoneActionResult.fail(
+                        "결투(DUEL_COMBAT) 지속 시간은 최대 ${MAX_DUEL_DURATION.toMinutes()}분 이하여야 합니다 (INV-ZONE-004)."
+                    )
+                }
+                effectiveDuration = requestedDuelDuration
             } else {
                 if (!isAdmin && (actorUuid == null || !canManageZone(jdbc, actorUuid, false, zone, leaderUuid))) {
                     return@dbQuery ZoneActionResult.fail("구역 운용 상태를 변경할 권한이 없습니다.")
-                }
-                if (targetState == ZoneOperationalState.DUEL_COMBAT && effectiveDuration == null && !isAdmin) {
-                    effectiveDuration = DEFAULT_DUEL_DURATION
                 }
             }
 
@@ -2145,6 +2178,7 @@ class ZoneService(
         val MAX_BAN_DURATION: Duration = Duration.ofDays(365)
         val MAX_STATE_DURATION: Duration = Duration.ofDays(7)
         val DEFAULT_DUEL_DURATION: Duration = Duration.ofMinutes(30)
+        val MAX_DUEL_DURATION: Duration = Duration.ofHours(2)
 
         const val MAX_ROOT_ZONES_PER_GUILD: Int = 8
         const val MAX_SUBZONES_PER_PARENT: Int = 64

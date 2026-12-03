@@ -21,6 +21,16 @@ object PlayerJoinListener {
 
             val handle = DatabaseManager.handleOrNull()
             if (handle == null) {
+                if (Suit.isProdMode) {
+                    Suit.logger.error(
+                        "Rejecting player join for {} ({}) in PROD mode: database/zone snapshots not ready (fail-closed, C-02)",
+                        username, playerUuid
+                    )
+                    handler.disconnect(
+                        Component.literal("[Suit] 서버 데이터베이스 및 보호구역 동기화가 완료되지 않았습니다. 잠시 후 다시 접속해 주세요.")
+                    )
+                    return@register
+                }
                 Suit.logger.debug("Skipping user join sync for {} ({}): database not ready", username, playerUuid)
                 return@register
             }

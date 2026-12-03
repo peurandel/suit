@@ -132,7 +132,8 @@ class BazaarService(
         ownerUuid: UUID,
         itemId: String,
         quantity: Int,
-        unitPrice: Long
+        unitPrice: Long,
+        idempotencyKey: UUID? = null
     ): BazaarOrderRecord = db.dbQuery {
         require(quantity > 0) { "quantity must be positive" }
         require(unitPrice > 0L) { "unitPrice must be positive" }
@@ -143,12 +144,42 @@ class BazaarService(
         requireActiveItem(conn, itemId)
         ensureUserRow(conn, ownerUuid)
         lockUserBalance(conn, ownerUuid)
+
+        // C-04: Return already-committed order if the same idempotencyKey is retried.
+        if (idempotencyKey != null) {
+            val existing = findCommittedSellOperationTx(conn, ownerUuid, idempotencyKey)
+            if (existing != null) {
+                check(existing.operation == BazaarSellOperationKind.PLACE_SELL_ORDER && existing.orderId != null) {
+                    "Idempotency key $idempotencyKey already used for ${existing.operation}"
+                }
+                return@dbQuery requireNotNull(getOrderTx(conn, existing.orderId)) {
+                    "Committed order ${existing.orderId} missing for idempotency key $idempotencyKey"
+                }
+            }
+        }
+
         val activeCount = countActiveOrdersForOwner(conn, ownerUuid)
         require(activeCount < MAX_ACTIVE_ORDERS_PER_PLAYER) {
             "Active order limit ($MAX_ACTIVE_ORDERS_PER_PLAYER) reached"
         }
         val order = insertOrder(conn, ownerUuid, itemId, OrderSide.SELL, unitPrice, quantity)
         insertEscrowLedger(conn, order.id, ownerUuid, itemId, quantity)
+        if (idempotencyKey != null) {
+            insertSellIdempotencyKey(
+                conn = conn,
+                idempotencyKey = idempotencyKey,
+                ownerUuid = ownerUuid,
+                operation = BazaarSellOperationKind.PLACE_SELL_ORDER,
+                itemId = itemId,
+                requestedQuantity = quantity,
+                filledQuantity = 0,
+                totalEarned = 0L,
+                unfilledQuantity = 0,
+                orderId = order.id,
+                returnSettlementId = null,
+                createdAt = order.createdAt
+            )
+        }
         order
     }
 
@@ -306,7 +337,8 @@ class BazaarService(
         takerUuid: UUID,
         itemId: String,
         requestedQuantity: Int,
-        minUnitPrice: Long? = null
+        minUnitPrice: Long? = null,
+        idempotencyKey: UUID? = null
     ): InstantSellResult = db.dbQuery {
         require(requestedQuantity > 0) { "requestedQuantity must be positive" }
         val conn = jdbc()
@@ -315,6 +347,23 @@ class BazaarService(
 
         ensureUserRow(conn, takerUuid)
         val currentTakerBalance = lockUserBalance(conn, takerUuid)
+
+        // C-04: Return already-committed result if the same idempotencyKey is retried.
+        if (idempotencyKey != null) {
+            val existing = findCommittedSellOperationTx(conn, takerUuid, idempotencyKey)
+            if (existing != null) {
+                check(existing.operation == BazaarSellOperationKind.INSTANT_SELL) {
+                    "Idempotency key $idempotencyKey already used for ${existing.operation}"
+                }
+                return@dbQuery InstantSellResult(
+                    filledQuantity = existing.filledQuantity,
+                    totalEarned = existing.totalEarned,
+                    unfilledQuantity = existing.unfilledQuantity,
+                    trades = emptyList(),
+                    returnReservation = existing.returnReservation
+                )
+            }
+        }
 
         var remainingToSell = requestedQuantity
         var totalFilled = 0
@@ -388,12 +437,68 @@ class BazaarService(
             updateUserBalance(conn, takerUuid, Math.addExact(currentTakerBalance, totalEarned))
         }
 
+        // C-04: Atomically persist a DELIVERING return settlement inside the same DB transaction
+        // so crash/OOM/shutdown between DB commit and inventory return NEVER loses unfilled items.
+        val returnReservation = if (remainingToSell > 0) {
+            val token = UUID.randomUUID()
+            val settlementId = insertDeliveringItemSettlement(
+                conn = conn,
+                ownerUuid = takerUuid,
+                reason = SettlementReason.INSTANT_SELL_RETURN,
+                itemId = itemId,
+                quantity = remainingToSell,
+                orderId = trades.lastOrNull()?.orderId,
+                tradeId = trades.lastOrNull()?.id,
+                deliveryToken = token,
+                reservedAt = fillTime
+            )
+            ItemReservation(
+                settlementId = settlementId,
+                ownerUuid = takerUuid,
+                itemId = itemId,
+                itemAmount = remainingToSell,
+                deliveryToken = token
+            )
+        } else {
+            null
+        }
+
+        if (idempotencyKey != null) {
+            insertSellIdempotencyKey(
+                conn = conn,
+                idempotencyKey = idempotencyKey,
+                ownerUuid = takerUuid,
+                operation = BazaarSellOperationKind.INSTANT_SELL,
+                itemId = itemId,
+                requestedQuantity = requestedQuantity,
+                filledQuantity = totalFilled,
+                totalEarned = totalEarned,
+                unfilledQuantity = remainingToSell,
+                orderId = trades.lastOrNull()?.orderId,
+                returnSettlementId = returnReservation?.settlementId,
+                createdAt = fillTime
+            )
+        }
+
         InstantSellResult(
             filledQuantity = totalFilled,
             totalEarned = totalEarned,
             unfilledQuantity = remainingToSell,
-            trades = trades
+            trades = trades,
+            returnReservation = returnReservation
         )
+    }
+
+    /**
+     * Probes PostgreSQL for a previously committed sell operation by its client-generated [idempotencyKey] (`C-04`).
+     * Used after indeterminate JDBC/socket exceptions to distinguish committed vs rolled-back transactions
+     * so items are NEVER double-refunded after a post-commit network failure.
+     */
+    suspend fun findCommittedSellOperation(
+        ownerUuid: UUID,
+        idempotencyKey: UUID
+    ): CommittedSellOperation? = db.dbQuery {
+        findCommittedSellOperationTx(jdbc(), ownerUuid, idempotencyKey)
     }
 
     /**
@@ -1347,6 +1452,107 @@ class BazaarService(
             }
         }
     }
+
+    private fun insertSellIdempotencyKey(
+        conn: Connection,
+        idempotencyKey: UUID,
+        ownerUuid: UUID,
+        operation: BazaarSellOperationKind,
+        itemId: String,
+        requestedQuantity: Int,
+        filledQuantity: Int,
+        totalEarned: Long,
+        unfilledQuantity: Int,
+        orderId: Long?,
+        returnSettlementId: Long?,
+        createdAt: Instant
+    ) {
+        val sql = """
+            INSERT INTO bazaar_idempotency_keys (
+                idempotency_key, owner_uuid, operation, item_id,
+                requested_quantity, filled_quantity, total_earned, unfilled_quantity,
+                order_id, return_settlement_id, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """.trimIndent()
+        conn.prepareStatement(sql).use { stmt ->
+            stmt.setObject(1, idempotencyKey)
+            stmt.setObject(2, ownerUuid)
+            stmt.setString(3, operation.name)
+            stmt.setString(4, itemId)
+            stmt.setInt(5, requestedQuantity)
+            stmt.setInt(6, filledQuantity)
+            stmt.setLong(7, totalEarned)
+            stmt.setInt(8, unfilledQuantity)
+            if (orderId != null) stmt.setLong(9, orderId) else stmt.setNull(9, Types.BIGINT)
+            if (returnSettlementId != null) stmt.setLong(10, returnSettlementId) else stmt.setNull(10, Types.BIGINT)
+            stmt.setTimestamp(11, Timestamp.from(createdAt))
+            stmt.executeUpdate()
+        }
+    }
+
+    private fun findCommittedSellOperationTx(
+        conn: Connection,
+        ownerUuid: UUID,
+        idempotencyKey: UUID
+    ): CommittedSellOperation? {
+        val sql = """
+            SELECT k.idempotency_key, k.owner_uuid, k.operation, k.item_id,
+                   k.requested_quantity, k.filled_quantity, k.total_earned, k.unfilled_quantity,
+                   k.order_id, k.return_settlement_id,
+                   s.status AS settlement_status, s.item_amount AS settlement_item_amount,
+                   s.delivery_token AS settlement_delivery_token
+            FROM bazaar_idempotency_keys k
+            LEFT JOIN bazaar_settlements s ON s.id = k.return_settlement_id
+            WHERE k.idempotency_key = ? AND k.owner_uuid = ?
+        """.trimIndent()
+        return conn.prepareStatement(sql).use { stmt ->
+            stmt.setObject(1, idempotencyKey)
+            stmt.setObject(2, ownerUuid)
+            stmt.executeQuery().use { rs ->
+                if (!rs.next()) return null
+                val itemId = rs.getString("item_id")
+                val returnSettlementId = rs.getObject("return_settlement_id")?.let { (it as Number).toLong() }
+                val settlementStatus = rs.getString("settlement_status")
+                val deliveryToken = rs.getObject("settlement_delivery_token")?.let { it as UUID }
+                val reservation = if (
+                    returnSettlementId != null &&
+                    settlementStatus == SettlementStatus.DELIVERING.name &&
+                    deliveryToken != null
+                ) {
+                    ItemReservation(
+                        settlementId = returnSettlementId,
+                        ownerUuid = ownerUuid,
+                        itemId = itemId,
+                        itemAmount = rs.getInt("settlement_item_amount"),
+                        deliveryToken = deliveryToken
+                    )
+                } else {
+                    null
+                }
+                CommittedSellOperation(
+                    idempotencyKey = rs.getObject("idempotency_key", UUID::class.java),
+                    ownerUuid = rs.getObject("owner_uuid", UUID::class.java),
+                    operation = BazaarSellOperationKind.valueOf(rs.getString("operation")),
+                    itemId = itemId,
+                    requestedQuantity = rs.getInt("requested_quantity"),
+                    filledQuantity = rs.getInt("filled_quantity"),
+                    totalEarned = rs.getLong("total_earned"),
+                    unfilledQuantity = rs.getInt("unfilled_quantity"),
+                    orderId = rs.getObject("order_id")?.let { (it as Number).toLong() },
+                    returnReservation = reservation
+                )
+            }
+        }
+    }
+
+    private fun getOrderTx(conn: Connection, orderId: Long): BazaarOrderRecord? =
+        conn.prepareStatement("SELECT * FROM bazaar_orders WHERE id = ?").use { stmt ->
+            stmt.setLong(1, orderId)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) rs.toOrderRecord() else null
+            }
+        }
 
     private fun ResultSet.toOrderRecord(): BazaarOrderRecord = BazaarOrderRecord(
         id = getLong("id"),

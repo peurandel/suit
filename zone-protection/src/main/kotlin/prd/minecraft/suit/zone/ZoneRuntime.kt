@@ -22,6 +22,9 @@ object ZoneRuntime {
     @Volatile
     var shieldBatteryCostProvider: ShieldBatteryCostProvider = ShieldBatteryCostProvider.DEFAULT
 
+    @Volatile
+    var duelVerifier: ZoneDuelVerifier = ZoneDuelVerifier.DENY_ALL
+
     private val evictionHandlers = CopyOnWriteArrayList<ZoneEvictionHandler>()
 
     val compositeEvictionHandler: ZoneEvictionHandler = ZoneEvictionHandler { event ->
@@ -46,7 +49,7 @@ object ZoneRuntime {
         snapshotCache.refreshFromDatabase(db)
 
     fun createService(db: DatabaseHandle): ZoneService =
-        ZoneService(db, snapshotCache, shieldCombatEngine)
+        ZoneService(db, snapshotCache, shieldCombatEngine, duelVerifier)
 
     fun resetForShutdown() {
         snapshotCache.reset()

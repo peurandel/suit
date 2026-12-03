@@ -93,6 +93,28 @@ class ZonePolicyEvaluator(
         }
     }
 
+    /**
+     * Resolves the [ZoneStateReason] responsible for the highest-precedence active operational state across
+     * [zone] and its parent hierarchy (`C-05`).
+     */
+    fun effectiveStateReason(zone: ZoneRecord, snapshot: ZoneSnapshot, now: Instant): ZoneStateReason? {
+        val ownExpired = zone.stateExpiresAt != null && !now.isBefore(zone.stateExpiresAt)
+        val ownState = if (ownExpired) ZoneOperationalState.SAFE_HARBOR else zone.operationalState
+        val ownReason = if (ownExpired) null else zone.stateReason
+
+        val parentId = zone.parentZoneId ?: return ownReason
+        val parent = snapshot.zonesById[parentId] ?: return ownReason
+        val parentState = effectiveOperationalState(parent, snapshot, now)
+        val parentReason = effectiveStateReason(parent, snapshot, now)
+
+        val effective = effectiveOperationalState(zone, snapshot, now)
+        return when {
+            parentState == effective && parentReason != null -> parentReason
+            ownState == effective -> ownReason
+            else -> parentReason ?: ownReason
+        }
+    }
+
     fun resolveFlag(zone: ZoneRecord, flag: ZoneFlag, snapshot: ZoneSnapshot): Boolean {
         val virtualFallback = snapshotCache.currentVirtualMothership()
         var current: ZoneRecord? = zone
@@ -230,8 +252,13 @@ class ZonePolicyEvaluator(
 
         val state = effectiveOperationalState(primary, snapshot, now)
 
-        // BREACHED guild zones open containers for raiding/looting (ADR-016)
-        if (state == ZoneOperationalState.BREACHED && primary.zoneType.isGuildOwned()) {
+        // BREACHED guild zones open containers for raiding/looting during genuine sieges/admin overrides (ADR-016),
+        // but NEVER allow DUEL-reasoned states to bypass exclusive tenant EVICTION_GRACE (C-05 defense-in-depth).
+        val effectiveReason = effectiveStateReason(primary, snapshot, now)
+        if (state == ZoneOperationalState.BREACHED &&
+            primary.zoneType.isGuildOwned() &&
+            effectiveReason != ZoneStateReason.DUEL
+        ) {
             return ContainerAccessDecision.AllowFull(primary)
         }
 
