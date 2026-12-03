@@ -1,5 +1,6 @@
 package prd.minecraft.suit.event
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.network.chat.Component
@@ -48,6 +49,8 @@ object PlayerJoinListener {
                         }
                         player.sendSystemMessage(Component.literal(message))
                     }
+                } catch (ex: CancellationException) {
+                    throw ex
                 } catch (ex: Exception) {
                     Suit.logger.error("Failed to sync user join record for {} ({})", username, playerUuid, ex)
                 }

@@ -1,6 +1,13 @@
 -- Explicit rollback plan for V5__create_suit_cores_and_armory.sql (Phase 3A-1 Redesign).
 -- WARNING: Destroys part definitions, physical core ledger, and armory assembly/tuning snapshots.
 
+DELETE FROM parameter_audit_log
+WHERE param_key IN (
+    'suit.armory.default_tuning_fee_coins',
+    'suit.armory.require_zone',
+    'suit.death.part_drop_rate'
+);
+
 DELETE FROM system_parameters
 WHERE param_key IN (
     'suit.armory.default_tuning_fee_coins',

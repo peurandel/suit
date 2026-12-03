@@ -49,14 +49,10 @@ class SocialIffResolver(
 
         if (actorGuilds.isNotEmpty() && targetGuilds.isNotEmpty()) {
             for (ag in actorGuilds) {
-                if (ag in targetGuilds) {
-                    sameGuildOrMerc = true
-                    break
-                }
-            }
-            if (!sameGuildOrMerc) {
-                for (ag in actorGuilds) {
-                    for (tg in targetGuilds) {
+                for (tg in targetGuilds) {
+                    if (ag == tg) {
+                        sameGuildOrMerc = true
+                    } else {
                         when (socialSnapshot.diplomacyBetween(ag, tg)) {
                             DiplomacyStatus.ALLY -> sawAlly = true
                             DiplomacyStatus.WAR -> sawWar = true
@@ -69,9 +65,11 @@ class SocialIffResolver(
         }
 
         // Guild/mercenary/allied zone friendliness is independent of temporary party membership.
-        // If dual affiliation introduces a WAR conflict, ALLY protection is withheld.
-        val isAllied = !sameGuildOrMerc && sawAlly && !sawWar
-        val guildZoneFriendly = sameGuildOrMerc || isAllied
+        // H-04: If dual affiliation introduces a WAR conflict, withhold BOTH sameGuildOrMerc and ALLY protection
+        // so a double-agent serving warring guilds can never gain invincibility.
+        val effectiveSameGuildOrMerc = sameGuildOrMerc && !sawWar
+        val isAllied = !effectiveSameGuildOrMerc && sawAlly && !sawWar
+        val guildZoneFriendly = effectiveSameGuildOrMerc || isAllied
 
         // Priority 1: Same party / squad (even across different or hostile guilds)
         val sharedParty = partySnapshot.sameParty(actorUuid, targetUuid)
@@ -84,8 +82,8 @@ class SocialIffResolver(
             )
         }
 
-        // Priority 2: Same guild or active mercenary contract linking actor and target
-        if (sameGuildOrMerc) {
+        // Priority 2: Same guild or active mercenary contract linking actor and target (without WAR conflict)
+        if (effectiveSameGuildOrMerc) {
             return IffResolution(
                 relation = IffRelation.SAME_GUILD_OR_MERC,
                 friendlyFireBlocked = true,

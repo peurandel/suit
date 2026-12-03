@@ -156,6 +156,35 @@ data class MercenaryContractRecord(
         status == MercenaryContractStatus.ACCEPTED && revokedAt == null && now.isBefore(expiresAt)
 }
 
+data class GuildInvitationRecord(
+    val invitationId: UUID,
+    val guildId: UUID,
+    val inviteeUuid: UUID,
+    val inviterUuid: UUID,
+    val roleId: UUID?,
+    val createdAt: Instant,
+    val expiresAt: Instant
+)
+
+/**
+ * SPI guard executed inside [SocialService.disbandGuild]'s PostgreSQL transaction after
+ * locking `guilds(guildId) FOR UPDATE` and before `DELETE FROM guilds` (`H-05`, `INV-ZONE-005`).
+ *
+ * Returning a non-null message aborts the guild disband; returning `null` permits disbanding
+ * after any necessary dependent cleanup has been performed in the same transaction.
+ */
+fun interface GuildDisbandGuard {
+    fun validateAndPrepareDisband(jdbc: java.sql.Connection, guildId: UUID): String?
+}
+
+/**
+ * Post-commit SPI listener invoked after [SocialService.disbandGuild] commits so downstream
+ * in-memory caches (e.g., `ZoneSnapshotCache`, `ZoneShieldCombatEngine`) synchronize immediately (`H-05`).
+ */
+fun interface GuildDisbandListener {
+    suspend fun onGuildDisbanded(guildId: UUID)
+}
+
 data class SocialActionResult<T>(
     val success: Boolean,
     val message: String,

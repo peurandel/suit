@@ -91,6 +91,7 @@ import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.exosuit.SuitCombatModeController
 import prd.minecraft.suit.exosuit.SuitFlightController
+import prd.minecraft.suit.social.SocialRuntime
 import prd.minecraft.suit.zone.BoundaryActionKind
 import prd.minecraft.suit.zone.ContainerAccessDecision
 import prd.minecraft.suit.zone.EntryDecision
@@ -1043,6 +1044,7 @@ object ZoneEnforcementController {
             }
             if (tickCounter % 100 == 0) {
                 flushDirtyShieldCheckpoints()
+                reconcileDirtySnapshots()
             }
             if (tickCounter % 600 == 0) {
                 triggerAsyncLeaseEvictions()
@@ -1493,13 +1495,38 @@ object ZoneEnforcementController {
         return result.values.toList()
     }
 
+    private val snapshotReconcileInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun reconcileDirtySnapshots() {
+        if (Suit.isShuttingDown) return
+        val socialDirty = SocialRuntime.snapshotCache.isDirty()
+        val zoneDirty = ZoneRuntime.snapshotCache.isDirty()
+        if (!socialDirty && !zoneDirty) return
+        val handle = DatabaseManager.handleOrNull() ?: return
+        if (!snapshotReconcileInFlight.compareAndSet(false, true)) return
+        Suit.ioScope.launch {
+            try {
+                if (socialDirty) {
+                    SocialRuntime.snapshotCache.reconcileIfDirty(handle)
+                }
+                if (zoneDirty) {
+                    ZoneRuntime.snapshotCache.reconcileIfDirty(handle)
+                }
+            } finally {
+                snapshotReconcileInFlight.set(false)
+            }
+        }
+    }
+
     private fun triggerAsyncLeaseEvictions() {
         if (Suit.isShuttingDown) return
         val handle = DatabaseManager.handleOrNull() ?: return
         Suit.ioScope.launch {
-            runCatching {
+            try {
                 ZoneRuntime.createService(handle).dispatchExpiredLeaseEvictions(ZoneRuntime.compositeEvictionHandler)
-            }.onFailure { ex ->
+            } catch (ex: kotlinx.coroutines.CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
                 Suit.logger.error("Failed to dispatch expired zone lease evictions", ex)
             }
         }

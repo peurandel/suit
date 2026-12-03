@@ -183,7 +183,8 @@ class AuditCriticalBatch2ZonePostgresIntegrationTest {
         users.upsertOnJoin(attacker, "C08Attacker")
 
         val guildA = socialService.createGuild(leaderA, "AegisGuild", "AEG").data!!
-        assertTrue(socialService.addMember(leaderA, guildA.guildId, memberA).success)
+        assertTrue(socialService.inviteToGuild(leaderA, guildA.guildId, memberA).success)
+        assertTrue(socialService.acceptGuildInvite(memberA, guildA.guildId).success)
         val guildAlly = socialService.createGuild(allyLeader, "AllyGuild", "ALY").data!!
         val guildEnemy = socialService.createGuild(attacker, "EnemyGuild", "ENM").data!!
 

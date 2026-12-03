@@ -6,6 +6,12 @@ DROP INDEX IF EXISTS idx_armory_deliveries_owner_status;
 DROP INDEX IF EXISTS uq_armory_deliveries_idempotency_key;
 DROP TABLE IF EXISTS armory_deliveries;
 
+DELETE FROM parameter_audit_log
+WHERE param_key IN (
+    'suit.legacy_direct_buy_enabled',
+    'mothership.safezone.protect_blocks'
+);
+
 DELETE FROM system_parameters
 WHERE param_key IN (
     'suit.legacy_direct_buy_enabled',

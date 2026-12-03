@@ -206,6 +206,8 @@ class SuitArmoryPostgresConcurrencyIntegrationTest {
             muzzlePartId = SuitPartCatalog.MUZZLE_ETC_RAIL_ID
         )
         val sealedSuit = armory.assembleSuitFromCore(pilot, sealedCore.coreUuid, sealedAssembly)!!
+        val sealedRes = suitService.reserveSuitDelivery(pilot, sealedSuit.suitUuid)!!
+        assertTrue(suitService.finishSuitDelivery(sealedRes.suitUuid, sealedRes.deliveryToken, delivered = true))
         assertTrue(sealedSuit.sealed)
         assertEquals(
             SuitTuneResult.Sealed,
@@ -222,6 +224,8 @@ class SuitArmoryPostgresConcurrencyIntegrationTest {
             muzzlePartId = SuitPartCatalog.MUZZLE_ETC_RAIL_ID
         )
         val mutableSuit = armory.assembleSuitFromCore(pilot, mutableCore.coreUuid, initialAssembly)!!
+        val mutableRes = suitService.reserveSuitDelivery(pilot, mutableSuit.suitUuid)!!
+        assertTrue(suitService.finishSuitDelivery(mutableRes.suitUuid, mutableRes.deliveryToken, delivered = true))
         val tunedAssembly = SuitAssemblyComposer.compose(
             corePartId = SuitPartCatalog.CORE_STANDARD_MK1_ID,
             armorPartId = SuitPartCatalog.ARMOR_SPACED_HULL_ID,

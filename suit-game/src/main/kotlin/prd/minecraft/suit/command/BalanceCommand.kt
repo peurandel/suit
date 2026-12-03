@@ -1,6 +1,7 @@
 package prd.minecraft.suit.command
 
 import com.mojang.brigadier.CommandDispatcher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
@@ -41,6 +42,8 @@ object BalanceCommand {
                                     )
                                 }
                             }
+                        } catch (ex: CancellationException) {
+                            throw ex
                         } catch (ex: Exception) {
                             Suit.logger.error("Failed to fetch balance for {}", playerUuid, ex)
                             BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {

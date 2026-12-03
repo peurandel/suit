@@ -1,11 +1,14 @@
 package prd.minecraft.suit.zone
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.slf4j.LoggerFactory
 import prd.minecraft.suit.database.DatabaseHandle
 import java.sql.Connection
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -266,6 +269,7 @@ data class ZoneSnapshot(
 class ZoneSnapshotCache {
     private val current = AtomicReference(ZoneSnapshot())
     private val refreshMutex = Mutex()
+    private val dirty = AtomicBoolean(false)
     private val publishListeners = java.util.concurrent.CopyOnWriteArrayList<(ZoneSnapshot) -> Unit>()
 
     @Volatile
@@ -283,8 +287,15 @@ class ZoneSnapshotCache {
 
     fun snapshot(): ZoneSnapshot = current.get()
 
+    fun isDirty(): Boolean = dirty.get()
+
+    fun markDirty() {
+        dirty.set(true)
+    }
+
     fun publish(snapshot: ZoneSnapshot) {
         current.set(snapshot)
+        dirty.set(false)
         for (listener in publishListeners) {
             listener(snapshot)
         }
@@ -295,15 +306,44 @@ class ZoneSnapshotCache {
     }
 
     suspend fun refreshFromDatabase(db: DatabaseHandle): ZoneSnapshot = refreshMutex.withLock {
-        val loaded = db.dbQuery {
-            val jdbc = connection.connection as Connection
-            loadSnapshotFromConnection(jdbc)
+        dirty.set(false)
+        try {
+            val loaded = db.dbQuery {
+                val jdbc = connection.connection as Connection
+                loadSnapshotFromConnection(jdbc)
+            }
+            publish(loaded)
+            loaded
+        } catch (ex: Throwable) {
+            dirty.set(true)
+            throw ex
         }
-        publish(loaded)
-        loaded
+    }
+
+    /**
+     * Best-effort post-commit refresh (`M-17`): if a transient DB failure occurs after commit,
+     * marks the cache dirty so periodic [reconcileIfDirty] heals it automatically instead of
+     * leaving deleted zones, bans, revoked leases, or `BREACHED` state stale indefinitely.
+     */
+    suspend fun refreshBestEffort(db: DatabaseHandle): Boolean = try {
+        refreshFromDatabase(db)
+        true
+    } catch (ex: CancellationException) {
+        dirty.set(true)
+        throw ex
+    } catch (ex: Exception) {
+        dirty.set(true)
+        logger.warn("ZoneSnapshotCache refresh failed; marked dirty for periodic reconciliation", ex)
+        false
+    }
+
+    suspend fun reconcileIfDirty(db: DatabaseHandle): Boolean {
+        if (!dirty.get()) return false
+        return refreshBestEffort(db)
     }
 
     companion object {
+        private val logger = LoggerFactory.getLogger(ZoneSnapshotCache::class.java)
         /**
          * Loads a point-in-time consistent [ZoneSnapshot] under `REPEATABLE READ READ ONLY`.
          * Must be invoked as the first statement of a PostgreSQL transaction.

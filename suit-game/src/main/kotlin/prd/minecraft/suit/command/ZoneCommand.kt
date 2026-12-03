@@ -5,6 +5,7 @@ import com.mojang.brigadier.arguments.BoolArgumentType
 import com.mojang.brigadier.arguments.IntegerArgumentType
 import com.mojang.brigadier.arguments.LongArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
@@ -525,25 +526,23 @@ object ZoneCommand {
         val server = source.server
         val actorUuid = player.uuid
 
-        Suit.ioScope.launch {
-            val res = runCatching {
-                ZoneRuntime.createService(handle).createRootZone(
-                    actorUuid = actorUuid,
-                    isAdmin = isAdmin,
-                    rawZoneKey = key,
-                    rawDisplayName = key,
-                    zoneType = zoneType,
-                    dimensionId = dimId,
-                    bounds = bounds,
-                    ownerGuildId = ownerGuildId
-                )
-            }.getOrElse { ex ->
-                Suit.logger.error("Failed to create zone {}", key, ex)
-                prd.minecraft.suit.zone.ZoneActionResult.fail("구역 생성 중 오류가 발생했습니다.")
-            }
-            sendValidatedMessage(server, player, res.success, res.message)
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to create zone $key",
+            errorUserMessage = "구역 생성 중 오류가 발생했습니다."
+        ) {
+            ZoneRuntime.createService(handle).createRootZone(
+                actorUuid = actorUuid,
+                isAdmin = isAdmin,
+                rawZoneKey = key,
+                rawDisplayName = key,
+                zoneType = zoneType,
+                dimensionId = dimId,
+                bounds = bounds,
+                ownerGuildId = ownerGuildId
+            )
         }
-        return 1
     }
 
     private fun handleSubzone(
@@ -568,24 +567,22 @@ object ZoneCommand {
         val server = source.server
         val actorUuid = player.uuid
 
-        Suit.ioScope.launch {
-            val res = runCatching {
-                ZoneRuntime.createService(handle).createSubzone(
-                    actorUuid = actorUuid,
-                    isAdmin = isAdmin,
-                    parentZoneId = parent.zoneId,
-                    rawZoneKey = key,
-                    rawDisplayName = key,
-                    subzoneRole = role,
-                    bounds = bounds
-                )
-            }.getOrElse { ex ->
-                Suit.logger.error("Failed to create subzone {}", key, ex)
-                prd.minecraft.suit.zone.ZoneActionResult.fail("하위 구역 생성 중 오류가 발생했습니다.")
-            }
-            sendValidatedMessage(server, player, res.success, res.message)
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to create subzone $key",
+            errorUserMessage = "하위 구역 생성 중 오류가 발생했습니다."
+        ) {
+            ZoneRuntime.createService(handle).createSubzone(
+                actorUuid = actorUuid,
+                isAdmin = isAdmin,
+                parentZoneId = parent.zoneId,
+                rawZoneKey = key,
+                rawDisplayName = key,
+                subzoneRole = role,
+                bounds = bounds
+            )
         }
-        return 1
     }
 
     private fun handleDelete(source: CommandSourceStack, key: String): Int {
@@ -597,12 +594,14 @@ object ZoneCommand {
         val server = source.server
         val actorUuid = player.uuid
 
-        Suit.ioScope.launch {
-            val res = runCatching { ZoneRuntime.createService(handle).deleteZone(actorUuid, isAdmin, zone.zoneId) }
-                .getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("구역 삭제 중 오류가 발생했습니다.") }
-            sendValidatedMessage(server, player, res.success, res.message)
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to delete zone $key",
+            errorUserMessage = "구역 삭제 중 오류가 발생했습니다."
+        ) {
+            ZoneRuntime.createService(handle).deleteZone(actorUuid, isAdmin, zone.zoneId)
         }
-        return 1
     }
 
     private fun handleFlag(source: CommandSourceStack, key: String, rawFlag: String, rawValue: String): Int {
@@ -618,12 +617,14 @@ object ZoneCommand {
         val server = source.server
         val actorUuid = player.uuid
 
-        Suit.ioScope.launch {
-            val res = runCatching { ZoneRuntime.createService(handle).setFlag(actorUuid, isAdmin, zone.zoneId, flag, value) }
-                .getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("플래그 설정 중 오류가 발생했습니다.") }
-            sendValidatedMessage(server, player, res.success, res.message)
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to set flag $flag on zone $key",
+            errorUserMessage = "플래그 설정 중 오류가 발생했습니다."
+        ) {
+            ZoneRuntime.createService(handle).setFlag(actorUuid, isAdmin, zone.zoneId, flag, value)
         }
-        return 1
     }
 
     internal fun parsePermissionMask(rawPermissions: String): Long? {
@@ -692,35 +693,36 @@ object ZoneCommand {
         val server = source.server
         val actorUuid = player.uuid
 
-        Suit.ioScope.launch {
-            val res = runCatching {
-                val svc = ZoneRuntime.createService(handle)
-                if (isRemove) {
-                    svc.removeAcl(
-                        actorUuid = actorUuid,
-                        isAdmin = isAdmin,
-                        zoneId = zone.zoneId,
-                        subjectType = subjectType,
-                        subjectId = subjectId,
-                        subjectSubId = null,
-                        effect = null
-                    )
-                } else {
-                    svc.setAcl(
-                        actorUuid = actorUuid,
-                        isAdmin = isAdmin,
-                        zoneId = zone.zoneId,
-                        subjectType = subjectType,
-                        subjectId = subjectId,
-                        subjectSubId = null,
-                        permissionsMask = mask,
-                        effect = effect!!
-                    )
-                }
-            }.getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("구역 ACL 처리 중 오류가 발생했습니다.") }
-            sendValidatedMessage(server, player, res.success, res.message)
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to update ACL on zone $key",
+            errorUserMessage = "구역 ACL 처리 중 오류가 발생했습니다."
+        ) {
+            val svc = ZoneRuntime.createService(handle)
+            if (isRemove) {
+                svc.removeAcl(
+                    actorUuid = actorUuid,
+                    isAdmin = isAdmin,
+                    zoneId = zone.zoneId,
+                    subjectType = subjectType,
+                    subjectId = subjectId,
+                    subjectSubId = null,
+                    effect = null
+                )
+            } else {
+                svc.setAcl(
+                    actorUuid = actorUuid,
+                    isAdmin = isAdmin,
+                    zoneId = zone.zoneId,
+                    subjectType = subjectType,
+                    subjectId = subjectId,
+                    subjectSubId = null,
+                    permissionsMask = mask,
+                    effect = effect!!
+                )
+            }
         }
-        return 1
     }
 
     private fun handleState(
@@ -742,20 +744,21 @@ object ZoneCommand {
         val server = source.server
         val actorUuid = player.uuid
 
-        Suit.ioScope.launch {
-            val res = runCatching {
-                ZoneRuntime.createService(handle).transitionOperationalState(
-                    actorUuid = actorUuid,
-                    isAdmin = isAdmin,
-                    zoneId = zone.zoneId,
-                    targetState = state,
-                    reason = reason,
-                    duration = minutes?.let { Duration.ofMinutes(it.toLong()) }
-                )
-            }.getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("구역 상태 전환 중 오류가 발생했습니다.") }
-            sendValidatedMessage(server, player, res.success, res.message)
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to transition operational state on zone $key",
+            errorUserMessage = "구역 상태 전환 중 오류가 발생했습니다."
+        ) {
+            ZoneRuntime.createService(handle).transitionOperationalState(
+                actorUuid = actorUuid,
+                isAdmin = isAdmin,
+                zoneId = zone.zoneId,
+                targetState = state,
+                reason = reason,
+                duration = minutes?.let { Duration.ofMinutes(it.toLong()) }
+            )
         }
-        return 1
     }
 
     private fun handleShield(
@@ -773,20 +776,21 @@ object ZoneCommand {
         val server = source.server
         val actorUuid = player.uuid
 
-        Suit.ioScope.launch {
-            val res = runCatching {
-                ZoneRuntime.createService(handle).scheduleShieldWindow(
-                    actorUuid = actorUuid,
-                    isAdmin = isAdmin,
-                    zoneId = zone.zoneId,
-                    dayMask = dayMask,
-                    startMinuteUtc = startMinuteUtc,
-                    durationMinutes = durationMinutes
-                )
-            }.getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("방어막 시간대 예약 중 오류가 발생했습니다.") }
-            sendValidatedMessage(server, player, res.success, res.message)
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to schedule shield window for zone $key",
+            errorUserMessage = "방어막 시간대 예약 중 오류가 발생했습니다."
+        ) {
+            ZoneRuntime.createService(handle).scheduleShieldWindow(
+                actorUuid = actorUuid,
+                isAdmin = isAdmin,
+                zoneId = zone.zoneId,
+                dayMask = dayMask,
+                startMinuteUtc = startMinuteUtc,
+                durationMinutes = durationMinutes
+            )
         }
-        return 1
     }
 
     private fun handleShieldStatus(source: CommandSourceStack, key: String): Int {
@@ -854,32 +858,33 @@ object ZoneCommand {
         val actorUuid = player.uuid
         val costProvider = ZoneRuntime.shieldBatteryCostProvider
 
-        Suit.ioScope.launch {
-            val res = runCatching {
-                ZoneRuntime.createService(handle).rechargeShieldBattery(
-                    actorUuid = actorUuid,
-                    isAdmin = isAdmin,
-                    zoneId = root.zoneId,
-                    requestedHp = requestedHp,
-                    costProvider = costProvider
-                )
-            }.getOrElse { ex ->
-                Suit.logger.error("Failed to recharge shield battery for zone {}", root.zoneKey, ex)
-                prd.minecraft.suit.zone.ZoneActionResult.fail("실드 배터리 충전 중 오류가 발생했습니다.")
-            }
-            val runtime = ServerSessionGuard.minecraftRuntime(server)
-            ServerSessionGuard.runOnValidatedSession(runtime, actorUuid, player) { livePlayer ->
-                val color = if (res.success) ChatFormatting.AQUA else ChatFormatting.RED
-                livePlayer.sendSystemMessage(Component.literal("[Zone] ${res.message}").withStyle(color))
-                if (res.success && res.data?.rebootedState != null) {
-                    livePlayer.level().playSound(
-                        null, livePlayer.x, livePlayer.y, livePlayer.z,
-                        SoundEvents.BEACON_ACTIVATE, SoundSource.BLOCKS, 1.2f, 1.1f
-                    )
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to recharge shield battery for zone ${root.zoneKey}",
+            errorUserMessage = "실드 배터리 충전 중 오류가 발생했습니다.",
+            onResult = { srv, p, res ->
+                val runtime = ServerSessionGuard.minecraftRuntime(srv)
+                ServerSessionGuard.runOnValidatedSession(runtime, actorUuid, p) { livePlayer ->
+                    val color = if (res.success) ChatFormatting.AQUA else ChatFormatting.RED
+                    livePlayer.sendSystemMessage(Component.literal("[Zone] ${res.message}").withStyle(color))
+                    if (res.success && res.data?.rebootedState != null) {
+                        livePlayer.level().playSound(
+                            null, livePlayer.x, livePlayer.y, livePlayer.z,
+                            SoundEvents.BEACON_ACTIVATE, SoundSource.BLOCKS, 1.2f, 1.1f
+                        )
+                    }
                 }
             }
+        ) {
+            ZoneRuntime.createService(handle).rechargeShieldBattery(
+                actorUuid = actorUuid,
+                isAdmin = isAdmin,
+                zoneId = root.zoneId,
+                requestedHp = requestedHp,
+                costProvider = costProvider
+            )
         }
-        return 1
     }
 
     private fun handleShieldConfig(
@@ -898,23 +903,21 @@ object ZoneCommand {
         val server = source.server
         val actorUuid = player.uuid
 
-        Suit.ioScope.launch {
-            val res = runCatching {
-                ZoneRuntime.createService(handle).configureShieldParams(
-                    actorUuid = actorUuid,
-                    isAdmin = isAdmin,
-                    zoneId = root.zoneId,
-                    maxHp = maxHp,
-                    currentHp = maxHp,
-                    invulnerable = invulnerable
-                )
-            }.getOrElse { ex ->
-                Suit.logger.error("Failed to configure shield params for zone {}", root.zoneKey, ex)
-                prd.minecraft.suit.zone.ZoneActionResult.fail("방어막 구성 변경 중 오류가 발생했습니다.")
-            }
-            sendValidatedMessage(server, player, res.success, res.message)
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to configure shield params for zone ${root.zoneKey}",
+            errorUserMessage = "방어막 구성 변경 중 오류가 발생했습니다."
+        ) {
+            ZoneRuntime.createService(handle).configureShieldParams(
+                actorUuid = actorUuid,
+                isAdmin = isAdmin,
+                zoneId = root.zoneId,
+                maxHp = maxHp,
+                currentHp = maxHp,
+                invulnerable = invulnerable
+            )
         }
-        return 1
     }
 
     private fun formatMinuteUtc(minuteOfDay: Int): String {
@@ -943,22 +946,26 @@ object ZoneCommand {
         val grace = graceMinutes?.let { Duration.ofMinutes(it.toLong()) }
             ?: if (leaseType.isExclusiveSubzoneLease()) prd.minecraft.suit.zone.ZoneService.DEFAULT_EVICTION_GRACE else Duration.ZERO
 
-        Suit.ioScope.launch {
-            val res = runCatching {
-                ZoneRuntime.createService(handle).grantLease(
-                    actorUuid = actorUuid,
-                    isAdmin = isAdmin,
-                    zoneId = zone.zoneId,
-                    tenantUuid = targetUuid,
-                    leaseType = leaseType,
-                    duration = Duration.ofMinutes(minutes.toLong()),
-                    graceDuration = grace
-                )
-            }.getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("임대/승선권 발급 중 오류가 발생했습니다.") }
-            val detail = if (res.success && res.data != null) "${res.message} (leaseId=${res.data!!.leaseId})" else res.message
-            sendValidatedMessage(server, player, res.success, detail)
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to grant lease on zone $key",
+            errorUserMessage = "임대/승선권 발급 중 오류가 발생했습니다.",
+            onResult = { srv, p, res ->
+                val detail = if (res.success && res.data != null) "${res.message} (leaseId=${res.data!!.leaseId})" else res.message
+                sendValidatedMessage(srv, p, res.success, detail)
+            }
+        ) {
+            ZoneRuntime.createService(handle).grantLease(
+                actorUuid = actorUuid,
+                isAdmin = isAdmin,
+                zoneId = zone.zoneId,
+                tenantUuid = targetUuid,
+                leaseType = leaseType,
+                duration = Duration.ofMinutes(minutes.toLong()),
+                graceDuration = grace
+            )
         }
-        return 1
     }
 
     private fun handleLeaseRevoke(source: CommandSourceStack, rawLeaseId: String): Int {
@@ -970,12 +977,14 @@ object ZoneCommand {
         val server = source.server
         val actorUuid = player.uuid
 
-        Suit.ioScope.launch {
-            val res = runCatching { ZoneRuntime.createService(handle).revokeLease(actorUuid, isAdmin, leaseId) }
-                .getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("임대 해지 중 오류가 발생했습니다.") }
-            sendValidatedMessage(server, player, res.success, res.message)
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to revoke lease $leaseId",
+            errorUserMessage = "임대 해지 중 오류가 발생했습니다."
+        ) {
+            ZoneRuntime.createService(handle).revokeLease(actorUuid, isAdmin, leaseId)
         }
-        return 1
     }
 
     private fun handleBan(
@@ -994,20 +1003,21 @@ object ZoneCommand {
         val actorUuid = player.uuid
         val targetUuid = target.uuid
 
-        Suit.ioScope.launch {
-            val res = runCatching {
-                ZoneRuntime.createService(handle).banPlayer(
-                    actorUuid = actorUuid,
-                    isAdmin = isAdmin,
-                    zoneId = zone.zoneId,
-                    targetUserUuid = targetUuid,
-                    reason = reason,
-                    duration = minutes?.let { Duration.ofMinutes(it.toLong()) }
-                )
-            }.getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("출입 금지 설정 중 오류가 발생했습니다.") }
-            sendValidatedMessage(server, player, res.success, res.message)
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to ban player $targetUuid from zone $key",
+            errorUserMessage = "출입 금지 설정 중 오류가 발생했습니다."
+        ) {
+            ZoneRuntime.createService(handle).banPlayer(
+                actorUuid = actorUuid,
+                isAdmin = isAdmin,
+                zoneId = zone.zoneId,
+                targetUserUuid = targetUuid,
+                reason = reason,
+                duration = minutes?.let { Duration.ofMinutes(it.toLong()) }
+            )
         }
-        return 1
     }
 
     private fun handleUnban(source: CommandSourceStack, key: String, target: ServerPlayer): Int {
@@ -1020,11 +1030,39 @@ object ZoneCommand {
         val actorUuid = player.uuid
         val targetUuid = target.uuid
 
+        return launchZoneWrite(
+            server = server,
+            player = player,
+            errorLog = "Failed to unban player $targetUuid from zone $key",
+            errorUserMessage = "출입 금지 해제 중 오류가 발생했습니다."
+        ) {
+            ZoneRuntime.createService(handle).unbanPlayer(actorUuid, isAdmin, zone.zoneId, targetUuid)
+        }
+    }
+
+    private inline fun <T> launchZoneWrite(
+        server: net.minecraft.server.MinecraftServer,
+        player: ServerPlayer,
+        errorLog: String,
+        errorUserMessage: String,
+        crossinline onResult: (net.minecraft.server.MinecraftServer, ServerPlayer, prd.minecraft.suit.zone.ZoneActionResult<T>) -> Unit = { s, p, r ->
+            sendValidatedMessage(s, p, r.success, r.message)
+        },
+        crossinline block: suspend () -> prd.minecraft.suit.zone.ZoneActionResult<T>
+    ): Int {
+        if (Suit.isShuttingDown) {
+            return failSync(player, "서버가 종료 중이어서 구역 변경을 처리할 수 없습니다.")
+        }
         Suit.ioScope.launch {
-            val res = runCatching {
-                ZoneRuntime.createService(handle).unbanPlayer(actorUuid, isAdmin, zone.zoneId, targetUuid)
-            }.getOrElse { prd.minecraft.suit.zone.ZoneActionResult.fail("출입 금지 해제 중 오류가 발생했습니다.") }
-            sendValidatedMessage(server, player, res.success, res.message)
+            val res = try {
+                block()
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Suit.logger.error(errorLog, ex)
+                prd.minecraft.suit.zone.ZoneActionResult.fail(errorUserMessage)
+            }
+            onResult(server, player, res)
         }
         return 1
     }

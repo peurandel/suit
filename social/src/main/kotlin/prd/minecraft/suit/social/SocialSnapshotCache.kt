@@ -1,11 +1,14 @@
 package prd.minecraft.suit.social
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.slf4j.LoggerFactory
 import prd.minecraft.suit.database.DatabaseHandle
 import java.sql.Connection
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 data class GuildMemberSnapshot(
@@ -101,27 +104,66 @@ data class SocialSnapshot(
 class SocialSnapshotCache {
     private val current = AtomicReference(SocialSnapshot())
     private val refreshMutex = Mutex()
+    private val dirty = AtomicBoolean(false)
 
     fun snapshot(): SocialSnapshot = current.get()
 
+    fun isDirty(): Boolean = dirty.get()
+
+    fun markDirty() {
+        dirty.set(true)
+    }
+
     fun publish(snapshot: SocialSnapshot) {
         current.set(snapshot)
+        dirty.set(false)
     }
 
     fun reset() {
         current.set(SocialSnapshot())
+        dirty.set(false)
     }
 
     suspend fun refreshFromDatabase(db: DatabaseHandle): SocialSnapshot = refreshMutex.withLock {
-        val loaded = db.dbQuery {
-            val jdbc = connection.connection as Connection
-            loadSnapshotFromConnection(jdbc)
+        dirty.set(false)
+        try {
+            val loaded = db.dbQuery {
+                val jdbc = connection.connection as Connection
+                loadSnapshotFromConnection(jdbc)
+            }
+            current.set(loaded)
+            loaded
+        } catch (ex: Throwable) {
+            dirty.set(true)
+            throw ex
         }
-        current.set(loaded)
-        loaded
+    }
+
+    /**
+     * Best-effort post-commit refresh (`M-01`): if a transient DB failure occurs after commit,
+     * marks the cache dirty so periodic [reconcileIfDirty] heals it automatically instead of
+     * leaving permissions/IFF permanently stale or failing an already-committed mutation.
+     */
+    suspend fun refreshBestEffort(db: DatabaseHandle): Boolean = try {
+        refreshFromDatabase(db)
+        true
+    } catch (ex: CancellationException) {
+        dirty.set(true)
+        throw ex
+    } catch (ex: Exception) {
+        dirty.set(true)
+        logger.warn("SocialSnapshotCache refresh failed; marked dirty for periodic reconciliation", ex)
+        false
+    }
+
+    suspend fun reconcileIfDirty(db: DatabaseHandle): Boolean {
+        if (!dirty.get()) return false
+        return refreshBestEffort(db)
     }
 
     companion object {
+        private val logger = LoggerFactory.getLogger(SocialSnapshotCache::class.java)
+
         internal fun loadSnapshotFromConnection(jdbc: Connection): SocialSnapshot {
             // Guarantee point-in-time consistency across all 5 social tables in a single snapshot.
             jdbc.createStatement().use { stmt ->

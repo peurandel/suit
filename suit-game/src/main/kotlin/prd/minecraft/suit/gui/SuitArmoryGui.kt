@@ -3,6 +3,7 @@ package prd.minecraft.suit.gui
 import eu.pb4.sgui.api.ClickType
 import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -864,6 +865,8 @@ class SuitArmoryGui private constructor(
                                 packageType = ArmoryDeliveryPackageType.ROLLBACK_ESCROW
                             )
                             true
+                        } catch (ex: CancellationException) {
+                            throw ex
                         } catch (ex: Exception) {
                             Suit.logger.error(
                                 "CRITICAL: Failed to persist ROLLBACK_ESCROW overflow ({} items, json={}) for {}",

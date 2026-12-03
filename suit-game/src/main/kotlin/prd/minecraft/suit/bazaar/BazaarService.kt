@@ -208,6 +208,7 @@ class BazaarService(
         val trades = mutableListOf<BazaarTradeRecord>()
         val fillTime = clock.instant()
         var stoppedByBalance = false
+        var lastBatchOrder: BazaarOrderRecord? = null
 
         while (remainingToBuy > 0 && !stoppedByBalance) {
             val orders = lockActiveOrders(
@@ -217,9 +218,11 @@ class BazaarService(
                 maxUnitPrice = maxUnitPrice,
                 minUnitPrice = null,
                 excludeOwnerUuid = takerUuid,
+                afterOrder = lastBatchOrder,
                 limit = ORDER_MATCH_BATCH_SIZE
             )
             if (orders.isEmpty()) break
+            lastBatchOrder = orders.last()
 
             var batchFilled = 0
             for (order in orders) {
@@ -370,6 +373,7 @@ class BazaarService(
         var totalEarned = 0L
         val trades = mutableListOf<BazaarTradeRecord>()
         val fillTime = clock.instant()
+        var lastBatchOrder: BazaarOrderRecord? = null
 
         while (remainingToSell > 0) {
             val orders = lockActiveOrders(
@@ -379,9 +383,11 @@ class BazaarService(
                 maxUnitPrice = null,
                 minUnitPrice = minUnitPrice,
                 excludeOwnerUuid = takerUuid,
+                afterOrder = lastBatchOrder,
                 limit = ORDER_MATCH_BATCH_SIZE
             )
             if (orders.isEmpty()) break
+            lastBatchOrder = orders.last()
 
             var batchFilled = 0
             for (order in orders) {
@@ -1127,7 +1133,7 @@ class BazaarService(
     }
 
     private fun lockUserBalance(conn: Connection, userUuid: UUID): Long {
-        conn.prepareStatement("SELECT balance FROM users WHERE uuid = ? FOR UPDATE").use { stmt ->
+        conn.prepareStatement("SELECT balance FROM users WHERE uuid = ? FOR NO KEY UPDATE").use { stmt ->
             stmt.setObject(1, userUuid)
             stmt.executeQuery().use { rs ->
                 check(rs.next()) { "User not found: $userUuid" }
@@ -1257,13 +1263,19 @@ class BazaarService(
         maxUnitPrice: Long?,
         minUnitPrice: Long?,
         excludeOwnerUuid: UUID? = null,
+        afterOrder: BazaarOrderRecord? = null,
         limit: Int = ORDER_MATCH_BATCH_SIZE
     ): List<BazaarOrderRecord> {
         val priceOrder = if (side == OrderSide.SELL) "ASC" else "DESC"
+        val priceCmp = if (side == OrderSide.SELL) ">" else "<"
         val filterClause = buildString {
             if (excludeOwnerUuid != null) append(" AND owner_uuid <> ?")
             if (maxUnitPrice != null) append(" AND unit_price <= ?")
             if (minUnitPrice != null) append(" AND unit_price >= ?")
+            if (afterOrder != null) {
+                // H-03: Strictly monotonic keyset cursor eliminates multi-batch AB-BA deadlocks (40P01)
+                append(" AND (unit_price $priceCmp ? OR (unit_price = ? AND (created_at > ? OR (created_at = ? AND id > ?))))")
+            }
         }
         val sql = """
             SELECT *
@@ -1281,6 +1293,14 @@ class BazaarService(
             if (excludeOwnerUuid != null) stmt.setObject(idx++, excludeOwnerUuid)
             if (maxUnitPrice != null) stmt.setLong(idx++, maxUnitPrice)
             if (minUnitPrice != null) stmt.setLong(idx++, minUnitPrice)
+            if (afterOrder != null) {
+                val ts = Timestamp.from(afterOrder.createdAt)
+                stmt.setLong(idx++, afterOrder.unitPrice)
+                stmt.setLong(idx++, afterOrder.unitPrice)
+                stmt.setTimestamp(idx++, ts)
+                stmt.setTimestamp(idx++, ts)
+                stmt.setLong(idx++, afterOrder.id)
+            }
             stmt.setInt(idx, limit.coerceAtLeast(1))
             stmt.executeQuery().use { rs ->
                 buildList {

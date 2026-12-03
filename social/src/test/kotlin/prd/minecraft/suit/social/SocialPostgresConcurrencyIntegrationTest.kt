@@ -116,9 +116,13 @@ class SocialPostgresConcurrencyIntegrationTest {
             leader to service.createGuild(leader, "Faction_$idx", "F$idx").data!!
         }
 
-        val results = guilds.map { (leader, guild) ->
+        // All 8 guilds invite target; target concurrently accepts all 8 invitations -> exactly 1 succeeds (INV-SOC-001, M-05)
+        for ((leader, guild) in guilds) {
+            assertTrue(service.inviteToGuild(leader, guild.guildId, target).success)
+        }
+        val results = guilds.map { (_, guild) ->
             async(Dispatchers.IO) {
-                service.addMember(leader, guild.guildId, target)
+                service.acceptGuildInvite(target, guild.guildId)
             }
         }.awaitAll()
 
@@ -138,7 +142,8 @@ class SocialPostgresConcurrencyIntegrationTest {
             users.upsertOnJoin(officer, "OfficerR$attempt")
 
             val guild = service.createGuild(leader, "RaceGuild_$attempt", "RG$attempt").data!!
-            assertTrue(service.addMember(leader, guild.guildId, officer).success)
+            assertTrue(service.inviteToGuild(leader, guild.guildId, officer).success)
+            assertTrue(service.acceptGuildInvite(officer, guild.guildId).success)
 
             val transferDeferred = async(Dispatchers.IO) {
                 service.transferLeadership(leader, guild.guildId, officer)
@@ -177,7 +182,8 @@ class SocialPostgresConcurrencyIntegrationTest {
             users.upsertOnJoin(merc, "DlMerc$attempt")
 
             val guild = service.createGuild(leader, "DeadlockGuild_$attempt", "DL$attempt").data!!
-            assertTrue(service.addMember(leader, guild.guildId, officer).success)
+            assertTrue(service.inviteToGuild(leader, guild.guildId, officer).success)
+            assertTrue(service.acceptGuildInvite(officer, guild.guildId).success)
 
             // Race 1: transferLeadership(leader -> officer) vs leaveGuild(officer)
             val transferDef = async(Dispatchers.IO) { service.transferLeadership(leader, guild.guildId, officer) }
@@ -242,7 +248,8 @@ class SocialPostgresConcurrencyIntegrationTest {
         // Guilds, custom RBAC role hardening
         val guildA = service.createGuild(alice, "Orion Corp", "ORION").data!!
         val guildB = service.createGuild(carol, "Vega Fleet", "VEGA").data!!
-        assertTrue(service.addMember(alice, guildA.guildId, bob).success)
+        assertTrue(service.inviteToGuild(alice, guildA.guildId, bob).success)
+        assertTrue(service.acceptGuildInvite(bob, guildA.guildId).success)
 
         // RBAC hardening: reject priority >= 100, unknown bits, case-insensitive duplicate role name, Leader role assignment
         assertFalse(service.createRole(alice, guildA.guildId, "FakeLeader", GuildPermission.ALL_MASK, priority = 100).success)
@@ -310,7 +317,7 @@ class SocialPostgresConcurrencyIntegrationTest {
     }
 
     @Test
-    fun `WAR or addMember auto-revokes conflicting mercenary contracts, HOSTILE peace requires consent, and sub-second durations are rejected`() = runBlocking {
+    fun `WAR or acceptGuildInvite auto-revokes conflicting mercenary contracts, HOSTILE peace requires consent, and sub-second durations are rejected`() = runBlocking {
         val leaderA = UUID.randomUUID()
         val leaderB = UUID.randomUUID()
         val memberB = UUID.randomUUID()
@@ -322,7 +329,8 @@ class SocialPostgresConcurrencyIntegrationTest {
 
         val guildA = service.createGuild(leaderA, "Solaris", "SOL").data!!
         val guildB = service.createGuild(leaderB, "Obsidian", "OBS").data!!
-        assertTrue(service.addMember(leaderB, guildB.guildId, memberB).success)
+        assertTrue(service.inviteToGuild(leaderB, guildB.guildId, memberB).success)
+        assertTrue(service.acceptGuildInvite(memberB, guildB.guildId).success)
 
         // Sub-millisecond durations must be rejected cleanly before DB CHECK
         assertFalse(service.proposeDiplomacy(leaderA, guildA.guildId, guildB.guildId, DiplomacyStatus.ALLY, Duration.ofNanos(1)).success)
@@ -344,38 +352,145 @@ class SocialPostgresConcurrencyIntegrationTest {
         assertTrue(service.acceptDiplomacyProposal(leaderB, guildB.guildId, guildA.guildId).success)
         assertEquals(DiplomacyStatus.NEUTRAL, iffResolver.diplomacyBetween(guildA.guildId, guildB.guildId))
 
-        // Nomad accepts merc contract for Guild A, then Guild A & B go to WAR, then Nomad joins Guild B -> auto-revoked!
+        // Nomad accepts merc contract for Guild A, then Guild A & B go to WAR, then Nomad accepts Guild B invite -> auto-revoked!
         val offerNomad = service.offerMercenaryContract(leaderA, guildA.guildId, nomad, Duration.ofMinutes(30)).data!!
         assertTrue(service.acceptMercenaryContract(nomad, offerNomad.contractId).success)
         assertEquals(IffRelation.SAME_GUILD_OR_MERC, iffResolver.resolve(leaderA, nomad).relation)
 
         assertTrue(service.setDiplomacy(leaderA, guildA.guildId, guildB.guildId, DiplomacyStatus.WAR).success)
-        assertTrue(service.addMember(leaderB, guildB.guildId, nomad).success)
+        assertTrue(service.inviteToGuild(leaderB, guildB.guildId, nomad).success)
+        assertTrue(service.acceptGuildInvite(nomad, guildB.guildId).success)
         assertFalse(iffResolver.isInGuildOrActiveMercenary(nomad, guildA.guildId))
         assertEquals(IffRelation.WAR, iffResolver.resolve(leaderA, nomad).relation)
     }
 
     @Test
-    fun `V7 and V7_1 rollback SQL cleanly removes social tables and forward SQL re-applies without error`() = runBlocking {
+    fun `H-04 M-01 M-04 M-05 dual-mercenary WAR conflict blocked and auto-revoked, blocked mercenary accept rejected, and dirty cache reconciles`() = runBlocking {
+        val leaderA = UUID.randomUUID()
+        val leaderB = UUID.randomUUID()
+        val merc = UUID.randomUUID()
+        val blockedMerc = UUID.randomUUID()
+        users.upsertOnJoin(leaderA, "H04LeaderA")
+        users.upsertOnJoin(leaderB, "H04LeaderB")
+        users.upsertOnJoin(merc, "H04DualMerc")
+        users.upsertOnJoin(blockedMerc, "M04BlockedMerc")
+
+        val guildA = service.createGuild(leaderA, "AlphaCorp", "ALP").data!!
+        val guildB = service.createGuild(leaderB, "BetaCorp", "BET").data!!
+
+        // H-04: Dual-employment with NEUTRAL guilds is permitted
+        val offerA = service.offerMercenaryContract(leaderA, guildA.guildId, merc, Duration.ofMinutes(30)).data!!
+        val offerB = service.offerMercenaryContract(leaderB, guildB.guildId, merc, Duration.ofMinutes(30)).data!!
+        assertTrue(service.acceptMercenaryContract(merc, offerA.contractId).success)
+        assertTrue(service.acceptMercenaryContract(merc, offerB.contractId).success)
+        assertEquals(IffRelation.SAME_GUILD_OR_MERC, iffResolver.resolve(leaderA, merc).relation)
+        assertEquals(IffRelation.SAME_GUILD_OR_MERC, iffResolver.resolve(leaderB, merc).relation)
+
+        // H-04: When diplomacy degrades to WAR, BOTH dual-employed contracts are automatically revoked!
+        assertTrue(service.setDiplomacy(leaderA, guildA.guildId, guildB.guildId, DiplomacyStatus.WAR).success)
+        assertFalse(iffResolver.isInGuildOrActiveMercenary(merc, guildA.guildId))
+        assertFalse(iffResolver.isInGuildOrActiveMercenary(merc, guildB.guildId))
+
+        // H-04: While Guild A and Guild B are at WAR, hiring a mercenary already serving Guild A is rejected on offer & accept
+        val warOfferA = service.offerMercenaryContract(leaderA, guildA.guildId, merc, Duration.ofMinutes(30)).data!!
+        assertTrue(service.acceptMercenaryContract(merc, warOfferA.contractId).success)
+        assertFalse(service.offerMercenaryContract(leaderB, guildB.guildId, merc, Duration.ofMinutes(30)).success)
+
+        // H-04: Defense-in-depth in SocialIffResolver — even if a stale snapshot showed dual WAR employment, WAR wins over sameGuildOrMerc!
+        val forcedSnapshot = SocialSnapshot(
+            guildMemberByUser = mapOf(
+                leaderA to GuildMemberSnapshot(leaderA, guildA.guildId, UUID.randomUUID(), GuildPermission.ALL_MASK, true)
+            ),
+            diplomacyByPair = mapOf(CanonicalUuidPair.of(guildA.guildId, guildB.guildId) to DiplomacyStatus.WAR),
+            mercenaryByUser = mapOf(
+                merc to listOf(
+                    ActiveMercenaryWindow(guildA.guildId, Instant.now().plusSeconds(600)),
+                    ActiveMercenaryWindow(guildB.guildId, Instant.now().plusSeconds(600))
+                )
+            )
+        )
+        cache.publish(forcedSnapshot)
+        val dualConflictIff = iffResolver.resolve(leaderA, merc)
+        assertEquals(IffRelation.WAR, dualConflictIff.relation)
+        assertFalse(dualConflictIff.friendlyFireBlocked, "Double agent serving warring guilds must NEVER gain invincibility (H-04)")
+        assertFalse(dualConflictIff.guildZoneFriendly)
+
+        // M-01: Dirty flag reconciliation restores authoritative DB snapshot cleanly
+        cache.markDirty()
+        assertTrue(cache.isDirty())
+        assertTrue(cache.reconcileIfDirty(db!!))
+        assertFalse(cache.isDirty())
+        assertTrue(iffResolver.isInGuildOrActiveMercenary(merc, guildA.guildId))
+        assertFalse(iffResolver.isInGuildOrActiveMercenary(merc, guildB.guildId))
+
+        // M-04: Blocked player cannot accept an already-pending mercenary offer
+        val pendingOffer = service.offerMercenaryContract(leaderA, guildA.guildId, blockedMerc, Duration.ofMinutes(30)).data!!
+        assertTrue(service.blockPlayer(leaderA, blockedMerc).success)
+        assertFalse(service.acceptMercenaryContract(blockedMerc, pendingOffer.contractId).success)
+
+        // M-05: Blocked player cannot be invited to guild
+        assertFalse(service.inviteToGuild(leaderA, guildA.guildId, blockedMerc).success)
+        assertTrue(service.unblockPlayer(leaderA, blockedMerc).success)
+        // Invite requires explicit accept; blocking after invite also blocks acceptance
+        assertTrue(service.inviteToGuild(leaderA, guildA.guildId, blockedMerc).success)
+        assertTrue(service.blockPlayer(blockedMerc, leaderA).success)
+        assertFalse(service.acceptGuildInvite(blockedMerc, guildA.guildId).success)
+    }
+
+    @Test
+    fun `V7 V7_1 and V8_2 rollback SQL cleanly removes tables, revokes PENDING mercenary offers (M-02), and re-applies cleanly`() = runBlocking {
         val handle = db!!
+        val rollbackV82 = readClasspathResource("db/rollback/V8_2__rollback_social_guild_invitations_and_index_cleanup.sql")
         val rollbackV71 = readClasspathResource("db/rollback/V7_1__rollback_social_consent_and_constraints.sql")
         val rollbackV7 = readClasspathResource("db/rollback/V7__rollback_social_tables.sql")
         val forwardV7 = readClasspathResource("db/migration/V7__create_social_tables.sql")
         val forwardV71 = readClasspathResource("db/migration/V7_1__harden_social_consent_and_constraints.sql")
+        val forwardV82 = readClasspathResource("db/migration/V8_2__social_guild_invitations_and_index_cleanup.sql")
+
+        // M-02: Create an unaccepted PENDING mercenary offer, roll back V7_1, re-apply V7_1 -> MUST remain revoked!
+        val leader = UUID.randomUUID()
+        val pendingMerc = UUID.randomUUID()
+        users.upsertOnJoin(leader, "M02Leader")
+        users.upsertOnJoin(pendingMerc, "M02PendingMerc")
+        val guild = service.createGuild(leader, "RollbackVerify", "RBV").data!!
+        val offer = service.offerMercenaryContract(leader, guild.guildId, pendingMerc, Duration.ofMinutes(30)).data!!
 
         handle.dbQuery {
             val jdbc = connection.connection as Connection
             jdbc.createStatement().use { stmt ->
+                stmt.execute(rollbackV82)
+                stmt.execute(rollbackV71)
+                stmt.execute(forwardV71)
+                stmt.execute(forwardV82)
+            }
+            val revokedAt = jdbc.prepareStatement(
+                "SELECT revoked_at FROM guild_mercenary_contracts WHERE contract_id = ?"
+            ).use { stmt ->
+                stmt.setObject(1, offer.contractId)
+                stmt.executeQuery().use { rs ->
+                    assertTrue(rs.next())
+                    rs.getTimestamp("revoked_at")
+                }
+            }
+            assertNotNull(revokedAt, "M-02: PENDING mercenary offer must be revoked by V7_1 rollback so it is never promoted to ACCEPTED")
+        }
+
+        // Full V8_2 -> V7_1 -> V7 rollback and forward re-apply
+        handle.dbQuery {
+            val jdbc = connection.connection as Connection
+            jdbc.createStatement().use { stmt ->
+                stmt.execute(rollbackV82)
                 stmt.execute(rollbackV71)
                 stmt.execute(rollbackV7)
                 stmt.execute(forwardV7)
                 stmt.execute(forwardV71)
+                stmt.execute(forwardV82)
             }
         }
 
-        val leader = UUID.randomUUID()
-        users.upsertOnJoin(leader, "AfterRollback")
-        val created = service.createGuild(leader, "Reborn Guild", "RBN")
+        val leader2 = UUID.randomUUID()
+        users.upsertOnJoin(leader2, "AfterRollback")
+        val created = service.createGuild(leader2, "Reborn Guild", "RBN")
         assertTrue(created.success)
     }
 }
