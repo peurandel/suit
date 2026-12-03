@@ -19,6 +19,14 @@
     "ZoneProjectileMixin",
     "ZoneTeleportMixin",
     "ZoneChorusMixin",
+    "ZoneRandomTeleportMixin",
+    "ZoneDropperMixin",
+    "ZoneCrafterMixin",
+    "ZoneHorseInventoryMixin",
+    "ZoneItemPickupMixin",
+    "ZoneWitherGriefMixin",
+    "ZoneFallingBlockMixin",
+    "ZoneSpongeMixin",
     "ZoneWithdrawOnlyContainerMixin"
   ],
   "injectors": {

@@ -38,6 +38,7 @@ object SuitCarrierCodec {
     const val KEY_DEPLOYMENT_MODE: String = "deployment_mode"
     const val KEY_SEALED: String = "sealed"
     const val KEY_TUNING_COUNT: String = "tuning_count"
+    const val KEY_AUTHORIZED_WEARER_UUID: String = "authorized_wearer_uuid"
 
     fun toSuitCompound(data: SuitCarrierData): CompoundTag {
         val suitTag = CompoundTag()
@@ -75,6 +76,9 @@ object SuitCarrierCodec {
         suitTag.putString(KEY_DEPLOYMENT_MODE, data.deploymentMode.name)
         suitTag.putBoolean(KEY_SEALED, data.sealed)
         suitTag.putInt(KEY_TUNING_COUNT, data.tuningCount)
+        data.authorizedWearerUuid?.let {
+            suitTag.putString(KEY_AUTHORIZED_WEARER_UUID, it.toString())
+        }
         data.loadout?.let {
             suitTag.putString(KEY_LOADOUT_JSON, it.toJson())
         }
@@ -142,6 +146,9 @@ object SuitCarrierCodec {
             ?: SuitDeploymentMode.DIRECT_CHEST
         val sealed = suitTag.getBooleanOr(KEY_SEALED, false)
         val tuningCount = suitTag.getIntOr(KEY_TUNING_COUNT, 0).coerceAtLeast(0)
+        val authorizedWearerUuid = suitTag.getString(KEY_AUTHORIZED_WEARER_UUID).orElse("")
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
 
         val loadout = suitTag.getString(KEY_LOADOUT_JSON).orElse("")
             .takeIf { it.isNotBlank() }
@@ -168,7 +175,8 @@ object SuitCarrierCodec {
             armorSnapshot = armorSnapshot,
             deploymentMode = deploymentMode,
             sealed = sealed,
-            tuningCount = tuningCount
+            tuningCount = tuningCount,
+            authorizedWearerUuid = authorizedWearerUuid
         )
     }
 
@@ -199,6 +207,18 @@ object SuitCarrierCodec {
         val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return false
         if (suitCompound.getBooleanOr(KEY_DESTROYED, false)) return false
         suitCompound.put(KEY_CIPHER, toCipherCompound(cipher))
+        rootTag.put(KEY_SUIT, suitCompound)
+        return true
+    }
+
+    fun setAuthorizedWearerUuidInRootTag(rootTag: CompoundTag, wearerUuid: UUID?): Boolean {
+        val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return false
+        if (suitCompound.getBooleanOr(KEY_DESTROYED, false)) return false
+        if (wearerUuid != null) {
+            suitCompound.putString(KEY_AUTHORIZED_WEARER_UUID, wearerUuid.toString())
+        } else {
+            suitCompound.remove(KEY_AUTHORIZED_WEARER_UUID)
+        }
         rootTag.put(KEY_SUIT, suitCompound)
         return true
     }
@@ -244,6 +264,59 @@ object SuitCarrierCodec {
     fun readSuitUuid(stack: ItemStack): UUID? =
         readActiveFromStack(stack)?.identity?.suitUuid
 
+    /**
+     * Lightweight Polymer hot-path reader (`O-06`): reads ONLY `suit.identity.projection_item_id`
+     * without parsing `baked_spec`, `runtime_state`, `cipher`, or `loadout_json` (Gson).
+     */
+    fun readProjectionItemIdFromRootTag(rootTag: CompoundTag): String? {
+        val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return null
+        val idTag = suitCompound.getCompound(KEY_IDENTITY).orElse(null) ?: return null
+        return idTag.getString("projection_item_id").orElse("").takeIf { it.isNotBlank() }
+    }
+
+    fun readProjectionItemId(stack: ItemStack): String? {
+        if (stack.isEmpty) return null
+        val customData = stack.get(DataComponents.CUSTOM_DATA) ?: return null
+        return readProjectionItemIdFromRootTag(customData.copyTag())
+    }
+
+    /**
+     * Lightweight Polymer hot-path reader (`O-06`): reads ONLY `suit.identity` (name, tint, trim)
+     * without parsing `loadout_json` (Gson) or `armor_snapshot`.
+     */
+    fun readIdentityFromRootTag(rootTag: CompoundTag): SuitCarrierIdentity? {
+        val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return null
+        val idTag = suitCompound.getCompound(KEY_IDENTITY).orElse(null) ?: return null
+        val suitUuid = idTag.getString("suit_uuid").orElse("")
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+            ?: return null
+        val blueprintId = idTag.getString("blueprint_id").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val blueprintRevision = idTag.getIntOr("blueprint_revision", 0)
+        if (blueprintRevision < 1) return null
+        val displayName = idTag.getString("display_name").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val projectionItemId = idTag.getString("projection_item_id").orElse("").takeIf { it.isNotBlank() } ?: return null
+        val tintRgb = if (idTag.contains("tint_rgb")) idTag.getIntOr("tint_rgb", 0) else null
+        val trimPattern = idTag.getString("trim_pattern").orElse("").takeIf { it.isNotBlank() }
+        val trimMaterial = idTag.getString("trim_material").orElse("").takeIf { it.isNotBlank() }
+        return SuitCarrierIdentity(
+            suitUuid = suitUuid,
+            blueprintId = blueprintId,
+            blueprintRevision = blueprintRevision,
+            displayName = displayName,
+            projectionItemId = projectionItemId,
+            tintRgb = tintRgb,
+            trimPattern = trimPattern,
+            trimMaterial = trimMaterial
+        )
+    }
+
+    fun readIdentity(stack: ItemStack): SuitCarrierIdentity? {
+        if (stack.isEmpty) return null
+        val customData = stack.get(DataComponents.CUSTOM_DATA) ?: return null
+        return readIdentityFromRootTag(customData.copyTag())
+    }
+
     fun updateRuntimeState(stack: ItemStack, runtimeState: SuitFlightState): Boolean {
         if (stack.isEmpty) return false
         var updated = false
@@ -261,6 +334,18 @@ object SuitCarrierCodec {
         }
         return updated
     }
+
+    fun setAuthorizedWearerUuid(stack: ItemStack, wearerUuid: UUID?): Boolean {
+        if (stack.isEmpty) return false
+        var updated = false
+        CustomData.update(DataComponents.CUSTOM_DATA, stack) { tag ->
+            updated = setAuthorizedWearerUuidInRootTag(tag, wearerUuid)
+        }
+        return updated
+    }
+
+    fun clearAuthorizedWearerUuid(stack: ItemStack): Boolean =
+        setAuthorizedWearerUuid(stack, null)
 
     fun refuelStack(
         stack: ItemStack,

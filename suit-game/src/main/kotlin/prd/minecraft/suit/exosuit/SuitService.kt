@@ -548,7 +548,7 @@ class SuitService(
     }
 
     private fun lockUserBalance(conn: Connection, userUuid: UUID): Long {
-        conn.prepareStatement("SELECT balance FROM users WHERE uuid = ? FOR UPDATE").use { stmt ->
+        conn.prepareStatement("SELECT balance FROM users WHERE uuid = ? FOR NO KEY UPDATE").use { stmt ->
             stmt.setObject(1, userUuid)
             stmt.executeQuery().use { rs ->
                 check(rs.next()) { "User not found: $userUuid" }

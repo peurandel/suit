@@ -168,7 +168,7 @@ class ZonePostgresConcurrencyIntegrationTest {
                     tenantUuid = tenant,
                     leaseType = LeaseType.CABIN_LEASE,
                     duration = Duration.ofSeconds(10),
-                    graceDuration = Duration.ofSeconds(10)
+                    graceDuration = ZoneService.DEFAULT_EVICTION_GRACE
                 )
             }
         }.awaitAll()
@@ -483,7 +483,7 @@ class ZonePostgresConcurrencyIntegrationTest {
         val lease = zoneService.grantLease(
             actorUuid = winnerLeader, isAdmin = false, zoneId = childCabin.zoneId,
             tenantUuid = tenant, leaseType = LeaseType.CABIN_LEASE,
-            duration = Duration.ofMinutes(5), graceDuration = Duration.ofMinutes(5)
+            duration = Duration.ofMinutes(5), graceDuration = ZoneService.DEFAULT_EVICTION_GRACE
         ).data!!
 
         // Parent deletion blocked while child lease active
@@ -611,12 +611,14 @@ class ZonePostgresConcurrencyIntegrationTest {
         val handle = db!!
         val rollbackV8 = readClasspathResource("db/rollback/V8__rollback_zone_protection_tables.sql")
         val forwardV8 = readClasspathResource("db/migration/V8__create_zone_protection_tables.sql")
+        val forwardV83 = readClasspathResource("db/migration/V8_3__zone_shield_epoch.sql")
 
         handle.dbQuery {
             val jdbc = connection.connection as Connection
             jdbc.createStatement().use { stmt ->
                 stmt.execute(rollbackV8)
                 stmt.execute(forwardV8)
+                stmt.execute(forwardV83)
             }
         }
 
@@ -633,5 +635,152 @@ class ZonePostgresConcurrencyIntegrationTest {
         val msShield = zoneCache.snapshot().shieldSchedulesByZone[created.data!!.zoneId]!!
         assertTrue(msShield.shieldInvulnerable)
         assertEquals(ZoneService.MOTHERSHIP_DEFAULT_SHIELD_MAX_HP, msShield.shieldMaxHp)
+    }
+
+    @Test
+    fun `C-05 INV-ZONE-004 INV-ZONE-005 blocks DUEL BREACHED rugpull, 60s siege abortion, and 7-day DUEL_COMBAT war immunity`() = runBlocking {
+        val landlord = UUID.randomUUID()
+        val tenant = UUID.randomUUID()
+        val attacker = UUID.randomUUID()
+        users.upsertOnJoin(landlord, "DuelLandlord")
+        users.upsertOnJoin(tenant, "DuelTenant")
+        users.upsertOnJoin(attacker, "WarAttacker")
+
+        val defenderGuild = socialService.createGuild(landlord, "DefenderFleet", "DFLT").data!!
+        val attackerGuild = socialService.createGuild(attacker, "RaiderFleet", "RFLT").data!!
+
+        val ship = zoneService.createRootZone(
+            actorUuid = landlord, isAdmin = false, rawZoneKey = "c05_flagship", rawDisplayName = "C05 Flagship",
+            zoneType = ZoneType.GUILD_SHIP, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(1200, 50, 1200, 1260, 110, 1260),
+            ownerGuildId = defenderGuild.guildId
+        ).data!!
+        val cabin = zoneService.createSubzone(
+            actorUuid = landlord, isAdmin = false, parentZoneId = ship.zoneId,
+            rawZoneKey = "c05_cabin", rawDisplayName = "Tenant Cabin",
+            subzoneRole = SubzoneRole.CABIN,
+            bounds = ZoneBounds.Aabb3D(1210, 55, 1210, 1225, 70, 1225)
+        ).data!!
+
+        // Grant exclusive cabin lease and revoke early -> EVICTION_GRACE active
+        val lease = zoneService.grantLease(
+            actorUuid = landlord, isAdmin = false, zoneId = cabin.zoneId, tenantUuid = tenant,
+            leaseType = LeaseType.CABIN_LEASE, duration = Duration.ofDays(3), graceDuration = Duration.ofHours(24)
+        ).data!!
+        assertTrue(zoneService.revokeLease(landlord, false, lease.leaseId).success)
+
+        // 1. Landlord CANNOT set BREACHED or SHIELD_ENGAGED via DUEL to loot tenant's EVICTION_GRACE chests!
+        assertFalse(
+            zoneService.transitionOperationalState(
+                landlord, false, ship.zoneId, ZoneOperationalState.BREACHED, ZoneStateReason.DUEL, Duration.ofMinutes(1)
+            ).success,
+            "Non-admin DUEL -> BREACHED must be rejected to prevent tenant-loot rugpull"
+        )
+        assertFalse(
+            zoneService.transitionOperationalState(
+                landlord, false, ship.zoneId, ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.DUEL, Duration.ofMinutes(1)
+            ).success,
+            "Non-admin DUEL -> SHIELD_ENGAGED must be rejected"
+        )
+        // Landlord remains denied on tenant's grace cabin containers
+        val landlordContainer = evaluator.evaluateContainerAccess(landlord, "minecraft:overworld", 1215, 60, 1215)
+        assertTrue(landlordContainer is ContainerAccessDecision.Deny)
+
+        // 2. Defender CANNOT enter 7-day DUEL_COMBAT via MANUAL or unverified DUEL (blocks permanent war immunity)
+        assertFalse(
+            zoneService.transitionOperationalState(
+                landlord, false, ship.zoneId, ZoneOperationalState.DUEL_COMBAT, ZoneStateReason.MANUAL, Duration.ofDays(7)
+            ).success,
+            "DUEL_COMBAT via MANUAL must be rejected"
+        )
+        assertFalse(
+            zoneService.transitionOperationalState(
+                landlord, false, ship.zoneId, ZoneOperationalState.DUEL_COMBAT, ZoneStateReason.DUEL, Duration.ofMinutes(30)
+            ).success,
+            "Unverified DUEL_COMBAT must be rejected by default DENY_ALL ZoneDuelVerifier"
+        )
+
+        // 3. Verified mutual duel SPI allows bounded peacetime DUEL_COMBAT, rejects > MAX_DUEL_DURATION,
+        //    and WAR_SHIELD_TIMER -> SHIELD_ENGAGED preempts active DUEL_COMBAT!
+        val authorizedDuelService = ZoneService(
+            db = db!!,
+            snapshotCache = zoneCache,
+            shieldCombatEngine = shieldEngine,
+            duelVerifier = ZoneDuelVerifier { zoneId, actor, _ -> zoneId == ship.zoneId && actor == landlord }
+        )
+        assertFalse(
+            authorizedDuelService.transitionOperationalState(
+                landlord, false, ship.zoneId, ZoneOperationalState.DUEL_COMBAT, ZoneStateReason.DUEL, Duration.ofHours(3)
+            ).success,
+            "DUEL_COMBAT exceeding MAX_DUEL_DURATION (2h) must be rejected"
+        )
+
+        assertTrue(
+            zoneService.scheduleShieldWindow(
+                actorUuid = landlord, isAdmin = false, zoneId = ship.zoneId,
+                dayMask = ZoneShieldEvaluator.ALL_DAYS_MASK, startMinuteUtc = 14 * 60, durationMinutes = 120
+            ).success
+        )
+
+        val futureDate = Instant.now().plus(Duration.ofDays(3)).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+        val duelStart = futureDate.atTime(14, 10).toInstant(java.time.ZoneOffset.UTC)
+        assertTrue(
+            authorizedDuelService.transitionOperationalState(
+                landlord, false, ship.zoneId, ZoneOperationalState.DUEL_COMBAT, ZoneStateReason.DUEL,
+                duration = Duration.ofMinutes(60),
+                evaluationNow = duelStart
+            ).success,
+            "Verified peacetime DUEL_COMBAT within MAX_DUEL_DURATION must succeed"
+        )
+
+        // Declare WAR -> cannot start new DUEL_COMBAT while at war, AND attacker's WAR_SHIELD_TIMER preempts active DUEL_COMBAT!
+        assertTrue(socialService.setDiplomacy(attacker, attackerGuild.guildId, defenderGuild.guildId, DiplomacyStatus.WAR).success)
+        val siegeTime = futureDate.atTime(14, 20).toInstant(java.time.ZoneOffset.UTC)
+        val preempted = authorizedDuelService.transitionOperationalState(
+            actorUuid = attacker, isAdmin = false, zoneId = ship.zoneId,
+            targetState = ZoneOperationalState.SHIELD_ENGAGED, reason = ZoneStateReason.WAR_SHIELD_TIMER,
+            duration = null, evaluationNow = siegeTime
+        )
+        assertTrue(preempted.success, "Valid WAR_SHIELD_TIMER -> SHIELD_ENGAGED must preempt active DUEL_COMBAT")
+        val originalExpiresAt = zoneCache.snapshot().zoneByKey("c05_flagship")!!.stateExpiresAt!!
+        assertEquals(siegeTime.plus(Duration.ofMinutes(100)), originalExpiresAt)
+
+        // 4. Same-state 60s siege abortion attempt during SHIELD_ENGAGED MUST be rejected; stateExpiresAt unchanged!
+        assertFalse(
+            authorizedDuelService.transitionOperationalState(
+                landlord, false, ship.zoneId, ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.DUEL,
+                duration = Duration.ofMinutes(1), evaluationNow = siegeTime.plusSeconds(30)
+            ).success,
+            "Same-state SHIELD_ENGAGED DUEL 1m overwrite must be rejected"
+        )
+        assertFalse(
+            authorizedDuelService.transitionOperationalState(
+                landlord, false, ship.zoneId, ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.MANUAL,
+                duration = Duration.ofMinutes(1), evaluationNow = siegeTime.plusSeconds(30)
+            ).success,
+            "Same-state SHIELD_ENGAGED MANUAL 1m overwrite must be rejected"
+        )
+        assertEquals(originalExpiresAt, zoneCache.snapshot().zoneByKey("c05_flagship")!!.stateExpiresAt)
+
+        // 5. Collapse shield to BREACHED -> same-state BREACHED DUEL 1m overwrite MUST also be rejected!
+        assertTrue(zoneService.collapseShieldToBreached(ship.zoneId, nowOverride = siegeTime.plusSeconds(40)).success)
+        val breachedExpiresAt = zoneCache.snapshot().zoneByKey("c05_flagship")!!.stateExpiresAt
+        assertFalse(
+            authorizedDuelService.transitionOperationalState(
+                landlord, false, ship.zoneId, ZoneOperationalState.BREACHED, ZoneStateReason.DUEL,
+                duration = Duration.ofMinutes(1), evaluationNow = siegeTime.plusSeconds(45)
+            ).success,
+            "Same-state BREACHED DUEL 1m overwrite must be rejected"
+        )
+        assertEquals(breachedExpiresAt, zoneCache.snapshot().zoneByKey("c05_flagship")!!.stateExpiresAt)
+
+        // 6. After war siege expires, starting DUEL_COMBAT while still at WAR MUST be rejected!
+        assertFalse(
+            authorizedDuelService.transitionOperationalState(
+                landlord, false, ship.zoneId, ZoneOperationalState.DUEL_COMBAT, ZoneStateReason.DUEL,
+                duration = Duration.ofMinutes(30), evaluationNow = originalExpiresAt.plusSeconds(60)
+            ).success,
+            "Starting DUEL_COMBAT while guild has active WAR must be rejected"
+        )
     }
 }

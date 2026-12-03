@@ -360,6 +360,8 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
             muzzle = vintageRail
         )
         val suit = armory.assembleSuitFromCore(playerUuid, core.coreUuid, initialAssembly)!!
+        val res = suits.reserveSuitDelivery(playerUuid, suit.suitUuid)!!
+        assertTrue(suits.finishSuitDelivery(res.suitUuid, res.deliveryToken, delivered = true))
         val cipher = SuitCipherSlot(encryptionUuid = UUID.randomUUID(), encryptionStrength = 200L, decryptionProgress = 50L)
         val existingCarrier = buildCarrierData(suit.suitUuid, initialAssembly, cipher)
 
@@ -490,6 +492,8 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         val coreB = armory.mintCore(pilotB, SuitPartCatalog.CORE_STANDARD_MK1_ID)
         val initAssembly = SuitAssemblyComposer.composePreset(SuitPartCatalog.PRESET_MOBILITY)
         val suitB = armory.assembleSuitFromCore(pilotB, coreB.coreUuid, initAssembly)!!
+        val resB = suits.reserveSuitDelivery(pilotB, suitB.suitUuid)!!
+        assertTrue(suits.finishSuitDelivery(resB.suitUuid, resB.deliveryToken, delivered = true))
         val carrierB = buildCarrierData(suitB.suitUuid, initAssembly)
 
         val wbB = ArmoryWorkbenchSession()
@@ -552,6 +556,8 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
             muzzle = SuitPartRegistry.findPart(SuitPartCatalog.MUZZLE_ETC_RAIL_ID)!!
         )
         val suit = armory.assembleSuitFromCore(playerUuid, core.coreUuid, initAssembly)!!
+        val res = suits.reserveSuitDelivery(playerUuid, suit.suitUuid)!!
+        assertTrue(suits.finishSuitDelivery(res.suitUuid, res.deliveryToken, delivered = true))
         val carrierData = buildCarrierData(suit.suitUuid, initAssembly)
 
         val wb = ArmoryWorkbenchSession()
@@ -957,6 +963,8 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         val core = armory.mintCore(pilot, SuitPartCatalog.CORE_STANDARD_MK1_ID)
         val initialAssembly = SuitAssemblyComposer.composePreset(SuitPartCatalog.PRESET_MOBILITY)
         val suit = armory.assembleSuitFromCore(pilot, core.coreUuid, initialAssembly)!!
+        val suitRes = SuitService(db).reserveSuitDelivery(pilot, suit.suitUuid)!!
+        assertTrue(SuitService(db).finishSuitDelivery(suitRes.suitUuid, suitRes.deliveryToken, delivered = true))
         assertEquals(0, suit.tuningCount)
 
         val tunedAssembly = SuitAssemblyComposer.composePreset(SuitPartCatalog.PRESET_SUPPORT)

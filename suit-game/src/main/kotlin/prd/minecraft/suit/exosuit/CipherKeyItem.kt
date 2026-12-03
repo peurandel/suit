@@ -73,6 +73,28 @@ object CipherKeyAuthorization {
         return required in heldKeyUuids
     }
 
+    /**
+     * Zero-allocation early-exit cipher key check (`O-07`): stops immediately on the first matching
+     * `CipherKeyItem` stack without allocating a `HashSet` or scanning remaining inventory slots.
+     */
+    fun hasMatchingKey(player: ServerPlayer, requiredKeyUuid: UUID): Boolean {
+        if (CipherKeyItem.readEncryptionUuid(player.getItemBySlot(EquipmentSlot.OFFHAND)) == requiredKeyUuid) {
+            return true
+        }
+        val carried = player.containerMenu.carried
+        if (!carried.isEmpty && CipherKeyItem.readEncryptionUuid(carried) == requiredKeyUuid) {
+            return true
+        }
+        val inventory = player.inventory
+        for (slot in 0 until Inventory.INVENTORY_SIZE) {
+            val stack = inventory.getItem(slot)
+            if (!stack.isEmpty && stack.item is CipherKeyItem && CipherKeyItem.readEncryptionUuid(stack) == requiredKeyUuid) {
+                return true
+            }
+        }
+        return false
+    }
+
     fun collectHeldKeyUuids(player: ServerPlayer): Set<UUID> {
         val uuids = HashSet<UUID>(4)
         val inventory = player.inventory

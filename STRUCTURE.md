@@ -16,10 +16,10 @@
 | 모듈 | 상태 | Flyway 마이그레이션 | 핵심 파일 & 책임 |
 |---|---|---|---|
 | **`:core-design`** | 완료 | `V1` (`users`) | `DatabaseConfig`, `DatabaseManager`, `UsersTable`, `UserRepository`, `ServerSessionGuard`, `CoreDesignModule` |
-| **`:social`** | 완료 (Stage 1) | `V7`, `V7_1` (+rollback) | `SocialModels`(친구·차단·파티·길드 RBAC·외교·용병), `PartyManager`, `SocialSnapshotCache`, `SocialIffResolver`, `SocialService`, `SocialRuntime` |
-| **`:zone-protection`** | 완료 (Stage 2) | `V8` (+rollback) | `ZoneModels`(5상태 머신·`ZoneShieldDamageKind`), `ZoneGeometry`(4종 형상), `ZoneShieldEvaluator`, `ZoneShieldCombatEngine`(무잠금 20 TPS 실드), `ZoneSnapshotCache`(O(1) 청크 인덱스), `ZonePolicyEvaluator`, `ZoneService`, `ZoneRuntime` |
+| **`:social`** | 완료 (Stage 1 + 감사 하드닝) | `V7`, `V7_1`, `V8_2` (+rollback) | `SocialModels`(친구·차단·파티·길드 RBAC·초대·외교·용병), `PartyManager`, `SocialSnapshotCache`, `SocialIffResolver`, `SocialService`(`GuildDisbandGuard` SPI), `SocialRuntime` |
+| **`:zone-protection`** | 완료 (Stage 2 + 감사 하드닝) | `V8`, `V8_3` (+rollback) | `ZoneModels`(5상태 머신·`ZoneShieldDamageKind`·`shield_epoch`), `ZoneGeometry`(4종 형상), `ZoneShieldEvaluator`, `ZoneShieldCombatEngine`(무잠금 20 TPS 실드), `ZoneSnapshotCache`(O(1) 청크 인덱스), `ZonePolicyEvaluator`, `ZoneService`, `ZoneRuntime` |
 | **`:combat-ballistics`** | 스캐폴딩 (Stage 3 대기) | 예정 `V9` | `CombatBallisticsModule` (TaCZ 기반 서버사이드 탄도 물리·재장전·ADS·부착물 예정) |
-| **`:suit-game`** | 활성 통합 모듈 | `V2`~`V6` (+rollback `V4`~`V6`) | Fabric 진입점 `Suit`, 경제/바자, 슈트/무기고/암호키, 구역 집행·16종 Mixin, 명령어, `sgui` |
+| **`:suit-game`** | 활성 통합 모듈 | `V2`~`V6`, `V8_1`, `V8_4` (+rollback `V4`~`V6`, `V8_1`, `V8_4`) | Fabric 진입점 `Suit`(JiJ 16 JAR), 경제/바자, 슈트/무기고/암호키, 구역 집행·24종 Mixin, 명령어, `sgui` |
 
 ---
 
@@ -28,10 +28,10 @@
 | 패키지 | 핵심 파일 | 역할 |
 |---|---|---|
 | 루트 | `Suit.kt` | Fabric `ModInitializer`, `Suit.ioScope`, 서버 수명주기/레지스트리 부트스트랩 |
-| `bazaar/` | `BazaarService.kt`, `BazaarCoordinator.kt`, `InventoryDelivery.kt`, `StaleDeliveryMonitor.kt`, `LazyStorageFeeCalculator.kt` | 바자 지정가/즉시 체결, 에스크로, 3단계 정산(`AVAILABLE→DELIVERING→DELIVERED`), 지연 보관료 |
+| `bazaar/` | `BazaarService.kt`, `BazaarCoordinator.kt`, `BazaarReadGuard.kt`, `InventoryDelivery.kt`, `StaleDeliveryMonitor.kt`, `LazyStorageFeeCalculator.kt` | 바자 지정가/즉시 체결, 에스크로, 3단계 정산(`AVAILABLE→DELIVERING→DELIVERED`), 지연 보관료 |
 | `exosuit/` | `SuitService.kt`, `SuitArmoryService.kt`, `ArmoryCommitCoordinator.kt`, `ArmoryWorkbenchSession.kt`, `SuitFlightController.kt`, `SuitCombatModeController.kt`, `SuitWeaponController.kt`, `SuitDefenseMitigation.kt`, `SuitDeathListener.kt`, `SuitCarrierCodec.kt`, `SuitCipherOperations.kt` | 슈트 캐리어 NBT, 물리 코어/부품/무기고 워크벤치, Impulse 비행, 가상 전투 핫바(`웅크리기+F`), 암호화 키, 사망 드롭 |
 | `world/` | `ZoneEnforcementController.kt`, `MothershipSafezone.kt` | 구역 정책 집행, 실시간 실드 `ServerBossEvent`, 가상 모선 안전구역 브릿지 |
-| `mixin/` | 기존 5종(`ArmorSlotCipher`, `EquippableSwap`, `LivingEntityHurt`, `ServerGamePacketListenerCombat`, `ServerPlayerDeath`) + 구역 방어 11종(`Zone*Mixin`) | 암호키 착용 차단, 전투 핫바/피격/사망 후킹, 폭발·피스톤·액체·호퍼·텔레포트·`WITHDRAW_ONLY` 경계 방어 |
+| `mixin/` | 기존 5종(`ArmorSlotCipher`, `EquippableSwap`, `LivingEntityHurt`, `ServerGamePacketListenerCombat`, `ServerPlayerDeath`) + 구역 방어 19종(`Zone*Mixin`) | 암호키 착용 차단, 전투 핫바/피격/사망 후킹, 폭발·피스톤·액체·호퍼·드로퍼·크래프터·텔레포트·아이템 줍기/드롭·위더/낙하블록/스펀지·`WITHDRAW_ONLY` 경계 방어 |
 | `command/` | `BalanceCommand`, `BazaarCommand`, `SuitCommand`(+`Armory`/`Blueprint`/`Cipher`/`Config` 서브커맨드), `ZoneCommand` | 서버 측 명령어 (`ServerCommandSource.playerOrThrow` 기반 신원 유도) |
 | `gui/` | `BazaarMarketGui`, `BazaarSettlementGui`, `SuitArmoryGui` | Polymer / `sgui` 서버사이드 UI |
 | `config/` / `event/` | `DynamicParameterRegistry`, `PlayerJoinListener` | DB 기반 동적 파라미터(`AtomicReference` 무잠금 스냅샷), 접속 시 유저 행 보장 |

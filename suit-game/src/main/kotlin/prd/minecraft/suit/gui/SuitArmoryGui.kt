@@ -3,6 +3,7 @@ package prd.minecraft.suit.gui
 import eu.pb4.sgui.api.ClickType
 import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -587,6 +588,7 @@ class SuitArmoryGui private constructor(
             plan = plan
         )
         if (launched != null) {
+            registerCommittingSession(viewer.uuid, session)
             renderWorkbench()
         }
     }
@@ -601,6 +603,31 @@ class SuitArmoryGui private constructor(
     companion object {
         private const val MAX_STATION_DISTANCE_SQ: Double = 64.0
         private val openGuis = ConcurrentHashMap<UUID, SuitArmoryGui>()
+        private val committingSessions = ConcurrentHashMap<UUID, java.util.concurrent.CopyOnWriteArrayList<ArmoryWorkbenchSession>>()
+
+        internal fun registerCommittingSession(playerUuid: UUID, session: ArmoryWorkbenchSession) {
+            val list = committingSessions.computeIfAbsent(playerUuid) { java.util.concurrent.CopyOnWriteArrayList() }
+            if (!list.contains(session)) {
+                list.add(session)
+            }
+            session.escrow.setOnLeaveCommitting {
+                unregisterCommittingSession(playerUuid, session)
+            }
+        }
+
+        internal fun unregisterCommittingSession(playerUuid: UUID, session: ArmoryWorkbenchSession) {
+            committingSessions.computeIfPresent(playerUuid) { _, list ->
+                list.remove(session)
+                if (list.isEmpty()) null else list
+            }
+        }
+
+        internal fun clearCommittingSessionsForShutdown() {
+            committingSessions.clear()
+        }
+
+        internal fun activeCommittingSessionCount(playerUuid: UUID): Int =
+            committingSessions[playerUuid]?.count { it.isCommitting } ?: 0
 
         fun register() {
             // C-5: Settle open Armory GUIs on disconnect BEFORE PlayerList.remove saves & discards inventory.
@@ -694,11 +721,29 @@ class SuitArmoryGui private constructor(
         }
 
         /**
-         * Invoked from `SuitDeathListener.onConfirmedPlayerDeath` BEFORE `dropAllDeathLoot` and `sgui$onDeath` (`C-6`).
+         * Invoked from `SuitDeathListener.onConfirmedPlayerDeath` BEFORE `dropAllDeathLoot` and `sgui$onDeath` (`C-6`, `M-10`).
          */
         fun onPlayerConfirmedDeath(player: ServerPlayer) {
-            val gui = openGuis.remove(player.uuid) ?: return
-            gui.settleEscrowOnClose(isDeathHook = true, isDisconnectHook = false, synchronousDbFlush = false)
+            val gui = openGuis.remove(player.uuid)
+            gui?.settleEscrowOnClose(isDeathHook = true, isDisconnectHook = false, synchronousDbFlush = false)
+
+            // M-10: Also notify any COMMITTING workbench sessions whose GUI was already closed before death!
+            val sessions = committingSessions[player.uuid] ?: return
+            val keepInventory = player.level().gameRules.get(GameRules.KEEP_INVENTORY)
+            val deathLevel = player.level()
+            val deathPos = player.position()
+            for (session in sessions) {
+                if (session.isCommitting) {
+                    session.escrow.recordDeathDuringCommit(
+                        keepInventory = keepInventory,
+                        dropCallback = { drained ->
+                            spawnDeathSiteDrops(deathLevel, deathPos.x, deathPos.y + 0.5, deathPos.z, drained.stacks, player.uuid)
+                        }
+                    )
+                } else {
+                    unregisterCommittingSession(player.uuid, session)
+                }
+            }
         }
 
         /**
@@ -864,6 +909,8 @@ class SuitArmoryGui private constructor(
                                 packageType = ArmoryDeliveryPackageType.ROLLBACK_ESCROW
                             )
                             true
+                        } catch (ex: CancellationException) {
+                            throw ex
                         } catch (ex: Exception) {
                             Suit.logger.error(
                                 "CRITICAL: Failed to persist ROLLBACK_ESCROW overflow ({} items, json={}) for {}",

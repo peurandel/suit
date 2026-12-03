@@ -2,6 +2,8 @@ package prd.minecraft.suit.zone
 
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.social.GuildDisbandGuard
+import prd.minecraft.suit.social.GuildDisbandListener
 import prd.minecraft.suit.social.SocialRuntime
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -20,9 +22,33 @@ object ZoneRuntime {
     }
 
     @Volatile
+    private var activeDatabaseHandle: DatabaseHandle? = null
+
+    @Volatile
     var shieldBatteryCostProvider: ShieldBatteryCostProvider = ShieldBatteryCostProvider.DEFAULT
 
+    @Volatile
+    var duelVerifier: ZoneDuelVerifier = ZoneDuelVerifier.DENY_ALL
+
     private val evictionHandlers = CopyOnWriteArrayList<ZoneEvictionHandler>()
+
+    init {
+        // H-05: Register zone-protection disband guard & post-commit cache sync into :social SPI
+        SocialRuntime.registerGuildDisbandHooks(
+            key = "zone-protection",
+            guard = GuildDisbandGuard { jdbc, guildId ->
+                ZoneService.validateAndPrepareGuildDisband(jdbc, guildId)
+            },
+            listener = GuildDisbandListener { _ ->
+                val db = activeDatabaseHandle
+                if (db != null) {
+                    snapshotCache.refreshBestEffort(db)
+                } else {
+                    snapshotCache.markDirty()
+                }
+            }
+        )
+    }
 
     val compositeEvictionHandler: ZoneEvictionHandler = ZoneEvictionHandler { event ->
         logger.info(
@@ -42,13 +68,18 @@ object ZoneRuntime {
         evictionHandlers.add(handler)
     }
 
-    suspend fun preloadFromDatabase(db: DatabaseHandle): ZoneSnapshot =
-        snapshotCache.refreshFromDatabase(db)
+    suspend fun preloadFromDatabase(db: DatabaseHandle): ZoneSnapshot {
+        activeDatabaseHandle = db
+        return snapshotCache.refreshFromDatabase(db)
+    }
 
-    fun createService(db: DatabaseHandle): ZoneService =
-        ZoneService(db, snapshotCache, shieldCombatEngine)
+    fun createService(db: DatabaseHandle): ZoneService {
+        activeDatabaseHandle = db
+        return ZoneService(db, snapshotCache, shieldCombatEngine, duelVerifier)
+    }
 
     fun resetForShutdown() {
+        activeDatabaseHandle = null
         snapshotCache.reset()
         shieldCombatEngine.reset()
     }

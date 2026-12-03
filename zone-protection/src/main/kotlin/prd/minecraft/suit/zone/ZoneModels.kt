@@ -234,7 +234,8 @@ data class ZoneShieldScheduleRecord(
     val shieldMaxHp: Long = ZoneShieldEvaluator.DEFAULT_SHIELD_MAX_HP,
     val shieldHp: Long = ZoneShieldEvaluator.DEFAULT_SHIELD_MAX_HP,
     val shieldRebootLockedUntil: Instant? = null,
-    val shieldInvulnerable: Boolean = false
+    val shieldInvulnerable: Boolean = false,
+    val shieldEpoch: Long = 0L
 )
 
 /**
@@ -259,13 +260,20 @@ data class ShieldImpactResult(
     val collapsedToBreached: Boolean
 )
 
+data class ShieldCheckpoint(
+    val hp: Long,
+    val epoch: Long
+)
+
 data class ShieldRechargeResult(
     val zoneId: UUID,
     val previousHp: Long,
     val currentHp: Long,
     val maxHp: Long,
     val costPaid: Long,
-    val rebootedState: ZoneOperationalState?
+    val rebootedState: ZoneOperationalState?,
+    val addedHp: Long = (currentHp - previousHp).coerceAtLeast(0L),
+    val shieldEpoch: Long = 0L
 )
 
 /**
@@ -289,6 +297,18 @@ fun interface ShieldBatteryCostProvider {
  */
 fun interface ZoneEvictionHandler {
     fun onLeaseEvictionFinalized(event: LeaseEvictionEvent)
+}
+
+/**
+ * SPI verifying mutual duel consent before non-admin transitions to [ZoneOperationalState.DUEL_COMBAT] (`C-05`, `INV-ZONE-004`).
+ * Defaults to fail-closed [DENY_ALL] until Phase 3B mutual ship-duel contracts are wired.
+ */
+fun interface ZoneDuelVerifier {
+    fun isMutualDuelAuthorized(zoneId: UUID, actorUuid: UUID, now: Instant): Boolean
+
+    companion object {
+        val DENY_ALL: ZoneDuelVerifier = ZoneDuelVerifier { _, _, _ -> false }
+    }
 }
 
 data class LeaseEvictionEvent(

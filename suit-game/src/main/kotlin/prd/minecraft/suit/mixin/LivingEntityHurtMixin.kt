@@ -24,7 +24,12 @@ import prd.minecraft.suit.exosuit.SuitFlightController
 abstract class LivingEntityHurtMixin {
     @ModifyVariable(
         method = ["hurtServer"],
-        at = [At("HEAD")],
+        at = [
+            At(
+                value = "INVOKE",
+                target = "Lnet/minecraft/world/entity/LivingEntity;applyItemBlocking(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)F"
+            )
+        ],
         argsOnly = true,
         ordinal = 0
     )

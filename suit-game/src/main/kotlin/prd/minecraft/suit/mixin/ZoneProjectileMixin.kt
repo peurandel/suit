@@ -5,19 +5,70 @@ import net.minecraft.world.entity.projectile.ProjectileDeflection
 import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl
 import net.minecraft.world.phys.HitResult
 import org.spongepowered.asm.mixin.Mixin
+import org.spongepowered.asm.mixin.Unique
 import org.spongepowered.asm.mixin.injection.At
 import org.spongepowered.asm.mixin.injection.Inject
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable
+import prd.minecraft.suit.world.SuitProjectileOriginDuck
 import prd.minecraft.suit.world.ZoneBoundaryGuard
 
 /**
  * Intercepts ALL projectiles (`AbstractArrow`, `ThrownTrident`, `Fireball`, `WitherSkull`, `WindCharge`,
  * `ThrownSplashPotion`, `Snowball`, `FishingHook`, etc.) at the non-overridden dispatch point
  * `Projectile.hitTargetOrDeflectSelf(HitResult)` BEFORE any subclass `onHit`/`onHitEntity`/`onHitBlock` executes
- * (`C-2`, `H-10`, `INV-ZONE-001`, Protoss Shield absorption).
+ * (`C-2`, `H-10`, `H-11`, `INV-ZONE-001`, Protoss Shield absorption), and records launch origin for ownerless shots.
  */
 @Mixin(Projectile::class)
-abstract class ZoneProjectileMixin {
+abstract class ZoneProjectileMixin : SuitProjectileOriginDuck {
+    @Unique
+    private var suitOriginRecorded: Boolean = false
+
+    @Unique
+    private var suitRecordedOriginX: Double = 0.0
+
+    @Unique
+    private var suitRecordedOriginY: Double = 0.0
+
+    @Unique
+    private var suitRecordedOriginZ: Double = 0.0
+
+    override fun suitHasOrigin(): Boolean = suitOriginRecorded
+
+    override fun suitOriginX(): Double = suitRecordedOriginX
+
+    override fun suitOriginY(): Double = suitRecordedOriginY
+
+    override fun suitOriginZ(): Double = suitRecordedOriginZ
+
+    @Unique
+    private fun suitCaptureOriginIfNeeded() {
+        if (!suitOriginRecorded) {
+            val self = this as Any as Projectile
+            suitRecordedOriginX = self.x
+            suitRecordedOriginY = self.y
+            suitRecordedOriginZ = self.z
+            suitOriginRecorded = true
+        }
+    }
+
+    @Inject(method = ["shoot"], at = [At("HEAD")])
+    private fun suitRecordOriginOnShoot(
+        xd: Double,
+        yd: Double,
+        zd: Double,
+        velocity: Float,
+        inaccuracy: Float,
+        ci: CallbackInfo
+    ) {
+        suitCaptureOriginIfNeeded()
+    }
+
+    @Inject(method = ["tick"], at = [At("HEAD")])
+    private fun suitRecordOriginOnFirstTick(ci: CallbackInfo) {
+        suitCaptureOriginIfNeeded()
+    }
+
     @Inject(method = ["hitTargetOrDeflectSelf"], at = [At("HEAD")], cancellable = true)
     private fun suitBlockProtectedProjectileImpact(
         hitResult: HitResult,

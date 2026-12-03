@@ -13,6 +13,7 @@ import prd.minecraft.suit.Suit
 import prd.minecraft.suit.bazaar.BazaarCoordinator
 import prd.minecraft.suit.bazaar.BazaarItemRecord
 import prd.minecraft.suit.bazaar.BazaarItemResolver
+import prd.minecraft.suit.bazaar.BazaarReadGuard
 import prd.minecraft.suit.bazaar.OrderBookSummary
 import prd.minecraft.suit.exosuit.SuitCombatModeController
 import java.math.BigDecimal
@@ -33,12 +34,15 @@ class BazaarMarketGui private constructor(
     private var selectedItem: Pair<BazaarItemRecord, OrderBookSummary>? = null
     private var page: Int = 0
     private var refreshGeneration: Long = 0L
-    private var lastRefreshMs: Long = 0L
 
     init {
         title = Component.literal("Suit Bazaar - 마켓")
         renderLoading()
-        refreshAsync(bypassCooldown = true)
+    }
+
+    override fun onOpen() {
+        super.onOpen()
+        refreshAsync(bypassCooldown = false)
     }
 
     private fun renderLoading() {
@@ -52,20 +56,37 @@ class BazaarMarketGui private constructor(
     }
 
     private fun refreshAsync(bypassCooldown: Boolean = false) {
-        val nowMs = System.currentTimeMillis()
-        if (!bypassCooldown && (nowMs - lastRefreshMs) < REFRESH_COOLDOWN_MS) {
+        if (Suit.isShuttingDown) {
+            if (isOpen) close()
             return
         }
-        lastRefreshMs = nowMs
-
         val service = BazaarCoordinator.serviceOrNull()
         if (service == null) {
             viewer.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
             if (isOpen) close()
             return
         }
-        val server = viewer.level().server
+        val nowMs = System.currentTimeMillis()
+        // M-07: Serve brief TTL market summary cache directly without consuming a DB connection.
+        if (!bypassCooldown) {
+            val cached = BazaarReadGuard.getCachedMarketSnapshot(nowMs)
+            if (cached != null) {
+                val liveSelectedId = selectedItem?.first?.itemId
+                entries = cached
+                selectedItem = liveSelectedId?.let { id -> cached.firstOrNull { it.first.itemId == id } }
+                renderCurrentView()
+                return
+            }
+        }
         val playerUuid = viewer.uuid
+        if (!BazaarReadGuard.tryAcquireRead(playerUuid, nowMs, bypassCooldown = bypassCooldown)) {
+            if (entries.isEmpty()) {
+                viewer.sendSystemMessage(Component.literal("[Bazaar] 잠시 후 다시 시도하세요 (조회 쿨다운)."))
+                if (isOpen) close()
+            }
+            return
+        }
+        val server = viewer.level().server
         val gen = ++refreshGeneration
 
         Suit.ioScope.launch {
@@ -76,6 +97,7 @@ class BazaarMarketGui private constructor(
                 val withSummaries = items.map { item ->
                     item to (summaryMap[item.itemId] ?: OrderBookSummary(item.itemId, null, null, 0L, 0L))
                 }
+                BazaarReadGuard.putCachedMarketSnapshot(withSummaries)
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
                     if (!isOpen || gen != refreshGeneration) return@runOnValidatedPlayer
                     val liveSelectedId = selectedItem?.first?.itemId
@@ -92,6 +114,8 @@ class BazaarMarketGui private constructor(
                     viewer.sendSystemMessage(Component.literal("[Bazaar] 마켓 정보를 불러오지 못했습니다."))
                     close()
                 }
+            } finally {
+                BazaarReadGuard.releaseRead(playerUuid)
             }
         }
     }
@@ -287,7 +311,6 @@ class BazaarMarketGui private constructor(
     }
 
     companion object {
-        private const val REFRESH_COOLDOWN_MS: Long = 1_000L
         private val BUY_SLIPPAGE_FACTOR = BigDecimal("1.05")
         private val SELL_SLIPPAGE_FACTOR = BigDecimal("0.95")
 
@@ -312,6 +335,15 @@ class BazaarMarketGui private constructor(
         }
 
         fun openFor(player: ServerPlayer) {
+            if (Suit.isShuttingDown) {
+                player.sendSystemMessage(Component.literal("[Bazaar] 서버 종료 중에는 마켓을 열 수 없습니다."))
+                return
+            }
+            if (!player.isAlive || player.hasDisconnected()) return
+            if (BazaarCoordinator.serviceOrNull() == null) {
+                player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
+                return
+            }
             if (SuitCombatModeController.isInCombatMode(player.uuid)) {
                 SuitCombatModeController.exitCombatMode(player, notify = false)
             }

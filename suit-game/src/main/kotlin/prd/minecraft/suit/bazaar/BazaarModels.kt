@@ -125,6 +125,24 @@ data class BazaarSettlementRecord(
     val createdAt: Instant
 )
 
+enum class BazaarSellOperationKind {
+    INSTANT_SELL,
+    PLACE_SELL_ORDER
+}
+
+data class CommittedSellOperation(
+    val idempotencyKey: UUID,
+    val ownerUuid: UUID,
+    val operation: BazaarSellOperationKind,
+    val itemId: String,
+    val requestedQuantity: Int,
+    val filledQuantity: Int,
+    val totalEarned: Long,
+    val unfilledQuantity: Int,
+    val orderId: Long?,
+    val returnReservation: ItemReservation?
+)
+
 data class InstantBuyResult(
     val filledQuantity: Int,
     val totalSpent: Long,
@@ -136,7 +154,8 @@ data class InstantSellResult(
     val filledQuantity: Int,
     val totalEarned: Long,
     val unfilledQuantity: Int,
-    val trades: List<BazaarTradeRecord>
+    val trades: List<BazaarTradeRecord>,
+    val returnReservation: ItemReservation? = null
 )
 
 data class CancelOrderResult(

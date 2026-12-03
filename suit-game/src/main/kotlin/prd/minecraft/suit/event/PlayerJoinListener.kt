@@ -1,5 +1,6 @@
 package prd.minecraft.suit.event
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.network.chat.Component
@@ -21,6 +22,16 @@ object PlayerJoinListener {
 
             val handle = DatabaseManager.handleOrNull()
             if (handle == null) {
+                if (Suit.isProdMode) {
+                    Suit.logger.error(
+                        "Rejecting player join for {} ({}) in PROD mode: database/zone snapshots not ready (fail-closed, C-02)",
+                        username, playerUuid
+                    )
+                    handler.disconnect(
+                        Component.literal("[Suit] 서버 데이터베이스 및 보호구역 동기화가 완료되지 않았습니다. 잠시 후 다시 접속해 주세요.")
+                    )
+                    return@register
+                }
                 Suit.logger.debug("Skipping user join sync for {} ({}): database not ready", username, playerUuid)
                 return@register
             }
@@ -38,6 +49,8 @@ object PlayerJoinListener {
                         }
                         player.sendSystemMessage(Component.literal(message))
                     }
+                } catch (ex: CancellationException) {
+                    throw ex
                 } catch (ex: Exception) {
                     Suit.logger.error("Failed to sync user join record for {} ({})", username, playerUuid, ex)
                 }
@@ -46,6 +59,7 @@ object PlayerJoinListener {
 
         ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
             SocialRuntime.partyManager.onPlayerDisconnect(handler.player.uuid)
+            prd.minecraft.suit.bazaar.BazaarReadGuard.clearPlayer(handler.player.uuid)
         }
     }
 }

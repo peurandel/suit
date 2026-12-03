@@ -387,9 +387,19 @@ class SuitArmoryService(
     ): SuitTuneWithDeliveryResult {
         require(tuningFeeCoins >= 0L) { "tuningFeeCoins must be non-negative" }
 
+        // M-12: Global lock DAG requires locking users (FOR NO KEY UPDATE) BEFORE suits (FOR UPDATE).
+        ensureUserRow(conn, actorUuid)
+        val lockedBalance = lockUserBalance(conn, actorUuid)
+
+        data class SuitLockRow(
+            val status: SuitStatus,
+            val deliveryStatus: SuitDeliveryStatus,
+            val sealed: Boolean,
+            val tuningCount: Int
+        )
         val suitLockRow = conn.prepareStatement(
             """
-            SELECT status, sealed, tuning_count
+            SELECT status, delivery_status, sealed, tuning_count
             FROM suits
             WHERE suit_uuid = ?
             FOR UPDATE
@@ -398,34 +408,33 @@ class SuitArmoryService(
             stmt.setObject(1, suitUuid)
             stmt.executeQuery().use { rs ->
                 if (!rs.next()) null
-                else Triple(
-                    SuitStatus.valueOf(rs.getString("status")),
-                    rs.getBoolean("sealed"),
-                    rs.getInt("tuning_count")
+                else SuitLockRow(
+                    status = SuitStatus.valueOf(rs.getString("status")),
+                    deliveryStatus = SuitDeliveryStatus.valueOf(rs.getString("delivery_status")),
+                    sealed = rs.getBoolean("sealed"),
+                    tuningCount = rs.getInt("tuning_count")
                 )
             }
         } ?: return SuitTuneWithDeliveryResult.NotFoundOrDestroyed
 
-        if (suitLockRow.first != SuitStatus.ACTIVE) {
+        if (suitLockRow.status != SuitStatus.ACTIVE || suitLockRow.deliveryStatus != SuitDeliveryStatus.DELIVERED) {
             return SuitTuneWithDeliveryResult.NotFoundOrDestroyed
         }
-        if (suitLockRow.second) {
+        if (suitLockRow.sealed) {
             return SuitTuneWithDeliveryResult.Sealed
         }
-        if (expectedTuningCount != null && suitLockRow.third != expectedTuningCount) {
+        if (expectedTuningCount != null && suitLockRow.tuningCount != expectedTuningCount) {
             return SuitTuneWithDeliveryResult.StaleCarrierVersion(
                 expectedTuningCount = expectedTuningCount,
-                actualTuningCount = suitLockRow.third
+                actualTuningCount = suitLockRow.tuningCount
             )
         }
 
-        ensureUserRow(conn, actorUuid)
         if (tuningFeeCoins > 0L) {
-            val balance = lockUserBalance(conn, actorUuid)
-            if (balance < tuningFeeCoins) {
-                return SuitTuneWithDeliveryResult.InsufficientFunds(tuningFeeCoins, balance)
+            if (lockedBalance < tuningFeeCoins) {
+                return SuitTuneWithDeliveryResult.InsufficientFunds(tuningFeeCoins, lockedBalance)
             }
-            updateUserBalance(conn, actorUuid, balance - tuningFeeCoins)
+            updateUserBalance(conn, actorUuid, lockedBalance - tuningFeeCoins)
         }
 
         val now = Timestamp.from(clock.instant())
@@ -448,7 +457,7 @@ class SuitArmoryService(
                 loadout_json = ?::jsonb,
                 armor_snapshot_json = ?::jsonb,
                 display_name = ?
-            WHERE suit_uuid = ? AND status = 'ACTIVE' AND sealed = FALSE AND tuning_count = ?
+            WHERE suit_uuid = ? AND status = 'ACTIVE' AND delivery_status = 'DELIVERED' AND sealed = FALSE AND tuning_count = ?
             RETURNING *
             """.trimIndent()
         } else {
@@ -465,7 +474,7 @@ class SuitArmoryService(
                 loadout_json = ?::jsonb,
                 armor_snapshot_json = ?::jsonb,
                 display_name = ?
-            WHERE suit_uuid = ? AND status = 'ACTIVE' AND sealed = FALSE
+            WHERE suit_uuid = ? AND status = 'ACTIVE' AND delivery_status = 'DELIVERED' AND sealed = FALSE
             RETURNING *
             """.trimIndent()
         }
@@ -859,7 +868,7 @@ class SuitArmoryService(
         connection.connection as Connection
 
     private fun lockUserBalance(conn: Connection, userUuid: UUID): Long {
-        conn.prepareStatement("SELECT balance FROM users WHERE uuid = ? FOR UPDATE").use { stmt ->
+        conn.prepareStatement("SELECT balance FROM users WHERE uuid = ? FOR NO KEY UPDATE").use { stmt ->
             stmt.setObject(1, userUuid)
             stmt.executeQuery().use { rs ->
                 check(rs.next()) { "User not found: $userUuid" }

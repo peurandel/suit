@@ -191,7 +191,14 @@ data class SuitPartDefinition(
         }
 
         fun fromFullJson(json: String): SuitPartDefinition? = runCatching {
-            val obj = JsonParser.parseString(json).asJsonObject
+            fromFullJsonObject(JsonParser.parseString(json).asJsonObject)
+        }.getOrNull()
+
+        /**
+         * Parses a [SuitPartDefinition] directly from an already-parsed [JsonObject] (`O-06`),
+         * avoiding intermediate string re-serialization and double Gson parsing inside `SuitPartLoadout.fromJson`.
+         */
+        fun fromFullJsonObject(obj: JsonObject): SuitPartDefinition? = runCatching {
             val partId = obj.get("part_id").asString
             val revision = obj.get("revision")?.takeIf { !it.isJsonNull }?.asInt ?: 1
             val slot = SuitPartSlot.valueOf(obj.get("slot_type").asString.uppercase())

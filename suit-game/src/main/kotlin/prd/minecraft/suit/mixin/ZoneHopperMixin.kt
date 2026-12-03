@@ -41,9 +41,7 @@ abstract class ZoneHopperMixin {
             hopper: Hopper,
             cir: CallbackInfoReturnable<Boolean>
         ) {
-            val hopperPos = BlockPos.containing(hopper.levelX, hopper.levelY, hopper.levelZ)
-            val sourcePos = hopperPos.above()
-            if (!ZoneBoundaryGuard.allowHopperTransfer(level, sourcePos, hopperPos)) {
+            if (!ZoneBoundaryGuard.allowHopperSuck(level, hopper)) {
                 cir.setReturnValue(false)
             }
         }

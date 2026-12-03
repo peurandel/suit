@@ -307,7 +307,7 @@ object SuitCombatModeController {
             return false
         }
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
-        val carrier = SuitCarrierCodec.readActiveFromStack(chest)
+        val carrier = SuitFlightController.getCachedWornCarrier(player, chest)
         if (carrier == null || carrier.loadout == null) {
             exitCombatMode(player, notify = false)
             return false
@@ -317,18 +317,18 @@ object SuitCombatModeController {
         when (val action = resolveAction(carrier, selected)) {
             CombatHotbarAction.FireMuzzle -> {
                 SuitWeaponController.tryFireMuzzle(player)
-                // Re-project virtual hotbar in case client predicted item consumption
-                sendVirtualHotbar(player, carrier)
+                // O-07: Resend only the clicked hotbar slot instead of all 9 slots per shot.
+                sendSingleVirtualHotbarSlot(player, carrier, selected)
             }
             is CombatHotbarAction.ActivateTactical -> {
                 SuitWeaponController.tryActivateTactical(player, action.slot1Based)
-                sendVirtualHotbar(player, carrier)
+                sendSingleVirtualHotbarSlot(player, carrier, selected)
             }
             CombatHotbarAction.UnequipOrDock -> {
                 handleUnequipAction(player, chest, carrier)
             }
             CombatHotbarAction.EmptySlot -> {
-                sendVirtualHotbar(player, carrier)
+                sendSingleVirtualHotbarSlot(player, carrier, selected)
             }
         }
         return true
@@ -336,17 +336,18 @@ object SuitCombatModeController {
 
     private fun handleUnequipAction(player: ServerPlayer, chestStack: ItemStack, carrier: SuitCarrierData) {
         if (!SuitFlightController.checkUnequipAllowed(player, notify = true)) {
-            sendVirtualHotbar(player, carrier)
+            sendSingleVirtualHotbarSlot(player, carrier, player.inventory.selectedSlot)
             return
         }
         if (!InventoryDelivery.canFitAll(player.inventory, chestStack, 1)) {
             player.sendOverlayMessage(
                 Component.literal("[Suit] 인벤토리에 빈 슬롯이 1칸 이상 있어야 슈트를 해제할 수 있습니다.").withStyle(ChatFormatting.RED)
             )
-            sendVirtualHotbar(player, carrier)
+            sendSingleVirtualHotbarSlot(player, carrier, player.inventory.selectedSlot)
             return
         }
         val toStore = chestStack.copy()
+        SuitCarrierCodec.clearAuthorizedWearerUuid(toStore)
         player.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY)
         InventoryDelivery.insertUpTo(player.inventory, toStore, 1)
         player.inventory.setChanged()
@@ -354,6 +355,21 @@ object SuitCombatModeController {
         exitCombatMode(player, notify = false)
         player.sendOverlayMessage(
             Component.literal("[Suit] ${carrier.identity.displayName} 해제 완료 (인벤토리 보관)").withStyle(ChatFormatting.YELLOW)
+        )
+    }
+
+    private fun sendSingleVirtualHotbarSlot(player: ServerPlayer, carrier: SuitCarrierData, hotbarIndex: Int) {
+        val virtualSlots = buildVirtualHotbar(carrier)
+        val slot = virtualSlots.getOrNull(hotbarIndex) ?: return
+        val containerId = player.inventoryMenu.containerId
+        val stateId = player.inventoryMenu.incrementStateId()
+        player.connection.send(
+            ClientboundContainerSetSlotPacket(
+                containerId,
+                stateId,
+                PLAYER_MENU_HOTBAR_OFFSET + slot.hotbarIndex,
+                slot.iconStack
+            )
         )
     }
 

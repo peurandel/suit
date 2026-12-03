@@ -55,7 +55,7 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
     }
 
     override fun getPolymerItem(itemStack: ItemStack, context: PacketContext): Item {
-        val rawId = SuitCarrierCodec.readFromStack(itemStack)?.identity?.projectionItemId
+        val rawId = SuitCarrierCodec.readProjectionItemId(itemStack)
             ?: return Items.NETHERITE_CHESTPLATE
         val identifier = runCatching { Identifier.parse(rawId) }.getOrNull()
             ?: return Items.NETHERITE_CHESTPLATE
@@ -69,15 +69,15 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
         context: PacketContext,
         lookup: HolderLookup.Provider
     ) {
-        val carrier = SuitCarrierCodec.readFromStack(stack) ?: return
-        out.set(DataComponents.CUSTOM_NAME, Component.literal(carrier.identity.displayName).withStyle(ChatFormatting.AQUA))
+        val identity = SuitCarrierCodec.readIdentity(stack) ?: return
+        out.set(DataComponents.CUSTOM_NAME, Component.literal(identity.displayName).withStyle(ChatFormatting.AQUA))
 
-        carrier.identity.tintRgb?.let { rgb ->
+        identity.tintRgb?.let { rgb ->
             out.set(DataComponents.DYED_COLOR, DyedItemColor(rgb))
         }
 
-        val patternId = carrier.identity.trimPattern
-        val materialId = carrier.identity.trimMaterial
+        val patternId = identity.trimPattern
+        val materialId = identity.trimMaterial
         if (!patternId.isNullOrBlank() && !materialId.isNullOrBlank()) {
             val patternIdentifier = runCatching { Identifier.parse(patternId) }.getOrNull()
             val materialIdentifier = runCatching { Identifier.parse(materialId) }.getOrNull()

@@ -436,6 +436,29 @@ object SuitCommand {
         onDisconnected: () -> Unit = {},
         onValidatedResult: (delivered: Boolean) -> Unit
     ) {
+        // C-01 defense-in-depth: avoid server.execute bounce during shutdown; release DELIVERING -> AVAILABLE directly on ioScope.
+        if (Suit.isShuttingDown) {
+            Suit.ioScope.launch {
+                try {
+                    SuitService(handle).finishSuitDelivery(
+                        suitUuid = reservation.suitUuid,
+                        deliveryToken = reservation.deliveryToken,
+                        delivered = false
+                    )
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Suit.logger.error(
+                        "CRITICAL: finishSuitDelivery shutdown release failed (suitUuid={}, token={})",
+                        reservation.suitUuid, reservation.deliveryToken, ex
+                    )
+                } finally {
+                    onDisconnected()
+                }
+            }
+            return
+        }
+
         ServerSessionGuard.runWithSessionCheck(
             runtime = ServerSessionGuard.minecraftRuntime(server),
             playerUuid = playerUuid,
@@ -467,14 +490,28 @@ object SuitCommand {
                 }
 
                 if (stillSameSession && !Suit.isShuttingDown) {
-                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                        onValidatedResult(delivered)
-                    }
+                    ServerSessionGuard.runWithSessionCheck(
+                        runtime = ServerSessionGuard.minecraftRuntime(server),
+                        playerUuid = playerUuid,
+                        expectedSession = player,
+                        onValidSession = {
+                            onValidatedResult(delivered)
+                            true
+                        },
+                        onInvalidSession = {
+                            onDisconnected()
+                            false
+                        }
+                    ) { _, _ -> }
                 } else {
                     onDisconnected()
                 }
             }
         }
+    }
+
+    internal fun clearInFlightForShutdown() {
+        activeSuitClaimPlayers.clear()
     }
 
     private fun buildCarrierStackForReservation(reservation: SuitDeliveryReservation): net.minecraft.world.item.ItemStack =

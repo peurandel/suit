@@ -72,4 +72,17 @@ abstract class ArmorSlotCipherMixin {
             cir.returnValue = false
         }
     }
+
+    @org.spongepowered.asm.mixin.injection.Inject(method = ["setByPlayer"], at = [At("TAIL")])
+    private fun suitClearAuthorizedWearerOnExplicitUnequip(
+        newStack: ItemStack,
+        oldStack: ItemStack,
+        ci: org.spongepowered.asm.mixin.injection.callback.CallbackInfo
+    ) {
+        if (slot != EquipmentSlot.CHEST) return
+        if (owner !is ServerPlayer) return
+        if (!oldStack.isEmpty && oldStack !== newStack && ExosuitCarrierItem.isActiveSuitStack(oldStack)) {
+            SuitCarrierCodec.clearAuthorizedWearerUuid(oldStack)
+        }
+    }
 }

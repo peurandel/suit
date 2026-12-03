@@ -11,6 +11,10 @@ import kotlin.math.sqrt
 data class Point2D(val x: Double, val z: Double) {
     init {
         require(x.isFinite() && z.isFinite()) { "Polygon vertex coordinates must be finite" }
+        require(
+            kotlin.math.abs(x) <= ZoneBounds.MAX_WORLD_COORD &&
+                kotlin.math.abs(z) <= ZoneBounds.MAX_WORLD_COORD
+        ) { "Polygon vertex coordinates must stay within ±${ZoneBounds.MAX_WORLD_COORD.toLong()}" }
     }
 }
 
@@ -135,13 +139,17 @@ sealed class ZoneBounds {
                     dist + child.radius <= radius + 1e-6
                 }
                 is Polygon2DWithY -> {
-                    // Sample 32 perimeter points + center
-                    containsHorizontal(child.centerX, child.centerZ) && (0 until 32).all { i ->
-                        val angle = (2.0 * Math.PI * i) / 32.0
-                        containsHorizontal(
-                            child.centerX + child.radius * cos(angle),
-                            child.centerZ + child.radius * sin(angle)
-                        )
+                    // M-14: Exact circle-in-polygon check — center must be inside AND distance from center
+                    // to every parent polygon edge must be >= child.radius (catches concave notches between sample angles).
+                    if (!containsHorizontal(child.centerX, child.centerZ)) {
+                        false
+                    } else {
+                        val minDistSq = (child.radius - 1e-6).coerceAtLeast(0.0).let { it * it }
+                        vertices.indices.all { i ->
+                            val a = vertices[i]
+                            val b = vertices[(i + 1) % vertices.size]
+                            pointToSegmentDistSq(child.centerX, child.centerZ, a.x, a.z, b.x, b.z) >= minDistSq
+                        }
                     }
                 }
                 is Dimension -> true
@@ -149,7 +157,22 @@ sealed class ZoneBounds {
             is Polygon2DWithY -> when (this) {
                 is Aabb3D -> child.vertices.all { v -> v.x >= minX && v.x <= (maxX + 1.0) && v.z >= minZ && v.z <= (maxZ + 1.0) }
                 is CylinderY -> child.vertices.all { v -> containsHorizontal(v.x, v.z) }
-                is Polygon2DWithY -> child.vertices.all { v -> containsHorizontal(v.x, v.z) }
+                is Polygon2DWithY -> {
+                    // M-14: Concave polygon containment requires:
+                    // 1) All child vertices inside/on parent
+                    // 2) All child edge midpoints inside/on parent (catches chords bridging a concave notch)
+                    // 3) No child edge properly crosses any parent edge
+                    // 4) No parent vertex lies strictly inside child (catches concave parent notch poking into child)
+                    val allVerticesInside = child.vertices.all { v -> containsHorizontal(v.x, v.z) }
+                    val allMidpointsInside = allVerticesInside && child.vertices.indices.all { i ->
+                        val a = child.vertices[i]
+                        val b = child.vertices[(i + 1) % child.vertices.size]
+                        containsHorizontal((a.x + b.x) * 0.5, (a.z + b.z) * 0.5)
+                    }
+                    allMidpointsInside &&
+                        !polygonsEdgesProperlyCross(vertices, child.vertices) &&
+                        vertices.none { pv -> child.containsHorizontalStrictlyInside(pv.x, pv.z) }
+                }
                 is Dimension -> true
             }
             is Dimension -> false
@@ -222,10 +245,12 @@ sealed class ZoneBounds {
         override val maxBlockY: Int = maxY
         override val maxBlockZ: Int = maxZ
 
+        // M-14: Half-open [min, max + 1.0) matches Minecraft block space & chunkKeys() floorDiv(max, 16)
+        // and prevents adjacent subzones [0..10] and [11..20] from overlapping at x = 11.0.
         override fun contains(x: Double, y: Double, z: Double): Boolean =
-            x >= minX && x <= (maxX + 1.0) &&
-                y >= minY && y <= (maxY + 1.0) &&
-                z >= minZ && z <= (maxZ + 1.0)
+            x >= minX && x < (maxX + 1.0) &&
+                y >= minY && y < (maxY + 1.0) &&
+                z >= minZ && z < (maxZ + 1.0)
 
         override fun sampleWireframePoints(viewerY: Double, maxPoints: Int): List<Point3D> {
             val x0 = minX.toDouble()
@@ -273,7 +298,12 @@ sealed class ZoneBounds {
 
         init {
             require(centerX.isFinite() && centerZ.isFinite()) { "Cylinder center must be finite" }
-            require(radius > 0.0 && radius.isFinite() && radiusSquared.isFinite()) { "Cylinder radius must be positive finite" }
+            require(
+                kotlin.math.abs(centerX) <= MAX_WORLD_COORD && kotlin.math.abs(centerZ) <= MAX_WORLD_COORD
+            ) { "Cylinder center must stay within ±${MAX_WORLD_COORD.toLong()}" }
+            require(radius > 0.0 && radius.isFinite() && radius <= MAX_WORLD_COORD && radiusSquared.isFinite()) {
+                "Cylinder radius must be positive finite and <= ${MAX_WORLD_COORD.toLong()}"
+            }
             require(minY <= maxY) { "Cylinder requires minY <= maxY" }
         }
 
@@ -292,7 +322,7 @@ sealed class ZoneBounds {
         }
 
         override fun contains(x: Double, y: Double, z: Double): Boolean =
-            y >= minY && y <= (maxY + 1.0) && containsHorizontal(x, z)
+            y >= minY && y < (maxY + 1.0) && containsHorizontal(x, z)
 
         override fun intersectsChunk(chunkX: Int, chunkZ: Int): Boolean {
             val cMinX = chunkX * 16.0
@@ -355,8 +385,26 @@ sealed class ZoneBounds {
             return inside
         }
 
+        internal fun containsHorizontalStrictlyInside(x: Double, z: Double): Boolean {
+            var inside = false
+            val n = vertices.size
+            var j = n - 1
+            for (i in 0 until n) {
+                val vi = vertices[i]
+                val vj = vertices[j]
+                if (pointOnSegment(x, z, vj.x, vj.z, vi.x, vi.z)) {
+                    return false
+                }
+                val intersects = ((vi.z > z) != (vj.z > z)) &&
+                    (x < (vj.x - vi.x) * (z - vi.z) / (vj.z - vi.z) + vi.x)
+                if (intersects) inside = !inside
+                j = i
+            }
+            return inside
+        }
+
         override fun contains(x: Double, y: Double, z: Double): Boolean =
-            y >= minY && y <= (maxY + 1.0) && containsHorizontal(x, z)
+            y >= minY && y < (maxY + 1.0) && containsHorizontal(x, z)
 
         fun toJson(): String =
             vertices.joinToString(prefix = "[", postfix = "]") { "[${it.x},${it.z}]" }
@@ -381,9 +429,17 @@ sealed class ZoneBounds {
         }
 
         companion object {
-            private val PAIR_REGEX = Regex("\\[\\s*(-?\\d+(?:\\.\\d+)?)\\s*,\\s*(-?\\d+(?:\\.\\d+)?)\\s*]")
+            // M-09: Support JVM Double scientific notation (e.g., 1.0E7, 1.0E-4) and validate full array structure.
+            private const val NUM_PATTERN = "-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?"
+            private val PAIR_REGEX = Regex("\\[\\s*($NUM_PATTERN)\\s*,\\s*($NUM_PATTERN)\\s*]")
+            private val FULL_ARRAY_REGEX = Regex(
+                "^\\s*\\[\\s*(?:\\[\\s*$NUM_PATTERN\\s*,\\s*$NUM_PATTERN\\s*]\\s*(?:,\\s*\\[\\s*$NUM_PATTERN\\s*,\\s*$NUM_PATTERN\\s*]\\s*){2,})]\\s*$"
+            )
 
             fun parseJson(json: String, minY: Int, maxY: Int): Polygon2DWithY {
+                require(FULL_ARRAY_REGEX.matches(json)) {
+                    "Invalid polygon_points_json: expected JSON array of at least 3 finite [x,z] numeric pairs"
+                }
                 val pts = PAIR_REGEX.findAll(json).map { m ->
                     Point2D(m.groupValues[1].toDouble(), m.groupValues[2].toDouble())
                 }.toList()
@@ -394,6 +450,8 @@ sealed class ZoneBounds {
     }
 
     companion object {
+        const val MAX_WORLD_COORD: Double = 30_000_000.0
+
         fun packChunkKey(chunkX: Int, chunkZ: Int): Long =
             (chunkX.toLong() shl 32) or (chunkZ.toLong() and 0xFFFF_FFFFL)
 
@@ -415,6 +473,49 @@ sealed class ZoneBounds {
             if (dot < -1e-7) return false
             val lenSq = (bx - ax) * (bx - ax) + (bz - az) * (bz - az)
             return dot <= lenSq + 1e-7
+        }
+
+        private fun pointToSegmentDistSq(px: Double, pz: Double, ax: Double, az: Double, bx: Double, bz: Double): Double {
+            val abx = bx - ax
+            val abz = bz - az
+            val lenSq = abx * abx + abz * abz
+            if (lenSq <= 1e-12) {
+                val dx = px - ax
+                val dz = pz - az
+                return dx * dx + dz * dz
+            }
+            val t = (((px - ax) * abx + (pz - az) * abz) / lenSq).coerceIn(0.0, 1.0)
+            val cx = ax + abx * t
+            val cz = az + abz * t
+            val dx = px - cx
+            val dz = pz - cz
+            return dx * dx + dz * dz
+        }
+
+        private fun segmentsProperlyCross(a1: Point2D, a2: Point2D, b1: Point2D, b2: Point2D): Boolean {
+            fun orient(p: Point2D, q: Point2D, r: Point2D): Double =
+                (q.x - p.x) * (r.z - p.z) - (q.z - p.z) * (r.x - p.x)
+
+            val eps = 1e-7
+            val o1 = orient(a1, a2, b1)
+            val o2 = orient(a1, a2, b2)
+            val o3 = orient(b1, b2, a1)
+            val o4 = orient(b1, b2, a2)
+            return ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) &&
+                ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))
+        }
+
+        private fun polygonsEdgesProperlyCross(a: List<Point2D>, b: List<Point2D>): Boolean {
+            for (i in a.indices) {
+                val a1 = a[i]
+                val a2 = a[(i + 1) % a.size]
+                for (j in b.indices) {
+                    val b1 = b[j]
+                    val b2 = b[(j + 1) % b.size]
+                    if (segmentsProperlyCross(a1, a2, b1, b2)) return true
+                }
+            }
+            return false
         }
 
         private fun segmentsIntersect(a1: Point2D, a2: Point2D, b1: Point2D, b2: Point2D): Boolean {

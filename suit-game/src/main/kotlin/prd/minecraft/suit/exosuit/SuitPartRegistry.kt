@@ -1,5 +1,8 @@
 package prd.minecraft.suit.exosuit
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.database.DatabaseHandle
 import java.sql.Connection
@@ -50,6 +53,7 @@ object SuitPartRegistry {
     private val currentSnapshot = AtomicReference(defaultSnapshot)
     private val currentLoadSource = AtomicReference(RegistryLoadSource.DEFAULT_FALLBACK)
     private val lastErrorMessage = AtomicReference<String?>(null)
+    private val registryRefreshMutex = Mutex()
 
     fun snapshot(): SuitPartRegistrySnapshot = currentSnapshot.get()
 
@@ -76,7 +80,7 @@ object SuitPartRegistry {
     fun findCore(corePartId: String): SuitPartDefinition? =
         findPart(corePartId)?.takeIf { it.slot == SuitPartSlot.CORE }
 
-    suspend fun loadFromDatabase(db: DatabaseHandle): SuitPartRegistrySnapshot {
+    suspend fun loadFromDatabase(db: DatabaseHandle): SuitPartRegistrySnapshot = registryRefreshMutex.withLock {
         val (loaded, skipped) = db.dbQuery { loadAllRowsFaultIsolated(jdbc()) }
         if (loaded.isEmpty()) {
             currentSnapshot.set(defaultSnapshot)
@@ -85,7 +89,7 @@ object SuitPartRegistry {
                 if (skipped > 0) "All $skipped DB part rows were malformed; using default catalog fallback"
                 else "suit_part_definitions table was empty; using default catalog fallback"
             )
-            return defaultSnapshot
+            return@withLock defaultSnapshot
         }
         val snap = SuitPartRegistrySnapshot(loaded.associateBy { it.partId })
         currentSnapshot.set(snap)
@@ -93,15 +97,15 @@ object SuitPartRegistry {
         lastErrorMessage.set(
             if (skipped > 0) "Skipped $skipped malformed suit_part_definitions row(s)" else null
         )
-        return snap
+        snap
     }
 
     /**
      * Loads part definitions from PostgreSQL with guaranteed fallback to the bundled default catalog
      * if the DB query fails or yields zero valid rows (`REQ-HARD-06`).
      */
-    suspend fun loadFromDatabaseOrFallback(db: DatabaseHandle): PartRegistryLoadResult {
-        return try {
+    suspend fun loadFromDatabaseOrFallback(db: DatabaseHandle): PartRegistryLoadResult = registryRefreshMutex.withLock {
+        try {
             val (loaded, skipped) = db.dbQuery { loadAllRowsFaultIsolated(jdbc()) }
             if (loaded.isEmpty()) {
                 val msg = if (skipped > 0) {
@@ -129,6 +133,8 @@ object SuitPartRegistry {
                     skippedMalformedRows = skipped
                 )
             }
+        } catch (ex: CancellationException) {
+            throw ex
         } catch (ex: Exception) {
             Suit.logger.error("Failed to load suit_part_definitions from PostgreSQL; falling back to default catalog", ex)
             currentSnapshot.set(defaultSnapshot)
@@ -145,8 +151,8 @@ object SuitPartRegistry {
     suspend fun upsertPartDefinition(
         db: DatabaseHandle,
         definition: SuitPartDefinition
-    ): SuitPartDefinition {
-        val (saved, nextSnap) = db.dbQuery {
+    ): SuitPartDefinition = registryRefreshMutex.withLock {
+        val (saved, nextSnap, skipped) = db.dbQuery {
             val conn = jdbc()
             val savedRow = conn.prepareStatement(
                 """
@@ -181,16 +187,17 @@ object SuitPartRegistry {
                     rs.toPartDefinition()
                 }
             }
-            val (all, _) = loadAllRowsFaultIsolated(conn)
-            savedRow to SuitPartRegistrySnapshot(all.associateBy { it.partId })
+            val (all, skippedCount) = loadAllRowsFaultIsolated(conn)
+            Triple(savedRow, SuitPartRegistrySnapshot(all.associateBy { it.partId }), skippedCount)
         }
         currentSnapshot.set(nextSnap)
         currentLoadSource.set(RegistryLoadSource.DATABASE)
-        return saved
+        lastErrorMessage.set(if (skipped > 0) "Skipped $skipped malformed suit_part_definitions row(s)" else null)
+        saved
     }
 
-    suspend fun retirePartDefinition(db: DatabaseHandle, partId: String): Boolean {
-        val (retired, nextSnap) = db.dbQuery {
+    suspend fun retirePartDefinition(db: DatabaseHandle, partId: String): Boolean = registryRefreshMutex.withLock {
+        val (retired, nextSnap, skipped) = db.dbQuery {
             val conn = jdbc()
             val changed = conn.prepareStatement(
                 """
@@ -202,12 +209,13 @@ object SuitPartRegistry {
                 stmt.setString(1, partId)
                 stmt.executeUpdate() > 0
             }
-            val (all, _) = loadAllRowsFaultIsolated(conn)
-            changed to SuitPartRegistrySnapshot(all.associateBy { it.partId })
+            val (all, skippedCount) = loadAllRowsFaultIsolated(conn)
+            Triple(changed, SuitPartRegistrySnapshot(all.associateBy { it.partId }), skippedCount)
         }
         currentSnapshot.set(nextSnap)
         currentLoadSource.set(RegistryLoadSource.DATABASE)
-        return retired
+        lastErrorMessage.set(if (skipped > 0) "Skipped $skipped malformed suit_part_definitions row(s)" else null)
+        retired
     }
 
     suspend fun importPartJson(db: DatabaseHandle, rawJson: String): SuitPartDefinition {

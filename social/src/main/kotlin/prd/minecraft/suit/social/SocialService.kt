@@ -1,6 +1,8 @@
 package prd.minecraft.suit.social
 
+import kotlinx.coroutines.CancellationException
 import org.postgresql.util.PSQLException
+import org.slf4j.LoggerFactory
 import prd.minecraft.suit.database.DatabaseHandle
 import java.sql.Connection
 import java.sql.Timestamp
@@ -14,14 +16,16 @@ import java.util.UUID
  * Global PostgreSQL lock hierarchy (eliminates AB-BA deadlocks across all methods):
  * 1. `users` (`ORDER BY uuid FOR NO KEY UPDATE` — serializes user mutations without conflicting with FK `FOR KEY SHARE`)
  * 2. `guilds` (`ORDER BY guild_id FOR UPDATE`)
- * 3. Child tables (`guild_members`, `guild_roles`, `guild_diplomacy`, `guild_diplomacy_proposals`, `guild_mercenary_contracts`, `social_friends`)
+ * 3. Child tables (`guild_members`, `guild_roles`, `guild_invitations`, `guild_diplomacy`, `guild_diplomacy_proposals`, `guild_mercenary_contracts`, `social_friends`)
  *
- * Every snapshot-visible mutation refreshes [snapshotCache] after commit so server-thread
- * O(1) reads (`INV-SOC-002`) observe the committed state immediately.
+ * Every snapshot-visible mutation refreshes [snapshotCache] via best-effort dirty-flag reconciliation
+ * after commit so server-thread O(1) reads (`INV-SOC-002`) observe committed state immediately (`M-01`).
  */
 class SocialService(
     private val db: DatabaseHandle,
-    private val snapshotCache: SocialSnapshotCache
+    private val snapshotCache: SocialSnapshotCache,
+    private val disbandGuards: () -> Iterable<GuildDisbandGuard> = { emptyList() },
+    private val disbandListeners: () -> Iterable<GuildDisbandListener> = { emptyList() }
 ) {
     // -------------------------------------------------------------------------
     // Friends & Blocks
@@ -89,7 +93,7 @@ class SocialService(
         }
         // Only ACCEPTED friendships appear in SocialSnapshot
         if (result.success && result.data == FriendStatus.ACCEPTED) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
@@ -126,7 +130,7 @@ class SocialService(
             }
         }
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
@@ -152,7 +156,7 @@ class SocialService(
             }
         }
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
@@ -189,7 +193,7 @@ class SocialService(
             SocialActionResult.ok("플레이어를 차단했습니다.")
         }
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
@@ -211,7 +215,7 @@ class SocialService(
             }
         }
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
@@ -291,36 +295,145 @@ class SocialService(
         }
 
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
 
-    suspend fun addMember(
+    /**
+     * Two-step guild recruitment (`M-05`): sends a pending invitation to [targetUserUuid]
+     * with `isBlockedEitherWay` validation. Membership does not change until the invitee
+     * explicitly calls [acceptGuildInvite].
+     */
+    suspend fun inviteToGuild(
         recruiterUuid: UUID,
         guildId: UUID,
-        targetUserUuid: UUID
+        targetUserUuid: UUID,
+        invitationTtl: Duration = DEFAULT_GUILD_INVITATION_TTL
+    ): SocialActionResult<GuildInvitationRecord> {
+        if (recruiterUuid == targetUserUuid) {
+            return SocialActionResult.fail("자기 자신을 길드에 초대할 수 없습니다.")
+        }
+        if (invitationTtl < MIN_GUILD_INVITATION_TTL || invitationTtl > MAX_GUILD_INVITATION_TTL) {
+            return SocialActionResult.fail("길드 초대 유효시간은 1초 이상 ${MAX_GUILD_INVITATION_TTL.toDays()}일 이하여야 합니다.")
+        }
+        val pair = CanonicalUuidPair.of(recruiterUuid, targetUserUuid)
+        return db.dbQuery {
+            val jdbc = connection.connection as Connection
+            // Global lock order: users (FOR NO KEY UPDATE) -> guilds (FOR UPDATE) -> guild_invitations
+            if (!lockUsersCanonical(jdbc, pair.first, pair.second)) {
+                return@dbQuery SocialActionResult.fail("대상 플레이어 계정을 찾을 수 없습니다.")
+            }
+            val leaderUuid = lockGuildLeader(jdbc, guildId)
+                ?: return@dbQuery SocialActionResult.fail("존재하지 않는 길드입니다.")
+            if (!hasPermissionInGuild(jdbc, recruiterUuid, guildId, leaderUuid, GuildPermission.RECRUIT)) {
+                return@dbQuery SocialActionResult.fail("길드원 영입(RECRUIT) 권한이 없습니다.")
+            }
+            if (isBlockedEitherWay(jdbc, recruiterUuid, targetUserUuid) ||
+                isBlockedEitherWay(jdbc, leaderUuid, targetUserUuid)
+            ) {
+                return@dbQuery SocialActionResult.fail("차단 상태에서는 길드 초대를 보낼 수 없습니다.")
+            }
+            if (findMemberGuildId(jdbc, targetUserUuid) != null) {
+                return@dbQuery SocialActionResult.fail("대상 플레이어가 이미 다른 길드에 소속되어 있습니다 (INV-SOC-001).")
+            }
+
+            val invitationId = UUID.randomUUID()
+            val (savedId, createdAt, expiresAt) = jdbc.prepareStatement(
+                """
+                INSERT INTO guild_invitations
+                    (invitation_id, guild_id, invitee_uuid, inviter_uuid, role_id, created_at, expires_at)
+                VALUES (?, ?, ?, ?, NULL, NOW(), NOW() + (? * INTERVAL '1 millisecond'))
+                ON CONFLICT (guild_id, invitee_uuid) DO UPDATE
+                    SET inviter_uuid = EXCLUDED.inviter_uuid,
+                        role_id = NULL,
+                        created_at = NOW(),
+                        expires_at = EXCLUDED.expires_at
+                RETURNING invitation_id, created_at, expires_at
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setObject(1, invitationId)
+                stmt.setObject(2, guildId)
+                stmt.setObject(3, targetUserUuid)
+                stmt.setObject(4, recruiterUuid)
+                stmt.setLong(5, invitationTtl.toMillis())
+                stmt.executeQuery().use { rs ->
+                    rs.next()
+                    Triple(
+                        rs.getObject("invitation_id", UUID::class.java),
+                        rs.getTimestamp("created_at").toInstant(),
+                        rs.getTimestamp("expires_at").toInstant()
+                    )
+                }
+            }
+
+            SocialActionResult.ok(
+                "길드 초대를 보냈습니다. 대상의 수락 후 가입이 완료됩니다.",
+                GuildInvitationRecord(
+                    invitationId = savedId,
+                    guildId = guildId,
+                    inviteeUuid = targetUserUuid,
+                    inviterUuid = recruiterUuid,
+                    roleId = null,
+                    createdAt = createdAt,
+                    expiresAt = expiresAt
+                )
+            )
+        }
+    }
+
+    /**
+     * Accepts a pending [guild_invitations] record (`M-05`, `INV-SOC-001`).
+     * Re-validates block lists, single-guild membership, and revokes any conflicting mercenary contracts.
+     */
+    suspend fun acceptGuildInvite(
+        inviteeUuid: UUID,
+        guildId: UUID
     ): SocialActionResult<GuildMemberRecord> {
         val result = try {
             db.dbQuery {
                 val jdbc = connection.connection as Connection
                 // Global lock order: users (FOR NO KEY UPDATE) -> guilds (canonical FOR UPDATE) -> child tables
-                if (!lockUser(jdbc, targetUserUuid)) {
-                    return@dbQuery SocialActionResult.fail("대상 플레이어 계정을 찾을 수 없습니다.")
+                if (!lockUser(jdbc, inviteeUuid)) {
+                    return@dbQuery SocialActionResult.fail("플레이어 계정을 찾을 수 없습니다.")
                 }
-                val employerGuildIds = findActiveMercenaryEmployerGuildIds(jdbc, targetUserUuid)
+                val employerGuildIds = findActiveMercenaryEmployerGuildIds(jdbc, inviteeUuid)
                 val guildsToLock = (employerGuildIds + guildId).distinct()
                 val leaders = lockGuildsCanonical(jdbc, guildsToLock)
                 val leaderUuid = leaders[guildId]
                     ?: return@dbQuery SocialActionResult.fail("존재하지 않는 길드입니다.")
-                if (!hasPermissionInGuild(jdbc, recruiterUuid, guildId, leaderUuid, GuildPermission.RECRUIT)) {
-                    return@dbQuery SocialActionResult.fail("길드원 영입(RECRUIT) 권한이 없습니다.")
+
+                val inviterAndRole = jdbc.prepareStatement(
+                    """
+                    SELECT inviter_uuid, role_id
+                    FROM guild_invitations
+                    WHERE guild_id = ? AND invitee_uuid = ? AND expires_at > NOW()
+                    FOR UPDATE
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setObject(1, guildId)
+                    stmt.setObject(2, inviteeUuid)
+                    stmt.executeQuery().use { rs ->
+                        if (rs.next()) {
+                            rs.getObject("inviter_uuid", UUID::class.java) to rs.getObject("role_id", UUID::class.java)
+                        } else {
+                            null
+                        }
+                    }
+                } ?: return@dbQuery SocialActionResult.fail("수락할 유효한 길드 초대가 없습니다.")
+
+                val (inviterUuid, requestedRoleId) = inviterAndRole
+                if (isBlockedEitherWay(jdbc, inviterUuid, inviteeUuid) ||
+                    isBlockedEitherWay(jdbc, leaderUuid, inviteeUuid)
+                ) {
+                    return@dbQuery SocialActionResult.fail("차단 상태에서는 길드 초대를 수락할 수 없습니다.")
                 }
-                if (findMemberGuildId(jdbc, targetUserUuid) != null) {
-                    return@dbQuery SocialActionResult.fail("대상 플레이어가 이미 다른 길드에 소속되어 있습니다 (INV-SOC-001).")
+                if (findMemberGuildId(jdbc, inviteeUuid) != null) {
+                    return@dbQuery SocialActionResult.fail("이미 다른 길드에 소속되어 있습니다 (INV-SOC-001).")
                 }
 
-                val defaultRole = findDefaultRole(jdbc, guildId)
+                val targetRole = (requestedRoleId?.let { findAssignableRole(jdbc, guildId, it) })
+                    ?: findDefaultRole(jdbc, guildId)
                     ?: return@dbQuery SocialActionResult.fail("길드 기본 역할이 존재하지 않습니다.")
 
                 val joinedAt = jdbc.prepareStatement(
@@ -330,13 +443,19 @@ class SocialService(
                     RETURNING joined_at
                     """.trimIndent()
                 ).use { stmt ->
-                    stmt.setObject(1, targetUserUuid)
+                    stmt.setObject(1, inviteeUuid)
                     stmt.setObject(2, guildId)
-                    stmt.setObject(3, defaultRole.roleId)
+                    stmt.setObject(3, targetRole.roleId)
                     stmt.executeQuery().use { rs ->
                         rs.next()
                         rs.getTimestamp("joined_at").toInstant()
                     }
+                }
+
+                // Consume all pending invitations for this player upon joining a guild.
+                jdbc.prepareStatement("DELETE FROM guild_invitations WHERE invitee_uuid = ?").use { stmt ->
+                    stmt.setObject(1, inviteeUuid)
+                    stmt.executeUpdate()
                 }
 
                 // Revoke any active/pending mercenary contracts with the joined guild itself or WAR/HOSTILE guilds.
@@ -346,18 +465,18 @@ class SocialService(
                         dip == DiplomacyStatus.WAR || dip == DiplomacyStatus.HOSTILE
                     }
                     if (conflicting) {
-                        revokeMercenaryContractsForUserAndGuild(jdbc, targetUserUuid, employerId)
+                        revokeMercenaryContractsForUserAndGuild(jdbc, inviteeUuid, employerId)
                     }
                 }
 
                 SocialActionResult.ok(
-                    "플레이어를 길드에 가입시켰습니다.",
+                    "길드 초대를 수락해 가입했습니다.",
                     GuildMemberRecord(
-                        userUuid = targetUserUuid,
+                        userUuid = inviteeUuid,
                         guildId = guildId,
-                        roleId = defaultRole.roleId,
-                        roleName = defaultRole.name,
-                        permissionsMask = defaultRole.permissionsMask,
+                        roleId = targetRole.roleId,
+                        roleName = targetRole.name,
+                        permissionsMask = targetRole.permissionsMask,
                         isLeader = false,
                         joinedAt = joinedAt
                     )
@@ -365,16 +484,43 @@ class SocialService(
             }
         } catch (ex: Exception) {
             if (isUniqueViolation(ex)) {
-                SocialActionResult.fail("대상 플레이어가 이미 길드에 소속되어 있습니다 (INV-SOC-001).")
+                SocialActionResult.fail("이미 길드에 소속되어 있습니다 (INV-SOC-001).")
             } else {
                 throw ex
             }
         }
 
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
+    }
+
+    suspend fun declineGuildInvite(
+        actorUuid: UUID,
+        guildId: UUID,
+        inviteeUuid: UUID = actorUuid
+    ): SocialActionResult<Unit> = db.dbQuery {
+        val jdbc = connection.connection as Connection
+        if (actorUuid != inviteeUuid) {
+            val leaderUuid = lockGuildLeader(jdbc, guildId)
+                ?: return@dbQuery SocialActionResult.fail("존재하지 않는 길드입니다.")
+            if (!hasPermissionInGuild(jdbc, actorUuid, guildId, leaderUuid, GuildPermission.RECRUIT)) {
+                return@dbQuery SocialActionResult.fail("길드 초대를 취소할 권한이 없습니다.")
+            }
+        }
+        val deleted = jdbc.prepareStatement(
+            "DELETE FROM guild_invitations WHERE guild_id = ? AND invitee_uuid = ?"
+        ).use { stmt ->
+            stmt.setObject(1, guildId)
+            stmt.setObject(2, inviteeUuid)
+            stmt.executeUpdate()
+        }
+        if (deleted == 0) {
+            SocialActionResult.fail("취소하거나 거절할 길드 초대가 없습니다.")
+        } else {
+            SocialActionResult.ok("길드 초대를 취소했습니다.")
+        }
     }
 
     suspend fun createRole(
@@ -461,7 +607,7 @@ class SocialService(
             }
         }
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
@@ -494,7 +640,7 @@ class SocialService(
             }
         }
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
@@ -531,13 +677,13 @@ class SocialService(
             }
         }
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
 
     /**
-     * Atomically transfers guild leadership under `SELECT ... FOR UPDATE` on `guilds` (`INV-SOC-001`).
+     * Atomically transfers guild leadership under `users (FOR NO KEY UPDATE) -> guilds (FOR UPDATE)` (`INV-SOC-001`, `H-01`).
      * Competing [disbandGuild] and [leaveGuild] calls serialize cleanly without deadlocks.
      */
     suspend fun transferLeadership(
@@ -548,8 +694,13 @@ class SocialService(
         if (currentLeaderUuid == newLeaderUuid) {
             return SocialActionResult.fail("이미 해당 길드의 길드장입니다.")
         }
+        val userPair = CanonicalUuidPair.of(currentLeaderUuid, newLeaderUuid)
         val result = db.dbQuery {
             val jdbc = connection.connection as Connection
+            // H-01: Global lock DAG users -> guilds -> child tables
+            if (!lockUsersCanonical(jdbc, userPair.first, userPair.second)) {
+                return@dbQuery SocialActionResult.fail("대상 플레이어 계정을 찾을 수 없습니다.")
+            }
             val leaderUuid = lockGuildLeader(jdbc, guildId)
                 ?: return@dbQuery SocialActionResult.fail("존재하지 않는 길드입니다.")
             if (leaderUuid != currentLeaderUuid) {
@@ -600,21 +751,32 @@ class SocialService(
             SocialActionResult.ok("길드장을 위임했습니다.", newLeaderUuid)
         }
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
 
     /**
-     * Atomically disbands a guild under `SELECT ... FOR UPDATE` on `guilds` (`INV-SOC-001`).
+     * Atomically disbands a guild under `users -> guilds (FOR UPDATE)` (`INV-SOC-001`, `H-05`).
+     * Invokes registered [GuildDisbandGuard] SPI hooks inside the transaction before `DELETE FROM guilds`,
+     * and notifies [GuildDisbandListener] hooks after commit.
      */
     suspend fun disbandGuild(leaderUuid: UUID, guildId: UUID): SocialActionResult<Unit> {
         val result: SocialActionResult<Unit> = db.dbQuery {
             val jdbc = connection.connection as Connection
+            if (!lockUser(jdbc, leaderUuid)) {
+                return@dbQuery SocialActionResult.fail("플레이어 계정을 찾을 수 없습니다.")
+            }
             val actualLeader = lockGuildLeader(jdbc, guildId)
                 ?: return@dbQuery SocialActionResult.fail("존재하지 않는 길드입니다.")
             if (actualLeader != leaderUuid) {
                 return@dbQuery SocialActionResult.fail("길드장만 길드를 해산할 수 있습니다.")
+            }
+            for (guard in disbandGuards()) {
+                val rejection = guard.validateAndPrepareDisband(jdbc, guildId)
+                if (rejection != null) {
+                    return@dbQuery SocialActionResult.fail(rejection)
+                }
             }
             jdbc.prepareStatement("DELETE FROM guilds WHERE guild_id = ?").use { stmt ->
                 stmt.setObject(1, guildId)
@@ -623,7 +785,16 @@ class SocialService(
             SocialActionResult.ok("길드를 해산했습니다.")
         }
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
+            for (listener in disbandListeners()) {
+                try {
+                    listener.onGuildDisbanded(guildId)
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    logger.warn("GuildDisbandListener failed after disbanding guild {}", guildId, ex)
+                }
+            }
         }
         return result
     }
@@ -652,6 +823,10 @@ class SocialService(
         val pair = CanonicalUuidPair.of(actorGuildId, otherGuildId)
         val result = db.dbQuery {
             val jdbc = connection.connection as Connection
+            // H-01: Lock FK-referenced actor user BEFORE guilds
+            if (!lockUser(jdbc, actorUuid)) {
+                return@dbQuery SocialActionResult.fail("플레이어 계정을 찾을 수 없습니다.")
+            }
             val leaders = lockTwoGuildsCanonical(jdbc, pair.first, pair.second)
             val actorLeader = leaders[actorGuildId]
                 ?: return@dbQuery SocialActionResult.fail("소속 길드가 존재하지 않습니다.")
@@ -678,7 +853,7 @@ class SocialService(
             SocialActionResult.ok("외교 상태를 ${status.name}(으)로 변경했습니다.", status)
         }
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
@@ -706,6 +881,10 @@ class SocialService(
         val pair = CanonicalUuidPair.of(actorGuildId, otherGuildId)
         val result = db.dbQuery {
             val jdbc = connection.connection as Connection
+            // H-01: Lock FK-referenced actor user BEFORE guilds
+            if (!lockUser(jdbc, actorUuid)) {
+                return@dbQuery SocialActionResult.fail("플레이어 계정을 찾을 수 없습니다.")
+            }
             val leaders = lockTwoGuildsCanonical(jdbc, pair.first, pair.second)
             val actorLeader = leaders[actorGuildId]
                 ?: return@dbQuery SocialActionResult.fail("소속 길드가 존재하지 않습니다.")
@@ -786,7 +965,7 @@ class SocialService(
             )
         }
         if (result.success && result.data?.accepted == true) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
@@ -802,6 +981,10 @@ class SocialService(
         val pair = CanonicalUuidPair.of(actorGuildId, proposerGuildId)
         val result = db.dbQuery {
             val jdbc = connection.connection as Connection
+            // H-01: Lock FK-referenced actor user BEFORE guilds
+            if (!lockUser(jdbc, actorUuid)) {
+                return@dbQuery SocialActionResult.fail("플레이어 계정을 찾을 수 없습니다.")
+            }
             val leaders = lockTwoGuildsCanonical(jdbc, pair.first, pair.second)
             val actorLeader = leaders[actorGuildId]
                 ?: return@dbQuery SocialActionResult.fail("소속 길드가 존재하지 않습니다.")
@@ -833,7 +1016,7 @@ class SocialService(
             SocialActionResult.ok("외교 제안을 수락해 상태를 ${proposedStatus.name}(으)로 변경했습니다.", proposedStatus)
         }
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
@@ -853,18 +1036,37 @@ class SocialService(
         }
         return db.dbQuery {
             val jdbc = connection.connection as Connection
-            // Global lock order: users (FOR NO KEY UPDATE) -> guilds (FOR UPDATE)
-            if (!lockUser(jdbc, mercenaryUuid)) {
-                return@dbQuery SocialActionResult.fail("용병 대상 플레이어를 찾을 수 없습니다.")
+            // H-01: Global lock order: users (actor + mercenary, FOR NO KEY UPDATE) -> guilds (canonical FOR UPDATE)
+            val usersLocked = if (actorUuid == mercenaryUuid) {
+                lockUser(jdbc, mercenaryUuid)
+            } else {
+                val userPair = CanonicalUuidPair.of(actorUuid, mercenaryUuid)
+                lockUsersCanonical(jdbc, userPair.first, userPair.second)
             }
-            val leaderUuid = lockGuildLeader(jdbc, employerGuildId)
+            if (!usersLocked) {
+                return@dbQuery SocialActionResult.fail("용병 대상 또는 요청자 플레이어를 찾을 수 없습니다.")
+            }
+
+            // H-04: Lock all guilds relevant to diplomacy validation (employer + own guild + active mercenary employers)
+            val preMercenaryGuildId = findMemberGuildId(jdbc, mercenaryUuid)
+            val activeEmployerGuildIds = findActiveAcceptedMercenaryEmployerGuildIds(jdbc, mercenaryUuid)
+            val guildsToLock = buildList {
+                add(employerGuildId)
+                if (preMercenaryGuildId != null) add(preMercenaryGuildId)
+                addAll(activeEmployerGuildIds)
+            }.distinct()
+            val leaders = lockGuildsCanonical(jdbc, guildsToLock)
+            val leaderUuid = leaders[employerGuildId]
                 ?: return@dbQuery SocialActionResult.fail("고용 길드가 존재하지 않습니다.")
+
             val allowed = hasPermissionInGuild(jdbc, actorUuid, employerGuildId, leaderUuid, GuildPermission.DIPLOMACY) ||
                 hasPermissionInGuild(jdbc, actorUuid, employerGuildId, leaderUuid, GuildPermission.RECRUIT)
             if (!allowed) {
                 return@dbQuery SocialActionResult.fail("용병 계약 권한(DIPLOMACY 또는 RECRUIT)이 없습니다.")
             }
-            if (isBlockedEitherWay(jdbc, actorUuid, mercenaryUuid)) {
+            if (isBlockedEitherWay(jdbc, actorUuid, mercenaryUuid) ||
+                isBlockedEitherWay(jdbc, leaderUuid, mercenaryUuid)
+            ) {
                 return@dbQuery SocialActionResult.fail("차단 상태에서는 용병 계약을 제안할 수 없습니다.")
             }
             val mercenaryGuildId = findMemberGuildId(jdbc, mercenaryUuid)
@@ -875,6 +1077,14 @@ class SocialService(
                 val dip = findDiplomacyStatusLocked(jdbc, CanonicalUuidPair.of(employerGuildId, mercenaryGuildId))
                 if (dip == DiplomacyStatus.WAR || dip == DiplomacyStatus.HOSTILE) {
                     return@dbQuery SocialActionResult.fail("적대 또는 전쟁 중인 길드원은 용병으로 고용할 수 없습니다.")
+                }
+            }
+            // H-04: Reject offering mercenary contract if candidate already serves a WAR/HOSTILE employer guild.
+            for (existingEmployerId in activeEmployerGuildIds) {
+                if (existingEmployerId == employerGuildId) continue
+                val dip = findDiplomacyStatusLocked(jdbc, CanonicalUuidPair.of(employerGuildId, existingEmployerId))
+                if (dip == DiplomacyStatus.WAR || dip == DiplomacyStatus.HOSTILE) {
+                    return@dbQuery SocialActionResult.fail("적대 또는 전쟁 중인 길드의 활성 용병은 고용할 수 없습니다.")
                 }
             }
 
@@ -955,13 +1165,20 @@ class SocialService(
                 return@dbQuery SocialActionResult.fail("본인에게 온 용병 계약만 수락할 수 있습니다.")
             }
 
-            // Global lock order: users (FOR NO KEY UPDATE) -> guilds (FOR UPDATE) -> guild_mercenary_contracts (FOR UPDATE)
+            // Global lock order: users (FOR NO KEY UPDATE) -> guilds (canonical FOR UPDATE) -> guild_mercenary_contracts (FOR UPDATE)
             if (!lockUser(jdbc, mercenaryUuid)) {
                 return@dbQuery SocialActionResult.fail("플레이어 계정을 찾을 수 없습니다.")
             }
-            if (lockGuildLeader(jdbc, employerGuildId) == null) {
-                return@dbQuery SocialActionResult.fail("고용 길드가 이미 해산되었습니다.")
-            }
+            val preMercenaryGuildId = findMemberGuildId(jdbc, mercenaryUuid)
+            val activeEmployerGuildIds = findActiveAcceptedMercenaryEmployerGuildIds(jdbc, mercenaryUuid)
+            val guildsToLock = buildList {
+                add(employerGuildId)
+                if (preMercenaryGuildId != null) add(preMercenaryGuildId)
+                addAll(activeEmployerGuildIds)
+            }.distinct()
+            val leaders = lockGuildsCanonical(jdbc, guildsToLock)
+            val leaderUuid = leaders[employerGuildId]
+                ?: return@dbQuery SocialActionResult.fail("고용 길드가 이미 해산되었습니다.")
 
             val contractRow = jdbc.prepareStatement(
                 """
@@ -993,6 +1210,13 @@ class SocialService(
                 return@dbQuery SocialActionResult.fail("이미 수락된 용병 계약입니다.")
             }
 
+            // M-04: Reject acceptance if either the contract creator or current guild leader is blocked either way.
+            if (isBlockedEitherWay(jdbc, contractRow.first, mercenaryUuid) ||
+                isBlockedEitherWay(jdbc, leaderUuid, mercenaryUuid)
+            ) {
+                return@dbQuery SocialActionResult.fail("차단 상태에서는 용병 계약을 수락할 수 없습니다.")
+            }
+
             val mercenaryGuildId = findMemberGuildId(jdbc, mercenaryUuid)
             if (mercenaryGuildId == employerGuildId) {
                 return@dbQuery SocialActionResult.fail("이미 같은 길드원은 용병 계약을 수락할 수 없습니다.")
@@ -1001,6 +1225,14 @@ class SocialService(
                 val dip = findDiplomacyStatusLocked(jdbc, CanonicalUuidPair.of(employerGuildId, mercenaryGuildId))
                 if (dip == DiplomacyStatus.WAR || dip == DiplomacyStatus.HOSTILE) {
                     return@dbQuery SocialActionResult.fail("적대 또는 전쟁 중인 길드의 용병 계약은 수락할 수 없습니다.")
+                }
+            }
+            // H-04: Reject accepting a mercenary contract from a guild at WAR/HOSTILE with any existing active employer.
+            for (existingEmployerId in activeEmployerGuildIds) {
+                if (existingEmployerId == employerGuildId) continue
+                val dip = findDiplomacyStatusLocked(jdbc, CanonicalUuidPair.of(employerGuildId, existingEmployerId))
+                if (dip == DiplomacyStatus.WAR || dip == DiplomacyStatus.HOSTILE) {
+                    return@dbQuery SocialActionResult.fail("이미 적대 또는 전쟁 중인 길드의 용병으로 활동 중이므로 수락할 수 없습니다.")
                 }
             }
 
@@ -1035,7 +1267,7 @@ class SocialService(
             )
         }
         if (result.success) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
@@ -1104,7 +1336,7 @@ class SocialService(
             SocialActionResult.ok("용병 계약을 해지했습니다.")
         }
         if (result.success && wasAccepted) {
-            snapshotCache.refreshFromDatabase(db)
+            snapshotCache.refreshBestEffort(db)
         }
         return result
     }
@@ -1273,6 +1505,25 @@ class SocialService(
         return list
     }
 
+    private fun findActiveAcceptedMercenaryEmployerGuildIds(jdbc: Connection, userUuid: UUID): List<UUID> {
+        val list = ArrayList<UUID>()
+        jdbc.prepareStatement(
+            """
+            SELECT DISTINCT employer_guild_id
+            FROM guild_mercenary_contracts
+            WHERE mercenary_uuid = ? AND status = 'ACCEPTED' AND revoked_at IS NULL AND expires_at > NOW()
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, userUuid)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    list.add(rs.getObject("employer_guild_id", UUID::class.java))
+                }
+            }
+        }
+        return list
+    }
+
     private fun revokeMercenaryContractsForUserAndGuild(jdbc: Connection, userUuid: UUID, employerGuildId: UUID) {
         jdbc.prepareStatement(
             """
@@ -1288,6 +1539,7 @@ class SocialService(
     }
 
     private fun revokeCrossGuildMercenaryContracts(jdbc: Connection, guildA: UUID, guildB: UUID) {
+        // 1. Revoke contracts where a member of guildA is hired by guildB (or vice versa)
         jdbc.prepareStatement(
             """
             UPDATE guild_mercenary_contracts gmc
@@ -1299,6 +1551,64 @@ class SocialService(
               AND (
                   (gmc.employer_guild_id = ? AND gm.guild_id = ?) OR
                   (gmc.employer_guild_id = ? AND gm.guild_id = ?)
+              )
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, guildA)
+            stmt.setObject(2, guildB)
+            stmt.setObject(3, guildB)
+            stmt.setObject(4, guildA)
+            stmt.executeUpdate()
+        }
+
+        // 2. H-04: Revoke dual-ACCEPTED contracts where one mercenary serves BOTH warring/hostile guilds
+        jdbc.prepareStatement(
+            """
+            UPDATE guild_mercenary_contracts gmc
+            SET revoked_at = NOW()
+            WHERE gmc.revoked_at IS NULL
+              AND gmc.expires_at > NOW()
+              AND gmc.employer_guild_id IN (?, ?)
+              AND gmc.mercenary_uuid IN (
+                  SELECT a.mercenary_uuid
+                  FROM guild_mercenary_contracts a
+                  JOIN guild_mercenary_contracts b ON a.mercenary_uuid = b.mercenary_uuid
+                  WHERE a.employer_guild_id = ?
+                    AND b.employer_guild_id = ?
+                    AND a.status = 'ACCEPTED' AND a.revoked_at IS NULL AND a.expires_at > NOW()
+                    AND b.status = 'ACCEPTED' AND b.revoked_at IS NULL AND b.expires_at > NOW()
+              )
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, guildA)
+            stmt.setObject(2, guildB)
+            stmt.setObject(3, guildA)
+            stmt.setObject(4, guildB)
+            stmt.executeUpdate()
+        }
+
+        // 3. H-04: Cancel conflicting PENDING offers from the rival guild without disturbing an existing ACCEPTED contract
+        jdbc.prepareStatement(
+            """
+            UPDATE guild_mercenary_contracts p
+            SET revoked_at = NOW()
+            WHERE p.status = 'PENDING'
+              AND p.revoked_at IS NULL
+              AND p.expires_at > NOW()
+              AND (
+                  (p.employer_guild_id = ? AND EXISTS (
+                      SELECT 1 FROM guild_mercenary_contracts a
+                      WHERE a.mercenary_uuid = p.mercenary_uuid
+                        AND a.employer_guild_id = ?
+                        AND a.status = 'ACCEPTED' AND a.revoked_at IS NULL AND a.expires_at > NOW()
+                  ))
+                  OR
+                  (p.employer_guild_id = ? AND EXISTS (
+                      SELECT 1 FROM guild_mercenary_contracts a
+                      WHERE a.mercenary_uuid = p.mercenary_uuid
+                        AND a.employer_guild_id = ?
+                        AND a.status = 'ACCEPTED' AND a.revoked_at IS NULL AND a.expires_at > NOW()
+                  ))
               )
             """.trimIndent()
         ).use { stmt ->
@@ -1437,6 +1747,31 @@ class SocialService(
         }
     }
 
+    private fun findAssignableRole(jdbc: Connection, guildId: UUID, roleId: UUID): GuildRoleRecord? =
+        jdbc.prepareStatement(
+            """
+            SELECT role_id, guild_id, name, permissions_mask, priority, is_default
+            FROM guild_roles
+            WHERE guild_id = ? AND role_id = ? AND priority < ?
+            LIMIT 1
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, guildId)
+            stmt.setObject(2, roleId)
+            stmt.setInt(3, LEADER_ROLE_PRIORITY)
+            stmt.executeQuery().use { rs ->
+                if (!rs.next()) return null
+                GuildRoleRecord(
+                    roleId = rs.getObject("role_id", UUID::class.java),
+                    guildId = rs.getObject("guild_id", UUID::class.java),
+                    name = rs.getString("name"),
+                    permissionsMask = rs.getLong("permissions_mask"),
+                    priority = rs.getInt("priority"),
+                    isDefault = rs.getBoolean("is_default")
+                )
+            }
+        }
+
     private fun findDefaultRole(jdbc: Connection, guildId: UUID): GuildRoleRecord? =
         jdbc.prepareStatement(
             """
@@ -1481,10 +1816,15 @@ class SocialService(
     }
 
     companion object {
+        private val logger = LoggerFactory.getLogger(SocialService::class.java)
+
         const val LEADER_ROLE_NAME: String = "Leader"
         const val LEADER_ROLE_PRIORITY: Int = 100
         const val MIN_CUSTOM_ROLE_PRIORITY: Int = 0
         const val MAX_CUSTOM_ROLE_PRIORITY: Int = 99
+        val MIN_GUILD_INVITATION_TTL: Duration = Duration.ofSeconds(1)
+        val DEFAULT_GUILD_INVITATION_TTL: Duration = Duration.ofHours(24)
+        val MAX_GUILD_INVITATION_TTL: Duration = Duration.ofDays(7)
         val MIN_DIPLOMACY_PROPOSAL_TTL: Duration = Duration.ofSeconds(1)
         val DEFAULT_DIPLOMACY_PROPOSAL_TTL: Duration = Duration.ofHours(24)
         val MAX_DIPLOMACY_PROPOSAL_TTL: Duration = Duration.ofDays(7)

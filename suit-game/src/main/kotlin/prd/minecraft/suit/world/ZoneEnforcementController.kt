@@ -34,6 +34,7 @@ import net.minecraft.world.MenuProvider
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.OwnableEntity
 import net.minecraft.world.entity.animal.equine.AbstractChestedHorse
+import net.minecraft.world.entity.animal.equine.AbstractHorse
 import net.minecraft.world.entity.animal.golem.IronGolem
 import net.minecraft.world.entity.decoration.ArmorStand
 import net.minecraft.world.entity.decoration.ItemFrame
@@ -44,16 +45,19 @@ import net.minecraft.world.entity.projectile.Projectile
 import net.minecraft.world.entity.projectile.hurtingprojectile.AbstractHurtingProjectile
 import net.minecraft.world.entity.projectile.throwableitemprojectile.AbstractThrownPotion
 import net.minecraft.world.entity.vehicle.ContainerEntity
+import net.minecraft.world.entity.vehicle.minecart.MinecartHopper
 import net.minecraft.world.inventory.AbstractContainerMenu
 import net.minecraft.world.inventory.ContainerInput
 import net.minecraft.world.item.ArmorStandItem
 import net.minecraft.world.item.BlockItem
 import net.minecraft.world.item.BoatItem
 import net.minecraft.world.item.BoneMealItem
+import net.minecraft.world.item.BottleItem
 import net.minecraft.world.item.BrushItem
 import net.minecraft.world.item.BucketItem
 import net.minecraft.world.item.DyeItem
 import net.minecraft.world.item.EndCrystalItem
+import net.minecraft.world.item.EnderEyeItem
 import net.minecraft.world.item.FireChargeItem
 import net.minecraft.world.item.FireworkRocketItem
 import net.minecraft.world.item.FlintAndSteelItem
@@ -63,9 +67,12 @@ import net.minecraft.world.item.HoneycombItem
 import net.minecraft.world.item.InkSacItem
 import net.minecraft.world.item.ItemFrameItem
 import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.LeadItem
 import net.minecraft.world.item.MinecartItem
 import net.minecraft.world.item.MobBucketItem
+import net.minecraft.world.item.NameTagItem
 import net.minecraft.world.item.PlaceOnWaterBlockItem
+import net.minecraft.world.item.PotionItem
 import net.minecraft.world.item.ShearsItem
 import net.minecraft.world.item.SolidBucketItem
 import net.minecraft.world.item.SpawnEggItem
@@ -73,6 +80,7 @@ import net.minecraft.world.item.WindChargeItem
 import net.minecraft.world.level.ClipContext
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.LevelAccessor
+import net.minecraft.world.level.block.entity.Hopper
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.DoorBlock
@@ -91,6 +99,7 @@ import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.exosuit.SuitCombatModeController
 import prd.minecraft.suit.exosuit.SuitFlightController
+import prd.minecraft.suit.social.SocialRuntime
 import prd.minecraft.suit.zone.BoundaryActionKind
 import prd.minecraft.suit.zone.ContainerAccessDecision
 import prd.minecraft.suit.zone.EntryDecision
@@ -253,6 +262,37 @@ object ZoneBoundaryGuard {
         return decision.allowed
     }
 
+    fun allowExplosionEntity(
+        level: ServerLevel,
+        center: Vec3,
+        entity: Entity,
+        radius: Double = 4.0,
+        shieldedZonesHit: MutableSet<UUID> = HashSet()
+    ): Boolean {
+        val dimId = level.dimension().identifier().toString()
+        val decision = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
+            dimId,
+            center.x, center.y, center.z,
+            entity.x, entity.y, entity.z,
+            BoundaryActionKind.EXPLOSION_ENTITY
+        )
+        if (!decision.allowed && decision.reason == "shield_absorbed" && decision.zone != null) {
+            val snapshot = ZoneRuntime.snapshotCache.snapshot()
+            val rootId = ZoneRuntime.shieldCombatEngine.resolveShieldRoot(decision.zone!!, snapshot).zoneId
+            if (shieldedZonesHit.add(rootId)) {
+                ZoneEnforcementController.handleShieldImpact(
+                    level = level,
+                    targetZone = decision.zone!!,
+                    impactPos = entity.boundingBox.center,
+                    rawDamage = radius.coerceAtLeast(1.0) * 12.0,
+                    kind = ZoneShieldDamageKind.SIEGE_EXPLOSION,
+                    attacker = null
+                )
+            }
+        }
+        return decision.allowed
+    }
+
     fun allowFireAt(level: Level, pos: BlockPos): Boolean {
         if (level.isClientSide) return true
         val dimId = level.dimension().identifier().toString()
@@ -276,23 +316,101 @@ object ZoneBoundaryGuard {
         ).allowed
     }
 
-    fun allowHopperTransfer(level: Level, fromPos: BlockPos, toPos: BlockPos): Boolean {
+    fun allowSpongeAbsorb(level: Level, spongePos: BlockPos): Boolean {
         if (level.isClientSide) return true
         val dimId = level.dimension().identifier().toString()
-        val fromList = listOfNotNull(fromPos, connectedDoubleChestPartner(level, fromPos))
-        val toList = listOfNotNull(toPos, connectedDoubleChestPartner(level, toPos))
-        for (fp in fromList) {
-            for (tp in toList) {
-                val ok = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
-                    dimId,
-                    fp.x + 0.5, fp.y + 0.5, fp.z + 0.5,
-                    tp.x + 0.5, tp.y + 0.5, tp.z + 0.5,
-                    BoundaryActionKind.HOPPER_TRANSFER
-                ).allowed
-                if (!ok) return false
+        val sx = spongePos.x + 0.5
+        val sy = spongePos.y + 0.5
+        val sz = spongePos.z + 0.5
+        val r = 6.0
+        val offsets = doubleArrayOf(-r, 0.0, r)
+        for (dx in offsets) {
+            for (dy in offsets) {
+                for (dz in offsets) {
+                    if (dx == 0.0 && dy == 0.0 && dz == 0.0) continue
+                    val ok = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
+                        dimId,
+                        sx, sy, sz,
+                        sx + dx, sy + dy, sz + dz,
+                        BoundaryActionKind.FLUID_FLOW
+                    ).allowed
+                    if (!ok) return false
+                }
             }
         }
         return true
+    }
+
+    fun allowMobGriefBlock(level: Level, pos: BlockPos): Boolean {
+        if (level.isClientSide) return true
+        val dimId = level.dimension().identifier().toString()
+        return ZoneRuntime.policyEvaluator.evaluateEnvironmentBlockModify(
+            dimId,
+            pos.x + 0.5, pos.y + 0.5, pos.z + 0.5
+        ).allowed
+    }
+
+    fun allowHopperTransfer(level: Level, fromPos: BlockPos, toPos: BlockPos): Boolean {
+        if (level.isClientSide) return true
+        val dimId = level.dimension().identifier().toString()
+        val snapshot = ZoneRuntime.snapshotCache.snapshot()
+        val virtualFallback = ZoneRuntime.snapshotCache.currentVirtualMothership()
+        // O-08: Fast-path wilderness hoppers before calling level.getBlockState() for double-chest partners!
+        // Check a 1-block margin (in case a connected double-chest half crosses a chunk border).
+        val fromNearZone = snapshot.hasPotentialZoneAt(dimId, fromPos.x, fromPos.z, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, fromPos.x + 1, fromPos.z, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, fromPos.x - 1, fromPos.z, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, fromPos.x, fromPos.z + 1, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, fromPos.x, fromPos.z - 1, virtualFallback)
+        val toNearZone = snapshot.hasPotentialZoneAt(dimId, toPos.x, toPos.z, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, toPos.x + 1, toPos.z, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, toPos.x - 1, toPos.z, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, toPos.x, toPos.z + 1, virtualFallback) ||
+            snapshot.hasPotentialZoneAt(dimId, toPos.x, toPos.z - 1, virtualFallback)
+        if (!fromNearZone && !toNearZone) {
+            return true
+        }
+        val fromPartner = connectedDoubleChestPartner(level, fromPos)
+        val toPartner = connectedDoubleChestPartner(level, toPos)
+        val evaluator = ZoneRuntime.policyEvaluator
+        if (!evaluator.evaluateBoundaryCross(dimId, fromPos.x + 0.5, fromPos.y + 0.5, fromPos.z + 0.5, toPos.x + 0.5, toPos.y + 0.5, toPos.z + 0.5, BoundaryActionKind.HOPPER_TRANSFER).allowed) {
+            return false
+        }
+        if (fromPartner != null && !evaluator.evaluateBoundaryCross(dimId, fromPartner.x + 0.5, fromPartner.y + 0.5, fromPartner.z + 0.5, toPos.x + 0.5, toPos.y + 0.5, toPos.z + 0.5, BoundaryActionKind.HOPPER_TRANSFER).allowed) {
+            return false
+        }
+        if (toPartner != null && !evaluator.evaluateBoundaryCross(dimId, fromPos.x + 0.5, fromPos.y + 0.5, fromPos.z + 0.5, toPartner.x + 0.5, toPartner.y + 0.5, toPartner.z + 0.5, BoundaryActionKind.HOPPER_TRANSFER).allowed) {
+            return false
+        }
+        if (fromPartner != null && toPartner != null && !evaluator.evaluateBoundaryCross(dimId, fromPartner.x + 0.5, fromPartner.y + 0.5, fromPartner.z + 0.5, toPartner.x + 0.5, toPartner.y + 0.5, toPartner.z + 0.5, BoundaryActionKind.HOPPER_TRANSFER).allowed) {
+            return false
+        }
+        return true
+    }
+
+    fun allowHopperSuck(level: Level, hopper: Hopper): Boolean {
+        if (level.isClientSide) return true
+        if (hopper is MinecartHopper) {
+            val dimId = level.dimension().identifier().toString()
+            val hx = hopper.levelX
+            val hy = hopper.levelY
+            val hz = hopper.levelZ
+            return ZoneRuntime.policyEvaluator.evaluateHopperMinecartSuck(
+                dimensionId = dimId,
+                minX = hx - 0.5,
+                minY = hy,
+                minZ = hz - 0.5,
+                maxX = hx + 0.5,
+                maxY = hy + 1.5,
+                maxZ = hz + 0.5,
+                hopperX = hx,
+                hopperY = hy,
+                hopperZ = hz
+            ).allowed
+        }
+        val hopperPos = BlockPos.containing(hopper.levelX, hopper.levelY, hopper.levelZ)
+        val sourcePos = hopperPos.above()
+        return allowHopperTransfer(level, sourcePos, hopperPos)
     }
 
     fun allowProjectileImpact(projectile: Projectile, hitResult: HitResult): Boolean {
@@ -302,9 +420,12 @@ object ZoneBoundaryGuard {
         val owner = projectile.owner as? ServerPlayer
         if (owner != null && ZoneEnforcementController.isZoneAdmin(owner)) return true
 
-        val fromX = owner?.x ?: projectile.x
-        val fromY = owner?.y ?: projectile.y
-        val fromZ = owner?.z ?: projectile.z
+        // Audit H-11: Use recorded launch origin when owner == null (dispenser/mob/offline shooter) so exterior
+        // shots never masquerade as interior sameDome shots against SHIELD_ENGAGED.
+        val originDuck = (projectile as? SuitProjectileOriginDuck)?.takeIf { it.suitHasOrigin() }
+        val fromX = owner?.x ?: originDuck?.suitOriginX() ?: projectile.x
+        val fromY = owner?.y ?: originDuck?.suitOriginY() ?: projectile.y
+        val fromZ = owner?.z ?: originDuck?.suitOriginZ() ?: projectile.z
         val isSiegeProjectile = projectile is AbstractHurtingProjectile
 
         return when (hitResult) {
@@ -375,11 +496,9 @@ object ZoneBoundaryGuard {
                             kind = if (isSiegeProjectile) ZoneShieldDamageKind.SIEGE_EXPLOSION else ZoneShieldDamageKind.VANILLA_PROJECTILE,
                             attacker = owner
                         )
-                        return false
                     }
-                    if (projectile is AbstractThrownPotion || projectile is AbstractHurtingProjectile) {
-                        return false
-                    }
+                    // Audit H-11: Reject ALL denied projectile block impacts (arrows on buttons/targets/TNT/campfires/chorus flowers).
+                    return false
                 }
                 true
             }
@@ -387,13 +506,16 @@ object ZoneBoundaryGuard {
         }
     }
 
-    fun allowEnderPearlTeleport(player: ServerPlayer, targetPos: Vec3): Boolean {
+    fun allowEnderPearlTeleport(
+        player: ServerPlayer,
+        targetPos: Vec3,
+        targetDimensionId: String = player.level().dimension().identifier().toString()
+    ): Boolean {
         if (ZoneEnforcementController.isZoneAdmin(player)) return true
-        val dimId = player.level().dimension().identifier().toString()
         val combatTagged = SuitFlightController.isPvpCombatTagged(player.uuid)
         val decision = ZoneRuntime.policyEvaluator.isZoneProtectedAgainstTeleport(
             playerUuid = player.uuid,
-            dimensionId = dimId,
+            dimensionId = targetDimensionId,
             toX = targetPos.x,
             toY = targetPos.y,
             toZ = targetPos.z,
@@ -436,12 +558,102 @@ object ZoneBoundaryGuard {
         return true
     }
 
+    /**
+     * Exact 3D landing validation for `LivingEntity.checkPositionAndTeleport` (`H-12`), preventing vertical Y-drift
+     * or arbitrary-diameter chorus/random teleports from landing inside protected or combat-locked zones.
+     */
+    fun allowExactRandomTeleport(player: ServerPlayer, toX: Double, toY: Double, toZ: Double): Boolean {
+        if (ZoneEnforcementController.isZoneAdmin(player)) return true
+        val dimId = player.level().dimension().identifier().toString()
+        val combatTagged = SuitFlightController.isPvpCombatTagged(player.uuid)
+        val decision = ZoneRuntime.policyEvaluator.isZoneProtectedAgainstTeleport(
+            playerUuid = player.uuid,
+            dimensionId = dimId,
+            toX = toX,
+            toY = toY,
+            toZ = toZ,
+            isPvpCombatTagged = combatTagged,
+            isAdminBypass = false
+        )
+        if (!decision.allowed) {
+            player.sendOverlayMessage(Component.literal("[Zone] ${decision.reason}").withStyle(ChatFormatting.YELLOW))
+        }
+        return decision.allowed
+    }
+
+    /**
+     * Enforces container access & `WITHDRAW_ONLY` session activation when opening a mounted horse/donkey/mule/llama
+     * inventory directly via `ServerPlayer.openHorseInventory` (`H-13`).
+     */
+    fun allowHorseInventoryOpen(player: ServerPlayer, horse: AbstractHorse): Boolean {
+        if (horse !is AbstractChestedHorse) return true
+        val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
+        if (isAdmin) return true
+        val dimId = horse.level().dimension().identifier().toString()
+        return when (val decision = ZoneRuntime.policyEvaluator.evaluateContainerAccess(
+            actorUuid = player.uuid,
+            dimensionId = dimId,
+            bx = horse.blockX,
+            by = horse.blockY,
+            bz = horse.blockZ,
+            isAdminBypass = false
+        )) {
+            is ContainerAccessDecision.AllowFull -> {
+                ZoneEnforcementController.clearWithdrawOnlySession(player.uuid)
+                true
+            }
+            is ContainerAccessDecision.AllowWithdrawOnly -> {
+                ZoneEnforcementController.activateWithdrawOnlySession(
+                    player.uuid,
+                    ZoneEnforcementController.WithdrawOnlySession(
+                        zoneId = decision.zone.zoneId,
+                        leaseId = decision.leaseId,
+                        graceEndsAt = decision.graceEndsAt
+                    )
+                )
+                player.sendOverlayMessage(
+                    Component.literal("[Zone] 반출 유예 모드(WITHDRAW_ONLY): 컨테이너에서 물품 회수만 가능합니다.")
+                        .withStyle(ChatFormatting.GOLD)
+                )
+                true
+            }
+            is ContainerAccessDecision.Deny -> {
+                player.sendOverlayMessage(Component.literal("[Zone] ${decision.reason}").withStyle(ChatFormatting.YELLOW))
+                false
+            }
+        }
+    }
+
+    /**
+     * Enforces `ZoneFlag.ITEM_PICKUP_DROP` for ground pickup and player drops (`M-15`).
+     */
+    fun allowItemPickupDrop(player: ServerPlayer, x: Double, y: Double, z: Double, notify: Boolean = true): Boolean {
+        val decision = ZoneRuntime.policyEvaluator.evaluateItemPickupDrop(
+            actorUuid = player.uuid,
+            dimensionId = player.level().dimension().identifier().toString(),
+            x = x,
+            y = y,
+            z = z,
+            isAdminBypass = ZoneEnforcementController.isZoneAdmin(player)
+        )
+        if (!decision.allowed && notify) {
+            player.sendOverlayMessage(Component.literal("[Zone] ${decision.reason}").withStyle(ChatFormatting.YELLOW))
+        }
+        return decision.allowed
+    }
+
     fun isContainerClickAllowed(
         menu: AbstractContainerMenu,
         slotIndex: Int,
         inputType: ContainerInput,
         player: ServerPlayer
     ): Boolean {
+        // Audit M-15: Enforce ITEM_PICKUP_DROP on inventory screen throws (Q / click outside container with carried item).
+        if (inputType == ContainerInput.THROW || (slotIndex == -999 && !menu.carried.isEmpty)) {
+            if (!allowItemPickupDrop(player, player.x, player.y, player.z, notify = true)) {
+                return false
+            }
+        }
         val session = ZoneEnforcementController.activeWithdrawOnlySession(player.uuid) ?: return true
         // If player closed the grace container (back on inventoryMenu), auto-clear session
         if (menu === player.inventoryMenu) {
@@ -504,7 +716,7 @@ object ZoneEnforcementController {
     private val shieldBossBars = ConcurrentHashMap<UUID, ServerBossEvent>() // rootZoneId -> BossBar
 
     fun isZoneAdmin(player: ServerPlayer): Boolean {
-        val perms = player.createCommandSourceStack().permissions()
+        val perms = player.permissions()
         return perms.hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
             perms.hasPermission(Permissions.COMMANDS_ADMIN)
     }
@@ -545,6 +757,10 @@ object ZoneEnforcementController {
 
     fun clearWithdrawOnlySession(playerUuid: UUID) {
         withdrawOnlySessions.remove(playerUuid)
+    }
+
+    fun activateWithdrawOnlySession(playerUuid: UUID, session: WithdrawOnlySession) {
+        withdrawOnlySessions[playerUuid] = session
     }
 
     fun enableBoundaryView(playerUuid: UUID, durationSeconds: Int = 30) {
@@ -618,12 +834,17 @@ object ZoneEnforcementController {
                 }
             }
             val handle = DatabaseManager.handleOrNull()
-            if (handle != null && !Suit.isShuttingDown) {
+            if (handle == null || Suit.isShuttingDown) {
+                ZoneRuntime.shieldCombatEngine.markCollapseFailed(root.zoneId)
+            } else {
                 Suit.ioScope.launch {
-                    runCatching {
-                        ZoneRuntime.createService(handle).collapseShieldToBreached(root.zoneId)
+                    val persisted = runCatching {
+                        ZoneRuntime.createService(handle).collapseShieldToBreached(root.zoneId).success
                     }.onFailure { ex ->
                         Suit.logger.error("Failed to persist shield collapse for zone {}", root.zoneKey, ex)
+                    }.getOrDefault(false)
+                    if (!persisted) {
+                        ZoneRuntime.shieldCombatEngine.markCollapseFailed(root.zoneId)
                     }
                 }
             }
@@ -739,6 +960,12 @@ object ZoneEnforcementController {
                     }
                 }
                 if (strictestWithdrawOnly != null) {
+                    // Audit H-13: Non-MenuProvider containers (DecoratedPot, ChiseledBookShelf, Jukebox, etc.) accept
+                    // direct right-click item insertion without opening a menu; block insertion during WITHDRAW_ONLY!
+                    if (blockEntity !is MenuProvider && !player.getItemInHand(hand).isEmpty) {
+                        warnPlayer(player, "[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 물품을 넣을 수 없습니다.")
+                        return@register InteractionResult.FAIL
+                    }
                     withdrawOnlySessions[player.uuid] = WithdrawOnlySession(
                         zoneId = strictestWithdrawOnly.zone.zoneId,
                         leaseId = strictestWithdrawOnly.leaseId,
@@ -801,7 +1028,7 @@ object ZoneEnforcementController {
             InteractionResult.PASS
         }
 
-        // 2b. Fluid / raycast world-modifying item use (BucketItem, BoatItem, PlaceOnWaterBlockItem — C-2)
+        // 2b. Fluid / raycast world-modifying item use (BucketItem, BoatItem, PlaceOnWaterBlockItem, BottleItem — C-2, M-15)
         UseItemCallback.EVENT.register { player, level, hand ->
             if (level.isClientSide || player !is ServerPlayer) return@register InteractionResult.PASS
             val heldStack = player.getItemInHand(hand)
@@ -811,7 +1038,8 @@ object ZoneEnforcementController {
                 item !is MobBucketItem &&
                 item !is SolidBucketItem &&
                 item !is BoatItem &&
-                item !is PlaceOnWaterBlockItem
+                item !is PlaceOnWaterBlockItem &&
+                item !is BottleItem
             ) {
                 return@register InteractionResult.PASS
             }
@@ -856,6 +1084,10 @@ object ZoneEnforcementController {
 
         // 3. Bidirectional PvP, PvE, Explosion entity damage, Non-hostile NPC protection, Protoss Shield & Flight Disarm fall grace
         ServerLivingEntityEvents.ALLOW_DAMAGE.register { entity, damageSource, amount ->
+            // Audit C-07: Never block /kill or void (BYPASSES_INVULNERABILITY) in safezones or drain shields with Float.MAX_VALUE!
+            if (damageSource.`is`(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
+                return@register true
+            }
             val nowMs = System.currentTimeMillis()
             if (entity is ServerPlayer && damageSource.`is`(DamageTypeTags.IS_FALL)) {
                 val graceUntil = flightDisarmFallGraceUntilMs[entity.uuid]
@@ -872,9 +1104,14 @@ object ZoneEnforcementController {
                 ?: ((rawAttacker as? OwnableEntity)?.owner as? ServerPlayer)
 
             if (damageSource.`is`(DamageTypeTags.IS_EXPLOSION)) {
+                // Audit H-18: Pass true explosion origin (sourcePosition) so interior explosions never trigger shield_absorbed!
+                val srcPos = damageSource.sourcePosition ?: damageSource.directEntity?.position() ?: rawAttacker?.position()
+                val fromX = srcPos?.x ?: entity.x
+                val fromY = srcPos?.y ?: entity.y
+                val fromZ = srcPos?.z ?: entity.z
                 val expDecision = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
                     dimId,
-                    entity.x, entity.y, entity.z,
+                    fromX, fromY, fromZ,
                     entity.x, entity.y, entity.z,
                     BoundaryActionKind.EXPLOSION_ENTITY
                 )
@@ -1029,6 +1266,7 @@ object ZoneEnforcementController {
             }
             if (tickCounter % 100 == 0) {
                 flushDirtyShieldCheckpoints()
+                reconcileDirtySnapshots()
             }
             if (tickCounter % 600 == 0) {
                 triggerAsyncLeaseEvictions()
@@ -1084,7 +1322,12 @@ object ZoneEnforcementController {
             GlowInkSacItem::class.java.isAssignableFrom(itemClass) ||
             DyeItem::class.java.isAssignableFrom(itemClass) ||
             FireworkRocketItem::class.java.isAssignableFrom(itemClass) ||
-            WindChargeItem::class.java.isAssignableFrom(itemClass)
+            WindChargeItem::class.java.isAssignableFrom(itemClass) ||
+            PotionItem::class.java.isAssignableFrom(itemClass) ||
+            BottleItem::class.java.isAssignableFrom(itemClass) ||
+            EnderEyeItem::class.java.isAssignableFrom(itemClass) ||
+            LeadItem::class.java.isAssignableFrom(itemClass) ||
+            NameTagItem::class.java.isAssignableFrom(itemClass)
 
     private fun tickPlayerCheckpointsAndSuitPolicies(server: MinecraftServer) {
         val now = Instant.now()
@@ -1150,17 +1393,17 @@ object ZoneEnforcementController {
                     continue
                 }
                 is EntryDecision.DenyBanned -> {
-                    handleUnauthorizedPresence(server, player, entry.zone, "출입 금지: ${entry.reason}", nowMs)
+                    handleUnauthorizedPresence(server, player, entry.zone, "출입 금지: ${entry.reason}", nowMs, isBanned = true)
                     continue
                 }
                 is EntryDecision.DenyUnauthorized -> {
-                    handleUnauthorizedPresence(server, player, entry.zone, "[${entry.zone.displayName}] 승선권/출입 권한이 없는 구역입니다.", nowMs)
+                    handleUnauthorizedPresence(server, player, entry.zone, "[${entry.zone.displayName}] 승선권/출입 권한이 없는 구역입니다.", nowMs, isBanned = false)
                     continue
                 }
             }
 
-            // Graceful Disarm Suit Policy enforcement (ADR-016)
-            val suitPolicy = evaluator.evaluateSuitPolicy(uuid, dimId, player.x, player.y, player.z, isAdmin, now)
+            // Graceful Disarm Suit Policy enforcement (ADR-016, O-08: reuse already-resolved entry.primaryZone)
+            val suitPolicy = evaluator.evaluateSuitPolicyForZone(uuid, entry.primaryZone, snapshot, isAdmin, now)
             if (!suitPolicy.combatModeAllowed && SuitCombatModeController.isInCombatMode(uuid)) {
                 SuitCombatModeController.exitCombatMode(player, notify = false)
                 warnPlayer(player, "[${suitPolicy.primaryZone?.displayName ?: "Zone"}] 무장 해제 구역: 전투 모드가 안전하게 종료되었습니다.")
@@ -1181,12 +1424,16 @@ object ZoneEnforcementController {
         }
     }
 
+    internal fun shouldSkipEvictionOnTrespassPolicy(policy: TrespassPolicy, isBanned: Boolean): Boolean =
+        !isBanned && policy == TrespassPolicy.ALLOW_PASS
+
     private fun handleUnauthorizedPresence(
         server: MinecraftServer,
         player: ServerPlayer,
         zone: ZoneRecord,
         message: String,
-        nowMs: Long
+        nowMs: Long,
+        isBanned: Boolean = false
     ) {
         val uuid = player.uuid
         val safe = lastSafePos[uuid]
@@ -1201,7 +1448,13 @@ object ZoneEnforcementController {
         }
 
         // Already inside the zone (e.g., lease expired, newly banned, or logged in inside): run grace countdown!
-        if (zone.trespassPolicy == TrespassPolicy.ALLOW_PASS) return
+        // Audit M-15: NEVER skip eviction for DenyBanned even when trespassPolicy == ALLOW_PASS!
+        if (shouldSkipEvictionOnTrespassPolicy(zone.trespassPolicy, isBanned)) return
+        val effectivePolicy = if (isBanned && zone.trespassPolicy == TrespassPolicy.ALLOW_PASS) {
+            TrespassPolicy.EVICT_TO_POINT
+        } else {
+            zone.trespassPolicy
+        }
         val graceMs = zone.trespassGraceSeconds * 1_000L
         val tracker = trespassTrackers.compute(uuid) { _, existing ->
             if (existing != null && existing.zoneId == zone.zoneId) existing
@@ -1211,14 +1464,14 @@ object ZoneEnforcementController {
         val remainingMs = tracker.deadlineMs - nowMs
         if (remainingMs > 0L) {
             val sec = ((remainingMs + 999L) / 1_000L).toInt()
-            val actionText = if (zone.trespassPolicy == TrespassPolicy.EVICT_TO_POINT) "강제 퇴거" else "적대(TRESPASSER) 전환"
+            val actionText = if (effectivePolicy == TrespassPolicy.EVICT_TO_POINT) "강제 퇴거" else "적대(TRESPASSER) 전환"
             player.sendOverlayMessage(
                 Component.literal("[경고] $message (${sec}초 후 $actionText)").withStyle(ChatFormatting.RED)
             )
             return
         }
 
-        when (zone.trespassPolicy) {
+        when (effectivePolicy) {
             TrespassPolicy.EVICT_TO_POINT -> {
                 val target = zone.evictionPoint
                 if (target != null) {
@@ -1293,6 +1546,8 @@ object ZoneEnforcementController {
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
         val virtualFallback = ZoneRuntime.snapshotCache.currentVirtualMothership()
         val evaluator = ZoneRuntime.policyEvaluator
+        val maxDistSq = 64.0 * 64.0
+        val maxPacketsPerViewer = 120
 
         val iter = activeVisualizersUntilMs.entries.iterator()
         while (iter.hasNext()) {
@@ -1309,7 +1564,23 @@ object ZoneEnforcementController {
             val level = player.level()
             val dimId = level.dimension().identifier().toString()
             val nearby = collectNearbyZones(dimId, player.x, player.z, snapshot, virtualFallback)
+            var sentForViewer = 0
             for (zone in nearby.take(4)) {
+                if (sentForViewer >= maxPacketsPerViewer) break
+                val bounds = zone.bounds
+                // O-09: Pre-cull zones whose AABB is beyond 64 blocks before sampling wireframe points.
+                val bx = when {
+                    player.x < bounds.minBlockX.toDouble() -> bounds.minBlockX.toDouble() - player.x
+                    player.x > bounds.maxBlockX + 1.0 -> player.x - (bounds.maxBlockX + 1.0)
+                    else -> 0.0
+                }
+                val bz = when {
+                    player.z < bounds.minBlockZ.toDouble() -> bounds.minBlockZ.toDouble() - player.z
+                    player.z > bounds.maxBlockZ + 1.0 -> player.z - (bounds.maxBlockZ + 1.0)
+                    else -> 0.0
+                }
+                if (bx * bx + bz * bz > maxDistSq) continue
+
                 val state = evaluator.effectiveOperationalState(zone, snapshot, now)
                 val particle = when (state) {
                     ZoneOperationalState.BREACHED -> ParticleTypes.FLAME
@@ -1318,12 +1589,15 @@ object ZoneEnforcementController {
                     ZoneOperationalState.DUEL_COMBAT -> ParticleTypes.CRIT
                     ZoneOperationalState.SAFE_HARBOR -> ParticleTypes.END_ROD
                 }
-                val pts = zone.bounds.sampleWireframePoints(player.y + 1.0, maxPoints = 120)
+                val budget = (maxPacketsPerViewer - sentForViewer).coerceAtMost(60)
+                val pts = bounds.sampleWireframePoints(player.y + 1.0, maxPoints = budget)
                 for (pt in pts) {
+                    if (sentForViewer >= maxPacketsPerViewer) break
                     val dx = pt.x - player.x
                     val dz = pt.z - player.z
-                    if (dx * dx + dz * dz <= 64.0 * 64.0) {
+                    if (dx * dx + dz * dz <= maxDistSq) {
                         level.sendParticles(player, particle, true, false, pt.x, pt.y, pt.z, 1, 0.0, 0.0, 0.0, 0.0)
+                        sentForViewer++
                     }
                 }
             }
@@ -1331,17 +1605,29 @@ object ZoneEnforcementController {
     }
 
     /**
-     * Renders real-time Protoss Plasma Shield BossBars (`SHIELD_ENGAGED` / `BREACHED`) for players within 64 blocks (`ADR-016`).
+     * Renders real-time Protoss Plasma Shield BossBars (`SHIELD_ENGAGED` / `BREACHED`) for players within 64 blocks (`ADR-016`, `O-09`).
      */
     private fun tickShieldBossBars(server: MinecraftServer) {
-        val now = Instant.now()
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
+        val shieldRoots = snapshot.shieldRootZones
+        if (shieldRoots.isEmpty()) {
+            if (shieldBossBars.isNotEmpty()) {
+                for (bar in shieldBossBars.values) {
+                    bar.removeAllPlayers()
+                }
+                shieldBossBars.clear()
+            }
+            return
+        }
+
+        val now = Instant.now()
         val evaluator = ZoneRuntime.policyEvaluator
         val engine = ZoneRuntime.shieldCombatEngine
-        val activeZoneIds = HashSet<UUID>()
+        val activeZoneIds = HashSet<UUID>(shieldRoots.size)
 
-        for (zone in snapshot.zonesById.values) {
-            if (zone.parentZoneId != null) continue
+        // O-09: Iterate precomputed shieldRootZones instead of full snapshot.zonesById.values scan.
+        for (i in 0 until shieldRoots.size) {
+            val zone = shieldRoots[i]
             val schedule = snapshot.shieldSchedulesByZone[zone.zoneId] ?: continue
             val state = evaluator.effectiveOperationalState(zone, snapshot, now)
             if (state != ZoneOperationalState.SHIELD_ENGAGED && state != ZoneOperationalState.BREACHED) continue
@@ -1419,16 +1705,38 @@ object ZoneEnforcementController {
 
     private fun flushDirtyShieldCheckpoints() {
         if (Suit.isShuttingDown) return
-        val dirty = ZoneRuntime.shieldCombatEngine.drainDirtyCheckpoints()
-        if (dirty.isEmpty()) return
-        val handle = DatabaseManager.handleOrNull() ?: return
+        val dirty = ZoneRuntime.shieldCombatEngine.drainDirtyCheckpointsWithEpoch()
+        val stuckCollapses = ZoneRuntime.shieldCombatEngine.claimStuckZeroHpCollapseZones(ZoneRuntime.policyEvaluator)
+        if (dirty.isEmpty() && stuckCollapses.isEmpty()) return
+        val handle = DatabaseManager.handleOrNull()
+        if (handle == null) {
+            stuckCollapses.forEach { ZoneRuntime.shieldCombatEngine.markCollapseFailed(it.zoneId) }
+            return
+        }
         Suit.ioScope.launch {
             val svc = ZoneRuntime.createService(handle)
-            for ((zoneId, hp) in dirty) {
-                runCatching {
-                    svc.persistShieldHpCheckpoint(zoneId, hp)
-                }.onFailure { ex ->
-                    Suit.logger.error("Failed to checkpoint shield HP for zone {}", zoneId, ex)
+            if (dirty.isNotEmpty()) {
+                try {
+                    // O-09: Persist all dirty shield HP checkpoints in a single batched PostgreSQL transaction.
+                    svc.persistShieldHpCheckpointsBatch(dirty)
+                } catch (ex: kotlinx.coroutines.CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    Suit.logger.error("Failed to batch checkpoint {} dirty shield HP rows", dirty.size, ex)
+                }
+            }
+            for (zone in stuckCollapses) {
+                val ok = try {
+                    svc.collapseShieldToBreached(zone.zoneId).success
+                } catch (ex: kotlinx.coroutines.CancellationException) {
+                    ZoneRuntime.shieldCombatEngine.markCollapseFailed(zone.zoneId)
+                    throw ex
+                } catch (ex: Exception) {
+                    Suit.logger.error("Failed to retry stuck 0-HP shield collapse for zone {}", zone.zoneKey, ex)
+                    false
+                }
+                if (!ok) {
+                    ZoneRuntime.shieldCombatEngine.markCollapseFailed(zone.zoneId)
                 }
             }
         }
@@ -1464,14 +1772,44 @@ object ZoneEnforcementController {
         return result.values.toList()
     }
 
+    private val snapshotReconcileInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val leaseEvictionInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun reconcileDirtySnapshots() {
+        if (Suit.isShuttingDown) return
+        val socialDirty = SocialRuntime.snapshotCache.isDirty()
+        val zoneDirty = ZoneRuntime.snapshotCache.isDirty()
+        if (!socialDirty && !zoneDirty) return
+        val handle = DatabaseManager.handleOrNull() ?: return
+        if (!snapshotReconcileInFlight.compareAndSet(false, true)) return
+        Suit.ioScope.launch {
+            try {
+                if (socialDirty) {
+                    SocialRuntime.snapshotCache.reconcileIfDirty(handle)
+                }
+                if (zoneDirty) {
+                    ZoneRuntime.snapshotCache.reconcileIfDirty(handle)
+                }
+            } finally {
+                snapshotReconcileInFlight.set(false)
+            }
+        }
+    }
+
     private fun triggerAsyncLeaseEvictions() {
         if (Suit.isShuttingDown) return
         val handle = DatabaseManager.handleOrNull() ?: return
+        // O-09: Single-flight guard prevents overlapping lease eviction scans under slow DB load.
+        if (!leaseEvictionInFlight.compareAndSet(false, true)) return
         Suit.ioScope.launch {
-            runCatching {
+            try {
                 ZoneRuntime.createService(handle).dispatchExpiredLeaseEvictions(ZoneRuntime.compositeEvictionHandler)
-            }.onFailure { ex ->
+            } catch (ex: kotlinx.coroutines.CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
                 Suit.logger.error("Failed to dispatch expired zone lease evictions", ex)
+            } finally {
+                leaseEvictionInFlight.set(false)
             }
         }
     }

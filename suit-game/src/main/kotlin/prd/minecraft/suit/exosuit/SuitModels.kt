@@ -237,7 +237,8 @@ data class SuitCarrierData(
     val armorSnapshot: SuitArmorSnapshot? = null,
     val deploymentMode: SuitDeploymentMode = SuitDeploymentMode.DIRECT_CHEST,
     val sealed: Boolean = false,
-    val tuningCount: Int = 0
+    val tuningCount: Int = 0,
+    val authorizedWearerUuid: UUID? = null
 )
 
 /**

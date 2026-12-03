@@ -8,6 +8,7 @@ import net.minecraft.ChatFormatting
 import net.minecraft.core.component.DataComponents
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.Identifier
+import net.minecraft.resources.ResourceKey
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.EquipmentSlot
@@ -16,6 +17,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes
 import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.component.CustomData
+import net.minecraft.world.level.Level
 import net.minecraft.world.phys.Vec3
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.config.DynamicParameterRegistry
@@ -33,11 +35,23 @@ class ActiveSuitOwnershipTracker {
     private val suitToWearer = ConcurrentHashMap<UUID, UUID>()
     private val wearerToSuit = ConcurrentHashMap<UUID, UUID>()
 
-    @Synchronized
     fun tryAcquire(
         suitUuid: UUID,
         wearerUuid: UUID,
         isWearerStillActive: (existingWearerUuid: UUID, suitUuid: UUID) -> Boolean = { _, _ -> true }
+    ): Boolean {
+        // O-07: Lock-free fast-path for steady-state 20 TPS ticks where ownership is unchanged.
+        if (wearerToSuit[wearerUuid] == suitUuid && suitToWearer[suitUuid] == wearerUuid) {
+            return true
+        }
+        return tryAcquireSlow(suitUuid, wearerUuid, isWearerStillActive)
+    }
+
+    @Synchronized
+    private fun tryAcquireSlow(
+        suitUuid: UUID,
+        wearerUuid: UUID,
+        isWearerStillActive: (existingWearerUuid: UUID, suitUuid: UUID) -> Boolean
     ): Boolean {
         val prevSuit = wearerToSuit[wearerUuid]
         if (prevSuit != null && prevSuit != suitUuid) {
@@ -123,13 +137,17 @@ object SuitFlightController {
         val customDataRef: CustomData,
         val carrier: SuitCarrierData,
         val playerEntityId: Int,
-        val dimensionId: String,
+        val dimensionKey: ResourceKey<Level>,
         var reconcileState: SuitReconcileState = SuitReconcileState.PENDING,
         var reconcileInFlight: Boolean = false,
         var reconcileInFlightSinceMs: Long = 0L,
         var lastReconcileAttemptMs: Long = 0L,
         var authorizedWhileWorn: Boolean = false,
-        val equippedAtMs: Long = System.currentTimeMillis()
+        val equippedAtMs: Long = System.currentTimeMillis(),
+        var cachedInvTimesChanged: Int = Int.MIN_VALUE,
+        var cachedOffhandRef: ItemStack? = null,
+        var cachedCarriedRef: ItemStack? = null,
+        var cachedCipherKeyMatched: Boolean = false
     )
 
     const val COMBAT_UNEQUIP_LOCK_MS: Long = 10_000L
@@ -387,9 +405,33 @@ object SuitFlightController {
                     continue
                 }
 
-                // M-4: Verify cipher authorization BEFORE acquiring ownership, applying scale, or rendering HUD.
-                val heldKeys = if (carrier.cipher.isEncrypted) CipherKeyAuthorization.collectHeldKeyUuids(player) else emptySet()
-                if (!CipherKeyAuthorization.canOperateSuit(carrier.cipher, heldKeys)) {
+                // M-4 & O-07: Verify cipher authorization with inventory.timesChanged-cached early-exit scan
+                // (zero HashSet allocations and zero 38-slot scans in steady state).
+                val requiredKey = carrier.cipher.encryptionUuid
+                val cipherAuthorized = if (requiredKey == null) {
+                    true
+                } else {
+                    val invChanges = player.inventory.timesChanged
+                    val offhand = player.getItemBySlot(EquipmentSlot.OFFHAND)
+                    val carried = player.containerMenu.carried
+                    if (cached != null &&
+                        cached.cachedInvTimesChanged == invChanges &&
+                        cached.cachedOffhandRef === offhand &&
+                        cached.cachedCarriedRef === carried
+                    ) {
+                        cached.cachedCipherKeyMatched
+                    } else {
+                        val matched = CipherKeyAuthorization.hasMatchingKey(player, requiredKey)
+                        if (cached != null) {
+                            cached.cachedInvTimesChanged = invChanges
+                            cached.cachedOffhandRef = offhand
+                            cached.cachedCarriedRef = carried
+                            cached.cachedCipherKeyMatched = matched
+                        }
+                        matched
+                    }
+                }
+                if (!cipherAuthorized) {
                     if (SuitCombatModeController.isInCombatMode(player.uuid)) {
                         SuitCombatModeController.exitCombatMode(player, notify = false)
                     }
@@ -399,6 +441,29 @@ object SuitFlightController {
                 }
                 if (cached != null) {
                     cached.authorizedWhileWorn = true
+                }
+                if (carrier.cipher.isEncrypted && carrier.authorizedWearerUuid != player.uuid) {
+                    if (SuitCarrierCodec.setAuthorizedWearerUuid(chest, player.uuid)) {
+                        val updatedCustomData = chest.get(DataComponents.CUSTOM_DATA)
+                        if (cached != null && updatedCustomData != null) {
+                            wornCache[player.uuid] = CachedWornCarrier(
+                                customDataRef = updatedCustomData,
+                                carrier = carrier.copy(authorizedWearerUuid = player.uuid),
+                                playerEntityId = cached.playerEntityId,
+                                dimensionKey = cached.dimensionKey,
+                                reconcileState = cached.reconcileState,
+                                reconcileInFlight = cached.reconcileInFlight,
+                                reconcileInFlightSinceMs = cached.reconcileInFlightSinceMs,
+                                lastReconcileAttemptMs = cached.lastReconcileAttemptMs,
+                                authorizedWhileWorn = true,
+                                equippedAtMs = cached.equippedAtMs,
+                                cachedInvTimesChanged = cached.cachedInvTimesChanged,
+                                cachedOffhandRef = cached.cachedOffhandRef,
+                                cachedCarriedRef = cached.cachedCarriedRef,
+                                cachedCipherKeyMatched = cached.cachedCipherKeyMatched
+                            )
+                        }
+                    }
                 }
 
                 if (!acquireOwnership(server, player, carrier.identity.suitUuid)) {
@@ -605,29 +670,48 @@ object SuitFlightController {
         if (!canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) return
         val updatedCustomData = chest.get(DataComponents.CUSTOM_DATA) ?: return
         val existing = wornCache[player.uuid]
-        val liveCarrier = SuitCarrierCodec.readFromCustomData(updatedCustomData) ?: return
-        if (liveCarrier.destroyed) return
-        val nextCarrier = liveCarrier.copy(runtimeState = updatedState)
+        val dimKey = player.level().dimension()
+        // O-06: Reuse existing parsed carrier (and its baked SuitPartLoadout) directly when updating only runtime_state!
+        val nextCarrier = if (existing != null && !existing.carrier.destroyed && existing.playerEntityId == player.id) {
+            existing.carrier.copy(runtimeState = updatedState)
+        } else {
+            val liveCarrier = SuitCarrierCodec.readFromCustomData(updatedCustomData) ?: return
+            if (liveCarrier.destroyed) return
+            liveCarrier.copy(runtimeState = updatedState)
+        }
         val inheritedState = inheritReconcileState(
             previousSuitUuid = existing?.carrier?.identity?.suitUuid,
             previousState = existing?.reconcileState,
             currentSuitUuid = nextCarrier.identity.suitUuid
         )
         val sameSuit = existing != null && existing.carrier.identity.suitUuid == nextCarrier.identity.suitUuid
-        val dimId = player.level().dimension().identifier().toString()
         wornCache[player.uuid] = CachedWornCarrier(
             customDataRef = updatedCustomData,
             carrier = nextCarrier,
             playerEntityId = player.id,
-            dimensionId = dimId,
+            dimensionKey = dimKey,
             reconcileState = inheritedState,
             reconcileInFlight = if (sameSuit) existing.reconcileInFlight else false,
             reconcileInFlightSinceMs = if (sameSuit) existing.reconcileInFlightSinceMs else 0L,
             lastReconcileAttemptMs = if (sameSuit) existing.lastReconcileAttemptMs else 0L,
-            authorizedWhileWorn = if (sameSuit) existing.authorizedWhileWorn else false,
-            equippedAtMs = if (sameSuit) existing.equippedAtMs else System.currentTimeMillis()
+            authorizedWhileWorn = (if (sameSuit) existing.authorizedWhileWorn else false) ||
+                (nextCarrier.authorizedWearerUuid == player.uuid),
+            equippedAtMs = if (sameSuit) existing.equippedAtMs else System.currentTimeMillis(),
+            cachedInvTimesChanged = if (sameSuit) existing.cachedInvTimesChanged else Int.MIN_VALUE,
+            cachedOffhandRef = if (sameSuit) existing.cachedOffhandRef else null,
+            cachedCarriedRef = if (sameSuit) existing.cachedCarriedRef else null,
+            cachedCipherKeyMatched = if (sameSuit) existing.cachedCipherKeyMatched else false
         )
     }
+
+    /**
+     * Public O(1) cached worn-carrier accessor (`O-06`) for combat, defense, and weapon hot paths.
+     */
+    fun getCachedWornCarrier(
+        player: ServerPlayer,
+        chest: ItemStack = player.getItemBySlot(EquipmentSlot.CHEST),
+        nowMs: Long = System.currentTimeMillis()
+    ): SuitCarrierData? = resolveWornCarrier(player, chest, nowMs)
 
     /**
      * Evaluates lazy-advanced telemetry from the currently worn `ItemStack` of an online player.
@@ -735,10 +819,10 @@ object SuitFlightController {
             return null
         }
 
-        val dimId = player.level().dimension().identifier().toString()
+        val dimKey = player.level().dimension()
         val existing = wornCache[player.uuid]
-        // M-5/M-6: Detect End-portal respawn (new ServerPlayer entity ID) or dimension transition.
-        if (existing != null && (existing.playerEntityId != player.id || existing.dimensionId != dimId)) {
+        // M-5/M-6/O-07: Detect End-portal respawn (new ServerPlayer entity ID) or dimension transition via ResourceKey ===.
+        if (existing != null && (existing.playerEntityId != player.id || existing.dimensionKey !== dimKey)) {
             if (SuitCombatModeController.isInCombatMode(player.uuid)) {
                 SuitCombatModeController.exitCombatMode(player, notify = false)
             }
@@ -747,7 +831,7 @@ object SuitFlightController {
         if (existing != null &&
             existing.customDataRef === customData &&
             existing.playerEntityId == player.id &&
-            existing.dimensionId == dimId
+            existing.dimensionKey === dimKey
         ) {
             if (existing.carrier.destroyed) {
                 clearArmorScale(player)
@@ -794,12 +878,13 @@ object SuitFlightController {
             customDataRef = customData,
             carrier = parsed,
             playerEntityId = player.id,
-            dimensionId = dimId,
+            dimensionKey = dimKey,
             reconcileState = inheritedState,
             reconcileInFlight = if (shouldStartReconcile) true else inFlightStillValid,
             reconcileInFlightSinceMs = if (shouldStartReconcile) nowMs else (if (sameSuit) existing.reconcileInFlightSinceMs else 0L),
             lastReconcileAttemptMs = if (shouldStartReconcile) nowMs else (if (sameSuit) existing.lastReconcileAttemptMs else 0L),
-            authorizedWhileWorn = if (sameSuit) existing.authorizedWhileWorn else false,
+            authorizedWhileWorn = (if (sameSuit) existing.authorizedWhileWorn else false) ||
+                (parsed.authorizedWearerUuid == player.uuid),
             equippedAtMs = if (sameSuit) existing.equippedAtMs else nowMs
         )
         wornCache[player.uuid] = entry
