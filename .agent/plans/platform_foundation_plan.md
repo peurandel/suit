@@ -225,7 +225,7 @@ flowchart TD
 
 1. ✅ **Stage 0 — Gradle 멀티모듈 전환**: 기존 `suit` 코드를 `suit-game`으로 재배치하고 `core-design`, `social`, `zone-protection`, `combat-ballistics` 빈 모듈·빌드·테스트 하네스 검증 (29개 스위트 121/121, 회귀 0건).
 2. ✅ **Stage 1 — `social` 구현 & 검증**: DB 마이그레이션(`V7`/`V7_1`), 친구·차단·파티·길드 RBAC·외교·용병 계약, O(1) IFF 리졸버, 동시성 PostgreSQL 테스트 (31개 스위트 133/133).
-3. ✅ **Stage 2 — `zone-protection` 구현 & 검증**: DB 마이그레이션(`V8`), 계층형 3D 구역·청크 공간 인덱스·프로토스 실드 5상태 머신·만료형 임대/승선권·11종 경계 교차 방어 Mixin, `MothershipSafezone` 브릿지(`C-2`, `H-10` 안전구역 완전 종결) (34개 스위트 152/152, `35/35 INV VERIFIED`).
+3. ✅ **Stage 2 — `zone-protection` 구현 & 검증**: DB 마이그레이션(`V8`), 계층형 3D 구역·청크 공간 인덱스·프로토스 실드 5상태 머신·만료형 임대/승선권·11종 경계 교차 방어 Mixin, `MothershipSafezone` 브릿지(`C-2`, `H-10` 안전구역 완전 종결) (34개 스위트 152/152, `36/36 INV VERIFIED`).
 4. ⏳ **Stage 3 — `combat-ballistics` 구현 & 검증 (다음 착수)**: DB 마이그레이션(`V9` 탄약/총기/부착물 정의 + 롤백), 가상 탄도 시뮬레이터·히트박스·관통·장전/ADS/반동·i-frame 우회·150ms 핑 보정, 5.0 연동 계약에 따른 `SuitWeaponController`/`SuitDefenseMitigation`/`LivingEntityHurtMixin` 통합 파이프라인 이관 및 실드 흡수 연동, 단위·동시성 테스트.
 5. **후속 단계**: `Phase 3A-2` (나노입자·4대 전개 모드·비전투 유틸 모듈) 및 `core-design` 디자인 언어 정렬.
    - *(글리치 감사 `MEDIUM` `M-1 ~ M-9` 및 `LOW` `L-3`/`L-4`는 `80bdc27`에서 처리 완료. 계획 작성 시점에 집계된 `MEDIUM` 11건 / `LOW` 6건 중 나머지 항목은 원 감사 목록과 대조해 재확인한 뒤 관련 모듈 이관 시 병행 정리)*

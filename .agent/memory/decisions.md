@@ -65,7 +65,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 
 ## ADR-013: 무기고 단일 TX 커밋·`armory_deliveries`·`V6` 양방향 복합 FK·워크벤치 책임 분리 및 `ADR-011/012` 런타임 정합화 (`Phase 3A-1.5`)
 
-- **상태**: 채택 및 구현 완료 (`2026-12-01`, `18개 스위트 77/77 통과`)
+- **상태**: 채택 및 구현 완료 (`2026-12-01`, `18개 스위트 81/81 통과`)
 - **배경**: `Phase 3A-1` 감사 결과 ① 조립·예약 2TX 분리, `COMMITTING` 중 `onRemoved()` 조기 반환, 재튜닝·코어구매 후 접속 종료 시 유실/복제 위험, ② `ArmoryWorkbenchSession`/`SuitArmoryGui`/`SuitPartCatalog` 비대화 및 GUI↔전투 HUD 슬롯 상한 불일치, ③ `V5` `suit_cores` `DESTROYED` 제약과 양방향 1:1 무결성 미비, ④ 장갑 방호력·반동 미적용 및 전투 모드 이중 발동·중복 `suit_uuid` 무장 우회 결함이 확인되었다.
 - **결정**:
   - **단일 TX 원자성 & `armory_deliveries` (`V6`)**: `assembleSuitFromCoreAndReserve`, `tuneExistingSuitWithDelivery`, `purchaseCoreAndReserve`를 각각 단일 PostgreSQL TX로 통합하고, `armory_deliveries`(`AVAILABLE→DELIVERING→DELIVERED`, 부분 분할 `parent_delivery_id`, `idempotency_key`)로 로그아웃·인벤토리 만석 시 `/suit claim` 통합 수령과 `StaleDeliveryMonitor` 감시를 보장한다.

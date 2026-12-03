@@ -1,6 +1,6 @@
 # Suit Mod Roadmap & Tasks
 
-> 기준: Minecraft `26.3` (Unobfuscated) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-015`)
+> 기준: Minecraft `26.3` (Unobfuscated) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-016`)
 > 완료된 Phase의 상세 체크리스트와 검증 기록은 [phases.md](../history/phases.md)에 보관합니다.
 
 ## 완료된 단계 요약 (Archived in `.agent/history/phases.md`)
@@ -49,10 +49,11 @@
 - [ ] 건축 청사진 틱 분할 자동 시공 & 제한적 구조물 이설 텔레포트(비전투·고비용·창고 제외)
 - [ ] 대격변 방어전 계승형 소프트 시즌 파이프라인
 
-### 별도 백로그 (보안 하드닝 · 기술 부채)
+### 별도 백로그 (보안 하드닝 · 기술 부채 · 개발 인프라)
 - [x] 글리치 감사 `CRITICAL` 8건 수정 및 검증 (`C-1`, `C-3 ~ C-9` — `fix/critical-glitch-hardening`, `20개 스위트 91/91 통과`)
 - [x] 글리치 감사 `HIGH` 10건 수정 및 검증 (`H-1 ~ H-10`, 모선 안전구역 제외 — `fix/critical-glitch-hardening`, `22개 스위트 100/100 통과`)
 - [x] 글리치 감사 `MEDIUM` (`M-1 ~ M-9`) 및 `LOW` (`L-3`/`L-4`) 수정 및 검증 (`fix/critical-glitch-hardening`, `24개 스위트 116/116 통과, 0 skipped, Kotlin 경고 0건`)
 - [x] **함선·모선 보호 체계 (`C-2`, `H-10` 안전구역 항목)** → `Phase 3P Stage 2 (:zone-protection, ADR-016)` 통합 보호구역 엔진 및 11종 경계 방어 Mixin으로 완전 종결 (`34개 스위트 152/152 통과`)
-- [ ] 대형 파일 책임 분리 검토: `BazaarService.kt`(42K), `BazaarCoordinator.kt`(33K), `SuitCommand.kt`(28K) (바자 동시성 회귀 방지를 위해 별도 PR로 분리 수행)
-- [x] 코드 탐색 도구 `scripts/code_map.py`(summary/outline/symbol/usages/invariants) · 5모듈 구조 지도 `STRUCTURE.md` 추가 및 `AGENTS.md` §2.5 규칙 명문화 (`feature/structure-codemap-and-rules`)
+- [x] 코드 탐색 도구 `scripts/code_map.py` · 5모듈 구조 지도 `STRUCTURE.md` · `AGENTS.md §2.5` (PR #7 `e58fd56`) 및 클라우드 개발환경 부트스트랩 `scripts/setup-cloud-env.sh` (PR #8 `80fae16`) 완료
+- [ ] **[2026-12-03 전수 감사 하드닝](../audit/2026-12-03-full-codebase-audit.md) (`57건` — 5인 검증 게이트 + Victory Audit 통과)**: `CRITICAL` 11건(종료 `pollTask()` 드레인·`PROD` fail-open·JiJ DB 의존성 번들링·`instantSell` 비원자적 반환·`DUEL`/`deleteZone`/`setFlag` 구역 공성·러그풀·`SocialIffResolver` 미연동·실드 체크포인트 레이스), `HIGH` 18건(`users FOR UPDATE` vs `FOR KEY SHARE` 데드락 클러스터·폭발/투사체/후렴과/호퍼/용암 Mixin 보강·암호 슈트 재접속 영구파괴 회피·`/suit claim` 영구 잠금 등), `MEDIUM` 17건, `LOW` 1건, `OPTIMIZATION` 10건 순차 수정
+- [ ] 대형 파일 책임 분리 검토: `ZoneService.kt`(2186L), `SocialService.kt`(1494L), `ZoneEnforcementController.kt`(1492L), `BazaarService.kt`(1398L), `BazaarCoordinator.kt`(1107L) (동시성 회귀 방지를 위해 별도 PR로 분리 수행)

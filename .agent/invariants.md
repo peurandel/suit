@@ -2,7 +2,7 @@
 
 경제·인벤토리·주문·정산 변경은 아래 불변조건을 의무적으로 보존한다. ID는 안정적인 추적 키이며 의미를 다른 규칙으로 재사용하지 않는다. 변경 작업은 관련 ID를 스펙, 구현 주석 또는 테스트 이름, 추적표에 기록한다.
 
-상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-12-02` Phase 3P Stage 2 `:zone-protection` 기준: **35/35 VERIFIED**)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`는 초기 감사 기준선과 해결 이력을 보존한다.
+상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-12-02` Phase 3P Stage 2 `:zone-protection` 기준: **36/36 VERIFIED**)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`는 초기 감사 기준선과 해결 이력을 보존한다.
 
 ## Identity and availability
 
@@ -51,9 +51,22 @@
 - **INV-COMBAT-HUD-SAFE — Zero-inventory-mutation combat mode**: 전투 모드(`웅크리기+F`) 핫바 오버레이는 실제 플레이어 야생 인벤토리(슬롯 0~8)를 변경하지 않는 가상 패킷 투영으로만 동작하며, 해제·인벤토리 오픈·사망·접속 종료·서버 크래시 시에도 야생 아이템의 증발이나 복사가 발생하지 않는다.
 - **INV-DEATH-LOOT-ONCE — Single-shot core permadeath & salvage loot**: 착용 중 확정 사망(`ServerPlayer.die` `HEAD`) 시 코어(`suit_uuid`)만 `ACTIVE -> DESTROYED`로 1회 영구 파괴되며, 장착 중이던 4부위 실물 갑옷과 `RECOVERABLE` 기능 부품은 바닐라 방어구 드롭과 중복되지 않게 정확히 1회만 전리품으로 드롭된다.
 
+## Social graph & IFF boundaries (Phase 3P Stage 1 — ADR-014/015)
+
+- **INV-SOC-001 — Atomic guild membership, diplomacy & consent**: 1인 1길드 소속(`guild_members` PK)과 역할·외교·용병 상태 전이는 전역 락 DAG 하의 PostgreSQL 트랜잭션으로 원자적 보장되며, 동맹/종전 및 용병 계약은 상호 수락 동의 없이 효력을 갖지 않고 고아 길드를 남기지 않는다.
+- **INV-SOC-002 — Lock-free O(1) deterministic IFF**: 서버 스레드 IFF 판정은 DB I/O 없이 무잠금 스냅샷(`AtomicReference`)으로 O(1) 결정론적 결과를 반환하며, `FRIEND` 관계는 전투 오사나 보호구역 출입 권한을 우회하지 않는다.
+
+## Dynamic zone protection & plasma shield boundaries (Phase 3P Stage 2 — ADR-016)
+
+- **INV-ZONE-001 — Consistent cross-boundary enforcement**: 블록·변이 아이템·유체·용암·화재·폭발·피스톤·디스펜서·호퍼·쌍방향 PvP·슈트 무장·투사체·텔레포트·비적대 NPC·엔티티 컨테이너 보호는 Mixin 및 Fabric 이벤트 전 경로에서 일관되게 강제된다.
+- **INV-ZONE-002 — Query-time lease expiry & single-shot eviction**: 만료된 `zone_leases`는 백그라운드 워커 실행 전이라도 조회 시점(`now >= expiresAt` / `graceEndsAt`)에 즉시 `EVICTION_GRACE`/`EXPIRED`로 전이되어 열린 `WITHDRAW_ONLY` 컨테이너를 종료하고, 최종 퇴거 SPI(`ZoneEvictionHandler`)는 `FOR UPDATE SKIP LOCKED`로 1회만 발행된다.
+- **INV-ZONE-003 — Lock-free O(1) spatial zone lookup**: 서버 스레드 구역 조회 및 실시간 실드 HP 연산은 DB I/O 없이 O(1) 청크 해시 스냅샷(`AtomicReference`)과 무잠금 `AtomicLong`으로 수행된다.
+- **INV-ZONE-004 — Siege & Protoss Plasma Shield state integrity**: 길드 함선·행성 길드 거점의 `BREACHED` 전이는 결투 또는 `WAR` 유예 + Shield Timer 취약 시간대에서의 `SHIELD_ENGAGED` 플라즈마 방어막 붕괴를 통해서만 허용되며, 실드 붕괴 시 30초 과부하 락아웃 및 자원 소모형 배터리 충전(`>=25%` 재가동) 규칙을 준수한다.
+- **INV-ZONE-005 — Hierarchical containment & anti-rugpull lease safety**: 루트 구역 비겹침·하위 구역 100% 내부 포함·형제 비겹침을 직렬화 하에 강제하며, 임대인의 조기 해지 시 24시간 이상 `EVICTION_GRACE`와 정밀 `WITHDRAW_ONLY` 반출 보호(임대인 수거·추방·부모 삭제 차단)를 보장한다.
+
 ## Implementation and test traceability
 
-> 2026-12-02 MC 26.3 클린 베이스 기준 현행화 (Phase 0~3A-1.5 + 보안 하드닝 + Phase 3P Stage 0/1/2 `:zone-protection` 프로토스 플라즈마 방어막 + 1/2차 리뷰 하드닝 **35/35 `VERIFIED`**, OpenJDK 25.0.5.1 + 격리 PostgreSQL 16.15 `34개 스위트 152/152 통과, 0 skipped, Kotlin 경고 0건`).
+> 2026-12-02 MC 26.3 클린 베이스 기준 현행화 (Phase 0~3A-1.5 + 보안 하드닝 + Phase 3P Stage 0/1/2 `:zone-protection` 프로토스 플라즈마 방어막 + 1/2차 리뷰 하드닝 **36/36 `VERIFIED`**, OpenJDK 25.0.5.1 + 격리 PostgreSQL 16.15 `34개 스위트 152/152 통과, 0 skipped, Kotlin 경고 0건`).
 
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|
