@@ -156,14 +156,34 @@ object DynamicParameterRegistry {
     suspend fun listAuditLogs(
         db: DatabaseHandle,
         paramKey: String? = null,
-        limit: Int = 100
+        limit: Int = 100,
+        includeDevDebug: Boolean = true
     ): List<ParameterAuditRecord> = db.dbQuery {
         val boundedLimit = limit.coerceIn(1, 500)
         val conn = jdbc()
-        val sql = if (paramKey == null) {
-            "SELECT * FROM parameter_audit_log ORDER BY changed_at DESC, id DESC LIMIT ?"
-        } else {
-            "SELECT * FROM parameter_audit_log WHERE param_key = ? ORDER BY changed_at DESC, id DESC LIMIT ?"
+        val sql = when {
+            includeDevDebug && paramKey == null ->
+                "SELECT * FROM parameter_audit_log ORDER BY changed_at DESC, id DESC LIMIT ?"
+            includeDevDebug && paramKey != null ->
+                "SELECT * FROM parameter_audit_log WHERE param_key = ? ORDER BY changed_at DESC, id DESC LIMIT ?"
+            !includeDevDebug && paramKey == null ->
+                """
+                SELECT pal.*
+                FROM parameter_audit_log pal
+                JOIN system_parameters sp ON sp.param_key = pal.param_key
+                WHERE sp.access_tier <> 'DEV_DEBUG'
+                ORDER BY pal.changed_at DESC, pal.id DESC
+                LIMIT ?
+                """.trimIndent()
+            else ->
+                """
+                SELECT pal.*
+                FROM parameter_audit_log pal
+                JOIN system_parameters sp ON sp.param_key = pal.param_key
+                WHERE pal.param_key = ? AND sp.access_tier <> 'DEV_DEBUG'
+                ORDER BY pal.changed_at DESC, pal.id DESC
+                LIMIT ?
+                """.trimIndent()
         }
         conn.prepareStatement(sql).use { stmt ->
             if (paramKey != null) {

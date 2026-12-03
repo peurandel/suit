@@ -38,6 +38,7 @@ object SuitCarrierCodec {
     const val KEY_DEPLOYMENT_MODE: String = "deployment_mode"
     const val KEY_SEALED: String = "sealed"
     const val KEY_TUNING_COUNT: String = "tuning_count"
+    const val KEY_AUTHORIZED_WEARER_UUID: String = "authorized_wearer_uuid"
 
     fun toSuitCompound(data: SuitCarrierData): CompoundTag {
         val suitTag = CompoundTag()
@@ -75,6 +76,9 @@ object SuitCarrierCodec {
         suitTag.putString(KEY_DEPLOYMENT_MODE, data.deploymentMode.name)
         suitTag.putBoolean(KEY_SEALED, data.sealed)
         suitTag.putInt(KEY_TUNING_COUNT, data.tuningCount)
+        data.authorizedWearerUuid?.let {
+            suitTag.putString(KEY_AUTHORIZED_WEARER_UUID, it.toString())
+        }
         data.loadout?.let {
             suitTag.putString(KEY_LOADOUT_JSON, it.toJson())
         }
@@ -142,6 +146,9 @@ object SuitCarrierCodec {
             ?: SuitDeploymentMode.DIRECT_CHEST
         val sealed = suitTag.getBooleanOr(KEY_SEALED, false)
         val tuningCount = suitTag.getIntOr(KEY_TUNING_COUNT, 0).coerceAtLeast(0)
+        val authorizedWearerUuid = suitTag.getString(KEY_AUTHORIZED_WEARER_UUID).orElse("")
+            .takeIf { it.isNotBlank() }
+            ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
 
         val loadout = suitTag.getString(KEY_LOADOUT_JSON).orElse("")
             .takeIf { it.isNotBlank() }
@@ -168,7 +175,8 @@ object SuitCarrierCodec {
             armorSnapshot = armorSnapshot,
             deploymentMode = deploymentMode,
             sealed = sealed,
-            tuningCount = tuningCount
+            tuningCount = tuningCount,
+            authorizedWearerUuid = authorizedWearerUuid
         )
     }
 
@@ -199,6 +207,18 @@ object SuitCarrierCodec {
         val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return false
         if (suitCompound.getBooleanOr(KEY_DESTROYED, false)) return false
         suitCompound.put(KEY_CIPHER, toCipherCompound(cipher))
+        rootTag.put(KEY_SUIT, suitCompound)
+        return true
+    }
+
+    fun setAuthorizedWearerUuidInRootTag(rootTag: CompoundTag, wearerUuid: UUID?): Boolean {
+        val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return false
+        if (suitCompound.getBooleanOr(KEY_DESTROYED, false)) return false
+        if (wearerUuid != null) {
+            suitCompound.putString(KEY_AUTHORIZED_WEARER_UUID, wearerUuid.toString())
+        } else {
+            suitCompound.remove(KEY_AUTHORIZED_WEARER_UUID)
+        }
         rootTag.put(KEY_SUIT, suitCompound)
         return true
     }
@@ -261,6 +281,18 @@ object SuitCarrierCodec {
         }
         return updated
     }
+
+    fun setAuthorizedWearerUuid(stack: ItemStack, wearerUuid: UUID?): Boolean {
+        if (stack.isEmpty) return false
+        var updated = false
+        CustomData.update(DataComponents.CUSTOM_DATA, stack) { tag ->
+            updated = setAuthorizedWearerUuidInRootTag(tag, wearerUuid)
+        }
+        return updated
+    }
+
+    fun clearAuthorizedWearerUuid(stack: ItemStack): Boolean =
+        setAuthorizedWearerUuid(stack, null)
 
     fun refuelStack(
         stack: ItemStack,

@@ -1,8 +1,9 @@
 package prd.minecraft.suit.bazaar
 
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.Duration
 import java.time.Instant
-import kotlin.math.floor
 
 data class StorageFeeResult(
     val grossProceeds: Long,
@@ -12,10 +13,11 @@ data class StorageFeeResult(
 
 /**
  * Lock-free lazy storage fee evaluation for SELL orders (INV-IDN-002, INV-CONS-004).
- * Evaluated only at fill time; capped at 100% of gross proceeds so user balance is never eroded.
+ * Evaluated only at fill time using exact [BigDecimal] arithmetic with [RoundingMode.CEILING] (`M-08`);
+ * capped at 100% of gross proceeds so user balance is never eroded.
  */
 object LazyStorageFeeCalculator {
-    private const val MILLIS_PER_HOUR: Double = 3_600_000.0
+    private val MILLIS_PER_HOUR_BD: BigDecimal = BigDecimal.valueOf(3_600_000L)
 
     fun calculate(
         grossProceeds: Long,
@@ -31,9 +33,21 @@ object LazyStorageFeeCalculator {
         }
 
         val elapsedMillis = Duration.between(createdAt, filledAt).toMillis().coerceAtLeast(0L)
-        val elapsedHours = elapsedMillis / MILLIS_PER_HOUR
-        val rawFee = floor(grossProceeds.toDouble() * feeRatePerHour * elapsedHours).toLong()
-        val cappedFee = rawFee.coerceIn(0L, grossProceeds)
+        if (elapsedMillis == 0L) {
+            return StorageFeeResult(grossProceeds, 0L, grossProceeds)
+        }
+
+        val grossBd = BigDecimal.valueOf(grossProceeds)
+        val exactFee = grossBd
+            .multiply(BigDecimal.valueOf(feeRatePerHour))
+            .multiply(BigDecimal.valueOf(elapsedMillis))
+            .divide(MILLIS_PER_HOUR_BD, 0, RoundingMode.CEILING)
+
+        val cappedFee = if (exactFee >= grossBd) {
+            grossProceeds
+        } else {
+            exactFee.toLong().coerceIn(0L, grossProceeds)
+        }
         return StorageFeeResult(
             grossProceeds = grossProceeds,
             storageFee = cappedFee,

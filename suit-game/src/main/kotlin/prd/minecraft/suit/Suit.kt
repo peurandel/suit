@@ -338,6 +338,8 @@ object Suit : ModInitializer {
             ServerSessionGuard.clearServerThread()
             ioScope.cancel("Minecraft server stopping")
             BazaarCoordinator.clearInFlightForShutdown()
+            SuitCommand.clearInFlightForShutdown()
+            SuitArmoryGui.clearCommittingSessionsForShutdown()
             ZoneEnforcementController.clearAllState()
             ZoneRuntime.resetForShutdown()
             SocialRuntime.resetForShutdown()

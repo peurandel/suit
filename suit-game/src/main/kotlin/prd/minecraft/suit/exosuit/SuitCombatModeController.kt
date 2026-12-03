@@ -347,6 +347,7 @@ object SuitCombatModeController {
             return
         }
         val toStore = chestStack.copy()
+        SuitCarrierCodec.clearAuthorizedWearerUuid(toStore)
         player.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY)
         InventoryDelivery.insertUpTo(player.inventory, toStore, 1)
         player.inventory.setChanged()

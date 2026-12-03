@@ -4,6 +4,7 @@ import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.IntegerArgumentType
 import com.mojang.brigadier.arguments.LongArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
@@ -12,6 +13,7 @@ import net.minecraft.server.permissions.Permissions
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.bazaar.BazaarCoordinator
 import prd.minecraft.suit.bazaar.BazaarItemResolver
+import prd.minecraft.suit.bazaar.BazaarReadGuard
 import prd.minecraft.suit.bazaar.StaleDeliveryMonitor
 import prd.minecraft.suit.bazaar.StaleResolutionAction
 import prd.minecraft.suit.gui.BazaarMarketGui
@@ -149,8 +151,12 @@ object BazaarCommand {
                         val playerUuid = player.uuid
                         val server = ctx.source.server
                         val service = BazaarCoordinator.serviceOrNull()
-                        if (service == null) {
-                            ctx.source.sendFailure(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
+                        if (service == null || Suit.isShuttingDown) {
+                            ctx.source.sendFailure(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았거나 서버가 종료 중입니다."))
+                            return@executes 0
+                        }
+                        if (!BazaarReadGuard.tryAcquireRead(playerUuid)) {
+                            ctx.source.sendFailure(Component.literal("[Bazaar] 잠시 후 다시 시도하세요 (조회 쿨다운)."))
                             return@executes 0
                         }
                         Suit.ioScope.launch {
@@ -176,11 +182,15 @@ object BazaarCommand {
                                         }
                                     }
                                 }
+                            } catch (ex: CancellationException) {
+                                throw ex
                             } catch (ex: Exception) {
                                 Suit.logger.error("Failed to list active orders for {}", playerUuid, ex)
                                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                                     player.sendSystemMessage(Component.literal("[Bazaar] 주문 목록 조회 중 오류가 발생했습니다."))
                                 }
+                            } finally {
+                                BazaarReadGuard.releaseRead(playerUuid)
                             }
                         }
                         1
@@ -336,6 +346,8 @@ object BazaarCommand {
                         true
                     )
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to register bazaar item {}", itemId, ex)
                 server.execute {
@@ -375,6 +387,8 @@ object BazaarCommand {
                         }
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to list stale deliveries", ex)
                 server.execute {
@@ -417,6 +431,8 @@ object BazaarCommand {
                         )
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 Suit.logger.error("Failed to resolve stale delivery {}", settlementId, ex)
                 server.execute {

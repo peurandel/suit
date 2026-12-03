@@ -18,7 +18,8 @@ abstract class ZoneTeleportMixin {
     private fun suitBlockZoneEnderPearl(result: HitResult, ci: CallbackInfo) {
         val self = this as Any as ThrownEnderpearl
         val owner = self.owner as? ServerPlayer ?: return
-        if (!ZoneBoundaryGuard.allowEnderPearlTeleport(owner, result.location)) {
+        val pearlDimId = self.level().dimension().identifier().toString()
+        if (!ZoneBoundaryGuard.allowEnderPearlTeleport(owner, result.location, pearlDimId)) {
             self.discard()
             ci.cancel()
         }

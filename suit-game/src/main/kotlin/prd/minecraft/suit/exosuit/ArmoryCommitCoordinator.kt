@@ -1,5 +1,6 @@
 package prd.minecraft.suit.exosuit
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -94,13 +95,16 @@ class ArmoryCommitCoordinator<S : Any>(
                         deliveredEntries = 0,
                         remainingPayload = reservation.payload
                     )
+                } catch (ex: CancellationException) {
+                    throw ex
                 } catch (ex: Exception) {
                     Suit.logger.error(
                         "CRITICAL: finishArmoryDelivery shutdown release failed (deliveryId={}, token={})",
                         reservation.deliveryId, reservation.deliveryToken, ex
                     )
+                } finally {
+                    onComplete?.invoke(false, 0, reservation.payload.items.size)
                 }
-                onComplete?.invoke(false, 0, reservation.payload.items.size)
             }
             return
         }
@@ -130,6 +134,9 @@ class ArmoryCommitCoordinator<S : Any>(
                         deliveredEntries = outcome.insertedEntries,
                         remainingPayload = remainderPayload
                     )
+                } catch (ex: CancellationException) {
+                    onComplete?.invoke(false, outcome.insertedEntries, outcome.remainingEntries.size)
+                    throw ex
                 } catch (ex: Exception) {
                     Suit.logger.error(
                         "CRITICAL: finishArmoryDelivery failed after inserted={} remaining={} (deliveryId={}, token={})",
@@ -137,10 +144,20 @@ class ArmoryCommitCoordinator<S : Any>(
                     )
                 }
                 if (onComplete != null) {
-                    if (validSession) {
-                        ServerSessionGuard.runOnValidatedSession(runtime, playerUuid, expectedSession) {
-                            onComplete(true, outcome.insertedEntries, outcome.remainingEntries.size)
-                        }
+                    if (validSession && !Suit.isShuttingDown) {
+                        ServerSessionGuard.runWithSessionCheck(
+                            runtime = runtime,
+                            playerUuid = playerUuid,
+                            expectedSession = expectedSession,
+                            onValidSession = {
+                                onComplete(true, outcome.insertedEntries, outcome.remainingEntries.size)
+                                true
+                            },
+                            onInvalidSession = {
+                                onComplete(false, outcome.insertedEntries, outcome.remainingEntries.size)
+                                false
+                            }
+                        ) { _, _ -> }
                     } else {
                         onComplete(false, outcome.insertedEntries, outcome.remainingEntries.size)
                     }
@@ -164,6 +181,8 @@ class ArmoryCommitCoordinator<S : Any>(
                 assembly = plan.assembly,
                 idempotencyKey = plan.commitId
             )
+        } catch (ex: CancellationException) {
+            throw ex
         } catch (ex: Exception) {
             Suit.logger.error("Armory NEW_ASSEMBLY DB call failed (player={}, core={}, commitId={})", playerUuid, coreUuid, plan.commitId, ex)
             handleAmbiguousNewAssemblyError(playerUuid, expectedSession, workbench, plan, coreUuid)
@@ -184,11 +203,19 @@ class ArmoryCommitCoordinator<S : Any>(
         // Even if any post-commit hook or dispatch throws, escrow MUST be purged and suit released to AVAILABLE.
         try {
             afterDbCommitBeforeSessionCheck?.invoke()
+        } catch (ex: CancellationException) {
+            throw ex
         } catch (ex: Exception) {
             Suit.logger.error(
                 "Post-commit delivery handoff failed for assembled suit {} (commitId={}); releasing to AVAILABLE for /suit claim",
                 assembled.suit.suitUuid, plan.commitId, ex
             )
+            finalizePostCommitAssemblyFallback(playerUuid, expectedSession, workbench, assembled)
+            return
+        }
+
+        // H-09: During shutdown, release DELIVERING -> AVAILABLE directly on IO without server-thread bounce.
+        if (Suit.isShuttingDown) {
             finalizePostCommitAssemblyFallback(playerUuid, expectedSession, workbench, assembled)
             return
         }
@@ -217,13 +244,15 @@ class ArmoryCommitCoordinator<S : Any>(
                         deliveryToken = assembled.reservation.deliveryToken,
                         delivered = delivered
                     )
+                } catch (ex: CancellationException) {
+                    throw ex
                 } catch (ex: Exception) {
                     Suit.logger.error(
                         "CRITICAL: finishSuitDelivery failed after delivered={} (suitUuid={}, token={})",
                         delivered, assembled.reservation.suitUuid, assembled.reservation.deliveryToken, ex
                     )
                 }
-                if (validSession) {
+                if (validSession && !Suit.isShuttingDown) {
                     ServerSessionGuard.runOnValidatedSession(runtime, playerUuid, expectedSession) { active ->
                         val shortId = assembled.suit.suitUuid.toString().take(8)
                         if (delivered) {
@@ -265,6 +294,8 @@ class ArmoryCommitCoordinator<S : Any>(
                 idempotencyKey = plan.commitId,
                 expectedTuningCount = plan.existingCarrier?.tuningCount
             )
+        } catch (ex: CancellationException) {
+            throw ex
         } catch (ex: Exception) {
             Suit.logger.error("Armory TUNE_EXISTING DB call failed (player={}, suit={}, commitId={})", playerUuid, suitUuid, plan.commitId, ex)
             handleAmbiguousTuneError(playerUuid, expectedSession, workbench, plan)
@@ -312,11 +343,19 @@ class ArmoryCommitCoordinator<S : Any>(
                 // DB transaction is DEFINITIVELY COMMITTED from this line onward.
                 try {
                     afterDbCommitBeforeSessionCheck?.invoke()
+                } catch (ex: CancellationException) {
+                    throw ex
                 } catch (ex: Exception) {
                     Suit.logger.error(
                         "Post-commit delivery handoff failed for tuned suit {} (deliveryId={}); releasing to AVAILABLE",
                         suitUuid, tuneResult.delivery.deliveryId, ex
                     )
+                    finalizePostCommitTuneFallback(playerUuid, expectedSession, workbench, tuneResult)
+                    return
+                }
+
+                // H-09: During shutdown, release DELIVERING -> AVAILABLE directly on IO without server-thread bounce.
+                if (Suit.isShuttingDown) {
                     finalizePostCommitTuneFallback(playerUuid, expectedSession, workbench, tuneResult)
                     return
                 }
@@ -348,13 +387,15 @@ class ArmoryCommitCoordinator<S : Any>(
                                 deliveredEntries = outcome.insertedEntries,
                                 remainingPayload = remainderPayload
                             )
+                        } catch (ex: CancellationException) {
+                            throw ex
                         } catch (ex: Exception) {
                             Suit.logger.error(
                                 "CRITICAL: finishArmoryDelivery failed after tune commit (deliveryId={}, token={}, inserted={})",
                                 tuneResult.delivery.deliveryId, tuneResult.delivery.deliveryToken, outcome.insertedEntries, ex
                             )
                         }
-                        if (validSession) {
+                        if (validSession && !Suit.isShuttingDown) {
                             ServerSessionGuard.runOnValidatedSession(runtime, playerUuid, expectedSession) { active ->
                                 val destroyedMsg = if (plan.destroyedOnRemovePartIds.isNotEmpty()) {
                                     " (탈착 소각: ${plan.destroyedOnRemovePartIds.joinToString(", ")})"
@@ -392,11 +433,17 @@ class ArmoryCommitCoordinator<S : Any>(
                 deliveryToken = assembled.reservation.deliveryToken,
                 delivered = false
             )
+        } catch (ex: CancellationException) {
+            throw ex
         } catch (ex: Exception) {
             Suit.logger.error(
                 "CRITICAL: failed to release DELIVERING suit {} to AVAILABLE after handoff failure",
                 assembled.suit.suitUuid, ex
             )
+        }
+        if (Suit.isShuttingDown) {
+            workbench.markCommitted()
+            return
         }
         ServerSessionGuard.runWithSessionCheck(
             runtime = runtime,
@@ -430,11 +477,17 @@ class ArmoryCommitCoordinator<S : Any>(
                 deliveredEntries = 0,
                 remainingPayload = null
             )
+        } catch (ex: CancellationException) {
+            throw ex
         } catch (ex: Exception) {
             Suit.logger.error(
                 "CRITICAL: failed to release DELIVERING tune package {} to AVAILABLE after handoff failure",
                 tuneResult.delivery.deliveryId, ex
             )
+        }
+        if (Suit.isShuttingDown) {
+            workbench.markCommitted()
+            return
         }
         ServerSessionGuard.runWithSessionCheck(
             runtime = runtime,
@@ -462,7 +515,11 @@ class ArmoryCommitCoordinator<S : Any>(
         plan: WorkbenchCommitPlan,
         coreUuid: UUID
     ) {
-        val committedSuit = runCatching { armoryService.findAssemblyByIdempotencyKey(plan.commitId) }.getOrElse { probeEx ->
+        val committedSuit = try {
+            armoryService.findAssemblyByIdempotencyKey(plan.commitId)
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (probeEx: Exception) {
             Suit.logger.error(
                 "CRITICAL (INV-CNC-005): DB unreachable while probing commitId={} for player={} (mode={}, coreUuid={}, modelId={}); withholding automatic escrow return",
                 plan.commitId, playerUuid, plan.mode, coreUuid, plan.assembly.modelId, probeEx
@@ -472,7 +529,16 @@ class ArmoryCommitCoordinator<S : Any>(
         }
         if (committedSuit != null) {
             if (committedSuit.deliveryStatus == SuitDeliveryStatus.DELIVERING && committedSuit.deliveryToken != null) {
-                runCatching { suitService.finishSuitDelivery(committedSuit.suitUuid, committedSuit.deliveryToken, false) }
+                try {
+                    suitService.finishSuitDelivery(committedSuit.suitUuid, committedSuit.deliveryToken, false)
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (_: Exception) {
+                }
+            }
+            if (Suit.isShuttingDown) {
+                workbench.markCommitted()
+                return
             }
             ServerSessionGuard.runWithSessionCheck(
                 runtime = runtime,
@@ -506,7 +572,11 @@ class ArmoryCommitCoordinator<S : Any>(
         workbench: ArmoryWorkbenchSession,
         plan: WorkbenchCommitPlan
     ) {
-        val committedDelivery = runCatching { armoryService.findArmoryDeliveryByIdempotencyKey(plan.commitId) }.getOrElse { probeEx ->
+        val committedDelivery = try {
+            armoryService.findArmoryDeliveryByIdempotencyKey(plan.commitId)
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (probeEx: Exception) {
             Suit.logger.error(
                 "CRITICAL (INV-CNC-005): DB unreachable while probing tune commitId={} for player={} (mode={}, suitUuid={}); withholding automatic escrow return",
                 plan.commitId, playerUuid, plan.mode, plan.existingSuitUuid, probeEx
@@ -516,14 +586,21 @@ class ArmoryCommitCoordinator<S : Any>(
         }
         if (committedDelivery != null) {
             if (committedDelivery.deliveryStatus == SuitDeliveryStatus.DELIVERING && committedDelivery.deliveryToken != null) {
-                runCatching {
+                try {
                     armoryService.finishArmoryDelivery(
                         committedDelivery.deliveryId,
                         committedDelivery.deliveryToken,
                         0,
                         null
                     )
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (_: Exception) {
                 }
+            }
+            if (Suit.isShuttingDown) {
+                workbench.markCommitted()
+                return
             }
             ServerSessionGuard.runWithSessionCheck(
                 runtime = runtime,
@@ -551,6 +628,7 @@ class ArmoryCommitCoordinator<S : Any>(
     }
 
     private fun notifyAmbiguousHold(playerUuid: UUID, expectedSession: S) {
+        if (Suit.isShuttingDown) return
         ServerSessionGuard.runOnValidatedSession(runtime, playerUuid, expectedSession) { active ->
             adapter.onUiFeedback(
                 active,
@@ -579,6 +657,8 @@ class ArmoryCommitCoordinator<S : Any>(
                         payload = payload,
                         packageType = ArmoryDeliveryPackageType.ROLLBACK_ESCROW
                     )
+                } catch (ex: CancellationException) {
+                    throw ex
                 } catch (ex: Exception) {
                     Suit.logger.error(
                         "CRITICAL: failed to persist ROLLBACK_ESCROW during shutdown ({} items, json={}) for {}",
@@ -628,6 +708,8 @@ class ArmoryCommitCoordinator<S : Any>(
                             packageType = ArmoryDeliveryPackageType.ROLLBACK_ESCROW
                         )
                         true
+                    } catch (ex: CancellationException) {
+                        throw ex
                     } catch (ex: Exception) {
                         Suit.logger.error(
                             "CRITICAL: failed to persist ROLLBACK_ESCROW ({} items, json={}) for offline/full-inventory player {}",
@@ -635,7 +717,7 @@ class ArmoryCommitCoordinator<S : Any>(
                         )
                         false
                     }
-                    if (validSession) {
+                    if (validSession && !Suit.isShuttingDown) {
                         ServerSessionGuard.runOnValidatedSession(runtime, playerUuid, expectedSession) { active ->
                             if (persisted) {
                                 adapter.onUiFeedback(

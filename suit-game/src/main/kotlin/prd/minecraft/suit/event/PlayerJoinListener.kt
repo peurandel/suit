@@ -59,6 +59,7 @@ object PlayerJoinListener {
 
         ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
             SocialRuntime.partyManager.onPlayerDisconnect(handler.player.uuid)
+            prd.minecraft.suit.bazaar.BazaarReadGuard.clearPlayer(handler.player.uuid)
         }
     }
 }

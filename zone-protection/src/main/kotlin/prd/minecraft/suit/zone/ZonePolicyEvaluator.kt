@@ -821,6 +821,128 @@ class ZonePolicyEvaluator(
         return ZoneDecision(true)
     }
 
+    /**
+     * Evaluates `ZoneFlag.ITEM_PICKUP_DROP` at `(x, y, z)` (`M-15`).
+     */
+    fun evaluateItemPickupDrop(
+        actorUuid: UUID,
+        dimensionId: String,
+        x: Double,
+        y: Double,
+        z: Double,
+        isAdminBypass: Boolean = false,
+        now: Instant = Instant.now()
+    ): ZoneDecision {
+        if (isAdminBypass) return ZoneDecision(true)
+        val snapshot = snapshotCache.snapshot()
+        val primary = snapshot.zonesAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
+            .firstOrNull() ?: return ZoneDecision(true)
+
+        if (isBannedInHierarchy(actorUuid, primary, snapshot, now) != null) {
+            return ZoneDecision(false, "이 구역에서 추방된 상태입니다.", primary)
+        }
+        val state = effectiveOperationalState(primary, snapshot, now)
+        if (state == ZoneOperationalState.BREACHED && primary.zoneType.isGuildOwned()) {
+            return ZoneDecision(true, "breached_item_pickup_drop_allowed", primary)
+        }
+        if (findPersonalGraceLease(primary, actorUuid, ZonePermission.CONTAINER, snapshot, now) != null ||
+            findPersonalGraceLease(primary, actorUuid, ZonePermission.INTERACT, snapshot, now) != null
+        ) {
+            return ZoneDecision(true, "grace_item_pickup_drop_allowed", primary)
+        }
+        if (hasZonePermission(actorUuid, primary, ZonePermission.INTERACT, GuildPermission.ZONE_CONTAINER, snapshot, now) ||
+            hasZonePermission(actorUuid, primary, ZonePermission.BUILD, GuildPermission.ZONE_BUILD, snapshot, now)
+        ) {
+            return ZoneDecision(true, "authorized_item_pickup_drop", primary)
+        }
+        return if (resolveFlag(primary, ZoneFlag.ITEM_PICKUP_DROP, snapshot)) {
+            ZoneDecision(true, "flag_allow", primary)
+        } else {
+            ZoneDecision(false, "[${primary.displayName}] 구역에서는 아이템 줍기/버리기가 제한됩니다.", primary)
+        }
+    }
+
+    /**
+     * Guards autonomous environmental/mob block modification such as Wither block breaking or FallingBlock landing (`M-15`).
+     */
+    fun evaluateEnvironmentBlockModify(
+        dimensionId: String,
+        x: Double,
+        y: Double,
+        z: Double,
+        now: Instant = Instant.now()
+    ): ZoneDecision {
+        val snapshot = snapshotCache.snapshot()
+        val primary = snapshot.zonesAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
+            .firstOrNull() ?: return ZoneDecision(true)
+
+        val state = effectiveOperationalState(primary, snapshot, now)
+        if (state == ZoneOperationalState.BREACHED) {
+            return ZoneDecision(true, "breached_env_modify_allowed", primary)
+        }
+        if (findAnyExclusiveActiveOrGraceLease(primary, snapshot, now) != null) {
+            return ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획에서는 환경/몹 블록 변형이 차단됩니다.", primary)
+        }
+        if (!resolveFlag(primary, ZoneFlag.BLOCK_BREAK, snapshot) ||
+            !resolveFlag(primary, ZoneFlag.BLOCK_PLACE, snapshot)
+        ) {
+            return ZoneDecision(false, "[${primary.displayName}] 구역에서는 환경/몹 블록 변형이 차단됩니다.", primary)
+        }
+        return ZoneDecision(true)
+    }
+
+    /**
+     * Evaluates all 8 AABB corners + center of a `MinecartHopper`'s suck region so rail-mounted or boundary-straddling
+     * hopper minecarts cannot siphon items from protected zones or active/grace exclusive leases (`H-15`).
+     */
+    fun evaluateHopperMinecartSuck(
+        dimensionId: String,
+        minX: Double,
+        minY: Double,
+        minZ: Double,
+        maxX: Double,
+        maxY: Double,
+        maxZ: Double,
+        hopperX: Double,
+        hopperY: Double,
+        hopperZ: Double,
+        now: Instant = Instant.now()
+    ): ZoneDecision {
+        val snapshot = snapshotCache.snapshot()
+        val virtualFallback = snapshotCache.currentVirtualMothership()
+        val xs = doubleArrayOf(minX, (minX + maxX) * 0.5, maxX)
+        val ys = doubleArrayOf(minY, maxY)
+        val zs = doubleArrayOf(minZ, (minZ + maxZ) * 0.5, maxZ)
+
+        for (px in xs) {
+            for (py in ys) {
+                for (pz in zs) {
+                    val primary = snapshot.zonesAt(dimensionId, px, py, pz, virtualFallback).firstOrNull()
+                    if (primary != null) {
+                        val state = effectiveOperationalState(primary, snapshot, now)
+                        if (state != ZoneOperationalState.BREACHED) {
+                            if (findAnyExclusiveActiveOrGraceLease(primary, snapshot, now) != null) {
+                                return ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획의 호퍼 마인카트 추출이 차단됩니다.", primary)
+                            }
+                            if (!resolveFlag(primary, ZoneFlag.CONTAINER_ACCESS, snapshot)) {
+                                return ZoneDecision(false, "보호 구역의 호퍼 마인카트 추출이 차단됩니다.", primary)
+                            }
+                        }
+                    }
+                    val cross = evaluateBoundaryCross(
+                        dimensionId,
+                        px, py, pz,
+                        hopperX, hopperY, hopperZ,
+                        BoundaryActionKind.HOPPER_TRANSFER,
+                        now
+                    )
+                    if (!cross.allowed) return cross
+                }
+            }
+        }
+        return ZoneDecision(true)
+    }
+
     // -------------------------------------------------------------------------
     // Internal Authorization & Inheritance Helpers
     // -------------------------------------------------------------------------

@@ -490,14 +490,28 @@ object SuitCommand {
                 }
 
                 if (stillSameSession && !Suit.isShuttingDown) {
-                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                        onValidatedResult(delivered)
-                    }
+                    ServerSessionGuard.runWithSessionCheck(
+                        runtime = ServerSessionGuard.minecraftRuntime(server),
+                        playerUuid = playerUuid,
+                        expectedSession = player,
+                        onValidSession = {
+                            onValidatedResult(delivered)
+                            true
+                        },
+                        onInvalidSession = {
+                            onDisconnected()
+                            false
+                        }
+                    ) { _, _ -> }
                 } else {
                     onDisconnected()
                 }
             }
         }
+    }
+
+    internal fun clearInFlightForShutdown() {
+        activeSuitClaimPlayers.clear()
     }
 
     private fun buildCarrierStackForReservation(reservation: SuitDeliveryReservation): net.minecraft.world.item.ItemStack =

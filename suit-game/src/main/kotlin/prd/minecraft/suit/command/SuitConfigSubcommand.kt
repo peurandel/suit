@@ -236,10 +236,16 @@ object SuitConfigSubcommand {
             source.sendFailure(Component.literal("[Suit Config] 데이터베이스가 아직 준비되지 않았습니다."))
             return 0
         }
+        val includeDevDebug = hasFullAdminPermission(source)
         val server = source.server
         Suit.ioScope.launch {
             try {
-                val logs = DynamicParameterRegistry.listAuditLogs(handle, paramKey, limit = 10)
+                val logs = DynamicParameterRegistry.listAuditLogs(
+                    db = handle,
+                    paramKey = paramKey,
+                    limit = 10,
+                    includeDevDebug = includeDevDebug
+                )
                 server.execute {
                     if (logs.isEmpty()) {
                         source.sendSuccess(

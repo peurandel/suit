@@ -43,6 +43,7 @@ object BazaarCoordinator {
 
     internal fun clearInFlightForShutdown() {
         inFlightPlayers.clear()
+        BazaarReadGuard.clearAll()
     }
 
     internal sealed interface SellErrorProbeOutcome {

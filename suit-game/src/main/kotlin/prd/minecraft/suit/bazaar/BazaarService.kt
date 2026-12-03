@@ -1105,6 +1105,50 @@ class BazaarService(
         }
     }
 
+    /**
+     * Loads settlements for the player's inbox GUI (`M-06`):
+     * always sorts `AVAILABLE` and `DELIVERING` ahead of `DELIVERED` history so unclaimed items/coins
+     * are never truncated behind >225 historical `DELIVERED` rows, and returns the exact `COUNT(*)`
+     * of `AVAILABLE` settlements in PostgreSQL.
+     */
+    suspend fun listSettlementsForInbox(
+        ownerUuid: UUID,
+        limit: Int = 225
+    ): Pair<List<BazaarSettlementRecord>, Int> = db.dbQuery {
+        val conn = jdbc()
+        val safeLimit = limit.coerceIn(1, 2_000)
+        val totalAvailable = conn.prepareStatement(
+            "SELECT COUNT(*) FROM bazaar_settlements WHERE owner_uuid = ? AND status = 'AVAILABLE'"
+        ).use { stmt ->
+            stmt.setObject(1, ownerUuid)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) rs.getInt(1) else 0
+            }
+        }
+        val rows = conn.prepareStatement(
+            """
+            SELECT *
+            FROM bazaar_settlements
+            WHERE owner_uuid = ?
+            ORDER BY CASE status
+                WHEN 'AVAILABLE' THEN 0
+                WHEN 'DELIVERING' THEN 1
+                ELSE 2
+            END ASC, created_at DESC, id DESC
+            LIMIT ?
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, ownerUuid)
+            stmt.setInt(2, safeLimit)
+            stmt.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(rs.toSettlementRecord())
+                }
+            }
+        }
+        rows to totalAvailable
+    }
+
     suspend fun listTradesForOrder(orderId: Long): List<BazaarTradeRecord> = db.dbQuery {
         jdbc().prepareStatement(
             "SELECT * FROM bazaar_trades WHERE order_id = ? ORDER BY id ASC"

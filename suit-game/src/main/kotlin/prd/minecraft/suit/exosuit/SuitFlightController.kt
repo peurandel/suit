@@ -400,6 +400,25 @@ object SuitFlightController {
                 if (cached != null) {
                     cached.authorizedWhileWorn = true
                 }
+                if (carrier.cipher.isEncrypted && carrier.authorizedWearerUuid != player.uuid) {
+                    if (SuitCarrierCodec.setAuthorizedWearerUuid(chest, player.uuid)) {
+                        val updatedCustomData = chest.get(DataComponents.CUSTOM_DATA)
+                        if (cached != null && updatedCustomData != null) {
+                            wornCache[player.uuid] = CachedWornCarrier(
+                                customDataRef = updatedCustomData,
+                                carrier = carrier.copy(authorizedWearerUuid = player.uuid),
+                                playerEntityId = cached.playerEntityId,
+                                dimensionId = cached.dimensionId,
+                                reconcileState = cached.reconcileState,
+                                reconcileInFlight = cached.reconcileInFlight,
+                                reconcileInFlightSinceMs = cached.reconcileInFlightSinceMs,
+                                lastReconcileAttemptMs = cached.lastReconcileAttemptMs,
+                                authorizedWhileWorn = true,
+                                equippedAtMs = cached.equippedAtMs
+                            )
+                        }
+                    }
+                }
 
                 if (!acquireOwnership(server, player, carrier.identity.suitUuid)) {
                     if (SuitCombatModeController.isInCombatMode(player.uuid)) {
@@ -799,7 +818,8 @@ object SuitFlightController {
             reconcileInFlight = if (shouldStartReconcile) true else inFlightStillValid,
             reconcileInFlightSinceMs = if (shouldStartReconcile) nowMs else (if (sameSuit) existing.reconcileInFlightSinceMs else 0L),
             lastReconcileAttemptMs = if (shouldStartReconcile) nowMs else (if (sameSuit) existing.lastReconcileAttemptMs else 0L),
-            authorizedWhileWorn = if (sameSuit) existing.authorizedWhileWorn else false,
+            authorizedWhileWorn = (if (sameSuit) existing.authorizedWhileWorn else false) ||
+                (parsed.authorizedWearerUuid == player.uuid),
             equippedAtMs = if (sameSuit) existing.equippedAtMs else nowMs
         )
         wornCache[player.uuid] = entry

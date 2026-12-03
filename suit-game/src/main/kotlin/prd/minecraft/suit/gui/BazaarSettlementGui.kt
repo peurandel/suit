@@ -12,6 +12,7 @@ import net.minecraft.world.item.Items
 import prd.minecraft.suit.Suit
 import prd.minecraft.suit.bazaar.BazaarCoordinator
 import prd.minecraft.suit.bazaar.BazaarItemResolver
+import prd.minecraft.suit.bazaar.BazaarReadGuard
 import prd.minecraft.suit.bazaar.BazaarSettlementRecord
 import prd.minecraft.suit.bazaar.SettlementKind
 import prd.minecraft.suit.bazaar.SettlementStatus
@@ -30,14 +31,18 @@ class BazaarSettlementGui private constructor(
 ) : SimpleGui(MenuType.GENERIC_9x6, viewer, false) {
 
     private var settlements: List<BazaarSettlementRecord> = emptyList()
+    private var totalAvailableCount: Int = 0
     private var page: Int = 0
     private var refreshGeneration: Long = 0L
-    private var lastRefreshMs: Long = 0L
 
     init {
         title = Component.literal("Suit Bazaar - 정산함 & 거래 내역")
         renderLoading()
-        refreshAsync(bypassCooldown = true)
+    }
+
+    override fun onOpen() {
+        super.onOpen()
+        refreshAsync(bypassCooldown = false)
     }
 
     private fun renderLoading() {
@@ -51,28 +56,35 @@ class BazaarSettlementGui private constructor(
     }
 
     private fun refreshAsync(bypassCooldown: Boolean = false) {
-        val nowMs = System.currentTimeMillis()
-        if (!bypassCooldown && (nowMs - lastRefreshMs) < REFRESH_COOLDOWN_MS) {
+        if (Suit.isShuttingDown) {
+            if (isOpen) close()
             return
         }
-        lastRefreshMs = nowMs
-
         val service = BazaarCoordinator.serviceOrNull()
         if (service == null) {
             viewer.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
             if (isOpen) close()
             return
         }
-        val server = viewer.level().server
         val playerUuid = viewer.uuid
+        if (!BazaarReadGuard.tryAcquireRead(playerUuid, bypassCooldown = bypassCooldown)) {
+            if (settlements.isEmpty()) {
+                viewer.sendSystemMessage(Component.literal("[Bazaar] 잠시 후 다시 시도하세요 (조회 쿨다운)."))
+                if (isOpen) close()
+            }
+            return
+        }
+        val server = viewer.level().server
         val gen = ++refreshGeneration
 
         Suit.ioScope.launch {
             try {
-                val rows = service.listSettlementsForOwner(playerUuid, newestFirst = true, limit = 225)
+                // M-06: Prioritize AVAILABLE/DELIVERING ahead of DELIVERED and fetch exact COUNT(*) of AVAILABLE.
+                val (rows, exactAvailableCount) = service.listSettlementsForInbox(playerUuid, limit = 225)
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
                     if (!isOpen || gen != refreshGeneration) return@runOnValidatedPlayer
                     settlements = rows
+                    totalAvailableCount = exactAvailableCount
                     renderPage()
                 }
             } catch (ex: CancellationException) {
@@ -84,6 +96,8 @@ class BazaarSettlementGui private constructor(
                     viewer.sendSystemMessage(Component.literal("[Bazaar] 정산 내역을 불러오지 못했습니다."))
                     close()
                 }
+            } finally {
+                BazaarReadGuard.releaseRead(playerUuid)
             }
         }
     }
@@ -94,7 +108,7 @@ class BazaarSettlementGui private constructor(
         val totalPages = ((settlements.size + pageSize - 1) / pageSize).coerceAtLeast(1)
         page = page.coerceIn(0, totalPages - 1)
 
-        val availableCount = settlements.count { it.status == SettlementStatus.AVAILABLE }
+        val availableCount = totalAvailableCount
         title = Component.literal("정산함 (미수령 ${availableCount}건 | ${page + 1}/$totalPages)")
 
         val slice = settlements.drop(page * pageSize).take(pageSize)
@@ -223,9 +237,16 @@ class BazaarSettlementGui private constructor(
         }
 
     companion object {
-        private const val REFRESH_COOLDOWN_MS: Long = 1_000L
-
         fun openFor(player: ServerPlayer) {
+            if (Suit.isShuttingDown) {
+                player.sendSystemMessage(Component.literal("[Bazaar] 서버 종료 중에는 정산함을 열 수 없습니다."))
+                return
+            }
+            if (!player.isAlive || player.hasDisconnected()) return
+            if (BazaarCoordinator.serviceOrNull() == null) {
+                player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
+                return
+            }
             if (SuitCombatModeController.isInCombatMode(player.uuid)) {
                 SuitCombatModeController.exitCombatMode(player, notify = false)
             }

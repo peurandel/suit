@@ -459,9 +459,10 @@ object ZoneCommand {
             val maxHp = ZoneRuntime.shieldCombatEngine.maxHp(primaryRoot.zoneId).coerceAtLeast(1L)
             val pct = (liveHp * 100L / maxHp).coerceIn(0L, 100L)
             val modeLabel = if (shield.shieldInvulnerable) "과충전 무적" else "$liveHp / $maxHp HP ($pct%)"
+            val effectiveWindow = prd.minecraft.suit.zone.ZoneShieldEvaluator.effectiveWindowAt(shield, now)
             player.sendSystemMessage(
                 Component.literal(
-                    "   플라즈마 방어막 [${primaryRoot.zoneKey}]: $modeLabel | 취약창 UTC ${formatMinuteUtc(shield.activeStartMinuteUtc)} (${shield.activeDurationMinutes}분)"
+                    "   플라즈마 방어막 [${primaryRoot.zoneKey}]: $modeLabel | 취약창 UTC ${formatMinuteUtc(effectiveWindow.startMinuteUtc)} (${effectiveWindow.durationMinutes}분)"
                 ).withStyle(ChatFormatting.BLUE)
             )
         }
@@ -828,15 +829,16 @@ object ZoneCommand {
                 Component.literal(" - 과부하 락아웃 남은 시간: ${remSec}초").withStyle(ChatFormatting.RED)
             )
         }
+        val effectiveWindow = prd.minecraft.suit.zone.ZoneShieldEvaluator.effectiveWindowAt(schedule, now)
         player.sendSystemMessage(
             Component.literal(
-                " - 활성 취약 시간대: dayMask=${schedule.activeDayMask}, UTC ${formatMinuteUtc(schedule.activeStartMinuteUtc)} (${schedule.activeDurationMinutes}분)"
+                " - 활성 취약 시간대: dayMask=${effectiveWindow.dayMask}, UTC ${formatMinuteUtc(effectiveWindow.startMinuteUtc)} (${effectiveWindow.durationMinutes}분)"
             ).withStyle(ChatFormatting.YELLOW)
         )
         val pEff = schedule.pendingEffectiveAt
         val pStart = schedule.pendingStartMinuteUtc
         val pDur = schedule.pendingDurationMinutes
-        if (pEff != null && pStart != null && pDur != null) {
+        if (pEff != null && now.isBefore(pEff) && pStart != null && pDur != null) {
             player.sendSystemMessage(
                 Component.literal(
                     " - 예약 변경(48h 숙성): dayMask=${schedule.pendingDayMask}, UTC ${formatMinuteUtc(pStart)} (${pDur}분), 적용=$pEff"

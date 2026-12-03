@@ -224,7 +224,8 @@ object SuitDeathListener {
         // or destroy the original owner's core, while an authorized pilot who drops their key right before
         // dying is still held to permadeath via `wasAuthorizedWhileWorn`.
         val heldKeys = if (carrier.cipher.isEncrypted) CipherKeyAuthorization.collectHeldKeyUuids(entity) else emptySet()
-        val wasAuthorizedWhileWorn = SuitFlightController.wasAuthorizedWhileWorn(entity.uuid, carrier.identity.suitUuid)
+        val wasAuthorizedWhileWorn = SuitFlightController.wasAuthorizedWhileWorn(entity.uuid, carrier.identity.suitUuid) ||
+            (carrier.authorizedWearerUuid == entity.uuid)
         if (!shouldProcessDeathPermadeath(carrier, heldKeys, wasAuthorizedWhileWorn)) {
             SuitFlightController.clearPlayerTriggerState(entity.uuid)
             SuitWeaponController.clearPlayerState(entity.uuid)
