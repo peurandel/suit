@@ -1,0 +1,140 @@
+package prd.minecraft.suit.core.persistence
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import net.minecraft.core.component.DataComponents
+import net.minecraft.nbt.CompoundTag
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.component.CustomData
+import org.slf4j.LoggerFactory
+import prd.minecraft.suit.config.DynamicParameterRegistry
+import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.module.getCapabilities
+import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.DatabaseManager
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Manual operator resolution action for stale `DELIVERING` rows (`INV-CNC-005`).
+ */
+enum class StaleResolutionAction {
+    CONFIRM_DELIVERED,
+    REOPEN_AVAILABLE
+}
+
+/**
+ * Read-only audit summary emitted by domain modules for stuck `DELIVERING` rows (`INV-CNC-005`).
+ */
+data class StaleDeliveryEntry(
+    val domain: String,
+    val summary: String
+)
+
+/**
+ * SPI implemented by domain modules (`suit-economy`, `suit-exosuit`, future `suit-storage`)
+ * so [StaleDeliveryMonitor] audits every loaded domain without cross-module coupling (`ADR-017`).
+ */
+interface StaleDeliveryAuditor {
+    val domainName: String
+    suspend fun findStaleDeliveries(handle: DatabaseHandle, staleThresholdMinutes: Long): List<StaleDeliveryEntry>
+}
+
+/**
+ * Periodically inspects PostgreSQL for stale `DELIVERING` records across all loaded modules (`Audit A-01`).
+ *
+ * Strictly read-only: NEVER auto-reissues or modifies stuck `DELIVERING` rows (`INV-CNC-005`).
+ */
+object StaleDeliveryMonitor {
+    private val logger = LoggerFactory.getLogger(StaleDeliveryMonitor::class.java)
+
+    val DEFAULT_STALE_THRESHOLD_MINUTES: Long
+        get() = DynamicParameterRegistry.snapshot().staleThresholdMinutes
+
+    val DEFAULT_CHECK_INTERVAL_MS: Long
+        get() = DynamicParameterRegistry.snapshot().staleCheckIntervalMs
+
+    private val activeJob = AtomicReference<Job?>(null)
+
+    fun start(
+        staleThresholdMinutes: Long? = null,
+        checkIntervalMs: Long? = null
+    ) {
+        val job = SuitCoreRuntime.ioScope.launch {
+            delay(5_000L)
+            while (isActive) {
+                val threshold = staleThresholdMinutes ?: DEFAULT_STALE_THRESHOLD_MINUTES
+                val interval = checkIntervalMs ?: DEFAULT_CHECK_INTERVAL_MS
+                runCheckOnce(threshold)
+                delay(interval)
+            }
+        }
+        activeJob.getAndSet(job)?.cancel()
+    }
+
+    fun stop() {
+        activeJob.getAndSet(null)?.cancel()
+    }
+
+    suspend fun runCheckOnce(staleThresholdMinutes: Long = DEFAULT_STALE_THRESHOLD_MINUTES): List<StaleDeliveryEntry> {
+        val handle = DatabaseManager.handleOrNull() ?: return emptyList()
+        val auditors = SuitCoreRuntime.capabilities.getCapabilities<StaleDeliveryAuditor>()
+        val results = mutableListOf<StaleDeliveryEntry>()
+        for (auditor in auditors) {
+            try {
+                val stale = auditor.findStaleDeliveries(handle, staleThresholdMinutes)
+                if (stale.isNotEmpty()) {
+                    logger.warn(
+                        "Detected {} stale DELIVERING {} record(s) older than {} minutes (INV-CNC-005: manual audit required; auto-reissue disabled):",
+                        stale.size,
+                        auditor.domainName,
+                        staleThresholdMinutes
+                    )
+                    for (entry in stale) {
+                        logger.warn("  -> {}", entry.summary)
+                    }
+                    results.addAll(stale)
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                logger.error("Failed to check stale DELIVERING records for domain '{}'", auditor.domainName, ex)
+            }
+        }
+        return results
+    }
+}
+
+/**
+ * Shared `CUSTOM_DATA` versioned compound codec helper (`ADR-017` Core API #4).
+ */
+object SuitDataCodec {
+    fun readSubCompound(stack: ItemStack, rootKey: String): CompoundTag? {
+        if (stack.isEmpty) return null
+        val customData = stack.get(DataComponents.CUSTOM_DATA) ?: return null
+        val root = customData.copyTag()
+        return root.getCompound(rootKey).orElse(null)
+    }
+
+    fun writeSubCompound(stack: ItemStack, rootKey: String, payload: CompoundTag) {
+        if (stack.isEmpty) return
+        CustomData.update(DataComponents.CUSTOM_DATA, stack) { root ->
+            root.put(rootKey, payload.copy())
+        }
+    }
+
+    fun removeSubCompound(stack: ItemStack, rootKey: String) {
+        if (stack.isEmpty) return
+        val existing = stack.get(DataComponents.CUSTOM_DATA) ?: return
+        val copy = existing.copyTag()
+        if (!copy.contains(rootKey)) return
+        copy.remove(rootKey)
+        if (copy.isEmpty) {
+            stack.remove(DataComponents.CUSTOM_DATA)
+        } else {
+            stack.set(DataComponents.CUSTOM_DATA, CustomData.of(copy))
+        }
+    }
+}

@@ -1,0 +1,409 @@
+package prd.minecraft.suit.core
+
+import com.mojang.brigadier.CommandDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import net.fabricmc.api.ModInitializer
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
+import net.minecraft.commands.CommandSourceStack
+import net.minecraft.server.MinecraftServer
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
+import prd.minecraft.suit.config.DynamicParameterRegistry
+import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.core.command.BalanceCommand
+import prd.minecraft.suit.core.command.SuitConfigCommand
+import prd.minecraft.suit.core.event.CorePlayerJoinListener
+import prd.minecraft.suit.core.event.SuitEventBus
+import prd.minecraft.suit.core.module.CapabilityRegistry
+import prd.minecraft.suit.core.module.ModuleLifecycleState
+import prd.minecraft.suit.core.module.ModuleMigrationSpec
+import prd.minecraft.suit.core.module.ModuleTier
+import prd.minecraft.suit.core.module.SuitModuleBootstrap
+import prd.minecraft.suit.core.module.SuitModuleContext
+import prd.minecraft.suit.core.module.SuitModuleRegistry
+import prd.minecraft.suit.core.persistence.StaleDeliveryMonitor
+import prd.minecraft.suit.core.registry.SuitContentRegistry
+import prd.minecraft.suit.database.DatabaseConfig
+import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.database.SuitEnvironmentMode
+import prd.minecraft.suit.thread.ServerSessionGuard
+
+sealed interface SuitBootstrapOutcome {
+    data object Ready : SuitBootstrapOutcome
+    data object DisabledInDev : SuitBootstrapOutcome
+    data class Failed(val reason: String, val cause: Throwable? = null) : SuitBootstrapOutcome
+}
+
+/**
+ * Core Module Bootstrap registered via both Fabric `suit:module` entrypoint and `ServiceLoader` (`ADR-017`).
+ */
+class CoreModuleBootstrap : SuitModuleBootstrap {
+    override val moduleId: String = MODULE_ID
+    override val tier: ModuleTier = ModuleTier.CORE
+    override val requiredModules: List<String> = emptyList()
+    override val migrationSpec: ModuleMigrationSpec = MIGRATION_SPEC
+    override val failClosedInProdOnPreloadFailure: Boolean = false
+
+    override fun onInitialize(context: SuitModuleContext) {
+        CorePlayerJoinListener.register()
+    }
+
+    override fun onRegisterCommands(
+        dispatcher: CommandDispatcher<CommandSourceStack>,
+        context: SuitModuleContext
+    ) {
+        BalanceCommand.register(dispatcher)
+        SuitConfigCommand.register(dispatcher)
+    }
+
+    override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {
+        DynamicParameterRegistry.loadFromDatabase(handle)
+    }
+
+    override fun onServerStarted(server: MinecraftServer, context: SuitModuleContext) {
+        StaleDeliveryMonitor.start()
+    }
+
+    override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {
+        StaleDeliveryMonitor.stop()
+    }
+
+    override fun onServerStoppingAfterDrain(server: MinecraftServer, context: SuitModuleContext) {
+        CombatTagTracker.clearAll()
+    }
+
+    companion object {
+        const val MODULE_ID: String = "suit-core"
+
+        val MIGRATION_SPEC = ModuleMigrationSpec(
+            moduleId = MODULE_ID,
+            historyTable = "flyway_history_core",
+            location = "classpath:db/migration/core",
+            legacyBaselineVersion = "1",
+            requiredLegacyTables = listOf("users", "system_parameters", "parameter_audit_log")
+        )
+    }
+}
+
+/**
+ * Application runtime coordinator for all Suit Core, Service, and Feature Fabric JAR modules (`ADR-017`).
+ * Preserves fail-closed PROD startup (`C-02`), bounded shutdown `managedBlock` task pumping (`C-01`),
+ * and strict server/IO thread separation (`INV-THR-001 ~ 003`, `INV-MOD-001 ~ 003`).
+ */
+object SuitCoreRuntime {
+    const val MOD_ID: String = CoreModuleBootstrap.MODULE_ID
+    private const val BOOTSTRAP_TIMEOUT_MS: Long = 30_000L
+    private const val SHUTDOWN_DRAIN_TIMEOUT_MS: Long = 5_000L
+    private const val SHUTDOWN_DRAIN_SLICE_MS: Long = 25L
+
+    val logger: Logger = LoggerFactory.getLogger(MOD_ID)
+
+    @Volatile
+    var ioScope: CoroutineScope = newIoScope()
+        private set
+
+    private fun newIoScope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    var isShuttingDown: Boolean = false
+        private set
+
+    @Volatile
+    var isProdMode: Boolean = false
+        private set
+
+    val registry: SuitModuleRegistry = SuitModuleRegistry()
+    val capabilities: CapabilityRegistry = CapabilityRegistry()
+    val content: SuitContentRegistry = SuitContentRegistry()
+    val events: SuitEventBus = SuitEventBus { ioScope }
+
+    val context: SuitModuleContext = object : SuitModuleContext {
+        override val registry: SuitModuleRegistry get() = SuitCoreRuntime.registry
+        override val capabilities: CapabilityRegistry get() = SuitCoreRuntime.capabilities
+        override val events: SuitEventBus get() = SuitCoreRuntime.events
+        override val content: SuitContentRegistry get() = SuitCoreRuntime.content
+    }
+
+    @Volatile
+    private var bootstrapDeferred: Deferred<SuitBootstrapOutcome>? = null
+
+    fun setShuttingDownForTest(shuttingDown: Boolean) {
+        isShuttingDown = shuttingDown
+    }
+
+    fun setProdModeForTest(prod: Boolean) {
+        isProdMode = prod
+    }
+
+    fun resetIoScopeIfCancelled() {
+        if (ioScope.coroutineContext[Job]?.isCancelled == true) {
+            ioScope = newIoScope()
+        }
+    }
+
+    /**
+     * Executes PostgreSQL connection, per-module Flyway migrations, and topological snapshot preloads
+     * on IO (`C-02`, `INV-THR-001`, `INV-MOD-002 ~ 003`).
+     */
+    suspend fun executeDatabaseBootstrap(
+        prodMode: Boolean,
+        modules: List<SuitModuleBootstrap> = registry.modulesInOrder(),
+        openHandle: () -> Pair<DatabaseHandle, DatabaseConfig>? = {
+            DatabaseManager.openHandleFromEnv(
+                failFastOnProd = prodMode,
+                migrationSpecs = modules.mapNotNull { it.migrationSpec }
+            )
+        },
+        publishHandle: (DatabaseHandle, DatabaseConfig) -> Unit = { h, cfg -> DatabaseManager.publishHandle(h, cfg) }
+    ): SuitBootstrapOutcome {
+        val opened = try {
+            openHandle()
+        } catch (ex: Throwable) {
+            logger.error("Suit PostgreSQL connection/Flyway bootstrap failed (prodMode={})", prodMode, ex)
+            return SuitBootstrapOutcome.Failed("PostgreSQL connection or Flyway migration failed: ${ex.message}", ex)
+        }
+
+        if (opened == null) {
+            return if (prodMode) {
+                SuitBootstrapOutcome.Failed("PostgreSQL handle was not opened in PROD mode (fail-closed)")
+            } else {
+                SuitBootstrapOutcome.DisabledInDev
+            }
+        }
+
+        val (handle, config) = opened
+        try {
+            for (module in modules) {
+                registry.setState(module.moduleId, ModuleLifecycleState.SCHEMA_READY)
+                val preloadResult = runCatching { module.onPreloadDatabase(handle, prodMode) }
+                if (preloadResult.isFailure) {
+                    val ex = preloadResult.exceptionOrNull()
+                    logger.error("Failed to preload database state for module '{}'", module.moduleId, ex)
+                    if (prodMode && module.failClosedInProdOnPreloadFailure) {
+                        registry.setState(module.moduleId, ModuleLifecycleState.FAILED)
+                        logger.error(
+                            "Aborting DB handle publication in PROD mode because critical module '{}' preload failed (fail-closed)",
+                            module.moduleId
+                        )
+                        handle.close()
+                        return SuitBootstrapOutcome.Failed(
+                            "Module '${module.moduleId}' preload failed in PROD mode",
+                            ex
+                        )
+                    }
+                }
+            }
+
+            publishHandle(handle, config)
+            for (module in modules) {
+                registry.setState(module.moduleId, ModuleLifecycleState.ACTIVE)
+            }
+            return SuitBootstrapOutcome.Ready
+        } catch (ex: Throwable) {
+            logger.error("Unexpected error during Suit database bootstrap", ex)
+            runCatching { handle.close() }
+            return SuitBootstrapOutcome.Failed("Unexpected bootstrap error: ${ex.message}", ex)
+        }
+    }
+
+    /**
+     * Awaits async IO bootstrap before the server opens player logins (`C-02`).
+     * In `PROD` mode, any failure or timeout invokes [onProdFailure] and throws [IllegalStateException].
+     */
+    fun awaitBootstrapBeforeStart(
+        deferred: Deferred<SuitBootstrapOutcome>?,
+        prodMode: Boolean,
+        timeoutMs: Long = BOOTSTRAP_TIMEOUT_MS,
+        onProdFailure: () -> Unit = {}
+    ): SuitBootstrapOutcome {
+        if (deferred == null) {
+            val outcome = if (prodMode) {
+                SuitBootstrapOutcome.Failed("Database bootstrap job was never started in PROD mode")
+            } else {
+                SuitBootstrapOutcome.DisabledInDev
+            }
+            if (prodMode) {
+                onProdFailure()
+                throw IllegalStateException("Suit PROD bootstrap failed (fail-closed): ${(outcome as SuitBootstrapOutcome.Failed).reason}")
+            }
+            return outcome
+        }
+
+        val outcome = runBlocking {
+            withTimeoutOrNull(timeoutMs) {
+                deferred.await()
+            } ?: SuitBootstrapOutcome.Failed("Database bootstrap timed out after ${timeoutMs}ms")
+        }
+
+        if (prodMode && outcome !is SuitBootstrapOutcome.Ready) {
+            val failed = outcome as? SuitBootstrapOutcome.Failed
+            val reason = failed?.reason ?: "Unexpected non-Ready outcome ($outcome) in PROD mode"
+            logger.error("Halting server startup in PROD mode due to fail-closed bootstrap failure: {}", reason, failed?.cause)
+            runCatching { onProdFailure() }
+            throw IllegalStateException("Suit PROD bootstrap failed (fail-closed): $reason", failed?.cause)
+        }
+        return outcome
+    }
+
+    /**
+     * Interleaves pumping queued Minecraft server-thread tasks with bounded IO job waits
+     * so chained `ioScope -> server.execute -> ioScope` completions drain cleanly (`C-01`).
+     */
+    fun drainIoAndServerTasksForShutdown(
+        scope: CoroutineScope,
+        pollServerTask: () -> Boolean,
+        timeoutMs: Long = SHUTDOWN_DRAIN_TIMEOUT_MS,
+        sliceMs: Long = SHUTDOWN_DRAIN_SLICE_MS
+    ): Boolean = runBlocking {
+        val deadlineMs = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            while (pollServerTask()) {
+                if (System.currentTimeMillis() >= deadlineMs) {
+                    logger.warn("Timed out pumping queued server tasks after {}ms during shutdown", timeoutMs)
+                    return@runBlocking false
+                }
+            }
+            val activeChildren = scope.coroutineContext[Job]?.children?.filter { it.isActive }?.toList().orEmpty()
+            if (activeChildren.isEmpty()) {
+                if (!pollServerTask()) {
+                    return@runBlocking true
+                }
+                continue
+            }
+            val remainingMs = deadlineMs - System.currentTimeMillis()
+            if (remainingMs <= 0L) {
+                logger.warn("Timed out waiting {}ms for {} in-flight Suit IO jobs during shutdown", timeoutMs, activeChildren.size)
+                return@runBlocking false
+            }
+            val waitSlice = minOf(sliceMs.coerceAtLeast(1L), remainingMs)
+            withTimeoutOrNull(waitSlice) {
+                activeChildren.joinAll()
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        true
+    }
+
+    internal fun bootstrapModLifecycle() {
+        val discovered = SuitModuleRegistry.discoverFromEnvironment()
+        val ordered = registry.registerAll(discovered)
+        logger.info("Initializing Suit Core Runtime with {} module(s)", ordered.size)
+
+        // Phase 1: Register Polymer content before Minecraft registries freeze.
+        for (module in ordered) {
+            module.onRegisterContent(context)
+            registry.setState(module.moduleId, ModuleLifecycleState.CONTENT_REGISTERED)
+        }
+
+        // Audit A-05 / M-9 / C-02: Validate PROD environment profile eagerly.
+        val prodMode = SuitEnvironmentMode.fromEnv() == SuitEnvironmentMode.PROD
+        isProdMode = prodMode
+        if (prodMode) {
+            DatabaseConfig.fromEnv()
+        }
+
+        // Phase 2: Initialize listeners, EventBus subscribers, and Capabilities in topological order.
+        for (module in ordered) {
+            module.onInitialize(context)
+            registry.setState(module.moduleId, ModuleLifecycleState.INITIALIZED)
+        }
+
+        // Phase 3: Kick off async PostgreSQL connection + per-module Flyway + snapshot preloads.
+        bootstrapDeferred = ioScope.async {
+            executeDatabaseBootstrap(prodMode, ordered)
+        }
+
+        CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
+            for (module in registry.modulesInOrder()) {
+                module.onRegisterCommands(dispatcher, context)
+            }
+        }
+
+        ServerLifecycleEvents.SERVER_STARTING.register { server ->
+            isShuttingDown = false
+            if (ioScope.coroutineContext[Job]?.isCancelled == true) {
+                ioScope = newIoScope()
+                bootstrapDeferred = ioScope.async {
+                    executeDatabaseBootstrap(prodMode, registry.modulesInOrder())
+                }
+            }
+            awaitBootstrapBeforeStart(
+                deferred = bootstrapDeferred,
+                prodMode = prodMode,
+                onProdFailure = { server.halt(false) }
+            )
+        }
+
+        ServerLifecycleEvents.SERVER_STARTED.register { server ->
+            isShuttingDown = false
+            resetIoScopeIfCancelled()
+            ServerSessionGuard.bindServerThread(Thread.currentThread())
+            for (module in registry.modulesInOrder()) {
+                module.onServerStarted(server, context)
+            }
+        }
+
+        ServerLifecycleEvents.SERVER_STOPPING.register { server ->
+            isShuttingDown = true
+            val reverseModules = registry.modulesInOrder().asReversed()
+            logger.info("Server stopping: draining {} Suit module(s) in reverse topological order", reverseModules.size)
+
+            for (module in reverseModules) {
+                registry.setState(module.moduleId, ModuleLifecycleState.DRAINING)
+                runCatching { module.onServerStoppingBeforeDrain(server, context) }
+                    .onFailure { ex -> logger.error("Error in onServerStoppingBeforeDrain for '{}'", module.moduleId, ex) }
+            }
+
+            drainIoAndServerTasksForShutdown(
+                scope = ioScope,
+                pollServerTask = {
+                    if (server.pendingTasksCount <= 0) {
+                        false
+                    } else {
+                        var polled = false
+                        server.managedBlock {
+                            if (polled || server.pendingTasksCount <= 0) {
+                                true
+                            } else {
+                                polled = true
+                                false
+                            }
+                        }
+                        polled
+                    }
+                }
+            )
+
+            ServerSessionGuard.clearServerThread()
+            ioScope.cancel("Minecraft server stopping")
+
+            for (module in reverseModules) {
+                runCatching { module.onServerStoppingAfterDrain(server, context) }
+                    .onFailure { ex -> logger.error("Error in onServerStoppingAfterDrain for '{}'", module.moduleId, ex) }
+                registry.setState(module.moduleId, ModuleLifecycleState.STOPPED)
+            }
+
+            DatabaseManager.shutdown()
+        }
+    }
+}
+
+/**
+ * Fabric `main` entrypoint for `suit-core.jar` (`ADR-017`).
+ */
+object SuitCoreMod : ModInitializer {
+    override fun onInitialize() {
+        SuitCoreRuntime.bootstrapModLifecycle()
+    }
+}

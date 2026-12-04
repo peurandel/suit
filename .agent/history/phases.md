@@ -175,3 +175,21 @@
   - **Batch 5 (`99d7bf3`, 최적화 `O-01..02`, `O-05..10`)**: `SocialIffResolver` 비-용병 무할당 패스트패스·`diplomacyByGuild` 인접 맵·정적 결과 상수, `SocialSnapshotCache`/`ZoneSnapshotCache` `requestedVersion`/`loadedVersion` 단일비행 코얼레싱 및 제자리 불변 래핑, `BazaarService` 단일 조건부 에스크로 `UPDATE` + `availableBalance <= 0L` 즉시 break + 64건 단위 JDBC batch/`UNNEST ... WITH ORDINALITY` 체결, `SuitCarrierCodec` 경량 NBT 리더 + `SuitFlightController` `getCachedWornCarrier`/`timesChanged` 키 캐시/`tryAcquire` 무잠금 패스트패스 + `SuitCombatModeController` 단일 슬롯 재전송, `ZoneEnforcementController`/`ZoneSnapshotCache`/`ZoneService` 야생 호퍼 패스트패스·`shieldRootZones` 사전계산·64블록 선클리핑+120패킷 상한·단일 TX 배치 실드 체크포인트·`AtomicBoolean` 퇴거 단일비행.
 - **최종 검증 (`2026-12-03`, OpenJDK `25.0.5.1` + 격리 PostgreSQL `16.15` `SUIT_TEST_DB_*`)**:
   - `./gradlew test build --no-daemon --rerun-tasks --warning-mode=summary` 및 `git diff --check` 통과: **45개 스위트 총 185/185 통과, 0 skipped, Kotlin 경고 0건, `verifyJarInJar` 16개 중첩 JAR 통과, `36/36 INV VERIFIED`**.
+
+---
+
+## Phase 3M: 기존 코드 3계층 독립 Fabric JAR 8모듈 전환 (`ADR-017`, `2026-12-04`)
+- **배경 및 목표**: 신규 기능(`Phase 3P Stage 3 :suit-combat` 및 `Phase 3B/4` 확장 시스템) 착수 전에 기존 5모듈(`:core-design`, `:social`, `:zone-protection`, `:combat-ballistics`, `:suit-game`)을 `ADR-017` 3계층 독립 Fabric Mod JAR 규격으로 무회귀 재편 ([완료 계획서](plans/phase3m_existing_code_modular_refactor_plan.md)).
+- **주요 변경 사항**:
+  - **`:suit-core` Core JAR & 7대 API 확립**: `SuitModuleRegistry`(Kahn 위상 정렬·`suit:module` Entrypoint + `ServiceLoader`) & `CapabilityRegistry`, `SuitEventBus`(`ServerSyncEvent`/`DomainAsyncEvent`), `SuitContentRegistry`, `DatabaseManager` + `LegacyFlywayMigrationBridge`(모듈별 `flyway_history_<domain>` + 레거시 `V8.4` 무손실 baseline 전환) + `StaleDeliveryMonitor`(`StaleDeliveryAuditor` SPI), `SuitPermissionApi`/`SuitOwnershipApi`, `SuitEconomyApi`(`users FOR NO KEY UPDATE`), `SuitGuiApi`/`SuitTelemetryApi`, `DynamicParameterRegistry`, `InventoryDelivery`, `CombatTagTracker` + `CoreCombatTagMixin`, `ServerSessionGuard`, `/balance`, `/suitcore config`, 공유 런타임 **JiJ 12 JAR** 번들(`:suit-core:verifyCoreJarInJar`).
+  - **6개 Service JAR + 1개 Feature JAR 분리 (0 Split Packages)**:
+    - `:suit-social` (`social V1~V3`, `SuitPermissionApi` 구현)
+    - `:suit-zone` (`zone V1~V2`, `SuitOwnershipApi` 구현, `ZoneEnforcementController`·`/zone`·**19종 `Zone*Mixin`** 이관, `CombatTagTracker` + 선택 `ZoneSuitEnforcementHook` SPI로 슈트 분리)
+    - `:suit-combat` (Stage 3 탄도 전투 서비스 JAR 골격)
+    - `:suit-economy` (`economy V1~V2`, 바자 전 기능·`/bazaar`·`sgui` 분리, `GuiBeforeOpenEvent` 발행 및 `StaleDeliveryAuditor` 등록 — `:suit-exosuit` 무의존)
+    - `:suit-vessel-core` & `:suit-mothership` (공통 함선 가상 안전구역 브릿지 + `MothershipSafezone` 분리)
+    - `:suit-exosuit` (`exosuit V1~V3`, 슈트·무기고·암호키·5종 `Exosuit*Mixin`·`/suit`[+`/suit config` 위임 마운트]·`SuitArmoryGui` 분리, `ZoneSuitEnforcementHook`/`GuiBeforeOpenEvent`/`StaleDeliveryAuditor` 2종 등록 — `:suit-economy` 무의존)
+  - **크로스모듈 테스트 하네스 & JAR 검증 게이트**: 비배포 `:suit-integration-tests` 신설 + `ModularJarArchitectureIntegrationTest`(`INV-MOD-001 ~ 003` 부분 조합 기동·독립 Flyway·레거시 `V8.4` 업그레이드 브릿지·16스레드 크로스모듈 잔고 동시성) 추가. 루트 `assembleModules`(`build/distributions/modules/` 8개 JAR 수집) 및 `verifyModuleJars`(8개 JAR `fabric.mod.json`·`ServiceLoader`·Mixin 클래스 존재·금지 의존성·0 split packages 검증) 구축.
+  - **레거시 5모듈 은퇴 & 도구/문서 동기화**: `core-design`/`social`/`zone-protection`/`combat-ballistics`/`suit-game` 제거, `scripts/code_map.py`, `AGENTS.md`, `STRUCTURE.md`, `README.md`, `.agent/{architecture,invariants,memory/context,memory/decisions,plans/roadmap}.md` 전수 갱신.
+- **최종 검증 (`2026-12-04`, OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 `SUIT_TEST_DB_*`)**:
+  - `./gradlew test build assembleModules verifyModuleJars --no-daemon --rerun-tasks --warning-mode=summary` 및 `git diff --check` 통과: **47개 스위트 총 198/198 통과, 0 skipped, Kotlin 경고 0건, `verifyCoreJarInJar` 12개 중첩 JAR 통과, `verifyModuleJars` 8개 독립 JAR(645클래스/30패키지/0 split packages) 통과, `39/39 INV VERIFIED`**.

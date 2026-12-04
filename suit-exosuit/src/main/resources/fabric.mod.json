@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-exosuit",
+  "version": "${version}",
+  "name": "Suit Exosuit",
+  "description": "Multipurpose Polymer Exosuit carrier, physical Armory workbench, cipher keys, virtual combat HUD, and permadeath loot loop.",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": {
+    "suit:module": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.exosuit.ExosuitModuleBootstrap"
+      }
+    ]
+  },
+  "mixins": [
+    "suit-exosuit.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}",
+    "suit-core": "*",
+    "suit-combat": "*"
+  }
+}

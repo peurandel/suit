@@ -1,0 +1,16 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "prd.minecraft.suit.exosuit.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "server": [
+    "ServerPlayerDeathMixin",
+    "ServerGamePacketListenerCombatMixin",
+    "ArmorSlotCipherMixin",
+    "EquippableSwapMixin",
+    "ExosuitDamageMitigationMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

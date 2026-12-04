@@ -1,6 +1,6 @@
-# [마스터플랜] 우주 SF 판타지 서버 통합 구축 마스터플랜 (v3.2 — `ADR-011 ~ ADR-016` 반영)
+# [마스터플랜] 우주 SF 판타지 서버 통합 구축 마스터플랜 (v3.3 — `ADR-011 ~ ADR-019` 반영)
 
-> 세부 실행 로드맵은 [roadmap.md](../plans/roadmap.md), 멀티모듈 플랫폼 설계서는 [platform_foundation_plan.md](../plans/platform_foundation_plan.md), 현재 활성 검증 상태는 [context.md](../memory/context.md)를 기준으로 합니다.
+> 세부 실행 로드맵은 [roadmap.md](../plans/roadmap.md), 멀티모듈 플랫폼 설계서는 [platform_foundation_plan.md](../plans/platform_foundation_plan.md), 3계층 독립 JAR 아키텍처는 [modular_jar_architecture_spec.md](modular_jar_architecture_spec.md), 신규 확장 시스템 명세는 [expansion_systems_spec.md](expansion_systems_spec.md), 현재 활성 검증 상태는 [context.md](../memory/context.md)를 기준으로 합니다.
 
 ## 1. 프로젝트 비전 및 핵심 철학
 
@@ -8,8 +8,8 @@
 
 - **결정론적 안정성 + AI 자율성 분리**: 경제 트랜잭션과 물리 법칙은 철저한 PostgreSQL SSOT·트랜잭션·룰 엔진으로 보장하고, 거시 경제 시장 조성(공장 AI) 및 공개 원장 기반 중립 연대기(크로니클러 AI)에만 LLM(Hermes)을 배치하여 환각·경제 붕괴·비밀 정보 유출을 원천 차단한다.
 - **엄격한 정합성 보장**: 금융권 원장 수준의 도메인 불변조건(`INV-*`, 현재 36개 `VERIFIED`)과 실제 경쟁 요청 기반 P0 동시성 테스트를 기반으로 시스템 신뢰성을 확보한다.
-- **대격변 소프트 시즌 & 경쟁/분업 생태계 (`ADR-012`)**: 시즌 말 대격변 방어전으로 핵심 유산(기록보관소·공장·박물관·문화재)을 계승하고 일반 경제·장비를 리셋하며, 모선 공장 AI(기본 보급·탄력 통화 Faucet)와 길드 함선 Polymer 산업 설비(노-레드스톤 지연 연산, 특화 부품 공급)가 공존하고, 길드(산업·군사·경제)와 의회(개인 1인 1표/명성)를 분리한다.
-- **단방향 5모듈 플랫폼 아키텍처 (`ADR-014 ~ ADR-016`)**: `:core-design ← :social ← :zone-protection ← :combat-ballistics ← :suit-game` 단방향 DAG로 통합 사회/IFF, 계층형 3D 보호구역·프로토스 플라즈마 방어막, TaCZ 기반 서버사이드 탄도 전투를 재사용 가능한 플랫폼 계층으로 구축한다.
+- **대격변 소프트 시즌 & 경쟁/분업 생태계 (`ADR-012`, `ADR-018`)**: 시즌 말 대격변 방어전으로 핵심 유산(기록보관소·공장·박물관·문화재)을 계승하고 일반 경제·장비를 리셋하며, 시즌 중 기술 개방은 **모선 전역 연구소(`suit-research`)**(시간+기여+EULA 준수 현금 후원 가속)로 조율한다. 모선 공장 AI(기본 보급·탄력 통화 Faucet)와 길드 함선 Polymer 산업 설비(노-레드스톤 지연 연산)가 공존하고, 길드(산업·군사·경제)와 의회(개인 1인 1표/명성)를 분리한다.
+- **5모듈 플랫폼 → 3계층 독립 JAR 16모듈 진화 (`ADR-014 ~ ADR-017`)**: 현재 `:core-design ← :social ← :zone-protection ← :combat-ballistics ← :suit-game` 5모듈 DAG 위에서 `Stage 3`를 완결한 뒤, `Phase 3M`에서 **Core 1(`suit-core` 7대 API) + Service 10 + Feature 5 = 표준 16개 독립 Fabric JAR** + 모듈별 독립 Flyway 히스토리(`flyway_history_<module>`) 및 선택적 Capability 조합(예: `suit-robotics` 단독 구동, `+suit-storage` 보급 스파이더, `+suit-exosuit` 하우스 파티 프로토콜) 아키텍처로 전환한다.
 
 ## 2. 단계별 구현 마일스톤 현황 (Roadmap Alignment)
 
@@ -25,12 +25,14 @@
 - **Stage 2 — `:zone-protection` (완료, `V8`/`V8_3`, `ADR-016`)**: 4종 3D 형상·O(1) 청크 인덱스·프로토스 플라즈마 방어막 5상태 머신(`SHIELD_ENGAGED`·`shield_epoch` CAS·실드 배터리·48h Shield Timer·30s 락아웃·25% 재가동)·비대칭 벙커 방어/Lock-in CQB·선체 보존형 약탈·자치 Sub-zone & 배타/정밀 `WITHDRAW_ONLY` 임대·19종 구역 경계 방어 Mixin (`INV-ZONE-001 ~ 005`).
 - **전수 감사 하드닝·최적화 (완료, PR #10 `6ac7db7`, `V8_1 ~ V8_4`)**: 5모듈 전수 감사 57/57 전 항목 해결·전역 락 DAG(`users FOR NO KEY UPDATE`)·`PROD` fail-closed 부트스트랩/종료 드레인·핫패스 최적화 (`45개 스위트 185/185`, `36/36 INV-* VERIFIED`).
 - **Stage 3 — `:combat-ballistics` (다음 최우선 예정, `V9`)**: TaCZ 이론 기반 서버사이드 가상 탄도체·히트박스·`armor_ignore`·엄폐물 관통·실물 탄약/약실(+1)/재장전(`F`)/ADS/5부착물·탄환 전용 i-frame 우회·150ms 핑 보정으로 슈트 포구·보병 총기·포탑·함선 무장 통합.
-- **Stage 4 (후속 보류 — `:core-design`)**: 디자인 언어·컬러 토큰·HUD 채널 규격·리소스팩 글리프.
 
-### ■ Phase 3A-2 · Phase 3B · Phase 4: 슈트 완결 · 3계층 함선/산업 · AI/거버넌스/대격변 (예정)
-- **Phase 3A-2**: 나노 코어 전용 제3 자원 나노입자, 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK`, `ARMORY_GANTRY`, `REMOTE_PARTS_SUMMON`), 다목적 비전투 슈트 유틸 모듈 기초(채굴·건축·공병).
-- **Phase 3B**: 모선 소형 개인 락커, 복호화/Rekey 설비, 무법자 누더기 리그, 비정형 경매장, 길드 공동 금고 & 3계층 함선 인스턴스(길드 함선·소형 개인정·선체 영속 결투), 노-레드스톤 Polymer 산업 설비 기초.
-- **Phase 4**: 등급별 외부 행성·환경 기믹, 공장 AI 2-Tier(하위 룰 엔진 + 하드 가드레일 → Hermes LLM) & 탄력 통화(중앙은행), 개인 기반 모선 의회, 이원화 언론(크로니클러 AI + 플레이어 언론), 틱 분할 청사진·제한적 구조물 이설, 대격변 방어전 계승형 소프트 시즌.
+### ■ Phase 3M: 3계층 독립 JAR 전환 (`Stage 3` 직후 — `ADR-017`)
+- **계획 내용**: `suit-core` 7대 공식 API(Module/Capability Registry·Event Bus·Entity Registry·Persistent Data/모듈별 Flyway·Permission/Ownership SPI·Economy SPI·GUI/디자인 토큰) 확립 및 기존 5모듈을 표준 16모듈 독립 Fabric JAR 구조로 분리(`INV-MOD-001 ~ 003`).
+
+### ■ Phase 3A-2 · Phase 3B · Phase 4: 슈트 완결 · Storage/모선/연구/함선/산업 · 뉴스/퀘스트/이설/로봇/대격변 (`ADR-018 ~ ADR-019`)
+- **Phase 3A-2 (`suit-exosuit`)**: 나노 코어 전용 제3 자원 나노입자, 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK`, `ARMORY_GANTRY`, `REMOTE_PARTS_SUMMON`), 다목적 비전투 슈트 유틸 모듈 기초(채굴·건축·공병).
+- **Phase 3B (`suit-storage`, `suit-vessel-core`, `suit-mothership`, `suit-research`, `suit-guild-ships`, `suit-industry`)**: 2계층 저장소(DB 가상 Cargo·모선 개인 Cargo 작위 확장/범죄 제재·길드 `BREACHED` 약탈 + Item 내부 저장소 중첩 깊이 1), 공통 함선 기반 + 모선 공공 허브(은행·바자·의회·조선소·연구소), EULA 준수 모선 시즌 전역 연구(Pacing Cap·영구 코스메틱), 길드 함선/개인정, 비정형 경매장, 노-레드스톤 Polymer 산업 설비.
+- **Phase 4 (`suit-news-quest`, `suit-construction`, `suit-robotics`, `suit-planets`)**: 계약형 퀘스트(선-에스크로) + 뉴스/스폰서 광고, 틱 분할 청사진·제한적 구조물 이설(DB Cargo 단말기 `Unbind`), 통합 터렛·Cymaera 프로시저럴 IK 스파이더 로봇(AA/자폭/로켓 추진/`[opt: storage]` 보급 포드/가상 궤도 격납고 순차 투하/3단계 LOD)·`[opt: exosuit]` 하우스 파티 프로토콜 자율 슈트, 등급별 외부 행성·공장 AI 2-Tier·개인 기반 의회·대격변 소프트 시즌.
 
 ## 3. 물리 엔진 및 네트워크 최적화 지침
 

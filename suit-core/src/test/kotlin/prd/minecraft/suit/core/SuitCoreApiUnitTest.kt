@@ -1,0 +1,202 @@
+package prd.minecraft.suit.core
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.core.event.CancellableServerEvent
+import prd.minecraft.suit.core.event.DomainAsyncEvent
+import prd.minecraft.suit.core.event.SuitEventBus
+import prd.minecraft.suit.core.module.CapabilityRegistry
+import prd.minecraft.suit.core.module.ModuleTier
+import prd.minecraft.suit.core.module.SuitModuleBootstrap
+import prd.minecraft.suit.core.module.SuitModuleRegistry
+import prd.minecraft.suit.core.module.getCapability
+import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.registry.ContentKind
+import prd.minecraft.suit.core.registry.SuitContentRegistry
+import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+class SuitCoreApiUnitTest {
+    private class StubModule(
+        override val moduleId: String,
+        override val tier: ModuleTier,
+        override val requiredModules: List<String> = emptyList(),
+        override val optionalModules: List<String> = emptyList()
+    ) : SuitModuleBootstrap
+
+    private interface TestCapability {
+        fun ping(): String
+    }
+
+    private data class TestSyncEvent(var trace: String = "", override var isCancelled: Boolean = false) : CancellableServerEvent
+    private data class TestAsyncEvent(val value: Int) : DomainAsyncEvent
+
+    @Test
+    fun `ADR-017 SuitCoreRuntime exposes suit-core modId, active IO scope, and ServiceLoader discovers CoreModuleBootstrap`() {
+        assertEquals("suit-core", SuitCoreRuntime.MOD_ID)
+        assertTrue(SuitCoreRuntime.ioScope.isActive)
+        val discovered = SuitModuleRegistry.discoverFromEnvironment()
+        assertTrue(discovered.any { it.moduleId == CoreModuleBootstrap.MODULE_ID })
+    }
+
+    @Test
+    fun `INV-MOD-001 and INV-MOD-003 topologicalSort orders dependencies, tolerates missing optional modules, and rejects missing required or cycles`() {
+        val core = StubModule("suit-core", ModuleTier.CORE)
+        val social = StubModule("suit-social", ModuleTier.SERVICE, requiredModules = listOf("suit-core"))
+        val robotics = StubModule(
+            "suit-robotics",
+            ModuleTier.FEATURE,
+            requiredModules = listOf("suit-core"),
+            optionalModules = listOf("suit-storage", "suit-social")
+        )
+
+        // suit-storage is absent (optional), suit-social is present (optional -> ordered before robotics)
+        val sorted = SuitModuleRegistry.topologicalSort(listOf(robotics, social, core))
+        assertEquals(listOf("suit-core", "suit-social", "suit-robotics"), sorted.map { it.moduleId })
+
+        // Missing required dependency fails fast
+        val broken = StubModule("suit-zone", ModuleTier.SERVICE, requiredModules = listOf("suit-core", "suit-social"))
+        assertThrows(IllegalArgumentException::class.java) {
+            SuitModuleRegistry.topologicalSort(listOf(core, broken))
+        }
+
+        // Cycle fails fast
+        val a = StubModule("mod-a", ModuleTier.SERVICE, requiredModules = listOf("mod-b"))
+        val b = StubModule("mod-b", ModuleTier.SERVICE, requiredModules = listOf("mod-a"))
+        assertThrows(IllegalStateException::class.java) {
+            SuitModuleRegistry.topologicalSort(listOf(a, b))
+        }
+    }
+
+    @Test
+    fun `INV-MOD-001 CapabilityRegistry binds optional implementations cleanly and returns null when absent`() {
+        val caps = CapabilityRegistry()
+        assertNull(caps.getCapability<TestCapability>())
+        assertFalse(caps.isAvailable(TestCapability::class.java))
+
+        val impl = object : TestCapability {
+            override fun ping(): String = "pong"
+        }
+        caps.registerCapability<TestCapability>(impl)
+        assertTrue(caps.isAvailable(TestCapability::class.java))
+        assertEquals("pong", caps.getCapability<TestCapability>()?.ping())
+    }
+
+    @Test
+    fun `ADR-017 SuitEventBus dispatches sync events by priority and async events on IO scope`() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val bus = SuitEventBus { scope }
+            bus.subscribeSync<TestSyncEvent>(priority = 20) { ev -> ev.trace += "B" }
+            bus.subscribeSync<TestSyncEvent>(priority = 10) { ev ->
+                ev.trace += "A"
+                ev.isCancelled = true
+            }
+            val result = bus.postSync(TestSyncEvent())
+            assertEquals("AB", result.trace)
+            assertTrue(result.isCancelled)
+
+            val asyncLatch = CountDownLatch(1)
+            val asyncObserved = AtomicInteger(0)
+            bus.subscribeAsync<TestAsyncEvent> { ev ->
+                asyncObserved.set(ev.value)
+                asyncLatch.countDown()
+            }
+            bus.postAsync(TestAsyncEvent(42))
+            assertTrue(asyncLatch.await(5, TimeUnit.SECONDS))
+            assertEquals(42, asyncObserved.get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `ADR-017 SuitContentRegistry rejects duplicate content identifiers across modules`() {
+        val registry = SuitContentRegistry()
+        registry.register("suit-exosuit", ContentKind.ITEM, "suit:exosuit_carrier", "carrier")
+        assertTrue(registry.isRegistered(ContentKind.ITEM, "suit:exosuit_carrier"))
+        assertThrows(IllegalStateException::class.java) {
+            registry.register("suit-other", ContentKind.ITEM, "suit:exosuit_carrier", "dup")
+        }
+    }
+
+    @Test
+    fun `ADR-017 CombatTagTracker isolates PvP tags from general combat tags with 10s window`() {
+        CombatTagTracker.clearAll()
+        val u = UUID.randomUUID()
+        CombatTagTracker.recordCombatActivity(u, nowMs = 1_000L)
+        assertTrue(CombatTagTracker.isCombatTagged(u, nowMs = 5_000L))
+        assertFalse(CombatTagTracker.isPvpCombatTagged(u, nowMs = 5_000L))
+
+        CombatTagTracker.recordPvpCombatActivity(u, nowMs = 2_000L)
+        assertTrue(CombatTagTracker.isPvpCombatTagged(u, nowMs = 11_999L))
+        assertFalse(CombatTagTracker.isPvpCombatTagged(u, nowMs = 12_000L))
+        CombatTagTracker.clearAll()
+    }
+
+    @Test
+    fun `C-01 and C-02 SuitCoreRuntime drainIoAndServerTasksForShutdown pumps chained tasks and awaitBootstrap fails closed in PROD`() {
+        val prodFailed = AtomicBoolean(false)
+        assertThrows(IllegalStateException::class.java) {
+            SuitCoreRuntime.awaitBootstrapBeforeStart(
+                deferred = CompletableDeferred(SuitBootstrapOutcome.Failed("db down")),
+                prodMode = true,
+                onProdFailure = { prodFailed.set(true) }
+            )
+        }
+        assertTrue(prodFailed.get())
+
+        val devOutcome = SuitCoreRuntime.awaitBootstrapBeforeStart(
+            deferred = CompletableDeferred(SuitBootstrapOutcome.DisabledInDev),
+            prodMode = false
+        )
+        assertEquals(SuitBootstrapOutcome.DisabledInDev, devOutcome)
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val serverQueue = ConcurrentLinkedQueue<Runnable>()
+        val finalPersisted = AtomicBoolean(false)
+        try {
+            scope.launch {
+                delay(20)
+                serverQueue.add(Runnable {
+                    scope.launch {
+                        delay(20)
+                        finalPersisted.set(true)
+                    }
+                })
+            }
+            val drained = SuitCoreRuntime.drainIoAndServerTasksForShutdown(
+                scope = scope,
+                pollServerTask = {
+                    val next = serverQueue.poll() ?: return@drainIoAndServerTasksForShutdown false
+                    next.run()
+                    true
+                },
+                timeoutMs = 2_000L,
+                sliceMs = 10L
+            )
+            assertTrue(drained)
+            assertTrue(finalPersisted.get())
+        } finally {
+            scope.cancel()
+        }
+    }
+}

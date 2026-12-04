@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-vessel-core",
+  "version": "${version}",
+  "name": "Suit Vessel Core",
+  "description": "Shared vessel foundation (core, bridge, warp drive, shield/safezone bridge ports) extended by Mothership and Guild Ships.",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": {
+    "suit:module": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.vessel.VesselCoreBootstrap"
+      }
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}",
+    "suit-core": "*",
+    "suit-zone": "*"
+  }
+}

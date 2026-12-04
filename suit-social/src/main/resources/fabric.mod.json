@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-social",
+  "version": "${version}",
+  "name": "Suit Social",
+  "description": "Unified social graph (friends, parties, guild RBAC, diplomacy, mercenaries) and deterministic O(1) IFF resolver.",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": {
+    "suit:module": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.social.SocialModuleBootstrap"
+      }
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}",
+    "suit-core": "*"
+  }
+}

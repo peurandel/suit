@@ -1,0 +1,90 @@
+package prd.minecraft.suit.zone
+
+import com.mojang.brigadier.CommandDispatcher
+import net.minecraft.commands.CommandSourceStack
+import net.minecraft.server.MinecraftServer
+import prd.minecraft.suit.config.DynamicParameterRegistry
+import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.core.module.ModuleMigrationSpec
+import prd.minecraft.suit.core.module.ModuleTier
+import prd.minecraft.suit.core.module.SuitModuleBootstrap
+import prd.minecraft.suit.core.module.SuitModuleContext
+import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.permission.SuitOwnershipApi
+import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.social.SocialModule
+import prd.minecraft.suit.zone.command.ZoneCommand
+import prd.minecraft.suit.zone.world.ZoneEnforcementController
+import java.util.UUID
+
+/**
+ * Marker metadata for the `:suit-zone` Service JAR module (`ADR-014 ~ ADR-017`).
+ */
+object ZoneProtectionModule {
+    const val MODULE_ID: String = "suit-zone"
+
+    val requiredModules: List<String> = listOf(
+        CoreModuleBootstrap.MODULE_ID,
+        SocialModule.MODULE_ID
+    )
+
+    val MIGRATION_SPEC = ModuleMigrationSpec(
+        moduleId = MODULE_ID,
+        historyTable = "flyway_history_zone",
+        location = "classpath:db/migration/zone",
+        legacyBaselineVersion = "2",
+        requiredLegacyTables = listOf(
+            "zones",
+            "zone_flags",
+            "zone_acls",
+            "zone_leases",
+            "zone_bans",
+            "zone_shield_schedules",
+            "zone_audit_events"
+        )
+    )
+}
+
+/**
+ * Fabric `suit:module` entrypoint for `:suit-zone` (`ADR-017`).
+ */
+class ZoneModuleBootstrap : SuitModuleBootstrap {
+    override val moduleId: String = ZoneProtectionModule.MODULE_ID
+    override val tier: ModuleTier = ModuleTier.SERVICE
+    override val requiredModules: List<String> = ZoneProtectionModule.requiredModules
+    override val migrationSpec: ModuleMigrationSpec = ZoneProtectionModule.MIGRATION_SPEC
+    override val failClosedInProdOnPreloadFailure: Boolean = true
+
+    override fun onInitialize(context: SuitModuleContext) {
+        ZoneRuntime.shieldBatteryCostProvider = ShieldBatteryCostProvider { _, hp ->
+            val perHp = DynamicParameterRegistry.snapshot().shieldCoinPerHp.coerceAtLeast(0L)
+            Math.multiplyExact(hp, perHp)
+        }
+
+        context.capabilities.registerCapability<SuitOwnershipApi>(object : SuitOwnershipApi {
+            override fun isInsideProtectedZone(dimensionId: String, x: Double, y: Double, z: Double): Boolean =
+                ZoneRuntime.policyEvaluator.primaryZoneAt(dimensionId, x, y, z) != null
+
+            override fun ownerGuildAt(dimensionId: String, x: Double, y: Double, z: Double): UUID? =
+                ZoneRuntime.policyEvaluator.primaryZoneAt(dimensionId, x, y, z)?.ownerGuildId
+        })
+
+        ZoneEnforcementController.register()
+    }
+
+    override fun onRegisterCommands(
+        dispatcher: CommandDispatcher<CommandSourceStack>,
+        context: SuitModuleContext
+    ) {
+        ZoneCommand.register(dispatcher)
+    }
+
+    override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {
+        ZoneRuntime.preloadFromDatabase(handle)
+    }
+
+    override fun onServerStoppingAfterDrain(server: MinecraftServer, context: SuitModuleContext) {
+        ZoneEnforcementController.clearAllState()
+        ZoneRuntime.resetForShutdown()
+    }
+}

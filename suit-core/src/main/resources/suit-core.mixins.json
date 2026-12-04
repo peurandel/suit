@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "prd.minecraft.suit.core.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "server": [
+    "CoreCombatTagMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

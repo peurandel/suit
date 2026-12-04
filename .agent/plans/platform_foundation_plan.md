@@ -213,11 +213,11 @@ flowchart TD
 
 ---
 
-## 6. Stage 4 (보류) — `core-design`: 디자인 언어 및 텔레메트리 UX 시스템
+## 6. Stage 4 (보류 → `Phase 3M` `suit-core` GUI/Interaction API 통합) — 디자인 언어 및 텔레메트리 UX 시스템
 
-- 색상 토큰(24비트 RGB 시맨틱 팔레트), ActionBar/BossBar/Title/Chat 채널 충돌 방지 규칙, Polymer 리소스팩 커스텀 글리프, 툴팁·사운드 표준화는 **핵심 플랫폼 3축 구축 이후 별도 `/grill-me` 정렬을 거쳐 착수**한다.
+- 색상 토큰(24비트 RGB 시맨틱 팔레트), ActionBar/BossBar/Title/Chat 채널 충돌 방지 규칙, Polymer 리소스팩 커스텀 글리프, 툴팁·사운드 표준화는 **Stage 3 완료 직후 `Phase 3M` (`ADR-017`, [modular_jar_architecture_spec.md](../specs/modular_jar_architecture_spec.md))의 `suit-core` GUI/Interaction API에 통합해 착수**한다.
 - 단, Stage 0 멀티모듈 구조에서 `core-design` 경계 슬롯만 미리 확보하여 이후 마이그레이션 비용을 최소화한다.
-- Stage 1에서 공용 DB/스레드 기반(`DatabaseManager`, `UsersTable`, `ServerSessionGuard`, `V1`)이 이미 `:core-design`으로 추출되었으므로, 디자인 언어 작업은 이 공용 계층 위에 추가한다.
+- Stage 1에서 공용 DB/스레드 기반(`DatabaseManager`, `UsersTable`, `ServerSessionGuard`, `V1`)이 이미 `:core-design`으로 추출되었으므로, `Phase 3M`에서 7대 Core API와 디자인 언어를 이 공용 계층 위에 정립한다.
 
 ---
 
@@ -228,5 +228,5 @@ flowchart TD
 3. ✅ **Stage 2 — `zone-protection` 구현 & 검증**: DB 마이그레이션(`V8`), 계층형 3D 구역·청크 공간 인덱스·프로토스 실드 5상태 머신·만료형 임대/승선권·11종 경계 교차 방어 Mixin, `MothershipSafezone` 브릿지(`C-2`, `H-10` 안전구역 완전 종결) (PR #4, 34개 스위트 152/152, `36/36 INV VERIFIED`).
 4. ✅ **2026-12-03 전수 감사 하드닝·최적화 (57/57 전 항목 완료)**: PR #10(`6ac7db7`)에서 `V8_1`~`V8_4`(+롤백), `users FOR NO KEY UPDATE` 전역 락 DAG, `PROD` fail-closed/종료 드레인, Fabric JiJ 16 JAR(`verifyJarInJar`), `GuildDisbandGuard`/`ZoneDuelVerifier` SPI, 구역 방어 Mixin 19종 확장(총 24종), 핫패스 최적화 완결 (**45개 스위트 185/185, `36/36 INV VERIFIED`**).
 5. ⏳ **Stage 3 — `combat-ballistics` 구현 & 검증 (다음 착수)**: DB 마이그레이션(`V9` 탄약/총기/부착물 정의 + 롤백), 가상 탄도 시뮬레이터·히트박스·관통·장전/ADS/반동·i-frame 우회·150ms 핑 보정, 5.0 연동 계약에 따른 `SuitWeaponController`/`SuitDefenseMitigation`/`LivingEntityHurtMixin` 통합 파이프라인 이관 및 실드 흡수 연동, 단위·동시성 테스트.
-6. **후속 단계**: `Phase 3A-2` (나노입자·4대 전개 모드·비전투 유틸 모듈) 및 `core-design` 디자인 언어 정렬.
+6. **후속 단계 (`Phase 3M` → `Phase 3A-2` → `Phase 3B` → `Phase 4`)**: `Stage 3` 완료 직후 `Phase 3M`(`ADR-017`, Core 1 + Service 10 + Feature 5 = 표준 16모듈 독립 Fabric JAR 전환 및 모듈별 독립 Flyway 히스토리·`suit-core` 디자인 언어 통합)을 수행하고, 이후 `Phase 3A-2`(나노입자·4대 전개 모드·비전투 유틸) 및 `ADR-018 ~ ADR-019` 확장 모듈(`storage` · `vessel-core`/`mothership`/`research` · `news-quest` · `construction` · `robotics`)을 순차 구축한다.
    - *(글리치 감사 `MEDIUM` `M-1 ~ M-9` 및 `LOW` `L-3`/`L-4`는 `80bdc27`에서 처리 완료; 2026-12-03 5모듈 전수 감사 57건은 PR #10 `6ac7db7`에서 전수 종결)*
