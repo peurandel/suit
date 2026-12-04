@@ -863,27 +863,9 @@ object ZoneEnforcementController {
         }
     }
 
-    fun bindMothershipFallbackBridge() {
-        ZoneRuntime.snapshotCache.setVirtualMothershipProvider {
-            val params = DynamicParameterRegistry.snapshot()
-            val cfg = params.safezone
-            VirtualMothershipFallback(
-                enabled = cfg.enabled,
-                dimensionId = cfg.dimensionId,
-                centerX = cfg.centerX,
-                centerZ = cfg.centerZ,
-                radius = cfg.radius,
-                protectBlocks = params.safezoneProtectBlocks
-            )
-        }
-        ZoneRuntime.shieldBatteryCostProvider = ShieldBatteryCostProvider { _, hp ->
-            val perHp = DynamicParameterRegistry.snapshot().shieldCoinPerHp.coerceAtLeast(0L)
-            Math.multiplyExact(hp, perHp)
-        }
-    }
-
     fun register() {
-        bindMothershipFallbackBridge()
+        // Virtual Mothership safezone fallback is owned by suit-mothership -> VesselCoreModule (INV-MOD-001);
+        // ZoneRuntime.shieldBatteryCostProvider is wired in ZoneModuleBootstrap.onInitialize().
 
         // 1. Block break protection (hull preservation, EVICTION_GRACE, RBAC/ACL, Protoss Shield absorption)
         PlayerBlockBreakEvents.BEFORE.register { level, player, pos, state, _ ->

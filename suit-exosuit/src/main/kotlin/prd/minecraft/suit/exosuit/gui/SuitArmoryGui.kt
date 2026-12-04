@@ -708,6 +708,7 @@ class SuitArmoryGui private constructor(
                 )
                 return
             }
+            prd.minecraft.suit.core.gui.SuitGuiApi.prepareGuiOpen(player, "suit_armory")
             if (SuitCombatModeController.isInCombatMode(player.uuid)) {
                 SuitCombatModeController.exitCombatMode(player, notify = false)
             }

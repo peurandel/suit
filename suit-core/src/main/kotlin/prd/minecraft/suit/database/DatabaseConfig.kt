@@ -30,6 +30,11 @@ data class DatabaseConfig(
 ) {
     init {
         require(maxPoolSize > 0) { "maxPoolSize must be positive, got $maxPoolSize" }
+        if (schema != null) {
+            require(VALID_SCHEMA_REGEX.matches(schema)) {
+                "Invalid PostgreSQL schema identifier '$schema'; expected a single identifier matching [A-Za-z_][A-Za-z0-9_]*"
+            }
+        }
     }
 
     val redactedJdbcUrl: String
@@ -42,6 +47,7 @@ data class DatabaseConfig(
         const val DEFAULT_DEV_URL: String = "jdbc:postgresql://localhost:5432/suit_dev"
         const val DEFAULT_DEV_USER: String = "suit_dev"
 
+        private val VALID_SCHEMA_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
         private val URI_CREDENTIALS_REGEX = Regex("(jdbc:postgresql://)([^/@:]+):([^/@]+)@")
         private val SENSITIVE_QUERY_PARAM_REGEX = Regex(
             "([?&](?:password|pass|sslpassword|token|secret|apikey)=)[^&]*",
@@ -69,7 +75,7 @@ data class DatabaseConfig(
             val url = env["SUIT_DB_URL"]?.takeIf { it.isNotBlank() }
             val user = env["SUIT_DB_USER"]?.takeIf { it.isNotBlank() }
             val password = env["SUIT_DB_PASSWORD"]?.takeIf { it.isNotBlank() }
-            val schema = env["SUIT_DB_SCHEMA"]?.takeIf { it.isNotBlank() }
+            val schema = env["SUIT_DB_SCHEMA"]?.trim()?.takeIf { it.isNotEmpty() }
 
             if (mode == SuitEnvironmentMode.PROD) {
                 val missing = buildList {

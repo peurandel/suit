@@ -69,5 +69,12 @@ object CorePlayerJoinListener {
             val player = handler.player
             SuitCoreRuntime.events.postSync(PlayerDisconnectedEvent(server, player, player.uuid))
         }
+
+        // L-4 / INV-MOD-001: Clear PvP combat tag on confirmed death in suit-core so suit-zone works without suit-exosuit.
+        net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AFTER_DEATH.register { entity, _ ->
+            if (entity is net.minecraft.server.level.ServerPlayer) {
+                prd.minecraft.suit.core.combat.CombatTagTracker.clearPlayer(entity.uuid)
+            }
+        }
     }
 }

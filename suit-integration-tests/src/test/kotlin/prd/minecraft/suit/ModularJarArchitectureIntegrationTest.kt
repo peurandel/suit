@@ -482,4 +482,93 @@ class ModularJarArchitectureIntegrationTest {
             assertTrue(SuitService(handle).findStaleSuitDeliveries(0).isEmpty())
         }
     }
+
+    @Test
+    fun `INV-MOD-002 LegacyFlywayMigrationBridge succeeds with maxPoolSize=2 and fails closed on partial tables or failed legacy history`() {
+        val base = testDbBaseConfig()
+        assumeTrue(base != null, "SUIT_TEST_DB_* not configured")
+        val coreOnly = listOf(CoreModuleBootstrap.MIGRATION_SPEC)
+
+        fun createLegacyHistorySchema(schema: String, setupSql: java.sql.Statement.() -> Unit) {
+            DriverManager.getConnection(base!!.jdbcUrl, base.username, base.password).use { conn ->
+                conn.createStatement().use { stmt ->
+                    stmt.execute("CREATE SCHEMA \"$schema\"")
+                    stmt.execute(
+                        """
+                        CREATE TABLE "$schema".flyway_schema_history (
+                            installed_rank INT PRIMARY KEY,
+                            version VARCHAR(50),
+                            description VARCHAR(200) NOT NULL,
+                            type VARCHAR(20) NOT NULL,
+                            script VARCHAR(1000) NOT NULL,
+                            checksum INT,
+                            installed_by VARCHAR(100) NOT NULL,
+                            installed_on TIMESTAMP NOT NULL DEFAULT NOW(),
+                            execution_time INT NOT NULL,
+                            success BOOLEAN NOT NULL
+                        )
+                        """.trimIndent()
+                    )
+                    stmt.setupSql()
+                }
+            }
+        }
+
+        // 1. maxPoolSize=2 (Flyway's minimum: 1 main + 1 migration conn) must not deadlock when baselining legacy V8.4.
+        val minPoolSchema = newIsolatedSchema("suit_mod_pool2")
+        createLegacyHistorySchema(minPoolSchema) {
+            execute(
+                """
+                INSERT INTO "$minPoolSchema".flyway_schema_history
+                (installed_rank, version, description, type, script, installed_by, execution_time, success)
+                VALUES (1, '8.4', 'legacy final', 'SQL', 'V8_4__legacy.sql', 'test', 1, TRUE)
+                """.trimIndent()
+            )
+            execute("CREATE TABLE \"$minPoolSchema\".users (uuid UUID PRIMARY KEY)")
+            execute("CREATE TABLE \"$minPoolSchema\".system_parameters (param_key VARCHAR(128) PRIMARY KEY)")
+            execute("CREATE TABLE \"$minPoolSchema\".parameter_audit_log (id BIGSERIAL PRIMARY KEY)")
+        }
+        DatabaseHandle.connect(
+            base!!.copy(schema = minPoolSchema, maxPoolSize = 2),
+            runMigrations = true,
+            migrationSpecs = coreOnly
+        ).use { handle ->
+            assertTrue(handle.isOpen)
+        }
+
+        // 2. Partial legacy tables (1 of 3 core tables present) must fail closed.
+        val partialSchema = newIsolatedSchema("suit_mod_partial")
+        createLegacyHistorySchema(partialSchema) {
+            execute(
+                """
+                INSERT INTO "$partialSchema".flyway_schema_history
+                (installed_rank, version, description, type, script, installed_by, execution_time, success)
+                VALUES (1, '8.4', 'legacy final', 'SQL', 'V8_4__legacy.sql', 'test', 1, TRUE)
+                """.trimIndent()
+            )
+            execute("CREATE TABLE \"$partialSchema\".users (uuid UUID PRIMARY KEY)")
+        }
+        val partialEx = assertThrows(IllegalStateException::class.java) {
+            DatabaseHandle.connect(base.copy(schema = partialSchema), runMigrations = true, migrationSpecs = coreOnly)
+        }
+        assertTrue(partialEx.message!!.contains("Partial legacy schema"), "Expected partial schema fail-closed error, got: ${partialEx.message}")
+
+        // 3. Failed migration row (success = FALSE) in legacy flyway_schema_history must fail closed.
+        val failedRowSchema = newIsolatedSchema("suit_mod_failrow")
+        createLegacyHistorySchema(failedRowSchema) {
+            execute(
+                """
+                INSERT INTO "$failedRowSchema".flyway_schema_history
+                (installed_rank, version, description, type, script, installed_by, execution_time, success)
+                VALUES
+                    (1, '8.4', 'legacy final', 'SQL', 'V8_4__legacy.sql', 'test', 1, TRUE),
+                    (2, '8.5', 'broken migration', 'SQL', 'V8_5__broken.sql', 'test', 1, FALSE)
+                """.trimIndent()
+            )
+        }
+        val failedRowEx = assertThrows(IllegalStateException::class.java) {
+            DatabaseHandle.connect(base.copy(schema = failedRowSchema), runMigrations = true, migrationSpecs = coreOnly)
+        }
+        assertTrue(failedRowEx.message!!.contains("success = FALSE"), "Expected failed legacy row fail-closed error, got: ${failedRowEx.message}")
+    }
 }

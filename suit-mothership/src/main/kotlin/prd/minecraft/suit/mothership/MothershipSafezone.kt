@@ -8,6 +8,7 @@ import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.vessel.VesselCoreModule
 import prd.minecraft.suit.zone.VirtualMothershipFallback
+import prd.minecraft.suit.zone.ZoneProtectionModule
 
 /**
  * Logical coordinate-based Mothership Safezone protection (`ADR-010`, `ADR-016`, `ADR-018`).
@@ -51,6 +52,7 @@ object MothershipModule {
 
     val requiredModules: List<String> = listOf(
         CoreModuleBootstrap.MODULE_ID,
+        ZoneProtectionModule.MODULE_ID,
         VesselCoreModule.MODULE_ID
     )
 }

@@ -24,6 +24,7 @@
     "fabric-api": "*",
     "fabric-language-kotlin": ">=${fabric_kotlin_version}",
     "suit-core": "*",
+    "suit-zone": "*",
     "suit-vessel-core": "*"
   }
 }

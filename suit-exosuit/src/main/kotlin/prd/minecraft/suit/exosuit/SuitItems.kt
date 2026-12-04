@@ -17,11 +17,11 @@ import net.minecraft.world.level.material.PushReaction
 import prd.minecraft.suit.core.SuitCoreRuntime
 
 object SuitItems {
-    val EXOSUIT_CARRIER_ID: Identifier = Identifier.parse("${"suit"}:exosuit_carrier")
-    val CIPHER_KEY_ID: Identifier = Identifier.parse("${"suit"}:cipher_key")
-    val SUIT_CORE_ID: Identifier = Identifier.parse("${"suit"}:suit_core")
-    val SUIT_PART_ID: Identifier = Identifier.parse("${"suit"}:suit_part")
-    val ARMORY_STATION_ID: Identifier = Identifier.parse("${"suit"}:armory_station")
+    val EXOSUIT_CARRIER_ID: Identifier = Identifier.parse("suit:exosuit_carrier")
+    val CIPHER_KEY_ID: Identifier = Identifier.parse("suit:cipher_key")
+    val SUIT_CORE_ID: Identifier = Identifier.parse("suit:suit_core")
+    val SUIT_PART_ID: Identifier = Identifier.parse("suit:suit_part")
+    val ARMORY_STATION_ID: Identifier = Identifier.parse("suit:armory_station")
 
     @Volatile
     var isRegistered: Boolean = false
