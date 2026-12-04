@@ -56,6 +56,11 @@ enum class MercenaryContractStatus {
     ACCEPTED
 }
 
+object SocialLimits {
+    /** Upper bound on concurrent active ACCEPTED mercenary contracts per player so IFF stays constant-bounded O(1). */
+    const val MAX_ACTIVE_MERCENARY_CONTRACTS_PER_PLAYER: Int = 5
+}
+
 /**
  * Deterministic IFF relation priority classes (`ADR-014` §3.2):
  * 1. SAME_PARTY

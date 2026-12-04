@@ -9,12 +9,11 @@ import java.sql.Connection
 import java.time.Instant
 import java.util.Collections
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Fallback specification supplied by `:suit-game` (`mothership.safezone.*` dynamic parameters)
+ * Fallback specification supplied by `:suit-mothership` (`mothership.safezone.*` dynamic parameters)
  * when PostgreSQL has no explicit `MOTHERSHIP` zone registered yet (`ADR-016` backwards-compatible bridge).
  */
 data class VirtualMothershipFallback(
@@ -43,7 +42,8 @@ data class ZoneSnapshot(
     val bansByZoneAndUser: Map<Pair<UUID, UUID>, ZoneBanRecord> = emptyMap(),
     val shieldSchedulesByZone: Map<UUID, ZoneShieldScheduleRecord> = emptyMap(),
     val loadedAt: Instant = Instant.EPOCH,
-    val shieldRootZones: List<ZoneRecord> = extractShieldRootZones(zonesById, shieldSchedulesByZone)
+    val shieldRootZones: List<ZoneRecord> = extractShieldRootZones(zonesById, shieldSchedulesByZone),
+    val version: Long = 0L
 ) {
     // O-08: Precomputed Comparator reused across all lookups (zero per-lookup Comparator allocation).
     private val cachedComparator: Comparator<ZoneRecord> = zoneComparator(depthByZoneId)
@@ -406,12 +406,13 @@ data class ZoneSnapshot(
 /**
  * Lock-free O(1) spatial snapshot cache backed by PostgreSQL SSOT (`INV-ZONE-003`, `INV-THR-001`, `O-10`).
  * Coalesces concurrent refreshes via monotonic `requestedVersion`/`loadedVersion` so `K` concurrent mutations
- * never execute `6 * K` redundant full-table scans & spatial index rebuilds.
+ * never execute `6 * K` redundant full-table scans & spatial index rebuilds, `markDirty()` during an in-flight
+ * DB load is never lost (`loadedVersion < requestedVersion`), and stale snapshots cannot overwrite newer versions.
  */
 class ZoneSnapshotCache {
     private val current = AtomicReference(ZoneSnapshot())
     private val refreshMutex = Mutex()
-    private val dirty = AtomicBoolean(false)
+    private val publishLock = Any()
     private val requestedVersion = AtomicLong(0L)
     private val loadedVersion = AtomicLong(0L)
     internal val refreshDbQueryCount = AtomicLong(0L)
@@ -432,47 +433,85 @@ class ZoneSnapshotCache {
 
     fun snapshot(): ZoneSnapshot = current.get()
 
-    fun isDirty(): Boolean = dirty.get()
+    fun isDirty(): Boolean = loadedVersion.get() < requestedVersion.get()
 
     fun markDirty() {
-        dirty.set(true)
+        requestedVersion.incrementAndGet()
     }
 
-    fun publish(snapshot: ZoneSnapshot) {
-        current.set(snapshot)
-        dirty.set(false)
+    private fun notifyListeners(snapshot: ZoneSnapshot) {
         for (listener in publishListeners) {
             listener(snapshot)
         }
     }
 
+    /**
+     * Publishes [snapshot] if its version is monotonic.
+     * - If `snapshot.version > 0`: rejects stale snapshots (`snapshot.version < current.version`) without clearing dirty state.
+     * - If `snapshot.version == 0` (manual/test fixture): assigns the next monotonic version atomically.
+     */
+    fun publish(snapshot: ZoneSnapshot): Boolean {
+        val published = synchronized(publishLock) {
+            val prev = current.get()
+            if (snapshot.version > 0L) {
+                if (snapshot.version < prev.version) return false
+                current.set(snapshot)
+                requestedVersion.updateAndGet { maxOf(it, snapshot.version) }
+                loadedVersion.updateAndGet { maxOf(it, snapshot.version) }
+                snapshot
+            } else {
+                val nextVersion = requestedVersion.incrementAndGet()
+                val versioned = snapshot.copy(version = nextVersion)
+                current.set(versioned)
+                loadedVersion.updateAndGet { maxOf(it, nextVersion) }
+                versioned
+            }
+        }
+        notifyListeners(published)
+        return true
+    }
+
+    private fun publishLoaded(snapshot: ZoneSnapshot, versionAtStart: Long): ZoneSnapshot {
+        val (effective, changed) = synchronized(publishLock) {
+            val prev = current.get()
+            if (versionAtStart < prev.version) {
+                prev to false
+            } else {
+                val versioned = snapshot.copy(version = versionAtStart)
+                current.set(versioned)
+                loadedVersion.updateAndGet { maxOf(it, versionAtStart) }
+                versioned to true
+            }
+        }
+        if (changed) {
+            notifyListeners(effective)
+        }
+        return effective
+    }
+
     fun reset() {
-        requestedVersion.set(0L)
-        loadedVersion.set(0L)
-        publish(ZoneSnapshot())
+        val empty = ZoneSnapshot()
+        synchronized(publishLock) {
+            requestedVersion.set(0L)
+            loadedVersion.set(0L)
+            current.set(empty)
+        }
+        notifyListeners(empty)
     }
 
     suspend fun refreshFromDatabase(db: DatabaseHandle): ZoneSnapshot {
         val targetVersion = requestedVersion.incrementAndGet()
         return refreshMutex.withLock {
-            if (loadedVersion.get() >= targetVersion && !dirty.get()) {
+            if (loadedVersion.get() >= targetVersion && !isDirty()) {
                 return@withLock current.get()
             }
             val versionAtStart = requestedVersion.get()
-            dirty.set(false)
-            try {
-                refreshDbQueryCount.incrementAndGet()
-                val loaded = db.dbQuery {
-                    val jdbc = connection.connection as Connection
-                    loadSnapshotFromConnection(jdbc)
-                }
-                publish(loaded)
-                loadedVersion.set(versionAtStart)
-                loaded
-            } catch (ex: Throwable) {
-                dirty.set(true)
-                throw ex
+            refreshDbQueryCount.incrementAndGet()
+            val loaded = db.dbQuery {
+                val jdbc = connection.connection as Connection
+                loadSnapshotFromConnection(jdbc)
             }
+            publishLoaded(loaded, versionAtStart)
         }
     }
 
@@ -485,16 +524,16 @@ class ZoneSnapshotCache {
         refreshFromDatabase(db)
         true
     } catch (ex: CancellationException) {
-        dirty.set(true)
+        markDirty()
         throw ex
     } catch (ex: Exception) {
-        dirty.set(true)
+        markDirty()
         logger.warn("ZoneSnapshotCache refresh failed; marked dirty for periodic reconciliation", ex)
         false
     }
 
     suspend fun reconcileIfDirty(db: DatabaseHandle): Boolean {
-        if (!dirty.get()) return false
+        if (!isDirty()) return false
         return refreshBestEffort(db)
     }
 

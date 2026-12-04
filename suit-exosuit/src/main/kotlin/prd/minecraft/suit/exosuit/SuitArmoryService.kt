@@ -862,6 +862,95 @@ class SuitArmoryService(
         }
     }
 
+    /**
+     * Explicit operator-only partial recovery for a stuck `DELIVERING` armory package (`INV-CNC-005`).
+     * Marks the parent `DELIVERING` row `DELIVERED` (for items verified already inserted into player inventory)
+     * and atomically creates a child `AVAILABLE` row (`parent_delivery_id = deliveryId`) containing ONLY
+     * the operator-verified undelivered entries at [remainingIndices] (0-based into `payload.items`).
+     *
+     * Rejects empty or full-package index sets (use `CONFIRM_DELIVERED` or `REOPEN_AVAILABLE` respectively).
+     * Returns the newly created child `AVAILABLE` delivery ID, or `null` if the row is not an eligible stale `DELIVERING` row.
+     */
+    suspend fun resolveStaleArmoryDeliveryPartial(
+        deliveryId: UUID,
+        remainingIndices: Set<Int>,
+        minAgeMinutes: Long? = null
+    ): UUID? = db.dbQuery {
+        require(remainingIndices.isNotEmpty()) {
+            "remainingIndices must not be empty (use CONFIRM_DELIVERED instead)"
+        }
+        minAgeMinutes?.let {
+            require(it in 0L..SuitService.MAX_STALE_MINUTES) {
+                "minAgeMinutes must be in 0..${SuitService.MAX_STALE_MINUTES}"
+            }
+        }
+        val cutoff = minAgeMinutes?.let { Timestamp.from(clock.instant().minusSeconds(it * 60L)) }
+        val conn = jdbc()
+        val selectSql = if (cutoff != null) {
+            """
+            SELECT * FROM armory_deliveries
+            WHERE delivery_id = ? AND delivery_status = 'DELIVERING'
+              AND delivery_reserved_at IS NOT NULL AND delivery_reserved_at < ?
+            FOR UPDATE
+            """.trimIndent()
+        } else {
+            """
+            SELECT * FROM armory_deliveries
+            WHERE delivery_id = ? AND delivery_status = 'DELIVERING'
+            FOR UPDATE
+            """.trimIndent()
+        }
+        val locked = conn.prepareStatement(selectSql).use { stmt ->
+            stmt.setObject(1, deliveryId)
+            if (cutoff != null) {
+                stmt.setTimestamp(2, cutoff)
+            }
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) rs.toArmoryDeliveryRecord() else null
+            }
+        } ?: return@dbQuery null
+
+        val items = locked.decodePayload().items
+        require(items.size >= 2) {
+            "Cannot partial-split armory delivery $deliveryId with ${items.size} item(s); use CONFIRM_DELIVERED or REOPEN_AVAILABLE"
+        }
+        for (idx in remainingIndices) {
+            require(idx in items.indices) {
+                "Index $idx out of bounds for armory delivery $deliveryId (size=${items.size})"
+            }
+        }
+        require(remainingIndices.size < items.size) {
+            "All ${items.size} item(s) were selected as remaining; use REOPEN_AVAILABLE instead of partial split"
+        }
+
+        val remainingItems = remainingIndices.sorted().map { items[it] }
+        val now = Timestamp.from(clock.instant())
+        val updated = conn.prepareStatement(
+            """
+            UPDATE armory_deliveries
+            SET delivery_status = 'DELIVERED', delivered_at = ?
+            WHERE delivery_id = ? AND delivery_status = 'DELIVERING'
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setTimestamp(1, now)
+            stmt.setObject(2, deliveryId)
+            stmt.executeUpdate()
+        }
+        if (updated == 0) return@dbQuery null
+
+        val child = insertArmoryDeliveryRow(
+            conn = conn,
+            ownerUuid = locked.ownerUuid,
+            suitUuid = locked.suitUuid,
+            packageType = locked.packageType,
+            payload = ArmoryDeliveryPayload(remainingItems),
+            initialStatus = SuitDeliveryStatus.AVAILABLE,
+            idempotencyKey = null,
+            parentDeliveryId = deliveryId
+        )
+        child.deliveryId
+    }
+
     // --- Internal JDBC helpers ---
 
     private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection =

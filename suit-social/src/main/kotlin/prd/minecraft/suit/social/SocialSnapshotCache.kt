@@ -9,7 +9,6 @@ import java.sql.Connection
 import java.time.Instant
 import java.util.Collections
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -42,7 +41,9 @@ data class SocialSnapshot(
     val diplomacyByPair: Map<CanonicalUuidPair, DiplomacyStatus> = emptyMap(),
     val mercenaryByUser: Map<UUID, List<ActiveMercenaryWindow>> = emptyMap(),
     val loadedAt: Instant = Instant.EPOCH,
-    val diplomacyByGuild: Map<UUID, Map<UUID, DiplomacyStatus>> = buildDiplomacyAdjacency(diplomacyByPair)
+    val diplomacyByGuild: Map<UUID, Map<UUID, DiplomacyStatus>> = buildDiplomacyAdjacency(diplomacyByPair),
+    val mercenaryExpiresByUser: Map<UUID, Map<UUID, Instant>> = buildMercenaryExpiresMap(mercenaryByUser),
+    val version: Long = 0L
 ) {
     fun areFriends(a: UUID, b: UUID): Boolean =
         acceptedFriendsByUser[a]?.contains(b) == true
@@ -70,40 +71,13 @@ data class SocialSnapshot(
         return diplomacyByGuild[guildA]?.get(guildB) ?: DiplomacyStatus.NEUTRAL
     }
 
-    fun activeMercenaryGuilds(userUuid: UUID, now: Instant): Set<UUID> {
-        val windows = mercenaryByUser[userUuid] ?: return emptySet()
-        if (windows.isEmpty()) return emptySet()
-        val active = HashSet<UUID>(windows.size)
-        for (window in windows) {
-            if (window.isActiveAt(now)) {
-                active.add(window.employerGuildId)
-            }
-        }
-        return active
-    }
-
     /**
-     * Returns all guild IDs the player is currently affiliated with (own guild + active mercenary employers).
+     * Zero-allocation O(1) guild membership or active mercenary check via [mercenaryExpiresByUser].
      */
-    fun affiliatedGuildIds(userUuid: UUID, now: Instant): Set<UUID> {
-        val ownGuild = guildIdOf(userUuid)
-        val mercs = activeMercenaryGuilds(userUuid, now)
-        if (ownGuild == null) return mercs
-        if (mercs.isEmpty()) return setOf(ownGuild)
-        return HashSet<UUID>(mercs.size + 1).apply {
-            add(ownGuild)
-            addAll(mercs)
-        }
-    }
-
     fun isInGuildOrActiveMercenary(userUuid: UUID, guildId: UUID, now: Instant): Boolean {
         if (guildIdOf(userUuid) == guildId) return true
-        val windows = mercenaryByUser[userUuid] ?: return false
-        for (i in 0 until windows.size) {
-            val w = windows[i]
-            if (w.employerGuildId == guildId && w.isActiveAt(now)) return true
-        }
-        return false
+        val expiresAt = mercenaryExpiresByUser[userUuid]?.get(guildId) ?: return false
+        return now.isBefore(expiresAt)
     }
 
     companion object {
@@ -123,64 +97,106 @@ data class SocialSnapshot(
             }
             return Collections.unmodifiableMap(result)
         }
+
+        fun buildMercenaryExpiresMap(
+            mercenaryByUser: Map<UUID, List<ActiveMercenaryWindow>>
+        ): Map<UUID, Map<UUID, Instant>> {
+            if (mercenaryByUser.isEmpty()) return emptyMap()
+            val result = HashMap<UUID, Map<UUID, Instant>>(mercenaryByUser.size)
+            for ((userUuid, windows) in mercenaryByUser) {
+                if (windows.isEmpty()) continue
+                val byGuild = HashMap<UUID, Instant>(windows.size)
+                for (w in windows) {
+                    val existing = byGuild[w.employerGuildId]
+                    if (existing == null || w.expiresAt.isAfter(existing)) {
+                        byGuild[w.employerGuildId] = w.expiresAt
+                    }
+                }
+                result[userUuid] = Collections.unmodifiableMap(byGuild)
+            }
+            return Collections.unmodifiableMap(result)
+        }
     }
 }
 
 /**
  * Lock-free O(1) read cache for [SocialSnapshot], backed by PostgreSQL SSOT.
  * Concurrent refreshes are serialized and coalesced via monotonic `requestedVersion`/`loadedVersion` (`O-02`)
- * so `K` concurrent commits never trigger `5 * K` redundant full-table scans while guaranteeing every caller
- * observes at least its own committed state.
+ * so `K` concurrent commits never trigger `5 * K` redundant full-table scans, `markDirty()` during an in-flight
+ * DB load is never lost (`loadedVersion < requestedVersion`), and stale snapshots can never overwrite newer versions.
  */
 class SocialSnapshotCache {
     private val current = AtomicReference(SocialSnapshot())
     private val refreshMutex = Mutex()
-    private val dirty = AtomicBoolean(false)
+    private val publishLock = Any()
     private val requestedVersion = AtomicLong(0L)
     private val loadedVersion = AtomicLong(0L)
     internal val refreshDbQueryCount = AtomicLong(0L)
 
     fun snapshot(): SocialSnapshot = current.get()
 
-    fun isDirty(): Boolean = dirty.get()
+    fun isDirty(): Boolean = loadedVersion.get() < requestedVersion.get()
 
     fun markDirty() {
-        dirty.set(true)
+        requestedVersion.incrementAndGet()
     }
 
-    fun publish(snapshot: SocialSnapshot) {
-        current.set(snapshot)
-        dirty.set(false)
+    /**
+     * Publishes [snapshot] if its version is monotonic.
+     * - If `snapshot.version > 0`: rejects stale snapshots (`snapshot.version < current.version`) without clearing dirty state.
+     * - If `snapshot.version == 0` (manual/test fixture): assigns the next monotonic version atomically.
+     */
+    fun publish(snapshot: SocialSnapshot): Boolean {
+        synchronized(publishLock) {
+            val prev = current.get()
+            if (snapshot.version > 0L) {
+                if (snapshot.version < prev.version) return false
+                current.set(snapshot)
+                requestedVersion.updateAndGet { maxOf(it, snapshot.version) }
+                loadedVersion.updateAndGet { maxOf(it, snapshot.version) }
+                return true
+            }
+            val nextVersion = requestedVersion.incrementAndGet()
+            current.set(snapshot.copy(version = nextVersion))
+            loadedVersion.updateAndGet { maxOf(it, nextVersion) }
+            return true
+        }
+    }
+
+    private fun publishLoaded(snapshot: SocialSnapshot, versionAtStart: Long): SocialSnapshot {
+        synchronized(publishLock) {
+            val prev = current.get()
+            if (versionAtStart < prev.version) {
+                return prev
+            }
+            val versioned = snapshot.copy(version = versionAtStart)
+            current.set(versioned)
+            loadedVersion.updateAndGet { maxOf(it, versionAtStart) }
+            return versioned
+        }
     }
 
     fun reset() {
-        current.set(SocialSnapshot())
-        dirty.set(false)
-        requestedVersion.set(0L)
-        loadedVersion.set(0L)
+        synchronized(publishLock) {
+            requestedVersion.set(0L)
+            loadedVersion.set(0L)
+            current.set(SocialSnapshot())
+        }
     }
 
     suspend fun refreshFromDatabase(db: DatabaseHandle): SocialSnapshot {
         val targetVersion = requestedVersion.incrementAndGet()
         return refreshMutex.withLock {
-            if (loadedVersion.get() >= targetVersion && !dirty.get()) {
+            if (loadedVersion.get() >= targetVersion && !isDirty()) {
                 return@withLock current.get()
             }
             val versionAtStart = requestedVersion.get()
-            dirty.set(false)
-            try {
-                refreshDbQueryCount.incrementAndGet()
-                val loaded = db.dbQuery {
-                    val jdbc = connection.connection as Connection
-                    loadSnapshotFromConnection(jdbc)
-                }
-                current.set(loaded)
-                loadedVersion.set(versionAtStart)
-                loaded
-            } catch (ex: Throwable) {
-                dirty.set(true)
-                throw ex
+            refreshDbQueryCount.incrementAndGet()
+            val loaded = db.dbQuery {
+                val jdbc = connection.connection as Connection
+                loadSnapshotFromConnection(jdbc)
             }
+            publishLoaded(loaded, versionAtStart)
         }
     }
 
@@ -193,16 +209,16 @@ class SocialSnapshotCache {
         refreshFromDatabase(db)
         true
     } catch (ex: CancellationException) {
-        dirty.set(true)
+        markDirty()
         throw ex
     } catch (ex: Exception) {
-        dirty.set(true)
+        markDirty()
         logger.warn("SocialSnapshotCache refresh failed; marked dirty for periodic reconciliation", ex)
         false
     }
 
     suspend fun reconcileIfDirty(db: DatabaseHandle): Boolean {
-        if (!dirty.get()) return false
+        if (!isDirty()) return false
         return refreshBestEffort(db)
     }
 
@@ -284,6 +300,7 @@ class SocialSnapshotCache {
             }
 
             val mercenaries = HashMap<UUID, MutableList<ActiveMercenaryWindow>>()
+            val mercenaryExpires = HashMap<UUID, HashMap<UUID, Instant>>()
             jdbc.prepareStatement(
                 """
                 SELECT employer_guild_id, mercenary_uuid, expires_at
@@ -298,6 +315,11 @@ class SocialSnapshotCache {
                         val expiresAt = rs.getTimestamp("expires_at").toInstant()
                         mercenaries.computeIfAbsent(mercUuid) { ArrayList() }
                             .add(ActiveMercenaryWindow(employerGuildId, expiresAt))
+                        val byGuild = mercenaryExpires.computeIfAbsent(mercUuid) { HashMap() }
+                        val existing = byGuild[employerGuildId]
+                        if (existing == null || expiresAt.isAfter(existing)) {
+                            byGuild[employerGuildId] = expiresAt
+                        }
                     }
                 }
             }
@@ -312,6 +334,9 @@ class SocialSnapshotCache {
             val immutableMercs = HashMap<UUID, List<ActiveMercenaryWindow>>(mercenaries.size)
             for ((k, v) in mercenaries) immutableMercs[k] = Collections.unmodifiableList(v)
 
+            val immutableMercExpires = HashMap<UUID, Map<UUID, Instant>>(mercenaryExpires.size)
+            for ((k, v) in mercenaryExpires) immutableMercExpires[k] = Collections.unmodifiableMap(v)
+
             val immutableDiplomacyAdj = HashMap<UUID, Map<UUID, DiplomacyStatus>>(diplomacyAdj.size)
             for ((k, v) in diplomacyAdj) immutableDiplomacyAdj[k] = Collections.unmodifiableMap(v)
 
@@ -322,7 +347,8 @@ class SocialSnapshotCache {
                 diplomacyByPair = Collections.unmodifiableMap(diplomacy),
                 mercenaryByUser = Collections.unmodifiableMap(immutableMercs),
                 loadedAt = Instant.now(),
-                diplomacyByGuild = Collections.unmodifiableMap(immutableDiplomacyAdj)
+                diplomacyByGuild = Collections.unmodifiableMap(immutableDiplomacyAdj),
+                mercenaryExpiresByUser = Collections.unmodifiableMap(immutableMercExpires)
             )
         }
     }

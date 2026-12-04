@@ -72,14 +72,17 @@ class SocialIffResolver(
             }
 
             fun compareAgainstTarget(ag: UUID) {
+                if (sawWar) return
                 if (targetOwnGuild != null) {
                     comparePair(ag, targetOwnGuild)
+                    if (sawWar) return
                 }
                 if (targetMercs != null) {
                     for (j in 0 until targetMercs.size) {
                         val tw = targetMercs[j]
                         if (tw.isActiveAt(now)) {
                             comparePair(ag, tw.employerGuildId)
+                            if (sawWar) return
                         }
                     }
                 }
@@ -88,11 +91,12 @@ class SocialIffResolver(
             if (actorOwnGuild != null) {
                 compareAgainstTarget(actorOwnGuild)
             }
-            if (actorMercs != null) {
+            if (!sawWar && actorMercs != null) {
                 for (i in 0 until actorMercs.size) {
                     val aw = actorMercs[i]
                     if (aw.isActiveAt(now)) {
                         compareAgainstTarget(aw.employerGuildId)
+                        if (sawWar) break
                     }
                 }
             }

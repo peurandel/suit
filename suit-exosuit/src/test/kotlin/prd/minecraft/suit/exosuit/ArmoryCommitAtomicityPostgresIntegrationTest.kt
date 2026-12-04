@@ -1066,6 +1066,96 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         assertEquals(1, suits.getSuit(suit.suitUuid)?.tuningCount)
     }
 
+    @Test
+    fun `INV-CNC-005 ArmoryCommitCoordinator suppresses false success on token mismatch and resolveStaleArmoryDeliveryPartial splits remaining items atomically`() = runBlocking {
+        val db = requireNotNull(handle)
+        val users = UserRepository(db)
+        val armory = SuitArmoryService(db)
+        val suits = SuitService(db)
+
+        val playerUuid = UUID.randomUUID()
+        users.upsertOnJoin(playerUuid, "PartialStalePilot")
+
+        val partA = SuitPartRegistry.findPart(SuitPartCatalog.MUZZLE_ROTARY_VENTURI_ID)!!
+        val partB = SuitPartRegistry.findPart(SuitPartCatalog.ARMOR_SPACED_HULL_ID)!!
+        val partC = SuitPartRegistry.findPart(SuitPartCatalog.PROP_REAPER_IMPULSE_ID)!!
+        val threeItemPayload = ArmoryDeliveryPayload(
+            items = listOf(
+                ArmoryDeliveryItemEntry.PhysicalPart(partA, 1),
+                ArmoryDeliveryItemEntry.PhysicalPart(partB, 1),
+                ArmoryDeliveryItemEntry.PhysicalPart(partC, 1)
+            )
+        )
+
+        // 1. Token mismatch (finishArmoryDelivery returns null) -> coordinator MUST NOT report success or /suit claim!
+        val createdId = armory.createRollbackEscrowDelivery(
+            ownerUuid = playerUuid,
+            payload = threeItemPayload
+        ).deliveryId
+        val reserved = armory.reserveArmoryDelivery(playerUuid, createdId)!!
+        val wrongTokenReservation = reserved.copy(deliveryToken = UUID.randomUUID())
+
+        val session = TestPlayerSession(playerUuid)
+        runtime.sessions[playerUuid] = session
+        val coordinator = ArmoryCommitCoordinator(
+            armoryService = armory,
+            suitService = suits,
+            runtime = runtime,
+            adapter = HarnessDeliveryAdapter(),
+            scope = ioScope,
+            finishRetryDelaysMs = longArrayOf(0L, 0L)
+        )
+
+        val mismatchDone = CountDownLatch(1)
+        var callbackValidSession: Boolean? = null
+        coordinator.deliverReservedArmoryPackage(playerUuid, session, wrongTokenReservation) { valid, _, _ ->
+            callbackValidSession = valid
+            mismatchDone.countDown()
+        }
+        assertTrue(mismatchDone.await(5, TimeUnit.SECONDS))
+        assertEquals(false, callbackValidSession, "Token mismatch must NOT invoke onComplete(validSession=true)")
+        assertTrue(
+            session.messages.any { it.contains("DB 확정에 실패") || it.contains("운영자 확인 대기") },
+            "Player must receive operator-review warning on DB confirmation mismatch, got: ${session.messages}"
+        )
+        assertFalse(
+            session.messages.any { it.contains("/suit claim") },
+            "Must never emit false '/suit claim' prompt when finishArmoryDelivery returned null"
+        )
+        // Row remains DELIVERING with original reservation token untouched
+        val stillDelivering = armory.getArmoryDelivery(createdId)!!
+        assertEquals(SuitDeliveryStatus.DELIVERING, stillDelivering.deliveryStatus)
+        assertEquals(reserved.deliveryToken, stillDelivering.deliveryToken)
+
+        // 2. Partial stale recovery: invalid index sets (empty, out-of-bounds, full-set) must be rejected
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { armory.resolveStaleArmoryDeliveryPartial(createdId, emptySet(), minAgeMinutes = 0L) }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { armory.resolveStaleArmoryDeliveryPartial(createdId, setOf(0, 1, 2), minAgeMinutes = 0L) }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { armory.resolveStaleArmoryDeliveryPartial(createdId, setOf(3), minAgeMinutes = 0L) }
+        }
+
+        // Valid partial split: index 0 already delivered in-game, indices {1, 2} still missing -> child AVAILABLE row created
+        val childId = armory.resolveStaleArmoryDeliveryPartial(createdId, setOf(1, 2), minAgeMinutes = 0L)
+        assertNotNull(childId)
+        val parentAfter = armory.getArmoryDelivery(createdId)!!
+        assertEquals(SuitDeliveryStatus.DELIVERED, parentAfter.deliveryStatus)
+
+        val childAfter = armory.getArmoryDelivery(childId!!)!!
+        assertEquals(SuitDeliveryStatus.AVAILABLE, childAfter.deliveryStatus)
+        assertEquals(createdId, childAfter.parentDeliveryId)
+        val childItems = childAfter.decodePayload().items
+        assertEquals(2, childItems.size)
+        val childPartIds = childItems.map { (it as ArmoryDeliveryItemEntry.PhysicalPart).definition.partId }
+        assertEquals(listOf(partB.partId, partC.partId), childPartIds)
+
+        // Second split on already-DELIVERED parent returns null (idempotent/safe)
+        assertEquals(null, armory.resolveStaleArmoryDeliveryPartial(createdId, setOf(1), minAgeMinutes = 0L))
+    }
+
     private suspend fun setBalance(db: DatabaseHandle, userUuid: UUID, amount: Long) {
         db.dbQuery {
             val conn = connection.connection as java.sql.Connection

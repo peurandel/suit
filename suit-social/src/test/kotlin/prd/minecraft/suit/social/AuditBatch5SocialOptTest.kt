@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -89,5 +90,43 @@ class AuditBatch5SocialOptTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `SocialSnapshotCache rejects stale snapshot versions, preserves dirty state, and resolves mercenary lookup in O(1)`() {
+        val cache = SocialSnapshotCache()
+        val u1 = UUID.randomUUID()
+        val g1 = UUID.randomUUID()
+        val g2 = UUID.randomUUID()
+        val now = java.time.Instant.now()
+
+        val v5 = SocialSnapshot(
+            mercenaryByUser = mapOf(u1 to listOf(ActiveMercenaryWindow(g1, now.plusSeconds(300)))),
+            version = 5L
+        )
+        assertTrue(cache.publish(v5))
+        assertEquals(5L, cache.snapshot().version)
+        assertFalse(cache.isDirty())
+        assertTrue(cache.snapshot().isInGuildOrActiveMercenary(u1, g1, now))
+        assertFalse(cache.snapshot().isInGuildOrActiveMercenary(u1, g2, now))
+        assertFalse(cache.snapshot().isInGuildOrActiveMercenary(u1, g1, now.plusSeconds(301)))
+
+        // Mark dirty (requestedVersion -> 6); publishing stale v4 MUST be rejected and keep isDirty == true
+        cache.markDirty()
+        assertTrue(cache.isDirty())
+        val staleV4 = SocialSnapshot(version = 4L)
+        assertFalse(cache.publish(staleV4), "Stale version must not overwrite newer snapshot")
+        assertEquals(5L, cache.snapshot().version)
+        assertTrue(cache.isDirty(), "Rejected stale publish must not clear dirty state")
+        assertTrue(cache.snapshot().isInGuildOrActiveMercenary(u1, g1, now))
+
+        // Publishing v5 again while requestedVersion == 6 keeps isDirty == true
+        assertTrue(cache.publish(v5))
+        assertTrue(cache.isDirty(), "Publishing version < requestedVersion must preserve pending dirty state")
+
+        // Publishing v6 catches up requestedVersion and clears dirty
+        assertTrue(cache.publish(SocialSnapshot(version = 6L)))
+        assertFalse(cache.isDirty())
+        assertEquals(6L, cache.snapshot().version)
     }
 }
