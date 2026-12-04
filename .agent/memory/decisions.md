@@ -23,7 +23,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-014 | Gradle 멀티모듈 기반 통합 사회(`social`)·계층형 3D 보호구역(`zone-protection`)·TaCZ 서버사이드 전투(`combat-ballistics`) 플랫폼 전환 | Accepted (`Phase 3M` `ADR-017`로 3계층 16모듈 확장 예정) | 본 문서 하단 |
 | ADR-015 | 행성 길드 거점 보호구역 허용(`ADR-012` 결정 2 개정)·길드 RBAC/외교 `Phase 3P` 이관·전투 핫바 표기 통일 | Accepted | 본 문서 하단 |
 | ADR-016 | Suit 특화 동적 보호구역 엔진(`:zone-protection`): 프로토스 플라즈마 방어막(`SHIELD_ENGAGED`)·실드 배터리·선체 보존형 약탈·검문소·정밀 `WITHDRAW_ONLY` 임대 | Accepted | 본 문서 하단 |
-| ADR-017 | 3계층 독립 JAR 모듈 아키텍처(표준 16모듈: Core 1 + Service 10 + Feature 5)·Fabric Capability Registry·모듈별 독립 Flyway 히스토리 (`Phase 3M`) | Accepted (Design Baseline) | 본 문서 하단 |
+| ADR-017 | 3계층 독립 JAR 모듈 아키텍처(표준 16모듈: Core 1 + Service 10 + Feature 5)·Fabric Capability Registry·모듈별 독립 Flyway 히스토리 (`Phase 3M`) | Accepted & Implemented (기존 코드 8모듈 전환 완료) | 본 문서 하단 |
 | ADR-018 | 2계층 Storage(DB Cargo·Item 내부 저장소)·모선 Cargo 범죄 제재(`ADR-012` 개정)·`vessel-core`←`mothership`/`guild-ships`·모선 연구 EULA 준수 후원 가속 | Accepted (Design Baseline) | 본 문서 하단 |
 | ADR-019 | 계약형 퀘스트 선에스크로 & 뉴스 광고(`suit-news-quest`)·청사진/이설 Cargo Unbind(`suit-construction`)·통합 터렛/스파이더 로봇/하우스 파티 프로토콜(`suit-robotics`) | Accepted (Design Baseline) | 본 문서 하단 |
 
@@ -130,13 +130,13 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 
 ## ADR-017: 3계층 독립 JAR 모듈 아키텍처 (표준 16모듈: Core 1 + Service 10 + Feature 5) · Fabric Capability Registry · 모듈별 독립 Flyway 히스토리 (`Phase 3M`)
 
-- **상태**: 채택 (Accepted — Design Baseline, `/grill-me` 3라운드 합의 `2026-12-03`, 상세 스펙: [modular_jar_architecture_spec.md](../specs/modular_jar_architecture_spec.md))
+- **상태**: 채택 및 기존 코드 8모듈 구현 완료 (`Accepted & Implemented` — `Phase 3M` `2026-12-04`, 상세 스펙: [modular_jar_architecture_spec.md](../specs/modular_jar_architecture_spec.md), 완료 계획서: [phase3m_existing_code_modular_refactor_plan.md](../history/plans/phase3m_existing_code_modular_refactor_plan.md))
 - **배경**: `ADR-014`의 5모듈 단일 `suit.jar`(JiJ) 구조만으로는 `Storage`, `Mothership`, `Research`, `News/Quest`, `Construction`, `Robotics` 등 대형 도메인을 독립 배포·선택 조합(예: `suit-storage` 미설치 상태에서도 `suit-robotics` 정상 로드, 동시 설치 시에만 보급 스파이더 활성화)하기 어렵고, 단일 전역 `flyway_schema_history`(`V1..Vn`)는 선택적 모듈 조합 시 버전 갭 충돌을 일으킨다.
 - **결정**:
-  1. **전환 시점 (`Phase 3M`)**: `Phase 3P Stage 3 (:combat-ballistics)`를 현 5모듈 구조에서 완료·검증한 직후 `Phase 3M`으로 3계층 독립 JAR 리팩토링을 수행하고, 이후 신규 기능을 새 독립 JAR 규격으로 순차 구축한다.
-  2. **Fabric 네이티브 독립 JAR & `suit-core` 7대 API**: 커스텀 ClassLoader 대신 표준 Fabric Mod JAR(`fabric.mod.json` `depends`/`suggests`/`mixins` + `suit:module` Entrypoint)와 `suit-core` `CapabilityRegistry`를 사용해 Mixin 호환성과 `NoClassDefFoundError` 없는 선택적 모듈 연동을 보장한다(`INV-MOD-001`). `suit-core`는 ① Module Loader/Dependency Manager, ② Event Bus(`ServerSyncEvent`/`DomainAsyncEvent`), ③ Entity/Polymer Registry, ④ Persistent Data API, ⑤ Permission/Ownership SPI, ⑥ Economy SPI(`users FOR NO KEY UPDATE`), ⑦ GUI/Interaction API(`sgui` + 구 `Stage 4 core-design` 디자인 언어 통합) 7대 API를 제공한다.
-  3. **표준 16모듈 입도**: **Core 1**(`suit-core`) + **Service 10**(`suit-social`, `suit-zone`, `suit-combat`, `suit-storage`, `suit-economy`, `suit-vessel-core`, `suit-mothership`, `suit-research`, `suit-news-quest`, `suit-construction`) + **Feature 5**(`suit-exosuit`, `suit-guild-ships`, `suit-robotics`, `suit-industry`, `suit-planets`).
-  4. **모듈별 독립 Flyway 히스토리 & 확장 락 DAG**: 각 모듈은 `classpath:db/migration/<module>`과 전용 `flyway_history_<module>` 테이블을 소유하며(`INV-MOD-002`), 기존 운영 DB(`V1~V9`)는 `Phase 3M` 1회성 idempotent baseline 이관 브릿지로 무중단 전환한다. 선택 의존성(`suggests`) 대상에는 물리 DB FK를 두지 않고 논리 참조 키를 사용하며, 전역 락 DAG(`users FOR NO KEY UPDATE` 최상위)를 전 모듈에 강제한다(`INV-MOD-003`).
+  1. **전환 시점 (`Phase 3M` 선행 완료)**: 사용자 요청에 따라 신규 기능(`Phase 3P Stage 3 :suit-combat` 등) 착수 전 기존 5모듈(`34,964 LOC`)을 먼저 3계층 독립 Fabric JAR **8모듈**(`suit-core` + 6 Service + `suit-exosuit`)과 테스트 전용 `:suit-integration-tests`로 무회귀 리팩토링했으며(`47개 스위트 198/198`, `39/39 INV-* VERIFIED`, `verifyModuleJars` 0 split packages), 이후 신규 기능(`Stage 3 :suit-combat`, `Phase 3B/4` 잔여 8모듈)은 처음부터 이 독립 JAR 규격으로 순차 구축한다.
+  2. **Fabric 네이티브 독립 JAR & `suit-core` 7대 API**: 커스텀 ClassLoader 대신 표준 Fabric Mod JAR(`fabric.mod.json` `depends`/`suggests`/`mixins` + `suit:module` Entrypoint + `ServiceLoader`)와 `suit-core` `CapabilityRegistry`를 사용해 Mixin 호환성과 `NoClassDefFoundError` 없는 선택적 모듈 연동을 보장한다(`INV-MOD-001`). `suit-core`는 ① Module Loader/Dependency Manager, ② Event Bus(`ServerSyncEvent`/`DomainAsyncEvent`), ③ Content Registry, ④ Persistent Data & Stale Monitor API, ⑤ Permission/Ownership SPI, ⑥ Economy API(`users FOR NO KEY UPDATE`), ⑦ GUI/Telemetry API(`sgui` + 구 `Stage 4 core-design` 디자인 언어 통합) 7대 API와 공유 런타임 JiJ 12종을 제공한다.
+  3. **표준 16모듈 입도**: **Core 1**(`suit-core` 완료) + **Service 10**(`suit-social`·`suit-zone`·`suit-combat`·`suit-economy`·`suit-vessel-core`·`suit-mothership` 완료/골격 + 예정 `suit-storage`·`suit-research`·`suit-news-quest`·`suit-construction`) + **Feature 5**(`suit-exosuit` 완료 + 예정 `suit-guild-ships`·`suit-robotics`·`suit-industry`·`suit-planets`).
+  4. **모듈별 독립 Flyway 히스토리 & 확장 락 DAG**: 각 DB 소유 모듈은 `classpath:db/migration/<domain>`과 전용 `flyway_history_<domain>` 테이블을 소유하며(`INV-MOD-002`), 기존 운영 DB(`V1~V8_4`)는 `LegacyFlywayMigrationBridge`가 무손실 baseline 전환(미완료 레거시 fail-closed 차단)한다. 선택 의존성(`suggests`) 대상에는 물리 DB FK를 두지 않고 논리 참조 키를 사용하며, 전역 락 DAG(`users FOR NO KEY UPDATE` 최상위)를 전 모듈에 강제한다(`INV-MOD-003`).
 
 ---
 

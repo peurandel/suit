@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-mothership",
+  "version": "${version}",
+  "name": "Suit Mothership",
+  "description": "Mothership public hub extending suit-vessel-core (safezone fallback bridge; civic services mount host).",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": {
+    "suit:module": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.mothership.MothershipModuleBootstrap"
+      }
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}",
+    "suit-core": "*",
+    "suit-vessel-core": "*"
+  }
+}

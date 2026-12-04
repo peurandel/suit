@@ -13,7 +13,7 @@
 - **언어 / 런타임**: Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`) + Coroutines (`SupervisorJob + Dispatchers.IO`)
 - **데이터베이스**: PostgreSQL 16 + Exposed ORM `1.6.1` + Flyway `11.20.3` + HikariCP `6.2.1` (`SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD`)
 - **서버 UI**: Polymer & sgui
-- **멀티모듈 DAG & 패키지 루트**: `:core-design` ← `:social` ← `:zone-protection` ← `:combat-ballistics` ← `:suit-game` (`prd.minecraft.suit` — 상세 모듈 지도는 [STRUCTURE.md](STRUCTURE.md) 참조)
+- **멀티모듈 DAG & 패키지 루트**: 3계층 독립 Fabric JAR 8모듈 (`:suit-core` ← `:suit-social` / `:suit-zone` / `:suit-combat` / `:suit-economy` / `:suit-vessel-core` / `:suit-mothership` ← `:suit-exosuit` + 테스트 전용 `:suit-integration-tests`, 루트 패키지 `prd.minecraft.suit` — 상세 모듈 지도는 [STRUCTURE.md](STRUCTURE.md) 참조)
 
 ---
 
@@ -22,12 +22,12 @@
 코드를 수정하거나 설계를 제안하기 전에 아래 순서대로 문서를 읽고 현재 상태를 파악합니다.
 
 1. **모든 작업 공통**:
-   - `STRUCTURE.md` (5모듈 DAG·핵심 파일·빌드/테스트 명령 1장 요약)
+   - `STRUCTURE.md` (8모듈 독립 JAR DAG·핵심 파일·빌드/테스트 명령 1장 요약)
    - `.agent/memory/context.md` (현재 구현 및 검증 상태)
    - `.agent/plans/roadmap.md` (단계별 로드맵 및 남은 태스크)
-   - `.agent/architecture.md` (인증·스레드·트랜잭션·스키마 경계)
-2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 / 보호구역 / 전투 작업**:
-   - `.agent/invariants.md` (36개 `INV-*` 불변조건 및 추적표)
+   - `.agent/architecture.md` (인증·스레드·트랜잭션·스키마·모듈 경계)
+2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 / 보호구역 / 전투 / 모듈 작업**:
+   - `.agent/invariants.md` (39개 `INV-*` 불변조건 및 추적표)
    - `.agent/testing.md` (DoD 및 필수 동시성 테스트 트리거)
    - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 감사 기준선 및 전 항목 해결 이력)
    - `.agent/audit/2026-12-03-full-codebase-audit.md` (5모듈 전수 감사 57건 — 5인 검증 게이트 + Victory Audit 기준선 및 전 항목 57/57 해결 이력)
@@ -50,7 +50,7 @@
    - 잔고, 주문, 체결, 에스크로, 정산, 슈트 상태의 최종 진실은 PostgreSQL입니다.
    - 인메모리 Mutex는 최적화 수단일 뿐이며, 최종 동시성 경계는 PostgreSQL 행 잠금(`SELECT ... FOR UPDATE`)과 조건부 갱신입니다.
 2. **스레드 경계 엄수 (`INV-THR-001 ~ 003`)**:
-   - PostgreSQL 및 블로킹 I/O는 절대 Minecraft 서버 스레드에서 실행하지 않고 `Suit.ioScope`(`Dispatchers.IO`)에서 실행합니다.
+   - PostgreSQL 및 블로킹 I/O는 절대 Minecraft 서버 스레드에서 실행하지 않고 `SuitCoreRuntime.ioScope`(`Dispatchers.IO`)에서 실행합니다.
    - 인벤토리·플레이어·월드·GUI 상태 조회 및 변경은 반드시 서버 스레드(`server.execute`)에서만 수행하며, 비동기 즉시 지급 시 동일 플레이어 세션을 재검증합니다.
 3. **신원 및 오프라인 동등성 (`INV-IDN-001 ~ 004`)**:
    - 행위자 UUID는 서버 측 인증 플레이어(`ServerCommandSource.playerOrThrow`)에서만 유도하며, 주문·정산 소유권은 DB 쿼리 조건에서 항상 재검증합니다.
@@ -61,8 +61,8 @@
 5. **즉시 거래 규칙 (`INV-INST-001 ~ 005`)**:
    - 즉시 구매는 전체 요청량이 메인 인벤토리 36칸에 수용 가능한지 DB 변경 전에 사전 검사하며, 용량 부족을 이유로 자동 부분 구매로 전환하지 않습니다.
    - 체결 후 레이스로 미지급된 잔여분은 드롭하지 않고 `AVAILABLE` 정산으로 보존합니다.
-6. **스키마 변경 안전성**:
-   - 스키마 버전 관리는 `Flyway` (`<module>/src/main/resources/db/migration/V*__*.sql`)로 일원화합니다 (`ADR-007`). `SchemaUtils.create`는 버전 마이그레이션 도구가 아니므로 사용하지 않으며, 기존 제약 변경이나 비호환 스키마 변경은 반드시 새 버전 마이그레이션과 명시적 롤백 SQL 계획을 먼저 작성합니다.
+6. **스키마 변경 안전성 (`INV-MOD-002`)**:
+   - 스키마 버전 관리는 모듈별 독립 `Flyway` (`<module>/src/main/resources/db/migration/<domain>/V*__*.sql`, 전용 `flyway_history_<domain>`)로 일원화합니다 (`ADR-007`, `ADR-017`). `SchemaUtils.create`는 버전 마이그레이션 도구가 아니므로 사용하지 않으며, 기존 제약 변경이나 비호환 스키마 변경은 반드시 새 버전 마이그레이션과 명시적 롤백 SQL 계획(`db/rollback/<domain>/`)을 먼저 작성합니다.
 
 ---
 

@@ -1,40 +1,51 @@
 # Suit Project Structure Map
 
-> 새 대화/에이전트 세션이 전체 트리를 헤매지 않고 5모듈 구조·진입점·빌드/테스트 명령을 즉시 파악하기 위한 1장 요약 지도입니다.
+> 새 대화/에이전트 세션이 전체 트리를 헤매지 않고 **3계층 독립 Fabric JAR 8모듈 구조**·진입점·빌드/테스트 명령을 즉시 파악하기 위한 1장 요약 지도입니다.
 > 프로젝트 규칙 원본은 [AGENTS.md](AGENTS.md), 현재 활성 상태는 [.agent/memory/context.md](.agent/memory/context.md)를 참조합니다.
 
 ---
 
-## 1. Gradle 5모듈 단방향 DAG (`ADR-014` / `ADR-016`)
+## 1. 3계층 독립 Fabric JAR 모듈 DAG (`Phase 3M` 완료 — `ADR-017`)
 
 ```text
-:core-design  ←  :social  ←  :zone-protection  ←  :combat-ballistics  ←  :suit-game
+                       ┌─► :suit-economy
+                       │
+:suit-core ────────────┼─► :suit-social ──► :suit-zone ──► :suit-combat ──► :suit-exosuit
+  (7대 Core API,       │                               └──► :suit-vessel-core ──► :suit-mothership
+   JiJ 12 JARs)        └─► (예정: :suit-storage, :suit-research, :suit-news-quest, :suit-construction, :suit-robotics, ...)
+
++ 테스트 전용 크로스모듈 하네스: :suit-integration-tests (JAR 미배포)
 ```
 
-하위 모듈은 절대 `:suit-game`에 의존하지 않으며, 통합은 포트/SPI(`GuildDisbandGuard`, `ZoneEvictionHandler`, `ShieldBatteryCostProvider`, `ZoneDuelVerifier` 등)로 수행합니다.
+- **Zero Split Packages & Fabric 네이티브 독립 JAR**: 각 프로덕션 모듈은 고유 `fabric.mod.json`(`entrypoints["suit:module"]`), `META-INF/services/prd.minecraft.suit.core.module.SuitModuleBootstrap`, 전용 패키지, 전용 Mixin JSON을 소유하며, `:suit-economy`와 `:suit-exosuit` 간 컴파일·런타임 의존성이 0건입니다(`INV-MOD-001`).
+- **모듈별 독립 Flyway 히스토리**: 각 DB 소유 모듈은 `db/migration/<domain>/` + `db/rollback/<domain>/` + 전용 `flyway_history_<domain>` 테이블을 독립 운영하며, 기존 레거시 `flyway_schema_history`(`V8.4`) DB는 `LegacyFlywayMigrationBridge`가 무손실 baseline 전환합니다(`INV-MOD-002`).
 
-| 모듈 | 상태 | Flyway 마이그레이션 | 핵심 파일 & 책임 |
-|---|---|---|---|
-| **`:core-design`** | 완료 | `V1` (`users`) | `DatabaseConfig`, `DatabaseManager`, `UsersTable`, `UserRepository`, `ServerSessionGuard`, `CoreDesignModule` |
-| **`:social`** | 완료 (Stage 1 + 감사 하드닝) | `V7`, `V7_1`, `V8_2` (+rollback) | `SocialModels`(친구·차단·파티·길드 RBAC·초대·외교·용병), `PartyManager`, `SocialSnapshotCache`, `SocialIffResolver`, `SocialService`(`GuildDisbandGuard` SPI), `SocialRuntime` |
-| **`:zone-protection`** | 완료 (Stage 2 + 감사 하드닝) | `V8`, `V8_3` (+rollback) | `ZoneModels`(5상태 머신·`ZoneShieldDamageKind`·`shield_epoch`), `ZoneGeometry`(4종 형상), `ZoneShieldEvaluator`, `ZoneShieldCombatEngine`(무잠금 20 TPS 실드), `ZoneSnapshotCache`(O(1) 청크 인덱스), `ZonePolicyEvaluator`, `ZoneService`, `ZoneRuntime` |
-| **`:combat-ballistics`** | 스캐폴딩 (Stage 3 대기) | 예정 `V9` | `CombatBallisticsModule` (TaCZ 기반 서버사이드 탄도 물리·재장전·ADS·부착물 예정) |
-| **`:suit-game`** | 활성 통합 모듈 | `V2`~`V6`, `V8_1`, `V8_4` (+rollback `V4`~`V6`, `V8_1`, `V8_4`) | Fabric 진입점 `Suit`(JiJ 16 JAR), 경제/바자, 슈트/무기고/암호키, 구역 집행·24종 Mixin, 명령어, `sgui` |
+| 모듈 | 계층 | 상태 | 독립 Flyway (`flyway_history_*`) | Mixin | 핵심 파일 & 책임 |
+|---|---|---|---|---|---|
+| **`:suit-core`** | **Core** | 완료 | `core` `V1` (+rollback) (`users`, `system_parameters`, `parameter_audit_log`) | `suit-core.mixins.json` (`CoreCombatTagMixin` 1종) | `SuitCoreRuntime`/`SuitCoreMod`, 7대 API(`SuitModuleApi`·`SuitEventBus`·`SuitContentRegistry`·`DatabaseManager`/`LegacyFlywayMigrationBridge`·`StaleDeliveryMonitor`·`SuitPermissionApi`·`SuitEconomyApi`·`SuitGuiApi`), `DynamicParameterRegistry`, `InventoryDelivery`, `CombatTagTracker`, `ServerSessionGuard`, `/balance`, `/suitcore config`, **JiJ 12 JAR 번들** |
+| **`:suit-social`** | **Service** | 완료 | `social` `V1~V3` (+rollback) | 없음 | `SocialModuleBootstrap`(`SuitPermissionApi` 구현), `SocialModels`(친구·차단·파티·길드 RBAC·2단계 초대·외교·용병), `PartyManager`, `SocialSnapshotCache`, `SocialIffResolver`, `SocialService`(`GuildDisbandGuard` SPI), `SocialRuntime` |
+| **`:suit-zone`** | **Service** | 완료 | `zone` `V1~V2` (+rollback) | `suit-zone.mixins.json` (`Zone*Mixin` **19종**) | `ZoneModuleBootstrap`(`SuitOwnershipApi` 구현·`ZoneSuitEnforcementHook` 선택 SPI), `ZoneModels`(5상태 머신·`shield_epoch`), `ZoneGeometry`, `ZoneShieldEvaluator`, `ZoneShieldCombatEngine`, `ZoneSnapshotCache`, `ZonePolicyEvaluator`, `ZoneService`, `ZoneEnforcementController`, `/zone` |
+| **`:suit-combat`** | **Service** | Stage 3 대기 | 예정 `combat` `V1` | 예정 | `CombatModuleBootstrap`, `CombatBallisticsModule` (TaCZ 기반 통합 서버사이드 탄도 물리·재장전·ADS·부착물 예정) |
+| **`:suit-economy`** | **Service** | 완료 | `economy` `V1~V2` (+rollback) | 없음 | `EconomyModuleBootstrap`(`StaleDeliveryAuditor` 등록), `BazaarService`, `BazaarCoordinator`, `BazaarItemResolver`, `BazaarReadGuard`, `LazyStorageFeeCalculator`, `BazaarCommand`(`/bazaar`), `BazaarMarketGui`, `BazaarSettlementGui` (`GuiBeforeOpenEvent` 발행 — `suit-exosuit` 무의존) |
+| **`:suit-vessel-core`** | **Service** | 골격 완료 | 없음 (Phase 3B 예정) | 없음 | `VesselCoreBootstrap`, `VesselCoreModule` (공통 함선/모선 가상 안전구역 브릿지·함선 포트 기반) |
+| **`:suit-mothership`** | **Service** | 골격 완료 | 없음 (Phase 3B 예정) | 없음 | `MothershipModuleBootstrap`, `MothershipSafezone` (좌표 기반 모선 안전구역·모선 허브 마운트 기반) |
+| **`:suit-exosuit`** | **Feature** | 완료 | `exosuit` `V1~V3` (+rollback) | `suit-exosuit.mixins.json` (**5종**: `ArmorSlotCipher`, `EquippableSwap`, `ExosuitDamageMitigation`, `ServerGamePacketListenerCombat`, `ServerPlayerDeath`) | `ExosuitModuleBootstrap`(`ZoneSuitEnforcementHook`·`GuiBeforeOpenEvent`·`StaleDeliveryAuditor` 2종 등록), `SuitService`, `SuitArmoryService`, `ArmoryCommitCoordinator`, `ArmoryWorkbenchSession`/`WorkbenchEscrow`, `SuitFlightController`, `SuitCombatModeController`, `SuitWeaponController`, `SuitDefenseMitigation`, `SuitDeathListener`, `SuitCarrierCodec`, `SuitCipherOperations`, `SuitArmoryGui`, `/suit`(+`/suit config` 위임 마운트 — `suit-economy` 무의존) |
+| **`:suit-integration-tests`** | **Test-Only** | 활성 | — (JAR 미배포) | — | 크로스모듈 통합·동시성·보안 회귀 및 `ModularJarArchitectureIntegrationTest` (`INV-MOD-001 ~ 003`, 레거시 V8.4 브릿지 포함) |
 
 ---
 
-## 2. `:suit-game` 주요 패키지 (`suit-game/src/main/kotlin/prd/minecraft/suit/`)
+## 2. 패키지 구조 (`prd.minecraft.suit.*`, 0 Split Packages)
 
-| 패키지 | 핵심 파일 | 역할 |
+| 패키지 루트 | 소유 모듈 | 역할 |
 |---|---|---|
-| 루트 | `Suit.kt` | Fabric `ModInitializer`, `Suit.ioScope`, 서버 수명주기/레지스트리 부트스트랩 |
-| `bazaar/` | `BazaarService.kt`, `BazaarCoordinator.kt`, `BazaarReadGuard.kt`, `InventoryDelivery.kt`, `StaleDeliveryMonitor.kt`, `LazyStorageFeeCalculator.kt` | 바자 지정가/즉시 체결, 에스크로, 3단계 정산(`AVAILABLE→DELIVERING→DELIVERED`), 지연 보관료 |
-| `exosuit/` | `SuitService.kt`, `SuitArmoryService.kt`, `ArmoryCommitCoordinator.kt`, `ArmoryWorkbenchSession.kt`, `SuitFlightController.kt`, `SuitCombatModeController.kt`, `SuitWeaponController.kt`, `SuitDefenseMitigation.kt`, `SuitDeathListener.kt`, `SuitCarrierCodec.kt`, `SuitCipherOperations.kt` | 슈트 캐리어 NBT, 물리 코어/부품/무기고 워크벤치, Impulse 비행, 가상 전투 핫바(`웅크리기+F`), 암호화 키, 사망 드롭 |
-| `world/` | `ZoneEnforcementController.kt`, `MothershipSafezone.kt` | 구역 정책 집행, 실시간 실드 `ServerBossEvent`, 가상 모선 안전구역 브릿지 |
-| `mixin/` | 기존 5종(`ArmorSlotCipher`, `EquippableSwap`, `LivingEntityHurt`, `ServerGamePacketListenerCombat`, `ServerPlayerDeath`) + 구역 방어 19종(`Zone*Mixin`) | 암호키 착용 차단, 전투 핫바/피격/사망 후킹, 폭발·피스톤·액체·호퍼·드로퍼·크래프터·텔레포트·아이템 줍기/드롭·위더/낙하블록/스펀지·`WITHDRAW_ONLY` 경계 방어 |
-| `command/` | `BalanceCommand`, `BazaarCommand`, `SuitCommand`(+`Armory`/`Blueprint`/`Cipher`/`Config` 서브커맨드), `ZoneCommand` | 서버 측 명령어 (`ServerCommandSource.playerOrThrow` 기반 신원 유도) |
-| `gui/` | `BazaarMarketGui`, `BazaarSettlementGui`, `SuitArmoryGui` | Polymer / `sgui` 서버사이드 UI |
-| `config/` / `event/` | `DynamicParameterRegistry`, `PlayerJoinListener` | DB 기반 동적 파라미터(`AtomicReference` 무잠금 스냅샷), 접속 시 유저 행 보장 |
+| `prd.minecraft.suit.{core,database,config,thread}` | `:suit-core` | 런타임 부트스트랩, 7대 Core API, DB/Flyway/레거시 브릿지, 동적 파라미터, 스레드/세션 가드, `CoreCombatTagMixin`, `/balance`, `/suitcore config` |
+| `prd.minecraft.suit.social` | `:suit-social` | 소셜 그래프, 길드 RBAC/외교/용병, 무잠금 O(1) IFF, `SuitPermissionApi` |
+| `prd.minecraft.suit.zone{,.world,.command,.mixin}` | `:suit-zone` | 계층형 3D 구역, 프로토스 플라즈마 방어막, `ZoneEnforcementController`, `/zone`, 19종 경계 방어 Mixin |
+| `prd.minecraft.suit.combat` | `:suit-combat` | 통합 서버사이드 탄도 전투 서비스(Stage 3 착수 대상) |
+| `prd.minecraft.suit.bazaar{,.command,.gui}` | `:suit-economy` | 바자 지정가/즉시 체결, 에스크로, 3단계 정산함, 지연 보관료, `/bazaar`, `sgui` |
+| `prd.minecraft.suit.vessel` | `:suit-vessel-core` | 공통 함선 코어·가상 안전구역 브릿지 기반 |
+| `prd.minecraft.suit.mothership` | `:suit-mothership` | 모선 안전구역 및 모선 공용 허브 기반 |
+| `prd.minecraft.suit.exosuit{,.command,.gui,.mixin}` | `:suit-exosuit` | 슈트 캐리어/코어/부품/무기고 워크벤치, 전투 핫바, 암호키, 사망 드롭, `/suit`, `SuitArmoryGui`, 5종 슈트 Mixin |
 
 ---
 
@@ -42,23 +53,23 @@
 
 ### 코드 탐색 (`scripts/code_map.py`)
 ```bash
-python3 scripts/code_map.py summary                  # 5모듈 파일·라인·심볼 요약
+python3 scripts/code_map.py summary                  # 8+1 모듈 파일·라인·SQL 요약
 python3 scripts/code_map.py outline <파일경로>        # 단일 파일의 class/object/fun 아웃라인
 python3 scripts/code_map.py symbol <심볼명>           # 선언 위치 검색 (부분 일치 지원)
 python3 scripts/code_map.py usages <심볼명>           # 모듈 전체 참조 위치 검색
 python3 scripts/code_map.py invariants [필터]         # .agent/invariants.md 추적표 조회
 ```
 
-### 빌드 & 테스트
+### 빌드 · 테스트 · 8모듈 독립 JAR 검증
 ```bash
-# 단위 테스트 + 전체 빌드 (통합 테스트는 SUIT_TEST_DB_* 미설정 시 skip → 미검증 처리)
-./gradlew test build --no-daemon
+# 단위 테스트 + 전체 빌드 + 8개 독립 JAR 조립/검증 (build/distributions/modules/)
+./gradlew test build assembleModules verifyModuleJars --no-daemon
 
-# 격리 테스트 DB 포함 전체 검증 (개발/운영 SUIT_DB_* 사용 금지)
+# 격리 테스트 DB 포함 전체 DoD 검증 (개발/운영 SUIT_DB_* 사용 금지)
 SUIT_TEST_DB_URL="jdbc:postgresql://localhost:5432/suit_test" \
 SUIT_TEST_DB_USER="suit_test" \
 SUIT_TEST_DB_PASSWORD="..." \
-./gradlew test build --no-daemon --rerun-tasks
+./gradlew test build assembleModules verifyModuleJars --no-daemon --rerun-tasks --warning-mode=summary
 
 # 커밋 전 공백·충돌 마커 검사
 git diff --check
@@ -69,8 +80,8 @@ git diff --check
 ## 4. `.agent/` 핵심 문서 인덱스
 
 - **항상 먼저 읽기**: `.agent/memory/context.md` · `.agent/plans/roadmap.md` · `.agent/architecture.md`
-- **불변조건·검증**: `.agent/invariants.md` (36개 `INV-*` 추적표) · `.agent/testing.md`
+- **불변조건·검증**: `.agent/invariants.md` (39개 `INV-*` 추적표) · `.agent/testing.md`
 - **활성 계획서**: `.agent/plans/platform_foundation_plan.md` · `.agent/plans/phase3a_redesign_plan.md`
-- **차기 확장 아키텍처·기능 스펙 (`ADR-017 ~ ADR-019`)**: `.agent/specs/modular_jar_architecture_spec.md` (`Phase 3M` Core 1 + Service 10 + Feature 5 = 표준 16모듈 독립 JAR 전환) · `.agent/specs/expansion_systems_spec.md` (Storage · Mothership/Research · News/Quest · Construction · Robotics)
+- **아키텍처·확장 기능 스펙 (`ADR-017 ~ ADR-019`)**: `.agent/specs/modular_jar_architecture_spec.md` (3계층 독립 JAR 아키텍처 — 기존 8모듈 전환 완료) · `.agent/specs/expansion_systems_spec.md` (Storage · Mothership/Research · News/Quest · Construction · Robotics)
 - **Git 규칙**: `.agent/git/workflow.md` (`main`/`develop` 직접 커밋 금지)
 - **아카이브 (필요 시만)**: `.agent/history/phases.md` · `.agent/history/decisions_archive.md` · `.agent/history/plans/`

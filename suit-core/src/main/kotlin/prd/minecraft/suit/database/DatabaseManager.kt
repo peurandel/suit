@@ -1,0 +1,349 @@
+package prd.minecraft.suit.database
+
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.flywaydb.core.Flyway
+import org.flywaydb.core.api.configuration.FluentConfiguration
+import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
+import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import org.slf4j.LoggerFactory
+import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.module.ModuleMigrationSpec
+import prd.minecraft.suit.core.module.SuitModuleRegistry
+import prd.minecraft.suit.thread.ServerSessionGuard
+import java.io.Closeable
+import java.sql.Connection
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import javax.sql.DataSource
+
+/**
+ * One-time idempotent bridge upgrading existing legacy single-history (`flyway_schema_history` V1..V8_4)
+ * databases to per-module Flyway history tables (`flyway_history_<module>`) without touching data (`ADR-017`, `INV-MOD-002`).
+ */
+object LegacyFlywayMigrationBridge {
+    private val logger = LoggerFactory.getLogger(LegacyFlywayMigrationBridge::class.java)
+    const val REQUIRED_LEGACY_VERSION: String = "8.4"
+    const val LEGACY_HISTORY_TABLE: String = "flyway_schema_history"
+
+    fun baselineLegacyModulesIfNeeded(
+        dataSource: DataSource,
+        schema: String?,
+        specs: List<ModuleMigrationSpec>
+    ): Int {
+        dataSource.connection.use { conn ->
+            val targetSchema = resolveTargetSchema(conn, schema)
+            if (!tableExists(conn, targetSchema, LEGACY_HISTORY_TABLE)) {
+                return 0
+            }
+
+            val pendingLegacySpecs = specs.filter { spec ->
+                spec.legacyBaselineVersion != null &&
+                    !tableExists(conn, targetSchema, spec.historyTable)
+            }
+            if (pendingLegacySpecs.isEmpty()) {
+                return 0
+            }
+
+            if (!hasLegacyVersionApplied(conn, targetSchema, REQUIRED_LEGACY_VERSION)) {
+                throw IllegalStateException(
+                    "Legacy '$LEGACY_HISTORY_TABLE' detected in schema '$targetSchema' without completed version $REQUIRED_LEGACY_VERSION; " +
+                        "aborting per-module Flyway bridge fail-closed to prevent schema corruption."
+                )
+            }
+
+            var baselined = 0
+            for (spec in pendingLegacySpecs) {
+                val allLegacyTablesPresent = spec.requiredLegacyTables.isNotEmpty() &&
+                    spec.requiredLegacyTables.all { tbl -> tableExists(conn, targetSchema, tbl) }
+                if (!allLegacyTablesPresent) {
+                    // Module tables were not part of the legacy schema (e.g. newly added optional JAR):
+                    // let normal Flyway migrate() execute V1 forward cleanly.
+                    continue
+                }
+                val baselineVersion = spec.legacyBaselineVersion!!
+                val flyway = configureModuleFlyway(dataSource, schema, spec)
+                    .baselineVersion(baselineVersion)
+                    .baselineDescription("Baselined from legacy $LEGACY_HISTORY_TABLE V$REQUIRED_LEGACY_VERSION")
+                    .load()
+                flyway.baseline()
+                baselined++
+                logger.info(
+                    "LegacyFlywayMigrationBridge baselined module '{}' table '{}' at V{} (schema={})",
+                    spec.moduleId,
+                    spec.historyTable,
+                    baselineVersion,
+                    targetSchema
+                )
+            }
+            return baselined
+        }
+    }
+
+    internal fun configureModuleFlyway(
+        dataSource: DataSource,
+        schema: String?,
+        spec: ModuleMigrationSpec
+    ): FluentConfiguration {
+        val cfg = Flyway.configure()
+            .dataSource(dataSource)
+            .table(spec.historyTable)
+            .locations(spec.location)
+            // Independent per-module history tables share one PostgreSQL schema; baseline at V0
+            // when a module's history table is first created on a schema already populated by suit-core,
+            // so V1..Vn execute cleanly while LegacyFlywayMigrationBridge handles legacy V8.4 schemas first.
+            .baselineOnMigrate(true)
+            .baselineVersion("0")
+        if (!schema.isNullOrBlank()) {
+            cfg.schemas(schema)
+                .defaultSchema(schema)
+                .createSchemas(true)
+        }
+        return cfg
+    }
+
+    private fun resolveTargetSchema(conn: Connection, configuredSchema: String?): String {
+        if (!configuredSchema.isNullOrBlank()) return configuredSchema
+        conn.createStatement().use { stmt ->
+            stmt.executeQuery("SELECT current_schema()").use { rs ->
+                return if (rs.next()) rs.getString(1) ?: "public" else "public"
+            }
+        }
+    }
+
+    private fun tableExists(conn: Connection, schema: String, tableName: String): Boolean {
+        conn.prepareStatement(
+            """
+            SELECT 1
+            FROM information_schema.tables
+            WHERE table_schema = ? AND table_name = ?
+            LIMIT 1
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setString(1, schema)
+            stmt.setString(2, tableName)
+            stmt.executeQuery().use { rs -> return rs.next() }
+        }
+    }
+
+    private fun hasLegacyVersionApplied(conn: Connection, schema: String, version: String): Boolean {
+        val qualified = "\"${schema.replace("\"", "\"\"")}\".\"$LEGACY_HISTORY_TABLE\""
+        conn.prepareStatement(
+            "SELECT 1 FROM $qualified WHERE version = ? AND success = TRUE LIMIT 1"
+        ).use { stmt ->
+            stmt.setString(1, version)
+            stmt.executeQuery().use { rs -> return rs.next() }
+        }
+    }
+}
+
+/**
+ * Owns a PostgreSQL HikariCP pool, per-module Flyway migration lifecycle (`ADR-017`), and Exposed Database handle.
+ */
+class DatabaseHandle private constructor(
+    private val dataSource: HikariDataSource,
+    val database: Database,
+    val schema: String?
+) : Closeable {
+    private val open = AtomicBoolean(true)
+
+    val isOpen: Boolean
+        get() = open.get() && !dataSource.isClosed
+
+    /**
+     * Executes a database transaction on Dispatchers.IO (INV-THR-001).
+     */
+    suspend fun <T> dbQuery(block: JdbcTransaction.() -> T): T {
+        ServerSessionGuard.checkNotOnBoundServerThread("DatabaseHandle.dbQuery")
+        return withContext(Dispatchers.IO) {
+            check(isOpen) { "DatabaseHandle is closed" }
+            transaction(database) {
+                block()
+            }
+        }
+    }
+
+    override fun close() {
+        if (open.compareAndSet(true, false)) {
+            dataSource.close()
+        }
+    }
+
+    companion object {
+        private val logger = LoggerFactory.getLogger(DatabaseHandle::class.java)
+
+        fun connect(
+            config: DatabaseConfig,
+            runMigrations: Boolean = true,
+            migrationSpecs: List<ModuleMigrationSpec>? = null
+        ): DatabaseHandle {
+            val hikariConfig = HikariConfig().apply {
+                jdbcUrl = config.jdbcUrl
+                username = config.username
+                password = config.password
+                maximumPoolSize = config.maxPoolSize
+                poolName = "suit-pg-pool"
+                isAutoCommit = false
+                connectionTimeout = 10_000L
+                addDataSourceProperty("connectTimeout", "10")
+                addDataSourceProperty("socketTimeout", "30")
+                addDataSourceProperty("options", "-c statement_timeout=25000")
+                if (!config.schema.isNullOrBlank()) {
+                    // Use PostgreSQL startup-packet currentSchema so search_path is session-scoped
+                    // and cannot be rolled back by isAutoCommit = false transactions.
+                    addDataSourceProperty("currentSchema", config.schema)
+                }
+            }
+
+            val dataSource = HikariDataSource(hikariConfig)
+            try {
+                if (runMigrations) {
+                    val resolvedSpecs = migrationSpecs ?: resolveActiveMigrationSpecs()
+                    migrateModules(dataSource, config.schema, resolvedSpecs)
+                }
+
+                val database = Database.connect(dataSource)
+                return DatabaseHandle(dataSource, database, config.schema)
+            } catch (ex: Throwable) {
+                dataSource.close()
+                throw ex
+            }
+        }
+
+        private fun resolveActiveMigrationSpecs(): List<ModuleMigrationSpec> {
+            val registered = SuitCoreRuntime.registry.migrationSpecsInOrder()
+            if (registered.isNotEmpty()) {
+                return registered
+            }
+            return SuitModuleRegistry.discoverFromEnvironment().mapNotNull { it.migrationSpec }
+        }
+
+        internal fun migrateModules(
+            dataSource: DataSource,
+            schema: String?,
+            specs: List<ModuleMigrationSpec>
+        ) {
+            if (specs.isEmpty()) return
+            // Ensure schema exists before probing legacy history table when custom schema is configured.
+            if (!schema.isNullOrBlank()) {
+                val safeSchema = schema.replace("\"", "\"\"")
+                dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.execute("CREATE SCHEMA IF NOT EXISTS \"$safeSchema\"")
+                    }
+                    if (!conn.autoCommit) conn.commit()
+                }
+            }
+
+            LegacyFlywayMigrationBridge.baselineLegacyModulesIfNeeded(dataSource, schema, specs)
+
+            for (spec in specs) {
+                val result = LegacyFlywayMigrationBridge
+                    .configureModuleFlyway(dataSource, schema, spec)
+                    .load()
+                    .migrate()
+                logger.info(
+                    "Flyway module '{}' migrated (historyTable={}, executed={}, targetVersion={}, schema={})",
+                    spec.moduleId,
+                    spec.historyTable,
+                    result.migrationsExecuted,
+                    result.targetSchemaVersion,
+                    schema ?: "default"
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Runtime singleton managing the active server PostgreSQL connection (`ADR-017` Persistent Data API).
+ */
+object DatabaseManager {
+    private val logger = LoggerFactory.getLogger(DatabaseManager::class.java)
+    private val activeHandle = AtomicReference<DatabaseHandle?>(null)
+
+    val isReady: Boolean
+        get() = activeHandle.get()?.isOpen == true
+
+    fun handleOrNull(): DatabaseHandle? = activeHandle.get()?.takeIf { it.isOpen }
+
+    fun publishHandle(newHandle: DatabaseHandle, config: DatabaseConfig? = null) {
+        val previous = activeHandle.getAndSet(newHandle)
+        if (previous !== newHandle) {
+            previous?.close()
+        }
+        if (config != null) {
+            logger.info(
+                "Suit PostgreSQL database is ready (mode={}, url={}, user={}, schema={})",
+                config.mode,
+                config.redactedJdbcUrl,
+                config.username,
+                config.schema ?: "default"
+            )
+        }
+    }
+
+    fun connect(
+        config: DatabaseConfig,
+        runMigrations: Boolean = true,
+        migrationSpecs: List<ModuleMigrationSpec>? = null
+    ): DatabaseHandle {
+        val newHandle = DatabaseHandle.connect(config, runMigrations, migrationSpecs)
+        publishHandle(newHandle, config)
+        return newHandle
+    }
+
+    /**
+     * Opens a PostgreSQL handle from environment variables without publishing it to [activeHandle] yet,
+     * allowing callers to preload registries before exposing the DB handle to runtime requests (M-9).
+     * When [failFastOnProd] is true and `SUIT_ENV=prod` (or invalid profile) is configured, configuration
+     * or connection errors are rethrown instead of silently disabling persistence (Audit A-05).
+     */
+    fun openHandleFromEnv(
+        env: Map<String, String> = System.getenv(),
+        failFastOnProd: Boolean = false,
+        migrationSpecs: List<ModuleMigrationSpec>? = null
+    ): Pair<DatabaseHandle, DatabaseConfig>? {
+        val config = try {
+            DatabaseConfig.fromEnv(env)
+        } catch (ex: IllegalArgumentException) {
+            logger.error("Invalid Suit PostgreSQL configuration: {}", ex.message)
+            if (failFastOnProd) throw ex
+            return null
+        } catch (ex: IllegalStateException) {
+            logger.error("Invalid Suit PostgreSQL configuration: {}", ex.message)
+            if (failFastOnProd) throw ex
+            return null
+        }
+        if (config == null) {
+            logger.warn("SUIT_DB_PASSWORD is not configured; PostgreSQL persistence is disabled until configured.")
+            return null
+        }
+        return try {
+            DatabaseHandle.connect(config, runMigrations = true, migrationSpecs = migrationSpecs) to config
+        } catch (ex: Exception) {
+            logger.error("Failed to initialize Suit PostgreSQL connection", ex)
+            if (failFastOnProd && config.mode == SuitEnvironmentMode.PROD) {
+                throw IllegalStateException("Production mode failed to connect to PostgreSQL: ${ex.message}", ex)
+            }
+            null
+        }
+    }
+
+    fun connectFromEnv(env: Map<String, String> = System.getenv()): Boolean {
+        val opened = openHandleFromEnv(env, failFastOnProd = false) ?: return false
+        publishHandle(opened.first, opened.second)
+        return true
+    }
+
+    fun shutdown() {
+        val handle = activeHandle.getAndSet(null)
+        if (handle != null) {
+            logger.info("Closing Suit PostgreSQL connection pool")
+            handle.close()
+        }
+    }
+}

@@ -1,0 +1,95 @@
+package prd.minecraft.suit.social
+
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
+import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.core.event.PlayerDisconnectedEvent
+import prd.minecraft.suit.core.event.PlayerJoinedEvent
+import prd.minecraft.suit.core.module.ModuleMigrationSpec
+import prd.minecraft.suit.core.module.ModuleTier
+import prd.minecraft.suit.core.module.SuitModuleBootstrap
+import prd.minecraft.suit.core.module.SuitModuleContext
+import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.permission.SuitPermissionApi
+import prd.minecraft.suit.database.DatabaseHandle
+import java.util.UUID
+
+/**
+ * Marker metadata for the `:suit-social` Service JAR module (`ADR-014`, `ADR-015`, `ADR-017`).
+ */
+object SocialModule {
+    const val MODULE_ID: String = "suit-social"
+
+    val requiredModules: List<String> = listOf(CoreModuleBootstrap.MODULE_ID)
+
+    val MIGRATION_SPEC = ModuleMigrationSpec(
+        moduleId = MODULE_ID,
+        historyTable = "flyway_history_social",
+        location = "classpath:db/migration/social",
+        legacyBaselineVersion = "3",
+        requiredLegacyTables = listOf(
+            "guilds",
+            "guild_roles",
+            "guild_members",
+            "guild_diplomacy",
+            "guild_diplomacy_proposals",
+            "guild_mercenary_contracts",
+            "guild_invitations",
+            "social_friends",
+            "social_blocks"
+        )
+    )
+}
+
+/**
+ * Fabric `suit:module` entrypoint for `:suit-social` (`ADR-017`).
+ */
+class SocialModuleBootstrap : SuitModuleBootstrap {
+    override val moduleId: String = SocialModule.MODULE_ID
+    override val tier: ModuleTier = ModuleTier.SERVICE
+    override val requiredModules: List<String> = SocialModule.requiredModules
+    override val migrationSpec: ModuleMigrationSpec = SocialModule.MIGRATION_SPEC
+    override val failClosedInProdOnPreloadFailure: Boolean = true
+
+    override fun onInitialize(context: SuitModuleContext) {
+        context.capabilities.registerCapability<SuitPermissionApi>(object : SuitPermissionApi {
+            override fun areCombatAllies(actorUuid: UUID, targetUuid: UUID): Boolean =
+                SocialRuntime.iffResolver.resolve(actorUuid, targetUuid, IffContext.COMBAT_DAMAGE).friendlyFireBlocked
+
+            override fun guildIdOf(playerUuid: UUID): UUID? =
+                SocialRuntime.snapshotCache.snapshot().guildIdOf(playerUuid)
+
+            override fun hasGuildPermission(playerUuid: UUID, guildId: UUID, permissionBit: Long): Boolean {
+                val member = SocialRuntime.snapshotCache.snapshot().memberOf(playerUuid) ?: return false
+                if (member.guildId != guildId) return false
+                return member.isLeader || (member.permissionsMask and permissionBit) == permissionBit
+            }
+        })
+
+        context.events.subscribeSync<PlayerJoinedEvent> { ev ->
+            SocialRuntime.partyManager.onPlayerReconnect(ev.playerUuid)
+        }
+        context.events.subscribeSync<PlayerDisconnectedEvent> { ev ->
+            SocialRuntime.partyManager.onPlayerDisconnect(ev.playerUuid)
+        }
+
+        var partyPruneTickCounter = 0
+        ServerTickEvents.END_SERVER_TICK.register {
+            partyPruneTickCounter++
+            if (partyPruneTickCounter >= 20) {
+                partyPruneTickCounter = 0
+                SocialRuntime.partyManager.pruneExpiredDisconnects()
+            }
+        }
+    }
+
+    override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {
+        SocialRuntime.preloadFromDatabase(handle)
+    }
+
+    override fun onServerStoppingAfterDrain(
+        server: net.minecraft.server.MinecraftServer,
+        context: SuitModuleContext
+    ) {
+        SocialRuntime.resetForShutdown()
+    }
+}

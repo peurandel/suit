@@ -1,0 +1,485 @@
+package prd.minecraft.suit
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Test
+import prd.minecraft.suit.bazaar.BazaarService
+import prd.minecraft.suit.bazaar.EconomyModule
+import prd.minecraft.suit.bazaar.EconomyModuleBootstrap
+import prd.minecraft.suit.combat.CombatModuleBootstrap
+import prd.minecraft.suit.config.DynamicParameterRegistry
+import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.core.SuitBootstrapOutcome
+import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.event.SuitEventBus
+import prd.minecraft.suit.core.module.CapabilityRegistry
+import prd.minecraft.suit.core.module.ModuleLifecycleState
+import prd.minecraft.suit.core.module.ModuleTier
+import prd.minecraft.suit.core.module.SuitModuleBootstrap
+import prd.minecraft.suit.core.module.SuitModuleContext
+import prd.minecraft.suit.core.module.SuitModuleRegistry
+import prd.minecraft.suit.core.module.getCapabilities
+import prd.minecraft.suit.core.module.getCapability
+import prd.minecraft.suit.core.permission.SuitOwnershipApi
+import prd.minecraft.suit.core.permission.SuitPermissionApi
+import prd.minecraft.suit.core.persistence.StaleDeliveryAuditor
+import prd.minecraft.suit.core.registry.SuitContentRegistry
+import prd.minecraft.suit.database.DatabaseConfig
+import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.LegacyFlywayMigrationBridge
+import prd.minecraft.suit.database.UserRepository
+import prd.minecraft.suit.exosuit.ExosuitModule
+import prd.minecraft.suit.exosuit.ExosuitModuleBootstrap
+import prd.minecraft.suit.exosuit.SuitArmoryService
+import prd.minecraft.suit.exosuit.SuitPartRegistry
+import prd.minecraft.suit.exosuit.SuitService
+import prd.minecraft.suit.mothership.MothershipModuleBootstrap
+import prd.minecraft.suit.social.SocialModule
+import prd.minecraft.suit.social.SocialModuleBootstrap
+import prd.minecraft.suit.vessel.VesselCoreBootstrap
+import prd.minecraft.suit.zone.ZoneModuleBootstrap
+import prd.minecraft.suit.zone.ZoneProtectionModule
+import prd.minecraft.suit.zone.ZoneSuitEnforcementHook
+import java.sql.Connection
+import java.sql.DriverManager
+import java.util.UUID
+
+/**
+ * End-to-end modular JAR architecture invariant verification (`ADR-017`, `INV-MOD-001 ~ 003`):
+ * - `INV-MOD-001`: Optional JAR subset isolation & capability/event decoupling without ClassNotFound/NPE.
+ * - `INV-MOD-002`: Per-module independent Flyway history tables (`flyway_history_<module>`), incremental
+ *   module addition on an existing schema, and zero-data-loss upgrade from legacy single-history V8.4 DB.
+ * - `INV-MOD-003`: Topological DAG cycle/missing-dependency rejection, fail-closed PROD per-module preload
+ *   abort, and cross-module `users FOR NO KEY UPDATE` deadlock-free concurrency.
+ */
+class ModularJarArchitectureIntegrationTest {
+
+    private val schemasToDrop = mutableListOf<String>()
+
+    private fun testDbBaseConfig(): DatabaseConfig? {
+        val url = System.getenv("SUIT_TEST_DB_URL")?.takeIf { it.isNotBlank() } ?: return null
+        val user = System.getenv("SUIT_TEST_DB_USER")?.takeIf { it.isNotBlank() } ?: return null
+        val pass = System.getenv("SUIT_TEST_DB_PASSWORD") ?: return null
+        return DatabaseConfig(jdbcUrl = url, username = user, password = pass, maxPoolSize = 8)
+    }
+
+    private fun newIsolatedSchema(prefix: String): String {
+        val s = "${prefix}_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        schemasToDrop.add(s)
+        return s
+    }
+
+    @AfterEach
+    fun tearDownSchemas() {
+        val cfg = testDbBaseConfig() ?: return
+        if (schemasToDrop.isEmpty()) return
+        DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
+            conn.createStatement().use { stmt ->
+                for (schema in schemasToDrop) {
+                    stmt.execute("DROP SCHEMA IF EXISTS \"$schema\" CASCADE")
+                }
+            }
+        }
+        schemasToDrop.clear()
+        CombatTagTracker.clearAll()
+    }
+
+    private fun createIsolatedContext(): Pair<SuitModuleRegistry, SuitModuleContext> {
+        val reg = SuitModuleRegistry()
+        val caps = CapabilityRegistry()
+        val content = SuitContentRegistry()
+        val events = SuitEventBus { SuitCoreRuntime.ioScope }
+        val ctx = object : SuitModuleContext {
+            override val registry: SuitModuleRegistry = reg
+            override val capabilities: CapabilityRegistry = caps
+            override val events: SuitEventBus = events
+            override val content: SuitContentRegistry = content
+        }
+        return reg to ctx
+    }
+
+    private fun tableExists(cfg: DatabaseConfig, schema: String, tableName: String): Boolean {
+        DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
+            conn.prepareStatement(
+                "SELECT 1 FROM information_schema.tables WHERE table_schema = ? AND table_name = ? LIMIT 1"
+            ).use { stmt ->
+                stmt.setString(1, schema)
+                stmt.setString(2, tableName)
+                stmt.executeQuery().use { return it.next() }
+            }
+        }
+    }
+
+    @Test
+    fun `INV-MOD-001 optional subset boot isolates missing feature modules and full stack wires all SPI hooks`() {
+        // 1. Subset [suit-core, suit-social, suit-zone] boots cleanly WITHOUT suit-exosuit or suit-economy.
+        val (zoneReg, zoneCtx) = createIsolatedContext()
+        val zoneSubset = listOf(CoreModuleBootstrap(), SocialModuleBootstrap(), ZoneModuleBootstrap())
+        val sortedZone = zoneReg.registerAll(zoneSubset)
+        assertEquals(listOf("suit-core", "suit-social", "suit-zone"), sortedZone.map { it.moduleId })
+
+        // Verify optional ZoneSuitEnforcementHook is absent (no exosuit loaded), while permission & ownership SPIs are bound.
+        SocialModuleBootstrap().onInitialize(zoneCtx)
+        ZoneModuleBootstrap().onInitialize(zoneCtx)
+        assertNull(zoneCtx.capabilities.getCapability<ZoneSuitEnforcementHook>())
+        assertNotNull(zoneCtx.capabilities.getCapability<SuitPermissionApi>())
+        assertNotNull(zoneCtx.capabilities.getCapability<SuitOwnershipApi>())
+
+        // Core CombatTagTracker operates independently of suit-exosuit.
+        val fighter = UUID.randomUUID()
+        CombatTagTracker.recordCombatActivity(fighter, 10_000L)
+        assertEquals(10_000L, CombatTagTracker.lastCombatActivityMsOrNull(fighter))
+
+        // 2. Subset [suit-core, suit-economy] boots cleanly WITHOUT suit-exosuit, suit-social, or suit-zone.
+        val (econReg, econCtx) = createIsolatedContext()
+        val econSubset = listOf(CoreModuleBootstrap(), EconomyModuleBootstrap())
+        val sortedEcon = econReg.registerAll(econSubset)
+        assertEquals(listOf("suit-core", "suit-economy"), sortedEcon.map { it.moduleId })
+        EconomyModuleBootstrap().onInitialize(econCtx)
+        val econAuditors = econCtx.capabilities.getCapabilities<StaleDeliveryAuditor>()
+        assertEquals(listOf("bazaar-settlement"), econAuditors.map { it.domainName })
+        assertNull(econCtx.capabilities.getCapability<SuitPermissionApi>())
+
+        // 3. Full 8-module stack sorts cleanly and wires all core/service SPI capabilities.
+        val (fullReg, fullCtx) = createIsolatedContext()
+        val fullStack = listOf(
+            ExosuitModuleBootstrap(),
+            MothershipModuleBootstrap(),
+            EconomyModuleBootstrap(),
+            CombatModuleBootstrap(),
+            VesselCoreBootstrap(),
+            ZoneModuleBootstrap(),
+            SocialModuleBootstrap(),
+            CoreModuleBootstrap()
+        )
+        val sortedFull = fullReg.registerAll(fullStack)
+        assertEquals(8, sortedFull.size)
+        SocialModuleBootstrap().onInitialize(fullCtx)
+        ZoneModuleBootstrap().onInitialize(fullCtx)
+        EconomyModuleBootstrap().onInitialize(fullCtx)
+        MothershipModuleBootstrap().onInitialize(fullCtx)
+        assertNotNull(fullCtx.capabilities.getCapability<SuitPermissionApi>())
+        assertNotNull(fullCtx.capabilities.getCapability<SuitOwnershipApi>())
+        val fullAuditors = fullCtx.capabilities.getCapabilities<StaleDeliveryAuditor>()
+        assertTrue(fullAuditors.any { it.domainName == "bazaar-settlement" })
+    }
+
+    @Test
+    fun `INV-MOD-002 per-module independent Flyway history tables support subset init and incremental module addition`() = runBlocking {
+        val base = testDbBaseConfig()
+        assumeTrue(base != null, "SUIT_TEST_DB_* must be set for PostgreSQL integration verification")
+        val schema = newIsolatedSchema("suit_mod_sub")
+        val cfg = base!!.copy(schema = schema)
+
+        // Phase A: Install ONLY [suit-core, suit-social, suit-zone] on a fresh schema.
+        val phaseASpecs = listOf(
+            CoreModuleBootstrap.MIGRATION_SPEC,
+            SocialModule.MIGRATION_SPEC,
+            ZoneProtectionModule.MIGRATION_SPEC
+        )
+        DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = phaseASpecs).use { handle ->
+            assertTrue(tableExists(cfg, schema, "flyway_history_core"))
+            assertTrue(tableExists(cfg, schema, "flyway_history_social"))
+            assertTrue(tableExists(cfg, schema, "flyway_history_zone"))
+            assertFalse(tableExists(cfg, schema, "flyway_history_economy"))
+            assertFalse(tableExists(cfg, schema, "flyway_history_exosuit"))
+            assertFalse(tableExists(cfg, schema, "bazaar_orders"))
+            assertFalse(tableExists(cfg, schema, "suits"))
+
+            // Core user & dynamic parameters work cleanly without economy/exosuit tables.
+            val userId = UUID.randomUUID()
+            UserRepository(handle).upsertOnJoin(userId, "SubsetPlayer")
+            val snap = DynamicParameterRegistry.loadFromDatabase(handle)
+            assertTrue(snap.safezone.radius > 0.0)
+        }
+
+        // Phase B: Later drop in `suit-economy.jar` + `suit-exosuit.jar` on the SAME existing schema!
+        val phaseBSpecs = phaseASpecs + listOf(
+            EconomyModule.MIGRATION_SPEC,
+            ExosuitModule.MIGRATION_SPEC
+        )
+        DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = phaseBSpecs).use { handle ->
+            assertTrue(tableExists(cfg, schema, "flyway_history_economy"))
+            assertTrue(tableExists(cfg, schema, "flyway_history_exosuit"))
+            assertTrue(tableExists(cfg, schema, "bazaar_orders"))
+            assertTrue(tableExists(cfg, schema, "suits"))
+            assertTrue(tableExists(cfg, schema, "armory_deliveries"))
+
+            // Verify both newly added modules execute live queries cleanly.
+            val player = UUID.randomUUID()
+            val users = UserRepository(handle)
+            users.upsertOnJoin(player, "AddedModulesPlayer")
+            val bazaar = BazaarService(handle)
+            bazaar.creditBalance(player, 200_000L)
+            assertEquals(200_000L, requireNotNull(users.findByUuid(player)).balance)
+            val partLoad = SuitPartRegistry.loadFromDatabaseOrFallback(handle)
+            assertTrue(partLoad.snapshot.allActive().isNotEmpty())
+        }
+    }
+
+    @Test
+    fun `INV-MOD-002 LegacyFlywayMigrationBridge upgrades legacy V8_4 single-history DB without data loss and fails closed if incomplete`() = runBlocking {
+        val base = testDbBaseConfig()
+        assumeTrue(base != null, "SUIT_TEST_DB_* must be set for PostgreSQL integration verification")
+
+        // 1. Fail-closed check: legacy flyway_schema_history exists at version 7 (missing 8.4) -> MUST abort!
+        val incompleteSchema = newIsolatedSchema("suit_leg_bad")
+        DriverManager.getConnection(base!!.jdbcUrl, base.username, base.password).use { conn ->
+            conn.createStatement().use { stmt ->
+                stmt.execute("CREATE SCHEMA \"$incompleteSchema\"")
+                stmt.execute(
+                    """
+                    CREATE TABLE "$incompleteSchema"."${LegacyFlywayMigrationBridge.LEGACY_HISTORY_TABLE}" (
+                        installed_rank INT PRIMARY KEY,
+                        version VARCHAR(50),
+                        description VARCHAR(200) NOT NULL,
+                        type VARCHAR(20) NOT NULL,
+                        script VARCHAR(1000) NOT NULL,
+                        checksum INT,
+                        installed_by VARCHAR(100) NOT NULL,
+                        installed_on TIMESTAMP NOT NULL DEFAULT NOW(),
+                        execution_time INT NOT NULL,
+                        success BOOLEAN NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                stmt.execute(
+                    """
+                    INSERT INTO "$incompleteSchema"."${LegacyFlywayMigrationBridge.LEGACY_HISTORY_TABLE}"
+                    (installed_rank, version, description, type, script, installed_by, execution_time, success)
+                    VALUES (1, '7', 'legacy v7', 'SQL', 'V7__legacy.sql', 'suit', 10, TRUE)
+                    """.trimIndent()
+                )
+            }
+        }
+        val badCfg = base.copy(schema = incompleteSchema)
+        val allSpecs = listOf(
+            CoreModuleBootstrap.MIGRATION_SPEC,
+            SocialModule.MIGRATION_SPEC,
+            ZoneProtectionModule.MIGRATION_SPEC,
+            EconomyModule.MIGRATION_SPEC,
+            ExosuitModule.MIGRATION_SPEC
+        )
+        val ex = assertThrows(IllegalStateException::class.java) {
+            DatabaseHandle.connect(badCfg, runMigrations = true, migrationSpecs = allSpecs).close()
+        }
+        assertTrue(ex.message!!.contains("8.4"), "Fail-closed error must report missing legacy 8.4: ${ex.message}")
+
+        // 2. Successful zero-data-loss upgrade from a complete V8.4 schema!
+        val upgradeSchema = newIsolatedSchema("suit_leg_ok")
+        val upCfg = base.copy(schema = upgradeSchema)
+        val livePlayer = UUID.randomUUID()
+        val liveItem = "minecraft:iron_ingot"
+        val liveOrderId: Long
+
+        DatabaseHandle.connect(upCfg, runMigrations = true, migrationSpecs = allSpecs).use { seedHandle ->
+            UserRepository(seedHandle).upsertOnJoin(livePlayer, "LegacyCommander")
+            val bazaar = BazaarService(seedHandle)
+            bazaar.registerItem(liveItem, "Iron Ingot", "METALS")
+            bazaar.creditBalance(livePlayer, 500_000L)
+            val order = requireNotNull(bazaar.placeBuyOrder(livePlayer, liveItem, quantity = 10, unitPrice = 100L))
+            liveOrderId = order.id
+        }
+
+        // Simulate legacy pre-Phase-3M state: drop per-module history tables, install flyway_schema_history with 8.4!
+        DriverManager.getConnection(base.jdbcUrl, base.username, base.password).use { conn ->
+            conn.createStatement().use { stmt ->
+                for (spec in allSpecs) {
+                    stmt.execute("DROP TABLE \"$upgradeSchema\".\"${spec.historyTable}\"")
+                }
+                stmt.execute(
+                    """
+                    CREATE TABLE "$upgradeSchema"."${LegacyFlywayMigrationBridge.LEGACY_HISTORY_TABLE}" (
+                        installed_rank INT PRIMARY KEY,
+                        version VARCHAR(50),
+                        description VARCHAR(200) NOT NULL,
+                        type VARCHAR(20) NOT NULL,
+                        script VARCHAR(1000) NOT NULL,
+                        checksum INT,
+                        installed_by VARCHAR(100) NOT NULL,
+                        installed_on TIMESTAMP NOT NULL DEFAULT NOW(),
+                        execution_time INT NOT NULL,
+                        success BOOLEAN NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                stmt.execute(
+                    """
+                    INSERT INTO "$upgradeSchema"."${LegacyFlywayMigrationBridge.LEGACY_HISTORY_TABLE}"
+                    (installed_rank, version, description, type, script, installed_by, execution_time, success)
+                    VALUES (1, '8.4', 'bazaar indexes and shield param seed', 'SQL', 'V8_4__bazaar_indexes_and_shield_param_seed.sql', 'suit', 12, TRUE)
+                    """.trimIndent()
+                )
+            }
+        }
+
+        // Now boot with new modular DatabaseHandle.connect -> LegacyFlywayMigrationBridge baselines all 5 history tables!
+        DatabaseHandle.connect(upCfg, runMigrations = true, migrationSpecs = allSpecs).use { upgraded ->
+            for (spec in allSpecs) {
+                assertTrue(
+                    tableExists(base, upgradeSchema, spec.historyTable),
+                    "Legacy bridge must create ${spec.historyTable}"
+                )
+            }
+            // Verify 100% of live data was preserved untouched!
+            assertEquals(499_000L, requireNotNull(UserRepository(upgraded).findByUuid(livePlayer)).balance)
+            val activeOrders = BazaarService(upgraded).listActiveOrdersForOwner(livePlayer)
+            assertEquals(1, activeOrders.size)
+            assertEquals(liveOrderId, activeOrders.first().id)
+
+            // Re-connecting a second time must be a complete idempotent no-op.
+            DatabaseHandle.connect(upCfg, runMigrations = true, migrationSpecs = allSpecs).use { secondBoot ->
+                assertEquals(499_000L, requireNotNull(UserRepository(secondBoot).findByUuid(livePlayer)).balance)
+            }
+        }
+    }
+
+    @Test
+    fun `INV-MOD-003 topological sort rejects cycles and missing deps, and PROD preload failure fails closed`() = runBlocking {
+        // 1. Cycle rejection
+        val cycleA = object : SuitModuleBootstrap {
+            override val moduleId = "cycle-a"
+            override val tier = ModuleTier.SERVICE
+            override val requiredModules = listOf("cycle-b")
+        }
+        val cycleB = object : SuitModuleBootstrap {
+            override val moduleId = "cycle-b"
+            override val tier = ModuleTier.SERVICE
+            override val requiredModules = listOf("cycle-a")
+        }
+        assertThrows(IllegalStateException::class.java) {
+            SuitModuleRegistry().registerAll(listOf(cycleA, cycleB))
+        }
+
+        // 2. Missing required dependency rejection
+        val orphan = object : SuitModuleBootstrap {
+            override val moduleId = "orphan-feature"
+            override val tier = ModuleTier.FEATURE
+            override val requiredModules = listOf("non-existent-module")
+        }
+        val missingEx = assertThrows(IllegalArgumentException::class.java) {
+            SuitModuleRegistry().registerAll(listOf(orphan))
+        }
+        assertTrue(missingEx.message!!.contains("non-existent-module"))
+
+        // 3. PROD fail-closed per-module preload abort (e.g., suit-zone preload throws -> DB handle NOT published)
+        val base = testDbBaseConfig()
+        assumeTrue(base != null, "SUIT_TEST_DB_* must be set for PostgreSQL integration verification")
+        val schema = newIsolatedSchema("suit_mod_fc")
+        val cfg = base!!.copy(schema = schema)
+
+        val failingCriticalModule = object : SuitModuleBootstrap {
+            override val moduleId = "suit-zone-sim"
+            override val tier = ModuleTier.SERVICE
+            override val requiredModules = emptyList<String>()
+            override val failClosedInProdOnPreloadFailure = true
+            override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {
+                throw IllegalStateException("Simulated zone cache preload corruption")
+            }
+        }
+        var published = false
+        val outcome = SuitCoreRuntime.executeDatabaseBootstrap(
+            prodMode = true,
+            modules = listOf(CoreModuleBootstrap(), failingCriticalModule),
+            openHandle = {
+                DatabaseHandle.connect(
+                    cfg,
+                    runMigrations = true,
+                    migrationSpecs = listOf(CoreModuleBootstrap.MIGRATION_SPEC)
+                ) to cfg
+            },
+            publishHandle = { _, _ -> published = true }
+        )
+        assertTrue(outcome is SuitBootstrapOutcome.Failed, "Fail-closed module preload error must return Failed in PROD")
+        assertFalse(published, "DatabaseHandle must NOT be published when a fail-closed module preload fails in PROD")
+        assertEquals(ModuleLifecycleState.FAILED, SuitCoreRuntime.registry.stateOf("suit-zone-sim"))
+    }
+
+    @Test
+    fun `INV-MOD-003 INV-CNC-002 cross-module concurrent economy debits via SuitEconomyApi and BazaarService preserve balance with zero deadlocks`() = runBlocking {
+        val base = testDbBaseConfig()
+        assumeTrue(base != null, "SUIT_TEST_DB_* must be set for PostgreSQL integration verification")
+        val schema = newIsolatedSchema("suit_mod_cnc")
+        val cfg = base!!.copy(schema = schema)
+
+        val allSpecs = listOf(
+            CoreModuleBootstrap.MIGRATION_SPEC,
+            SocialModule.MIGRATION_SPEC,
+            ZoneProtectionModule.MIGRATION_SPEC,
+            EconomyModule.MIGRATION_SPEC,
+            ExosuitModule.MIGRATION_SPEC
+        )
+        DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = allSpecs).use { handle ->
+            val player = UUID.randomUUID()
+            val users = UserRepository(handle)
+            users.upsertOnJoin(player, "CrossModuleTrader")
+            SuitPartRegistry.loadFromDatabaseOrFallback(handle)
+
+            val bazaar = BazaarService(handle)
+            val armory = SuitArmoryService(handle)
+            val itemIds = (1..6).map { i -> "minecraft:iron_block_$i" }
+            for (itemId in itemIds) {
+                bazaar.registerItem(itemId, "Alloy $itemId", "METALS")
+            }
+            val initialBalance = 1_000_000L
+            bazaar.creditBalance(player, initialBalance)
+
+            // 16 concurrent operations across 3 independent modules all contending on the SAME player's users row:
+            // - 6 Bazaar BUY orders (10,000 each -> 60,000 total)
+            // - 5 SuitCore purchases via purchaseCoreAndReserve (priceOverride=50,000 -> 250,000 total)
+            // - 5 Core SuitEconomyApi debits simulating zone shield recharge (5,000 each -> 25,000 total)
+            val results: List<Long> = coroutineScope {
+                val bazaarJobs = itemIds.map { itemId ->
+                    async<Long> {
+                        val order = requireNotNull(bazaar.placeBuyOrder(player, itemId, quantity = 10, unitPrice = 1_000L))
+                        assertTrue(order.id > 0L)
+                        10_000L
+                    }
+                }
+                val armoryJobs = (1..5).map {
+                    async<Long> {
+                        val res = requireNotNull(
+                            armory.purchaseCoreAndReserve(
+                                buyerUuid = player,
+                                corePartId = "core_standard_mk1",
+                                priceOverride = 50_000L,
+                                idempotencyKey = UUID.randomUUID()
+                            )
+                        )
+                        res.core.purchasePrice
+                    }
+                }
+                val coreDebitJobs = (1..5).map {
+                    async<Long> {
+                        handle.dbQuery {
+                            val jdbc = connection.connection as Connection
+                            val remaining = SuitEconomyApi.tryDebitLocked(jdbc, player, 5_000L)
+                            check(remaining != null) { "Expected sufficient funds for core debit" }
+                        }
+                        5_000L
+                    }
+                }
+                (bazaarJobs + armoryJobs + coreDebitJobs).awaitAll()
+            }
+
+            val totalSpent = results.sum()
+            assertEquals(335_000L, totalSpent)
+            val expectedRemaining = initialBalance - totalSpent
+            val actualRemaining = requireNotNull(users.findByUuid(player)).balance
+            assertEquals(expectedRemaining, actualRemaining, "Cross-module balance conservation failed (INV-CONS-001, INV-CNC-002)")
+            assertTrue(SuitService(handle).findStaleSuitDeliveries(0).isEmpty())
+        }
+    }
+}

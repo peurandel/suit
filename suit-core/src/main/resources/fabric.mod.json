@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-core",
+  "version": "${version}",
+  "name": "Suit Core",
+  "description": "Suit Core platform module providing 7 Core APIs (Module Registry, Event Bus, Content Registry, Persistent Data/Per-Module Flyway, Permission/Ownership SPI, Economy SPI, GUI/Interaction API).",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": {
+    "main": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.core.SuitCoreMod"
+      }
+    ],
+    "suit:module": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.core.CoreModuleBootstrap"
+      }
+    ]
+  },
+  "mixins": [
+    "suit-core.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}"
+  }
+}

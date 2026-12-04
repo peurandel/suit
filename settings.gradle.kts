@@ -19,9 +19,17 @@ pluginManagement {
 rootProject.name = "suit"
 
 include(
-    "core-design",
-    "social",
-    "zone-protection",
-    "combat-ballistics",
-    "suit-game"
+    // Core Tier (1 JAR)
+    "suit-core",
+    // Service Tier (6 JARs)
+    "suit-social",
+    "suit-zone",
+    "suit-combat",
+    "suit-economy",
+    "suit-vessel-core",
+    "suit-mothership",
+    // Feature Tier (1 JAR)
+    "suit-exosuit",
+    // Test-only Cross-Module Integration Harness (not distributed)
+    "suit-integration-tests"
 )

@@ -17,11 +17,15 @@ import sys
 from pathlib import Path
 
 MODULES = [
-    "core-design",
-    "social",
-    "zone-protection",
-    "combat-ballistics",
-    "suit-game",
+    "suit-core",
+    "suit-social",
+    "suit-zone",
+    "suit-combat",
+    "suit-economy",
+    "suit-vessel-core",
+    "suit-mothership",
+    "suit-exosuit",
+    "suit-integration-tests",
 ]
 
 DECL_RE = re.compile(
@@ -92,8 +96,8 @@ def extract_declarations(path: Path) -> tuple[str | None, list[tuple[int, int, s
 
 
 def cmd_summary(root: Path, args: argparse.Namespace) -> int:
-    print("Module             | Main Files | Test Files | Main Lines | SQL Files")
-    print("-------------------+------------+------------+------------+----------")
+    print("Module                 | Main Files | Test Files | Main Lines | SQL Files")
+    print("-----------------------+------------+------------+------------+----------")
     total_main_files = 0
     total_test_files = 0
     total_main_lines = 0
@@ -116,12 +120,12 @@ def cmd_summary(root: Path, args: argparse.Namespace) -> int:
         total_main_lines += main_lines
         total_sql_files += len(sql_files)
         print(
-            f"{module:<18} | {len(main_files):>10} | {len(test_files):>10} | {main_lines:>10} | {len(sql_files):>9}"
+            f"{module:<22} | {len(main_files):>10} | {len(test_files):>10} | {main_lines:>10} | {len(sql_files):>9}"
         )
 
-    print("-------------------+------------+------------+------------+----------")
+    print("-----------------------+------------+------------+------------+----------")
     print(
-        f"{'TOTAL':<18} | {total_main_files:>10} | {total_test_files:>10} | {total_main_lines:>10} | {total_sql_files:>9}"
+        f"{'TOTAL':<22} | {total_main_files:>10} | {total_test_files:>10} | {total_main_lines:>10} | {total_sql_files:>9}"
     )
 
     large_files.sort(reverse=True)

@@ -1,0 +1,39 @@
+package prd.minecraft.suit.mothership
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import prd.minecraft.suit.config.MothershipSafezoneConfig
+import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.vessel.VesselCoreModule
+
+class MothershipSafezoneTest {
+    @Test
+    fun `suit-mothership extends suit-vessel-core and evaluates MothershipSafezone boundaries accurately`() {
+        assertEquals("suit-mothership", MothershipModule.MODULE_ID)
+        assertEquals(
+            listOf(CoreModuleBootstrap.MODULE_ID, VesselCoreModule.MODULE_ID),
+            MothershipModule.requiredModules
+        )
+
+        val cfg = MothershipSafezoneConfig(
+            dimensionId = "minecraft:overworld",
+            centerX = 10.0,
+            centerZ = -20.0,
+            radius = 50.0,
+            enabled = true
+        )
+        assertTrue(MothershipSafezone.isInside("minecraft:overworld", 10.0, -20.0, cfg))
+        assertTrue(MothershipSafezone.isInside("minecraft:overworld", 60.0, -20.0, cfg))
+        assertFalse(MothershipSafezone.isInside("minecraft:overworld", 60.1, -20.0, cfg))
+        assertFalse(MothershipSafezone.isInside("minecraft:the_nether", 10.0, -20.0, cfg))
+        assertFalse(MothershipSafezone.isInside("minecraft:overworld", 10.0, -20.0, cfg.copy(enabled = false)))
+
+        // L-3 overflow guard
+        assertThrows(IllegalArgumentException::class.java) {
+            MothershipSafezoneConfig(radius = 1e200)
+        }
+    }
+}

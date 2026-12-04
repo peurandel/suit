@@ -1,0 +1,73 @@
+package prd.minecraft.suit.core.event
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
+import net.minecraft.network.chat.Component
+import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.database.UserRepository
+import prd.minecraft.suit.thread.ServerSessionGuard
+
+/**
+ * Core player join/disconnect listener (`INV-IDN-001`, `INV-THR-001 ~ 003`, `C-02` PROD fail-closed).
+ * Publishes [PlayerJoinedEvent] and [PlayerDisconnectedEvent] on [SuitCoreRuntime.events] so
+ * independent Service/Feature modules (`suit-social`, `suit-economy`) react without cross-module coupling.
+ */
+object CorePlayerJoinListener {
+    fun register() {
+        ServerPlayConnectionEvents.JOIN.register { handler, _, server ->
+            val player = handler.player
+            val playerUuid = player.uuid
+            val username = player.name.string
+
+            val handle = DatabaseManager.handleOrNull()
+            if (handle == null) {
+                if (SuitCoreRuntime.isProdMode) {
+                    SuitCoreRuntime.logger.error(
+                        "Rejecting player join for {} ({}) in PROD mode: database/module snapshots not ready (fail-closed, C-02)",
+                        username, playerUuid
+                    )
+                    handler.disconnect(
+                        Component.literal("[Suit] 서버 데이터베이스 및 모듈 동기화가 완료되지 않았습니다. 잠시 후 다시 접속해 주세요.")
+                    )
+                    return@register
+                }
+                SuitCoreRuntime.events.postSync(PlayerJoinedEvent(server, player, playerUuid))
+                SuitCoreRuntime.logger.debug("Skipping user join sync for {} ({}): database not ready", username, playerUuid)
+                return@register
+            }
+
+            SuitCoreRuntime.events.postSync(PlayerJoinedEvent(server, player, playerUuid))
+
+            if (SuitCoreRuntime.isShuttingDown) {
+                return@register
+            }
+
+            // INV-THR-001: run PostgreSQL I/O on SuitCoreRuntime.ioScope, never on the Minecraft server thread.
+            SuitCoreRuntime.ioScope.launch {
+                try {
+                    val user = UserRepository(handle).upsertOnJoin(playerUuid, username)
+                    // INV-THR-002 & INV-THR-003: re-enter server thread and revalidate exact player session.
+                    ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) {
+                        val message = if (user.isFirstJoin) {
+                            "[Suit] 환영합니다, ${user.username}! 계정이 등록되었습니다. (잔고: ${user.balance})"
+                        } else {
+                            "[Suit] 다시 오신 것을 환영합니다, ${user.username}! (잔고: ${user.balance})"
+                        }
+                        player.sendSystemMessage(Component.literal(message))
+                    }
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    SuitCoreRuntime.logger.error("Failed to sync user join record for {} ({})", username, playerUuid, ex)
+                }
+            }
+        }
+
+        ServerPlayConnectionEvents.DISCONNECT.register { handler, server ->
+            val player = handler.player
+            SuitCoreRuntime.events.postSync(PlayerDisconnectedEvent(server, player, player.uuid))
+        }
+    }
+}

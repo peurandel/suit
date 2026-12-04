@@ -19,6 +19,7 @@
 | **기획 최신화 (Stage 3 착수 전)** | Stage 0~2 완료 반영, Stage 3 착수 기준선·Stage 1/2 연동 계약·`INV-CMB-005` 추가, Stage 2 계획서 아카이브 | PR #6 `6203656` / 문서 전용 | [phases.md](../history/phases.md#stage-3-착수-전-기획-최신화-2026-12-02) |
 | **개발 인프라·문서·전수 감사 기준선** | `STRUCTURE.md`/`code_map.py`, `setup-cloud-env.sh`, README·스펙·36 `INV-*` 정합화 및 5인 검증 57건 전수 감사 보고서 | PR #7 `e58fd56` · PR #8 `80fae16` · PR #9 `997af1b` | [phases.md](../history/phases.md#개발-인프라문서-정합화--2026-12-03-전수-감사-기준선-수립-pr-7--9) |
 | **2026-12-03 전수 감사 하드닝 (57/57)** | 5모듈 전수 감사 57/57 전 항목 하드닝·최적화(Batch 1~5), `V8_1 ~ V8_4`(+롤백), JiJ 16 JAR, 구역 방어 Mixin 19종(총 24종) | PR #10 `6ac7db7` / `V8_1~V8_4` / `185/185` (`36/36 INV`) | [phases.md](../history/phases.md#2026-12-03-5모듈-전수-감사-하드닝최적화-완결-5757--batch-15-pr-10) |
+| **Phase 3M (독립 JAR 8모듈 전환)** | 기존 5모듈 → 3계층 독립 Fabric JAR 8모듈(`suit-core` 7대 API·JiJ 12 JAR + Service 6 + `suit-exosuit`) + `:suit-integration-tests`, 독립 Flyway `flyway_history_<domain>` + 레거시 `V8.4` 무손실 브릿지, 0 split packages | 독립 `core`/`social`/`zone`/`economy`/`exosuit` / `198/198` (`39/39 INV`) | [phases.md](../history/phases.md#phase-3m-기존-코드-3계층-독립-fabric-jar-8모듈-전환-adr-017-2026-12-04) |
 
 ---
 
@@ -26,16 +27,16 @@
 
 ### Phase 3P (Platform Foundation): 멀티모듈 · 통합 사회 · 보호구역 · TaCZ 전투 플랫폼 (최우선 다음 구현 대상 — `ADR-014`)
 > 상세 계획서: [platform_foundation_plan.md](platform_foundation_plan.md)
-- [x] **Stage 0 — Gradle 멀티모듈 전환**: `core-design` / `social` / `zone-protection` / `combat-ballistics` / `suit-game` 단방향 DAG 분리 및 Fabric JiJ 패키징 완료 (`77f900b`, `4f930c9`, OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 `SUIT_TEST_DB_*` 기준 **29개 스위트 121/121 통과, 0 skipped, Kotlin 경고 0건**)
-- [x] **Stage 1 — `social` (통합 사회적 관계 & IFF)**: `:core-design` 공용 DB/스레드/`V1` 추출 + `V7`/`V7_1`(+롤백) 친구·차단·파티/소대(4~8인)·길드 RBAC(8비트)·상호 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`)·용병 수락 계약(`ADR-015`), O(1) 결정론적 IFF 우선순위 리졸버 + 코드 리뷰 하드닝 (PR #2 `80e33c8` → PR #3 `3174064`, **31개 스위트 133/133 통과, 0 skipped, `INV-SOC-001 ~ 002 VERIFIED`**; 이후 PR #10 `V8_2` 2단계 초대·`GuildDisbandGuard` SPI·IFF 실전 집행으로 확장)
-- [x] **Stage 2 — `zone-protection` (계층형 3D 보호구역 & 함선·행성 길드 거점 보호, `ADR-016`)**: `V8`(+롤백) 4종 형상·O(1) 청크 공간 인덱스·가상 모선 브릿지·프로토스 플라즈마 방어막(`SHIELD_ENGAGED`·실드 배터리·30초 락아웃·25% 재가동)·Shield Timer 공성(48h 지연·`WAR` 잠금)·선체 보존형 약탈·유저 자치 Sub-zone & 정밀 `WITHDRAW_ONLY` 임대 유예·검문소·슈트 안전 전환·11종 경계 방어 Mixin·`/zone` 명령어 & 3D 파티클 UX 완료 (PR #4 `28b399a`, **34개 스위트 152/152 통과, 0 skipped, `INV-ZONE-001 ~ 005 VERIFIED`**, `C-2`/`H-10` 완전 종결; 이후 PR #10 `V8_3` `shield_epoch` CAS·구역 방어 Mixin 19종 확장)
-- [ ] **Stage 3 — `combat-ballistics` (TaCZ 기반 통합 서버사이드 전투)**: 순수 바닐라+Polymer 가상 탄도체(탄속·낙차·거리 감쇠·부위별 히트박스·`armor_ignore`·엄폐물 관통·히트스캔), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물, 탄환 전용 i-frame 우회 및 150ms 핑 보정, 슈트 포구/보병 총기/포탑/함선 무장 통합 (`V9`) — 착수 기준선·Stage 1/2 연동 계약(탄종→실드 배율 흡수)·예정 `INV-CMB-001 ~ 005`는 [platform_foundation_plan.md §5.0/5.4](platform_foundation_plan.md) 참조
-- [ ] **Stage 4 (후속 보류 → `Phase 3M` `suit-core` GUI/Interaction API에 통합) — 디자인 언어 & 텔레메트리 UX**: 시각 톤·컬러 토큰·HUD 채널 규격·리소스팩 글리프
+- [x] **Stage 0 — Gradle 멀티모듈 전환**: `core-design` / `social` / `zone-protection` / `combat-ballistics` / `suit-game` 단방향 DAG 분리 완료 (`77f900b`, `4f930c9` → 이후 `Phase 3M`에서 3계층 독립 Fabric JAR 8모듈로 승격)
+- [x] **Stage 1 — `suit-social` (통합 사회적 관계 & IFF)**: 친구·차단·파티/소대(4~8인)·길드 RBAC(8비트)·2단계 초대·상호 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`)·용병 수락 계약(`ADR-015`), O(1) 결정론적 IFF 우선순위 리졸버 (`INV-SOC-001 ~ 002 VERIFIED`, 독립 `social V1~V3` 이관 완료)
+- [x] **Stage 2 — `suit-zone` (계층형 3D 보호구역 & 함선·행성 길드 거점 보호, `ADR-016`)**: 4종 형상·O(1) 청크 공간 인덱스·가상 모선 브릿지·프로토스 플라즈마 방어막(`SHIELD_ENGAGED`·`shield_epoch` CAS·실드 배터리·30초 락아웃·25% 재가동)·Shield Timer 공성·선체 보존형 약탈·유저 자치 Sub-zone & 정밀 `WITHDRAW_ONLY` 임대 유예·19종 경계 방어 Mixin·`/zone` 명령어 (`INV-ZONE-001 ~ 005 VERIFIED`, 독립 `zone V1~V2` 이관 완료)
+- [ ] **Stage 3 — `suit-combat` (TaCZ 기반 통합 서버사이드 전투 — 최우선 다음 구현 대상)**: 순수 바닐라+Polymer 가상 탄도체(탄속·낙차·거리 감쇠·부위별 히트박스·`armor_ignore`·엄폐물 관통·히트스캔), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물, 탄환 전용 i-frame 우회 및 150ms 핑 보정, 슈트 포구/보병 총기/포탑/함선 무장 통합 (`combat V1`, `flyway_history_combat`) — 착수 기준선·Stage 1/2 연동 계약(탄종→실드 배율 흡수)·예정 `INV-CMB-001 ~ 005`는 [platform_foundation_plan.md §5.0/5.4](platform_foundation_plan.md) 참조
+- [ ] **Stage 4 (후속 보류 → `suit-core` `SuitGuiApi`/`SuitTelemetryApi` 확장) — 디자인 언어 & 텔레메트리 UX**: 시각 톤·컬러 토큰·HUD 채널 규격·리소스팩 글리프
 
-### Phase 3M (Modular JAR Architecture Refactor): 3계층 독립 JAR 전환 — Core 1 + Service 10 + Feature 5 (`Stage 3` 완료 직후 — `ADR-017`)
-> 상세 스펙: [modular_jar_architecture_spec.md](../specs/modular_jar_architecture_spec.md)
-- [ ] **`suit-core` 7대 API 확립**: Module Loader/Dependency Manager(`suit:module` Entrypoint + `CapabilityRegistry`) · Event Bus(`ServerSyncEvent`/`DomainAsyncEvent`) · Entity/Polymer Registry · Persistent Data API(모듈별 독립 Flyway `flyway_history_<module>` + Item Codec) · Permission/Ownership SPI · Economy SPI(`users FOR NO KEY UPDATE`) · GUI/Interaction API(`sgui`/디자인 토큰)
-- [ ] **기존 5모듈 → 독립 Fabric Mod JAR 분리 & 레거시 `V1~V9` Flyway 이관**: `suit-core`, `suit-social`, `suit-zone`, `suit-combat`, `suit-economy`(바자 분리), `suit-exosuit`(슈트·무기고 분리), `suit-vessel-core`/`suit-mothership` 골격 설립 및 예정 `INV-MOD-001 ~ 003` 검증
+### Phase 3M (Modular JAR Architecture Refactor): 기존 코드 3계층 독립 JAR 전환 완료 (`Stage 3` 직전 선행 완료 — `ADR-017`)
+> 상세 스펙: [modular_jar_architecture_spec.md](../specs/modular_jar_architecture_spec.md) · 완료 계획서: [phase3m_existing_code_modular_refactor_plan.md](../history/plans/phase3m_existing_code_modular_refactor_plan.md)
+- [x] **`suit-core` 7대 API 확립**: Module Loader/Dependency Manager(`suit:module` Entrypoint + `ServiceLoader` + `CapabilityRegistry`) · Event Bus(`ServerSyncEvent`/`DomainAsyncEvent`) · Content Registry · Persistent Data API(모듈별 독립 Flyway `flyway_history_<domain>` + `LegacyFlywayMigrationBridge` + `StaleDeliveryAuditor` SPI) · Permission/Ownership SPI · Economy API(`users FOR NO KEY UPDATE`) · GUI/Telemetry API (`SuitCoreApiUnitTest` 검증)
+- [x] **기존 5모듈 → 8개 독립 Fabric Mod JAR 분리 & 레거시 `V1~V8_4` Flyway 이관**: `:suit-core`(JiJ 12 JAR), `:suit-social`, `:suit-zone`(19 Mixin), `:suit-combat`, `:suit-economy`(바자 분리), `:suit-vessel-core`, `:suit-mothership`, `:suit-exosuit`(슈트·무기고 5 Mixin 분리) + `:suit-integration-tests` 완결, `assembleModules`/`verifyModuleJars`(0 split packages) 및 `INV-MOD-001 ~ 003 VERIFIED` (47개 스위트 `198/198`, 0 skipped, Kotlin 경고 0건)
 
 ### Phase 3A-2: 나노입자, 4대 전개 모드 & 비전투 유틸 모듈 기초 (`suit-exosuit` 축 완결)
 > 상세 스펙: [phase3_core_armory_and_parts_spec.md](../specs/phase3_core_armory_and_parts_spec.md) / 계획: [phase3a_redesign_plan.md](phase3a_redesign_plan.md)
