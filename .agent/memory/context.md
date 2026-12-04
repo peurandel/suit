@@ -4,7 +4,7 @@
 
 ## 현재 단계 (Phase)
 - **현재 위치**: **`Phase 3M` (기존 코드 3계층 독립 Fabric JAR 8모듈 전환, `ADR-017`) 완료** — 기존 5모듈(`:core-design`, `:social`, `:zone-protection`, `:combat-ballistics`, `:suit-game`)을 **8개 독립 Fabric Mod JAR**(`:suit-core`, `:suit-social`, `:suit-zone`, `:suit-combat`, `:suit-economy`, `:suit-vessel-core`, `:suit-mothership`, `:suit-exosuit`) + 테스트 전용 `:suit-integration-tests`로 무회귀 재편 완료 (`INV-MOD-001 ~ 003` 추가·검증 완료)
-- **활성 브랜치**: `feature/phase3m-modular-jar-refactor` (기반: `feature/docs-modular-architecture-and-features` `b801022` ← `develop` `6ac7db7`)
+- **기준 브랜치**: `develop` (`203fe9d`, PR #12 `Phase 3M` 병합 완료 → 후속 감사 하드닝 브랜치 `fix/phase3m-audit-hardening`)
 - **다음 구현 대상**:
   - **최우선 다음 기능 — `Phase 3P Stage 3` (`:suit-combat`)** ([platform_foundation_plan.md](../plans/platform_foundation_plan.md) §5, `ADR-014`/`ADR-016`/`ADR-017`): `:suit-combat` 독립 Service JAR에서 `combat V1` TaCZ 기반 통합 서버사이드 탄도 물리(가상 탄도체·거리 감쇠·부위별 히트박스·`armor_ignore`·엄폐물 관통·히트스캔)·실물 탄약/약실(+1)/재장전(`F`)/ADS/반동/5부착물·탄환 전용 i-frame 우회·150ms 핑 보정 구현 및 `:suit-exosuit`/`ZoneShieldDamageKind` 통합 (`INV-CMB-001 ~ 005` 예정)
   - **후속 확장 모듈 (`ADR-018 ~ ADR-019`)**: `Phase 3A-2`(나노입자·4대 전개·유틸 모듈) → `Phase 3B`(`:suit-storage`, `:suit-vessel-core`/`:suit-mothership` 본구현, `:suit-research`, `:suit-guild-ships`, `:suit-industry`) → `Phase 4`(`:suit-news-quest`, `:suit-construction`, `:suit-robotics`, `:suit-planets`) ([expansion_systems_spec.md](../specs/expansion_systems_spec.md))
@@ -23,8 +23,8 @@
   - **`:suit-exosuit`** (Feature JAR — `suit-economy` 무의존): `ExosuitModuleBootstrap`(`ZoneSuitEnforcementHook`·`GuiBeforeOpenEvent`·`StaleDeliveryAuditor` 2종), `exosuit V1~V3`, 슈트 캐리어·물리 코어/부품·무기고 워크벤치·전투 핫바·암호키·사망 드롭, 5종 슈트 Mixin, `/suit`(+`/suit config` 마운트), `SuitArmoryGui`
   - **`:suit-integration-tests`** (Test-Only): 크로스모듈 통합·동시성·보안 회귀 + `ModularJarArchitectureIntegrationTest`(`INV-MOD-001 ~ 003`)
 
-## 최근 검증 상태 (`2026-12-04` `Phase 3M` 8모듈 독립 JAR 전환 완료 기준)
-- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build assembleModules verifyModuleJars --no-daemon --rerun-tasks --warning-mode=summary` 통과 — **47개 스위트 총 198/198 통과, skipped 0건, Kotlin 경고 0건, `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 8개 독립 JAR(645클래스/30패키지/0 split packages) 통과, `git diff --check` 통과**
+## 최근 검증 상태 (`2026-12-04` `Phase 3M` 후속 감사 하드닝 완료 기준)
+- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build --no-daemon --warning-mode=summary` 통과 — **47개 스위트 총 203/203 통과, skipped 0건, Kotlin 경고 0건, `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 8개 독립 JAR(645클래스/30패키지/0 split packages) 통과, `git diff --check` 통과**
 - **불변조건**: [invariants.md](../invariants.md) 기준 **39/39 `VERIFIED`** (기존 36/36 무회귀 + 신규 `INV-MOD-001 ~ 003` 검증 완료)
 
 ## 활성 계획·스펙 인덱스

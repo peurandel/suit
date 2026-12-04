@@ -236,10 +236,12 @@ class SuitModuleRegistry {
                 logger.debug("FabricLoader suit:module discovery skipped (non-Fabric or test JVM): {}", ex.message)
             }
 
-            // 2. Fallback / supplement via ServiceLoader so standalone JUnit suites discover classpath modules cleanly.
-            val loader = ServiceLoader.load(SuitModuleBootstrap::class.java, classLoader)
-            for (module in loader) {
-                discovered.putIfAbsent(module.moduleId, module)
+            // 2. Fallback via ServiceLoader when running outside Fabric Loader (e.g. JUnit test JVM).
+            if (discovered.isEmpty()) {
+                val loader = ServiceLoader.load(SuitModuleBootstrap::class.java, classLoader)
+                for (module in loader) {
+                    discovered.putIfAbsent(module.moduleId, module)
+                }
             }
 
             return topologicalSort(discovered.values)

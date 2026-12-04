@@ -77,9 +77,7 @@ class SuitEventBus(
         val list = syncListeners.computeIfAbsent(eventType) { CopyOnWriteArrayList() }
         synchronized(list) {
             list.add(SyncSubscription(priority) { event -> handler(event as T) })
-            val sorted = list.sortedBy { it.priority }
-            list.clear()
-            list.addAll(sorted)
+            list.sortWith(compareBy { it.priority })
         }
     }
 

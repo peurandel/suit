@@ -34,53 +34,78 @@ object LegacyFlywayMigrationBridge {
         schema: String?,
         specs: List<ModuleMigrationSpec>
     ): Int {
-        dataSource.connection.use { conn ->
-            val targetSchema = resolveTargetSchema(conn, schema)
-            if (!tableExists(conn, targetSchema, LEGACY_HISTORY_TABLE)) {
+        val (targetSchema, specsToBaseline) = dataSource.connection.use { conn ->
+            val resolvedSchema = resolveTargetSchema(conn, schema)
+            if (!tableExists(conn, resolvedSchema, LEGACY_HISTORY_TABLE)) {
+                if (!conn.autoCommit) conn.commit()
                 return 0
             }
 
             val pendingLegacySpecs = specs.filter { spec ->
                 spec.legacyBaselineVersion != null &&
-                    !tableExists(conn, targetSchema, spec.historyTable)
+                    !tableExists(conn, resolvedSchema, spec.historyTable)
             }
             if (pendingLegacySpecs.isEmpty()) {
+                if (!conn.autoCommit) conn.commit()
                 return 0
             }
 
-            if (!hasLegacyVersionApplied(conn, targetSchema, REQUIRED_LEGACY_VERSION)) {
+            if (hasFailedLegacyMigrations(conn, resolvedSchema)) {
                 throw IllegalStateException(
-                    "Legacy '$LEGACY_HISTORY_TABLE' detected in schema '$targetSchema' without completed version $REQUIRED_LEGACY_VERSION; " +
+                    "Legacy '$LEGACY_HISTORY_TABLE' in schema '$resolvedSchema' contains failed migration row(s) (success = FALSE); " +
                         "aborting per-module Flyway bridge fail-closed to prevent schema corruption."
                 )
             }
 
-            var baselined = 0
-            for (spec in pendingLegacySpecs) {
-                val allLegacyTablesPresent = spec.requiredLegacyTables.isNotEmpty() &&
-                    spec.requiredLegacyTables.all { tbl -> tableExists(conn, targetSchema, tbl) }
-                if (!allLegacyTablesPresent) {
-                    // Module tables were not part of the legacy schema (e.g. newly added optional JAR):
-                    // let normal Flyway migrate() execute V1 forward cleanly.
-                    continue
-                }
-                val baselineVersion = spec.legacyBaselineVersion!!
-                val flyway = configureModuleFlyway(dataSource, schema, spec)
-                    .baselineVersion(baselineVersion)
-                    .baselineDescription("Baselined from legacy $LEGACY_HISTORY_TABLE V$REQUIRED_LEGACY_VERSION")
-                    .load()
-                flyway.baseline()
-                baselined++
-                logger.info(
-                    "LegacyFlywayMigrationBridge baselined module '{}' table '{}' at V{} (schema={})",
-                    spec.moduleId,
-                    spec.historyTable,
-                    baselineVersion,
-                    targetSchema
+            if (!hasLegacyVersionApplied(conn, resolvedSchema, REQUIRED_LEGACY_VERSION)) {
+                throw IllegalStateException(
+                    "Legacy '$LEGACY_HISTORY_TABLE' detected in schema '$resolvedSchema' without completed version $REQUIRED_LEGACY_VERSION; " +
+                        "aborting per-module Flyway bridge fail-closed to prevent schema corruption."
                 )
             }
-            return baselined
+
+            val eligible = mutableListOf<ModuleMigrationSpec>()
+            for (spec in pendingLegacySpecs) {
+                if (spec.requiredLegacyTables.isEmpty()) continue
+                val presentTables = spec.requiredLegacyTables.filter { tbl -> tableExists(conn, resolvedSchema, tbl) }
+                when (presentTables.size) {
+                    0 -> {
+                        // Module tables were not part of the legacy schema (e.g. newly added optional JAR):
+                        // let normal Flyway migrate() execute V1 forward cleanly.
+                    }
+                    spec.requiredLegacyTables.size -> eligible.add(spec)
+                    else -> {
+                        val missingTables = spec.requiredLegacyTables.filterNot { it in presentTables }
+                        throw IllegalStateException(
+                            "Partial legacy schema detected for module '${spec.moduleId}' in schema '$resolvedSchema' " +
+                                "(present=$presentTables, missing=$missingTables); aborting per-module Flyway bridge fail-closed."
+                        )
+                    }
+                }
+            }
+            if (!conn.autoCommit) conn.commit()
+            resolvedSchema to eligible
         }
+
+        // Run Flyway.baseline() AFTER releasing the inspection connection so small HikariCP pools (e.g. maxPoolSize=1) never deadlock.
+        var baselined = 0
+        for (spec in specsToBaseline) {
+            val baselineVersion = spec.legacyBaselineVersion!!
+            val flyway = configureModuleFlyway(dataSource, schema, spec)
+                .baselineVersion(baselineVersion)
+                .baselineDescription("Baselined from legacy $LEGACY_HISTORY_TABLE V$REQUIRED_LEGACY_VERSION")
+                .load()
+            flyway.baseline()
+            baselined++
+            logger.info(
+                "LegacyFlywayMigrationBridge baselined module '{}' table '{}' at V{} (schema={})",
+                spec.moduleId,
+                spec.historyTable,
+                baselineVersion,
+                targetSchema
+            )
+        }
+        return baselined
     }
 
     internal fun configureModuleFlyway(
@@ -125,6 +150,15 @@ object LegacyFlywayMigrationBridge {
         ).use { stmt ->
             stmt.setString(1, schema)
             stmt.setString(2, tableName)
+            stmt.executeQuery().use { rs -> return rs.next() }
+        }
+    }
+
+    private fun hasFailedLegacyMigrations(conn: Connection, schema: String): Boolean {
+        val qualified = "\"${schema.replace("\"", "\"\"")}\".\"$LEGACY_HISTORY_TABLE\""
+        conn.prepareStatement(
+            "SELECT 1 FROM $qualified WHERE success = FALSE LIMIT 1"
+        ).use { stmt ->
             stmt.executeQuery().use { rs -> return rs.next() }
         }
     }

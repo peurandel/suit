@@ -20,7 +20,7 @@ Follow this procedure for any non-trivial feature or bug fix in the Suit reposit
    - Create or update an implementation plan using `.agent/templates/plan.md`.
    - Verify whether the change touches `Users.balance`, `BazaarOrders`, `BazaarSettlements`, or BUY/SELL Escrow; if yes, activate the `suit-bazaar-audit` skill as well.
 3. **Implement within architecture boundaries**:
-   - Keep all PostgreSQL / blocking I/O on `Suit.ioScope` (`Dispatchers.IO`).
+   - Keep all PostgreSQL / blocking I/O on `SuitCoreRuntime.ioScope` (`Dispatchers.IO`).
    - Keep all Minecraft inventory, player, world, and sgui mutations on the server thread (`server.execute`).
 4. **Verify (Definition of Done)**:
    - Run `./gradlew test`, `./gradlew build`, and `git diff --check`.

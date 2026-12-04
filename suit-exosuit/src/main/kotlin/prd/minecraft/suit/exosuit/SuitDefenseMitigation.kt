@@ -118,6 +118,6 @@ object SuitDefenseMitigation {
     }
 
     fun register() {
-        SuitCoreRuntime.logger.info("SuitDefenseMitigation active via LivingEntityHurtMixin (H-3 in-place damage mitigation)")
+        SuitCoreRuntime.logger.info("SuitDefenseMitigation active via ExosuitDamageMitigationMixin (H-3 in-place damage mitigation)")
     }
 }

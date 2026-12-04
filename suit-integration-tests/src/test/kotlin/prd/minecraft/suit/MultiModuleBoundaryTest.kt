@@ -72,4 +72,30 @@ class MultiModuleBoundaryTest {
         assertFalse(EconomyModule.MODULE_ID in ExosuitModule.requiredModules)
         assertFalse(MothershipModule.MODULE_ID in ZoneProtectionModule.requiredModules)
     }
+
+    @Test
+    fun `suit-exosuit bundles armory_station block loot table resource`() {
+        val stream = ExosuitModule::class.java.classLoader
+            .getResourceAsStream("data/suit/loot_table/blocks/armory_station.json")
+        assertTrue(stream != null, "suit-exosuit must bundle data/suit/loot_table/blocks/armory_station.json")
+        stream!!.use {
+            val content = it.bufferedReader().readText()
+            assertTrue(content.contains("suit:armory_station"))
+        }
+    }
+
+    @Test
+    fun `INV-MOD-001 suit-zone does not activate virtual Mothership safezone when suit-mothership is not initialized`() {
+        val freshCache = prd.minecraft.suit.zone.ZoneSnapshotCache()
+        assertEquals(
+            null,
+            freshCache.currentVirtualMothership(),
+            "Fresh ZoneSnapshotCache must not activate a virtual Mothership safezone until suit-mothership registers it"
+        )
+        assertFalse(
+            prd.minecraft.suit.zone.world.ZoneEnforcementController::class.java.declaredMethods
+                .any { it.name == "bindMothershipFallbackBridge" },
+            "suit-zone ZoneEnforcementController must not unconditionally bind the Mothership safezone fallback"
+        )
+    }
 }

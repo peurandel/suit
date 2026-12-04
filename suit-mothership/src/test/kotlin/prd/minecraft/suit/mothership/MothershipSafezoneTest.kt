@@ -8,13 +8,14 @@ import org.junit.jupiter.api.Test
 import prd.minecraft.suit.config.MothershipSafezoneConfig
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.vessel.VesselCoreModule
+import prd.minecraft.suit.zone.ZoneProtectionModule
 
 class MothershipSafezoneTest {
     @Test
     fun `suit-mothership extends suit-vessel-core and evaluates MothershipSafezone boundaries accurately`() {
         assertEquals("suit-mothership", MothershipModule.MODULE_ID)
         assertEquals(
-            listOf(CoreModuleBootstrap.MODULE_ID, VesselCoreModule.MODULE_ID),
+            listOf(CoreModuleBootstrap.MODULE_ID, ZoneProtectionModule.MODULE_ID, VesselCoreModule.MODULE_ID),
             MothershipModule.requiredModules
         )
 

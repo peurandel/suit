@@ -17,6 +17,8 @@ import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.exosuit.command.SuitCommand
 import prd.minecraft.suit.exosuit.gui.SuitArmoryGui
+import prd.minecraft.suit.social.SocialModule
+import prd.minecraft.suit.zone.ZoneProtectionModule
 import prd.minecraft.suit.zone.ZoneSuitEnforcementHook
 import java.util.UUID
 
@@ -29,6 +31,8 @@ object ExosuitModule {
 
     val requiredModules: List<String> = listOf(
         CoreModuleBootstrap.MODULE_ID,
+        SocialModule.MODULE_ID,
+        ZoneProtectionModule.MODULE_ID,
         CombatBallisticsModule.MODULE_ID
     )
 
@@ -68,7 +72,7 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
     }
 
     override fun onInitialize(context: SuitModuleContext) {
-        // Optional capability hook into suit-zone for graceful disarm on SUIT_COMBAT_MODE=DENY / SUIT_FLIGHT=DENY
+        // Capability hook into suit-zone for graceful disarm on SUIT_COMBAT_MODE=DENY / SUIT_FLIGHT=DENY
         context.capabilities.registerCapability<ZoneSuitEnforcementHook>(object : ZoneSuitEnforcementHook {
             override fun isInCombatMode(playerUuid: UUID): Boolean =
                 SuitCombatModeController.isInCombatMode(playerUuid)
@@ -125,8 +129,16 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
     }
 
     override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {
-        SuitBlueprintRegistry.loadFromDatabase(handle)
-        SuitPartRegistry.loadFromDatabaseOrFallback(handle)
+        runCatching { SuitBlueprintRegistry.loadFromDatabase(handle) }
+            .onFailure { ex ->
+                if (ex is kotlinx.coroutines.CancellationException) throw ex
+                prd.minecraft.suit.core.SuitCoreRuntime.logger.error("Failed to preload suit_blueprints from PostgreSQL", ex)
+            }
+        runCatching { SuitPartRegistry.loadFromDatabaseOrFallback(handle) }
+            .onFailure { ex ->
+                if (ex is kotlinx.coroutines.CancellationException) throw ex
+                prd.minecraft.suit.core.SuitCoreRuntime.logger.error("Failed to preload suit_part_definitions from PostgreSQL", ex)
+            }
     }
 
     override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {

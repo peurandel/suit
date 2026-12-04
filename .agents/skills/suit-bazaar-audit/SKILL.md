@@ -13,7 +13,7 @@ Use this workflow for any change touching economy, Bazaar, inventory delivery, o
 ## Steps
 
 1. **Read authoritative references**:
-   - Read `.agent/invariants.md` (all 36 `INV-*` IDs and traceability table).
+   - Read `.agent/invariants.md` (all 39 `INV-*` IDs and traceability table).
    - Read `.agent/testing.md` (Mandatory Concurrency Trigger and required scenarios).
    - Read `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (initial Bazaar audit baseline and `A-01 ~ A-05` resolution history) and `.agent/audit/2026-12-03-full-codebase-audit.md` (5-module 57-item audit baseline and full resolution history).
 2. **Map affected invariants**:

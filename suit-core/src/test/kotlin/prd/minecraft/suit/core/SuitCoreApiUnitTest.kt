@@ -199,4 +199,69 @@ class SuitCoreApiUnitTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `DatabaseConfig trims valid SUIT_DB_SCHEMA and rejects whitespace or comma-separated search paths`() {
+        val valid = prd.minecraft.suit.database.DatabaseConfig.fromEnv(
+            mapOf(
+                "SUIT_DB_PASSWORD" to "secret",
+                "SUIT_DB_SCHEMA" to "  suit_prod_1  "
+            )
+        )
+        assertEquals("suit_prod_1", valid?.schema)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            prd.minecraft.suit.database.DatabaseConfig.fromEnv(
+                mapOf(
+                    "SUIT_DB_PASSWORD" to "secret",
+                    "SUIT_DB_SCHEMA" to "suit_prod,public"
+                )
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            prd.minecraft.suit.database.DatabaseConfig.fromEnv(
+                mapOf(
+                    "SUIT_DB_PASSWORD" to "secret",
+                    "SUIT_DB_SCHEMA" to "bad schema"
+                )
+            )
+        }
+    }
+
+    @Test
+    fun `SuitCoreRuntime executeDatabaseBootstrap rethrows CancellationException during module preload`() {
+        val cancellingModule = object : SuitModuleBootstrap {
+            override val moduleId: String = "test-cancelling"
+            override val tier: ModuleTier = ModuleTier.FEATURE
+            override val requiredModules: List<String> = emptyList()
+            override val failClosedInProdOnPreloadFailure: Boolean = false
+
+            override suspend fun onPreloadDatabase(
+                handle: prd.minecraft.suit.database.DatabaseHandle,
+                prodMode: Boolean
+            ) {
+                throw kotlinx.coroutines.CancellationException("shutdown cancel")
+            }
+        }
+        // Only run when a handle is provided; verify CancellationException propagates cleanly out of preload loop
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            runBlocking {
+                val fakeHandle = prd.minecraft.suit.database.DatabaseHandle::class.java.declaredConstructors
+                    .first { it.parameterCount == 3 }
+                    .apply { isAccessible = true }
+                    .newInstance(null, null, null) as prd.minecraft.suit.database.DatabaseHandle
+                val cfg = prd.minecraft.suit.database.DatabaseConfig(
+                    jdbcUrl = "jdbc:postgresql://localhost:5432/unused",
+                    username = "u",
+                    password = "p"
+                )
+                SuitCoreRuntime.executeDatabaseBootstrap(
+                    prodMode = false,
+                    modules = listOf(cancellingModule),
+                    openHandle = { fakeHandle to cfg },
+                    publishHandle = { _, _ -> }
+                )
+            }
+        }
+    }
 }

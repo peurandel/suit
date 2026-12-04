@@ -18,5 +18,6 @@ loom {
 
 dependencies {
     api(project(":suit-core"))
+    api(project(":suit-zone"))
     api(project(":suit-vessel-core"))
 }

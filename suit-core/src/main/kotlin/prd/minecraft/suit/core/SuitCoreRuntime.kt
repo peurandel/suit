@@ -169,6 +169,8 @@ object SuitCoreRuntime {
     ): SuitBootstrapOutcome {
         val opened = try {
             openHandle()
+        } catch (ex: kotlinx.coroutines.CancellationException) {
+            throw ex
         } catch (ex: Throwable) {
             logger.error("Suit PostgreSQL connection/Flyway bootstrap failed (prodMode={})", prodMode, ex)
             return SuitBootstrapOutcome.Failed("PostgreSQL connection or Flyway migration failed: ${ex.message}", ex)
@@ -189,6 +191,7 @@ object SuitCoreRuntime {
                 val preloadResult = runCatching { module.onPreloadDatabase(handle, prodMode) }
                 if (preloadResult.isFailure) {
                     val ex = preloadResult.exceptionOrNull()
+                    if (ex is kotlinx.coroutines.CancellationException) throw ex
                     logger.error("Failed to preload database state for module '{}'", module.moduleId, ex)
                     if (prodMode && module.failClosedInProdOnPreloadFailure) {
                         registry.setState(module.moduleId, ModuleLifecycleState.FAILED)
@@ -210,6 +213,9 @@ object SuitCoreRuntime {
                 registry.setState(module.moduleId, ModuleLifecycleState.ACTIVE)
             }
             return SuitBootstrapOutcome.Ready
+        } catch (ex: kotlinx.coroutines.CancellationException) {
+            runCatching { handle.close() }
+            throw ex
         } catch (ex: Throwable) {
             logger.error("Unexpected error during Suit database bootstrap", ex)
             runCatching { handle.close() }
