@@ -3,6 +3,7 @@ package prd.minecraft.suit.exosuit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.thread.ServerSessionGuard
@@ -13,6 +14,18 @@ data class PayloadInsertOutcome(
     val insertedEntries: Int,
     val remainingEntries: List<ArmoryDeliveryItemEntry>
 )
+
+/**
+ * Explicit outcome of confirming a `DELIVERING` row in PostgreSQL (`INV-CNC-003`, `INV-CNC-005`).
+ * - [Confirmed]: DB state transition succeeded (`DELIVERED` or released to `AVAILABLE` / split child created).
+ * - [RejectedMismatch]: DB returned `null`/`false` (delivery token mismatch, row missing, or already resolved) — non-retryable.
+ * - [TransientFailure]: DB/network threw an exception across all bounded idempotent retry attempts — row remains `DELIVERING` for operator audit.
+ */
+sealed interface DeliveryFinishOutcome {
+    data object Confirmed : DeliveryFinishOutcome
+    data object RejectedMismatch : DeliveryFinishOutcome
+    data class TransientFailure(val cause: Exception) : DeliveryFinishOutcome
+}
 
 /**
  * Abstraction bridging server-thread inventory insertion and UI notifications so [ArmoryCommitCoordinator]
@@ -34,10 +47,9 @@ interface ArmorySessionDeliveryAdapter<S : Any> {
  * - Executes `NEW_ASSEMBLY` (`assembleSuitFromCoreAndReserve`) and `TUNE_EXISTING` (`tuneExistingSuitWithDelivery`)
  *   each in a SINGLE PostgreSQL transaction with initial `DELIVERING` reservation + idempotency key.
  * - Revalidates exact session identity via [ServerSessionGuard.runWithSessionCheck] on EVERY outcome.
- * - On disconnect or full inventory after DB commit, transitions/splits delivery into `AVAILABLE` for `/suit claim`
- *   while purging workbench escrow (zero duplication, zero item loss, zero ground drop).
- * - On ambiguous DB exceptions, verifies commit state by `commitId` before releasing escrow; never blindly
- *   returns items when DB state is unreachable (`INV-CNC-005`).
+ * - Verifies DB confirmation return values strictly (never treats `null`/`false` token mismatch or DB exceptions as success).
+ * - Retries transient DB confirmation failures with bounded idempotent backoff (same `deliveryToken`); on terminal failure
+ *   leaves `DELIVERING` untouched (`INV-CNC-005`) and logs full remaining payload JSON for operator audit/partial split.
  */
 class ArmoryCommitCoordinator<S : Any>(
     private val armoryService: SuitArmoryService,
@@ -46,7 +58,8 @@ class ArmoryCommitCoordinator<S : Any>(
     private val adapter: ArmorySessionDeliveryAdapter<S>,
     private val scope: CoroutineScope = SuitCoreRuntime.ioScope,
     private val beforeDbCommit: (suspend () -> Unit)? = null,
-    private val afterDbCommitBeforeSessionCheck: (suspend () -> Unit)? = null
+    private val afterDbCommitBeforeSessionCheck: (suspend () -> Unit)? = null,
+    private val finishRetryDelaysMs: LongArray = DEFAULT_FINISH_RETRY_DELAYS_MS
 ) {
     /**
      * Starts an asynchronous commit from the server thread.
@@ -76,6 +89,119 @@ class ArmoryCommitCoordinator<S : Any>(
     }
 
     /**
+     * Executes `finishArmoryDelivery` with bounded idempotent retries on transient exceptions.
+     * A `null` return (delivery token mismatch / row already changed) is treated as an immediate non-retryable failure.
+     */
+    internal suspend fun finishArmoryDeliveryWithRetry(
+        deliveryId: UUID,
+        deliveryToken: UUID,
+        deliveredEntries: Int,
+        remainingPayload: ArmoryDeliveryPayload?,
+        contextLabel: String
+    ): DeliveryFinishOutcome {
+        val maxAttempts = finishRetryDelaysMs.size + 1
+        var lastError: Exception? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                val res = armoryService.finishArmoryDelivery(
+                    deliveryId = deliveryId,
+                    deliveryToken = deliveryToken,
+                    deliveredEntries = deliveredEntries,
+                    remainingPayload = remainingPayload
+                )
+                if (res != null) {
+                    return DeliveryFinishOutcome.Confirmed
+                }
+                SuitCoreRuntime.logger.error(
+                    "CRITICAL (INV-CNC-005): finishArmoryDelivery returned null (token mismatch or row already changed) during {} " +
+                        "(deliveryId={}, token={}, inserted={}, remaining={}, remainingPayloadJson={})",
+                    contextLabel,
+                    deliveryId,
+                    deliveryToken,
+                    deliveredEntries,
+                    remainingPayload?.items?.size ?: 0,
+                    remainingPayload?.toJson() ?: "null"
+                )
+                return DeliveryFinishOutcome.RejectedMismatch
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                lastError = ex
+                if (attempt < maxAttempts) {
+                    val backoff = finishRetryDelaysMs[attempt - 1]
+                    SuitCoreRuntime.logger.warn(
+                        "Transient finishArmoryDelivery error during {} (attempt {}/{}, retry in {}ms, deliveryId={}, token={}): {}",
+                        contextLabel, attempt, maxAttempts, backoff, deliveryId, deliveryToken, ex.message
+                    )
+                    if (backoff > 0L) delay(backoff)
+                }
+            }
+        }
+        SuitCoreRuntime.logger.error(
+            "CRITICAL (INV-CNC-005): finishArmoryDelivery failed after {} attempts during {} " +
+                "(deliveryId={}, token={}, inserted={}, remaining={}, remainingPayloadJson={})",
+            maxAttempts,
+            contextLabel,
+            deliveryId,
+            deliveryToken,
+            deliveredEntries,
+            remainingPayload?.items?.size ?: 0,
+            remainingPayload?.toJson() ?: "null",
+            lastError
+        )
+        return DeliveryFinishOutcome.TransientFailure(lastError!!)
+    }
+
+    /**
+     * Executes `finishSuitDelivery` with bounded idempotent retries on transient exceptions.
+     * A `false` return (delivery token mismatch / row already changed) is treated as an immediate non-retryable failure.
+     */
+    internal suspend fun finishSuitDeliveryWithRetry(
+        suitUuid: UUID,
+        deliveryToken: UUID,
+        delivered: Boolean,
+        contextLabel: String
+    ): DeliveryFinishOutcome {
+        val maxAttempts = finishRetryDelaysMs.size + 1
+        var lastError: Exception? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                val confirmed = suitService.finishSuitDelivery(
+                    suitUuid = suitUuid,
+                    deliveryToken = deliveryToken,
+                    delivered = delivered
+                )
+                if (confirmed) {
+                    return DeliveryFinishOutcome.Confirmed
+                }
+                SuitCoreRuntime.logger.error(
+                    "CRITICAL (INV-CNC-005): finishSuitDelivery returned false (token mismatch or row already changed) during {} " +
+                        "(suitUuid={}, token={}, delivered={})",
+                    contextLabel, suitUuid, deliveryToken, delivered
+                )
+                return DeliveryFinishOutcome.RejectedMismatch
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                lastError = ex
+                if (attempt < maxAttempts) {
+                    val backoff = finishRetryDelaysMs[attempt - 1]
+                    SuitCoreRuntime.logger.warn(
+                        "Transient finishSuitDelivery error during {} (attempt {}/{}, retry in {}ms, suitUuid={}, token={}): {}",
+                        contextLabel, attempt, maxAttempts, backoff, suitUuid, deliveryToken, ex.message
+                    )
+                    if (backoff > 0L) delay(backoff)
+                }
+            }
+        }
+        SuitCoreRuntime.logger.error(
+            "CRITICAL (INV-CNC-005): finishSuitDelivery failed after {} attempts during {} (suitUuid={}, token={}, delivered={})",
+            maxAttempts, contextLabel, suitUuid, deliveryToken, delivered, lastError
+        )
+        return DeliveryFinishOutcome.TransientFailure(lastError!!)
+    }
+
+    /**
      * Safely delivers a reserved `armory_deliveries` package (e.g. from `/suit core buy` or `/suit claim`)
      * with session revalidation and partial-overflow splitting into child `AVAILABLE` rows.
      */
@@ -89,18 +215,12 @@ class ArmoryCommitCoordinator<S : Any>(
         if (SuitCoreRuntime.isShuttingDown) {
             scope.launch {
                 try {
-                    armoryService.finishArmoryDelivery(
+                    finishArmoryDeliveryWithRetry(
                         deliveryId = reservation.deliveryId,
                         deliveryToken = reservation.deliveryToken,
                         deliveredEntries = 0,
-                        remainingPayload = reservation.payload
-                    )
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    SuitCoreRuntime.logger.error(
-                        "CRITICAL: finishArmoryDelivery shutdown release failed (deliveryId={}, token={})",
-                        reservation.deliveryId, reservation.deliveryToken, ex
+                        remainingPayload = reservation.payload,
+                        contextLabel = "shutdown-release"
                     )
                 } finally {
                     onComplete?.invoke(false, 0, reservation.payload.items.size)
@@ -127,22 +247,46 @@ class ArmoryCommitCoordinator<S : Any>(
             scope.launch {
                 val remainderPayload = outcome.remainingEntries.takeIf { it.isNotEmpty() }
                     ?.let { ArmoryDeliveryPayload(it) }
-                try {
-                    armoryService.finishArmoryDelivery(
+                val finishOutcome = try {
+                    finishArmoryDeliveryWithRetry(
                         deliveryId = reservation.deliveryId,
                         deliveryToken = reservation.deliveryToken,
                         deliveredEntries = outcome.insertedEntries,
-                        remainingPayload = remainderPayload
+                        remainingPayload = remainderPayload,
+                        contextLabel = "deliverReservedArmoryPackage"
                     )
                 } catch (ex: CancellationException) {
                     onComplete?.invoke(false, outcome.insertedEntries, outcome.remainingEntries.size)
                     throw ex
-                } catch (ex: Exception) {
-                    SuitCoreRuntime.logger.error(
-                        "CRITICAL: finishArmoryDelivery failed after inserted={} remaining={} (deliveryId={}, token={})",
-                        outcome.insertedEntries, outcome.remainingEntries.size, reservation.deliveryId, reservation.deliveryToken, ex
-                    )
                 }
+
+                val confirmed = finishOutcome is DeliveryFinishOutcome.Confirmed
+                if (!confirmed) {
+                    if (validSession && !SuitCoreRuntime.isShuttingDown) {
+                        ServerSessionGuard.runWithSessionCheck(
+                            runtime = runtime,
+                            playerUuid = playerUuid,
+                            expectedSession = expectedSession,
+                            onValidSession = { active ->
+                                adapter.onUiFeedback(
+                                    active,
+                                    "[Suit Armory] 지급 DB 확정에 실패했습니다 (ID: ${reservation.deliveryId.toString().take(8)}). 중복 방지를 위해 자동 재시도를 중단했으며 운영자 확인 대기 상태입니다.",
+                                    isWarning = true
+                                )
+                                onComplete?.invoke(false, outcome.insertedEntries, outcome.remainingEntries.size)
+                                true
+                            },
+                            onInvalidSession = {
+                                onComplete?.invoke(false, outcome.insertedEntries, outcome.remainingEntries.size)
+                                false
+                            }
+                        ) { _, _ -> }
+                    } else {
+                        onComplete?.invoke(false, outcome.insertedEntries, outcome.remainingEntries.size)
+                    }
+                    return@launch
+                }
+
                 if (onComplete != null) {
                     if (validSession && !SuitCoreRuntime.isShuttingDown) {
                         ServerSessionGuard.runWithSessionCheck(
@@ -238,34 +382,36 @@ class ArmoryCommitCoordinator<S : Any>(
             }
         ) { validSession, delivered ->
             scope.launch {
-                try {
-                    suitService.finishSuitDelivery(
-                        suitUuid = assembled.reservation.suitUuid,
-                        deliveryToken = assembled.reservation.deliveryToken,
-                        delivered = delivered
-                    )
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    SuitCoreRuntime.logger.error(
-                        "CRITICAL: finishSuitDelivery failed after delivered={} (suitUuid={}, token={})",
-                        delivered, assembled.reservation.suitUuid, assembled.reservation.deliveryToken, ex
-                    )
-                }
+                val finishOutcome = finishSuitDeliveryWithRetry(
+                    suitUuid = assembled.reservation.suitUuid,
+                    deliveryToken = assembled.reservation.deliveryToken,
+                    delivered = delivered,
+                    contextLabel = "executeNewAssembly"
+                )
                 if (validSession && !SuitCoreRuntime.isShuttingDown) {
                     ServerSessionGuard.runOnValidatedSession(runtime, playerUuid, expectedSession) { active ->
                         val shortId = assembled.suit.suitUuid.toString().take(8)
-                        if (delivered) {
-                            adapter.onUiFeedback(
-                                active,
-                                "[Suit Armory] ${plan.assembly.displayName} 조립 및 지급 완료! (UUID: $shortId)"
-                            )
-                        } else {
-                            adapter.onUiFeedback(
-                                active,
-                                "[Suit Armory] 조립 완료! 인벤토리 부족으로 보관 중이니 `/suit claim`으로 수령하세요. (UUID: $shortId)",
-                                isWarning = true
-                            )
+                        when {
+                            finishOutcome !is DeliveryFinishOutcome.Confirmed -> {
+                                adapter.onUiFeedback(
+                                    active,
+                                    "[Suit Armory] 조립은 확정되었으나 지급 DB 반영에 실패했습니다 (UUID: $shortId). 중복 방지를 위해 운영자 확인 대기 상태입니다.",
+                                    isWarning = true
+                                )
+                            }
+                            delivered -> {
+                                adapter.onUiFeedback(
+                                    active,
+                                    "[Suit Armory] ${plan.assembly.displayName} 조립 및 지급 완료! (UUID: $shortId)"
+                                )
+                            }
+                            else -> {
+                                adapter.onUiFeedback(
+                                    active,
+                                    "[Suit Armory] 조립 완료! 인벤토리 부족으로 보관 중이니 `/suit claim`으로 수령하세요. (UUID: $shortId)",
+                                    isWarning = true
+                                )
+                            }
                         }
                         adapter.onCommitFinished(active, shouldCloseGui = true)
                     }
@@ -380,37 +526,39 @@ class ArmoryCommitCoordinator<S : Any>(
                     scope.launch {
                         val remainderPayload = outcome.remainingEntries.takeIf { it.isNotEmpty() }
                             ?.let { ArmoryDeliveryPayload(it) }
-                        try {
-                            armoryService.finishArmoryDelivery(
-                                deliveryId = tuneResult.delivery.deliveryId,
-                                deliveryToken = tuneResult.delivery.deliveryToken,
-                                deliveredEntries = outcome.insertedEntries,
-                                remainingPayload = remainderPayload
-                            )
-                        } catch (ex: CancellationException) {
-                            throw ex
-                        } catch (ex: Exception) {
-                            SuitCoreRuntime.logger.error(
-                                "CRITICAL: finishArmoryDelivery failed after tune commit (deliveryId={}, token={}, inserted={})",
-                                tuneResult.delivery.deliveryId, tuneResult.delivery.deliveryToken, outcome.insertedEntries, ex
-                            )
-                        }
+                        val finishOutcome = finishArmoryDeliveryWithRetry(
+                            deliveryId = tuneResult.delivery.deliveryId,
+                            deliveryToken = tuneResult.delivery.deliveryToken,
+                            deliveredEntries = outcome.insertedEntries,
+                            remainingPayload = remainderPayload,
+                            contextLabel = "executeTuneExisting"
+                        )
                         if (validSession && !SuitCoreRuntime.isShuttingDown) {
                             ServerSessionGuard.runOnValidatedSession(runtime, playerUuid, expectedSession) { active ->
                                 val destroyedMsg = if (plan.destroyedOnRemovePartIds.isNotEmpty()) {
                                     " (탈착 소각: ${plan.destroyedOnRemovePartIds.joinToString(", ")})"
                                 } else ""
-                                if (outcome.remainingEntries.isEmpty()) {
-                                    adapter.onUiFeedback(
-                                        active,
-                                        "[Suit Armory] 슈트 재튜닝 #${tuneResult.updatedSuit.tuningCount} 완료! (-${tuneResult.feePaid} 코인, 회수 부품 ${plan.recoveredPartDefinitions.size}개)$destroyedMsg"
-                                    )
-                                } else {
-                                    adapter.onUiFeedback(
-                                        active,
-                                        "[Suit Armory] 슈트 재튜닝 #${tuneResult.updatedSuit.tuningCount} 완료! 인벤토리 부족분 ${outcome.remainingEntries.size}개는 안전 보관 중이니 `/suit claim`으로 수령하세요.$destroyedMsg",
-                                        isWarning = true
-                                    )
+                                when {
+                                    finishOutcome !is DeliveryFinishOutcome.Confirmed -> {
+                                        adapter.onUiFeedback(
+                                            active,
+                                            "[Suit Armory] 슈트 재튜닝 #${tuneResult.updatedSuit.tuningCount}은 확정되었으나 지급 DB 반영에 실패했습니다 (ID: ${tuneResult.delivery.deliveryId.toString().take(8)}). 중복 방지를 위해 운영자 확인 대기 상태입니다.$destroyedMsg",
+                                            isWarning = true
+                                        )
+                                    }
+                                    outcome.remainingEntries.isEmpty() -> {
+                                        adapter.onUiFeedback(
+                                            active,
+                                            "[Suit Armory] 슈트 재튜닝 #${tuneResult.updatedSuit.tuningCount} 완료! (-${tuneResult.feePaid} 코인, 회수 부품 ${plan.recoveredPartDefinitions.size}개)$destroyedMsg"
+                                        )
+                                    }
+                                    else -> {
+                                        adapter.onUiFeedback(
+                                            active,
+                                            "[Suit Armory] 슈트 재튜닝 #${tuneResult.updatedSuit.tuningCount} 완료! 인벤토리 부족분 ${outcome.remainingEntries.size}개는 안전 보관 중이니 `/suit claim`으로 수령하세요.$destroyedMsg",
+                                            isWarning = true
+                                        )
+                                    }
                                 }
                                 adapter.onCommitFinished(active, shouldCloseGui = true)
                             }
@@ -427,35 +575,29 @@ class ArmoryCommitCoordinator<S : Any>(
         workbench: ArmoryWorkbenchSession,
         assembled: AssembledSuitReservation
     ) {
-        try {
-            suitService.finishSuitDelivery(
-                suitUuid = assembled.reservation.suitUuid,
-                deliveryToken = assembled.reservation.deliveryToken,
-                delivered = false
-            )
-        } catch (ex: CancellationException) {
-            throw ex
-        } catch (ex: Exception) {
-            SuitCoreRuntime.logger.error(
-                "CRITICAL: failed to release DELIVERING suit {} to AVAILABLE after handoff failure",
-                assembled.suit.suitUuid, ex
-            )
-        }
+        val finishOutcome = finishSuitDeliveryWithRetry(
+            suitUuid = assembled.reservation.suitUuid,
+            deliveryToken = assembled.reservation.deliveryToken,
+            delivered = false,
+            contextLabel = "finalizePostCommitAssemblyFallback"
+        )
         if (SuitCoreRuntime.isShuttingDown) {
             workbench.markCommitted()
             return
         }
+        val shortId = assembled.suit.suitUuid.toString().take(8)
         ServerSessionGuard.runWithSessionCheck(
             runtime = runtime,
             playerUuid = playerUuid,
             expectedSession = expectedSession,
             onValidSession = { active ->
                 workbench.markCommitted()
-                adapter.onUiFeedback(
-                    active,
-                    "[Suit Armory] 조립은 확정되었으나 즉시 지급에 실패했습니다. `/suit claim`으로 수령하세요. (UUID: ${assembled.suit.suitUuid.toString().take(8)})",
-                    isWarning = true
-                )
+                val msg = if (finishOutcome is DeliveryFinishOutcome.Confirmed) {
+                    "[Suit Armory] 조립은 확정되었으나 즉시 지급에 실패했습니다. `/suit claim`으로 수령하세요. (UUID: $shortId)"
+                } else {
+                    "[Suit Armory] 조립은 확정되었으나 보관 전환 DB 반영에 실패했습니다 (UUID: $shortId). 중복 방지를 위해 운영자 확인 대기 상태입니다."
+                }
+                adapter.onUiFeedback(active, msg, isWarning = true)
                 adapter.onCommitFinished(active, shouldCloseGui = true)
             },
             onInvalidSession = {
@@ -470,36 +612,30 @@ class ArmoryCommitCoordinator<S : Any>(
         workbench: ArmoryWorkbenchSession,
         tuneResult: SuitTuneWithDeliveryResult.Success
     ) {
-        try {
-            armoryService.finishArmoryDelivery(
-                deliveryId = tuneResult.delivery.deliveryId,
-                deliveryToken = tuneResult.delivery.deliveryToken,
-                deliveredEntries = 0,
-                remainingPayload = null
-            )
-        } catch (ex: CancellationException) {
-            throw ex
-        } catch (ex: Exception) {
-            SuitCoreRuntime.logger.error(
-                "CRITICAL: failed to release DELIVERING tune package {} to AVAILABLE after handoff failure",
-                tuneResult.delivery.deliveryId, ex
-            )
-        }
+        val finishOutcome = finishArmoryDeliveryWithRetry(
+            deliveryId = tuneResult.delivery.deliveryId,
+            deliveryToken = tuneResult.delivery.deliveryToken,
+            deliveredEntries = 0,
+            remainingPayload = null,
+            contextLabel = "finalizePostCommitTuneFallback"
+        )
         if (SuitCoreRuntime.isShuttingDown) {
             workbench.markCommitted()
             return
         }
+        val shortId = tuneResult.delivery.deliveryId.toString().take(8)
         ServerSessionGuard.runWithSessionCheck(
             runtime = runtime,
             playerUuid = playerUuid,
             expectedSession = expectedSession,
             onValidSession = { active ->
                 workbench.markCommitted()
-                adapter.onUiFeedback(
-                    active,
-                    "[Suit Armory] 재튜닝은 확정되었으나 즉시 지급에 실패했습니다. `/suit claim`으로 갱신 슈트와 회수 부품을 수령하세요.",
-                    isWarning = true
-                )
+                val msg = if (finishOutcome is DeliveryFinishOutcome.Confirmed) {
+                    "[Suit Armory] 재튜닝은 확정되었으나 즉시 지급에 실패했습니다. `/suit claim`으로 갱신 슈트와 회수 부품을 수령하세요."
+                } else {
+                    "[Suit Armory] 재튜닝은 확정되었으나 보관 전환 DB 반영에 실패했습니다 (ID: $shortId). 중복 방지를 위해 운영자 확인 대기 상태입니다."
+                }
+                adapter.onUiFeedback(active, msg, isWarning = true)
                 adapter.onCommitFinished(active, shouldCloseGui = true)
             },
             onInvalidSession = {
@@ -528,29 +664,33 @@ class ArmoryCommitCoordinator<S : Any>(
             return
         }
         if (committedSuit != null) {
-            if (committedSuit.deliveryStatus == SuitDeliveryStatus.DELIVERING && committedSuit.deliveryToken != null) {
-                try {
-                    suitService.finishSuitDelivery(committedSuit.suitUuid, committedSuit.deliveryToken, false)
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (_: Exception) {
-                }
+            val claimReady = if (committedSuit.deliveryStatus == SuitDeliveryStatus.DELIVERING && committedSuit.deliveryToken != null) {
+                finishSuitDeliveryWithRetry(
+                    suitUuid = committedSuit.suitUuid,
+                    deliveryToken = committedSuit.deliveryToken,
+                    delivered = false,
+                    contextLabel = "handleAmbiguousNewAssemblyError"
+                ) is DeliveryFinishOutcome.Confirmed
+            } else {
+                committedSuit.deliveryStatus == SuitDeliveryStatus.AVAILABLE
             }
             if (SuitCoreRuntime.isShuttingDown) {
                 workbench.markCommitted()
                 return
             }
+            val shortId = committedSuit.suitUuid.toString().take(8)
             ServerSessionGuard.runWithSessionCheck(
                 runtime = runtime,
                 playerUuid = playerUuid,
                 expectedSession = expectedSession,
                 onValidSession = { active ->
                     workbench.markCommitted()
-                    adapter.onUiFeedback(
-                        active,
-                        "[Suit Armory] 조립이 확정되었습니다. `/suit claim`으로 수령하세요. (UUID: ${committedSuit.suitUuid.toString().take(8)})",
-                        isWarning = true
-                    )
+                    val msg = if (claimReady) {
+                        "[Suit Armory] 조립이 확정되었습니다. `/suit claim`으로 수령하세요. (UUID: $shortId)"
+                    } else {
+                        "[Suit Armory] 조립은 확정되었으나 지급 상태 확인이 지연되었습니다 (UUID: $shortId). 운영자 확인 대기 상태입니다."
+                    }
+                    adapter.onUiFeedback(active, msg, isWarning = true)
                     adapter.onCommitFinished(active, shouldCloseGui = true)
                 },
                 onInvalidSession = { workbench.markCommitted() }
@@ -585,34 +725,34 @@ class ArmoryCommitCoordinator<S : Any>(
             return
         }
         if (committedDelivery != null) {
-            if (committedDelivery.deliveryStatus == SuitDeliveryStatus.DELIVERING && committedDelivery.deliveryToken != null) {
-                try {
-                    armoryService.finishArmoryDelivery(
-                        committedDelivery.deliveryId,
-                        committedDelivery.deliveryToken,
-                        0,
-                        null
-                    )
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (_: Exception) {
-                }
+            val claimReady = if (committedDelivery.deliveryStatus == SuitDeliveryStatus.DELIVERING && committedDelivery.deliveryToken != null) {
+                finishArmoryDeliveryWithRetry(
+                    deliveryId = committedDelivery.deliveryId,
+                    deliveryToken = committedDelivery.deliveryToken,
+                    deliveredEntries = 0,
+                    remainingPayload = null,
+                    contextLabel = "handleAmbiguousTuneError"
+                ) is DeliveryFinishOutcome.Confirmed
+            } else {
+                committedDelivery.deliveryStatus == SuitDeliveryStatus.AVAILABLE
             }
             if (SuitCoreRuntime.isShuttingDown) {
                 workbench.markCommitted()
                 return
             }
+            val shortId = committedDelivery.deliveryId.toString().take(8)
             ServerSessionGuard.runWithSessionCheck(
                 runtime = runtime,
                 playerUuid = playerUuid,
                 expectedSession = expectedSession,
                 onValidSession = { active ->
                     workbench.markCommitted()
-                    adapter.onUiFeedback(
-                        active,
-                        "[Suit Armory] 재튜닝이 확정되었습니다. `/suit claim`으로 수령하세요.",
-                        isWarning = true
-                    )
+                    val msg = if (claimReady) {
+                        "[Suit Armory] 재튜닝이 확정되었습니다. `/suit claim`으로 수령하세요."
+                    } else {
+                        "[Suit Armory] 재튜닝은 확정되었으나 지급 상태 확인이 지연되었습니다 (ID: $shortId). 운영자 확인 대기 상태입니다."
+                    }
+                    adapter.onUiFeedback(active, msg, isWarning = true)
                     adapter.onCommitFinished(active, shouldCloseGui = true)
                 },
                 onInvalidSession = { workbench.markCommitted() }
@@ -737,5 +877,9 @@ class ArmoryCommitCoordinator<S : Any>(
                 }
             }
         }
+    }
+
+    companion object {
+        val DEFAULT_FINISH_RETRY_DELAYS_MS: LongArray = longArrayOf(50L, 150L)
     }
 }

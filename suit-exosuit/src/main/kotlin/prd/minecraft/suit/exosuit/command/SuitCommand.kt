@@ -357,9 +357,21 @@ object SuitCommand {
                                                             resolveStaleSuit(
                                                                 ctx.source,
                                                                 StringArgumentType.getString(ctx, "suitUuid"),
-                                                                StringArgumentType.getString(ctx, "action")
+                                                                StringArgumentType.getString(ctx, "action"),
+                                                                rawRemainingIndices = null
                                                             )
                                                         }
+                                                        .then(
+                                                            Commands.argument("remainingIndices", StringArgumentType.greedyString())
+                                                                .executes { ctx ->
+                                                                    resolveStaleSuit(
+                                                                        ctx.source,
+                                                                        StringArgumentType.getString(ctx, "suitUuid"),
+                                                                        StringArgumentType.getString(ctx, "action"),
+                                                                        rawRemainingIndices = StringArgumentType.getString(ctx, "remainingIndices")
+                                                                    )
+                                                                }
+                                                        )
                                                 )
                                         )
                                 )
@@ -755,30 +767,104 @@ object SuitCommand {
         return 1
     }
 
-    private fun resolveStaleSuit(source: CommandSourceStack, rawUuid: String, rawAction: String): Int {
+    private fun resolveStaleSuit(
+        source: CommandSourceStack,
+        rawUuid: String,
+        rawAction: String,
+        rawRemainingIndices: String? = null
+    ): Int {
         val targetUuid = runCatching { UUID.fromString(rawUuid) }.getOrNull()
         if (targetUuid == null) {
             source.sendFailure(Component.literal("[Suit Admin] 유효하지 않은 UUID입니다: $rawUuid"))
             return 0
-        }
-        val action = when (rawAction.lowercase()) {
-            "confirm", "confirm_delivered" -> StaleResolutionAction.CONFIRM_DELIVERED
-            "reopen", "reopen_available" -> StaleResolutionAction.REOPEN_AVAILABLE
-            else -> {
-                source.sendFailure(Component.literal("[Suit Admin] action은 confirm 또는 reopen이어야 합니다."))
-                return 0
-            }
         }
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
             source.sendFailure(Component.literal("[Suit Admin] 데이터베이스가 준비되지 않았습니다."))
             return 0
         }
-
         val minAgeMinutes = DynamicParameterRegistry.snapshot().staleThresholdMinutes
             .coerceIn(1L, SuitService.MAX_STALE_MINUTES)
         val operatorUuid = source.player?.uuid
         val server = source.server
+
+        if (rawAction.equals("split", ignoreCase = true) || rawAction.equals("split_partial", ignoreCase = true)) {
+            val tokens = rawRemainingIndices
+                ?.split(',', ' ')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+            if (tokens.isEmpty()) {
+                source.sendFailure(
+                    Component.literal("[Suit Admin] split 사용법: /suit admin stale resolve <deliveryId> split <미지급인덱스,예:1,2>")
+                )
+                return 0
+            }
+            val parsedIndices = linkedSetOf<Int>()
+            for (token in tokens) {
+                val idx = token.toIntOrNull()
+                if (idx == null || idx < 0) {
+                    source.sendFailure(Component.literal("[Suit Admin] 유효하지 않은 인덱스입니다: $token (0 이상 정수)"))
+                    return 0
+                }
+                parsedIndices.add(idx)
+            }
+            SuitCoreRuntime.ioScope.launch {
+                try {
+                    val childId = SuitArmoryService(handle).resolveStaleArmoryDeliveryPartial(
+                        deliveryId = targetUuid,
+                        remainingIndices = parsedIndices,
+                        minAgeMinutes = minAgeMinutes
+                    )
+                    if (childId != null) {
+                        SuitCoreRuntime.logger.warn(
+                            "Operator {} manually partial-split stale armory delivery {} (remainingIndices={}, childDeliveryId={})",
+                            operatorUuid ?: "CONSOLE/SYSTEM", targetUuid, parsedIndices, childId
+                        )
+                    }
+                    server.execute {
+                        if (childId != null) {
+                            source.sendSuccess(
+                                {
+                                    Component.literal(
+                                        "[Suit Admin] 무기고 물품 $targetUuid 부분 복구 완료: 원 행 DELIVERED 확정 + 미지급 인덱스 ${parsedIndices.sorted()} → 신규 AVAILABLE 행 $childId 생성"
+                                    )
+                                },
+                                true
+                            )
+                        } else {
+                            source.sendFailure(
+                                Component.literal(
+                                    "[Suit Admin] $targetUuid 을(를) 부분 복구할 수 없습니다. (DELIVERING 무기고 행이 아니거나 최소 대기 시간 ${minAgeMinutes}분 미경과)"
+                                )
+                            )
+                        }
+                    }
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: IllegalArgumentException) {
+                    server.execute {
+                        source.sendFailure(Component.literal("[Suit Admin] 부분 복구 거부: ${ex.message}"))
+                    }
+                } catch (ex: Exception) {
+                    SuitCoreRuntime.logger.error("Failed to partial-split stale armory delivery {}", targetUuid, ex)
+                    server.execute {
+                        source.sendFailure(Component.literal("[Suit Admin] stale 부분 복구 중 오류가 발생했습니다."))
+                    }
+                }
+            }
+            return 1
+        }
+
+        val action = when (rawAction.lowercase()) {
+            "confirm", "confirm_delivered" -> StaleResolutionAction.CONFIRM_DELIVERED
+            "reopen", "reopen_available" -> StaleResolutionAction.REOPEN_AVAILABLE
+            else -> {
+                source.sendFailure(Component.literal("[Suit Admin] action은 confirm, reopen 또는 split 이어야 합니다."))
+                return 0
+            }
+        }
+
         SuitCoreRuntime.ioScope.launch {
             try {
                 val resolvedSuit = SuitService(handle).resolveStaleSuitDelivery(

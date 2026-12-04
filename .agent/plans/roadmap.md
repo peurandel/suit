@@ -71,4 +71,5 @@
   - **Batch 3 (`b08dcac`, `H-01..05`, `H-14`, `H-17`, `M-01..02`, `M-04..05`, `M-12..13`, `M-16..17`, `O-03..04`)**: 전 서비스 `users FOR NO KEY UPDATE` 및 전역 락 DAG·`V8_2`/`V8_4`(+롤백)·`GuildDisbandGuard` SPI·길드 2단계 초대·단조 keyset 커서·스냅샷 dirty 재동기화
   - **Batch 4 (`4302597`, `H-06`, `H-08..13`, `H-15..16`, `M-03`, `M-06..11`, `M-14..15`, `L-01`)**: 구역 방어 Mixin 8종 추가(총 24종)·도형 `±30M`/오목변/반개구간·`BigDecimal`/`CEILING` 보관료·캐리어 `authorized_wearer_uuid` 영속화·`WorkbenchEscrow` 동기화·`BazaarReadGuard`/정산함 정렬·`SuitPartRegistry` 직렬화
   - **Batch 5 (`99d7bf3`, `O-01..02`, `O-05..10`)**: IFF 무할당 패스트패스·스냅샷 단일비행 코얼레싱·바자 JDBC batch/`UNNEST` 체결·슈트 경량 NBT/`timesChanged` 키 캐시·구역 야생 호퍼/2틱 캐시/실드 배치 체크포인트·시각화 패킷 상한
-- [ ] 대형 파일 책임 분리 검토: `ZoneService.kt`, `SocialService.kt`, `ZoneEnforcementController.kt`, `BazaarService.kt`, `BazaarCoordinator.kt` (동시성 회귀 방지를 위해 별도 PR로 분리 수행)
+- [x] `SocialSnapshotCache`·`ZoneSnapshotCache` 버전 기반 상태 경계 통합, `SocialIffResolver` 상수 바운드 O(1)(플레이어당 활성 용병 상한 5건·`mercenaryExpiresByUser`·`WAR` 조기 탈출), `BazaarCoordinator` 4분할(`BazaarTradeFlow`/`BazaarOrderFlow`/`BazaarSettlementDelivery`), `ArmoryCommitCoordinator` 반환값 검증·멱등 재시도·부분 stale 복구(`split`), GitHub Actions CI(`.github/workflows/ci.yml`) 구축
+- [ ] 대형 Service 도메인별 순차 분리 (별도 PR로 진행): `ZoneService.kt`(2,703줄) · `BazaarService.kt`(1,856줄) · `SocialService.kt`(1,834줄) · `ZoneEnforcementController.kt`(1,816줄)

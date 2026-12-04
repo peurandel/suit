@@ -3,6 +3,7 @@ package prd.minecraft.suit.social
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -492,5 +493,54 @@ class SocialPostgresConcurrencyIntegrationTest {
         users.upsertOnJoin(leader2, "AfterRollback")
         val created = service.createGuild(leader2, "Reborn Guild", "RBN")
         assertTrue(created.success)
+    }
+
+    @Test
+    fun `INV-SOC-002 concurrent mercenary contract accepts enforce MAX_ACTIVE_MERCENARY_CONTRACTS_PER_PLAYER cap`() = runBlocking {
+        val handle = db!!
+        val users = UserRepository(handle)
+        val cache = SocialSnapshotCache()
+        val service = SocialService(handle, cache)
+
+        val merc = UUID.randomUUID()
+        users.upsertOnJoin(merc, "BusyMerc")
+
+        val totalOffers = SocialLimits.MAX_ACTIVE_MERCENARY_CONTRACTS_PER_PLAYER + 3
+        val contractIds = (1..totalOffers).map { idx ->
+            val leader = UUID.randomUUID()
+            users.upsertOnJoin(leader, "MercBoss$idx")
+            val g = service.createGuild(leader, "MercGuild$idx", "MG$idx").data!!
+            val offer = service.offerMercenaryContract(leader, g.guildId, merc, Duration.ofMinutes(30))
+            assertTrue(offer.success, "Initial pending offer #$idx should succeed before active cap is reached")
+            offer.data!!.contractId
+        }
+
+        // Race all 8 accepts concurrently on the same mercenary player
+        val results = coroutineScope {
+            contractIds.map { cid ->
+                async(Dispatchers.IO) { service.acceptMercenaryContract(merc, cid) }
+            }.awaitAll()
+        }
+
+        val acceptedCount = results.count { it.success }
+        assertEquals(
+            SocialLimits.MAX_ACTIVE_MERCENARY_CONTRACTS_PER_PLAYER,
+            acceptedCount,
+            "Concurrent accepts must never exceed MAX_ACTIVE_MERCENARY_CONTRACTS_PER_PLAYER"
+        )
+
+        // Further offers after reaching active cap must also be rejected
+        val extraLeader = UUID.randomUUID()
+        users.upsertOnJoin(extraLeader, "ExtraMercBoss")
+        val extraGuild = service.createGuild(extraLeader, "ExtraMercGuild", "EMG").data!!
+        val rejectedOffer = service.offerMercenaryContract(extraLeader, extraGuild.guildId, merc, Duration.ofMinutes(30))
+        assertFalse(rejectedOffer.success, "Offering to a player already at active mercenary cap must be rejected")
+
+        // Snapshot reflects exact active count and O(1) lookup
+        val snap = cache.refreshFromDatabase(handle)
+        assertEquals(
+            SocialLimits.MAX_ACTIVE_MERCENARY_CONTRACTS_PER_PLAYER,
+            snap.mercenaryExpiresByUser[merc]?.size
+        )
     }
 }

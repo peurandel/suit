@@ -1087,6 +1087,11 @@ class SocialService(
                     return@dbQuery SocialActionResult.fail("적대 또는 전쟁 중인 길드의 활성 용병은 고용할 수 없습니다.")
                 }
             }
+            if (activeEmployerGuildIds.size >= SocialLimits.MAX_ACTIVE_MERCENARY_CONTRACTS_PER_PLAYER) {
+                return@dbQuery SocialActionResult.fail(
+                    "대상 플레이어가 동시 활성 용병 계약 상한(${SocialLimits.MAX_ACTIVE_MERCENARY_CONTRACTS_PER_PLAYER}건)에 도달했습니다."
+                )
+            }
 
             val duplicateExists = jdbc.prepareStatement(
                 """
@@ -1234,6 +1239,11 @@ class SocialService(
                 if (dip == DiplomacyStatus.WAR || dip == DiplomacyStatus.HOSTILE) {
                     return@dbQuery SocialActionResult.fail("이미 적대 또는 전쟁 중인 길드의 용병으로 활동 중이므로 수락할 수 없습니다.")
                 }
+            }
+            if (activeEmployerGuildIds.size >= SocialLimits.MAX_ACTIVE_MERCENARY_CONTRACTS_PER_PLAYER) {
+                return@dbQuery SocialActionResult.fail(
+                    "동시 활성 용병 계약 상한(${SocialLimits.MAX_ACTIVE_MERCENARY_CONTRACTS_PER_PLAYER}건)을 초과하여 수락할 수 없습니다."
+                )
             }
 
             val acceptedAt = jdbc.prepareStatement(

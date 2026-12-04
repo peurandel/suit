@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: build-and-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: suit_test
+          POSTGRES_PASSWORD: suit_test_ci_password
+          POSTGRES_DB: suit_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U suit_test -d suit_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      SUIT_TEST_DB_URL: jdbc:postgresql://127.0.0.1:5432/suit_test
+      SUIT_TEST_DB_USER: suit_test
+      SUIT_TEST_DB_PASSWORD: suit_test_ci_password
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check git whitespace and conflict markers
+        run: git diff --check
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build, verify standalone JARs, and run all tests (unit + PostgreSQL concurrency)
+        run: ./gradlew test build --no-daemon --warning-mode=summary
+
+      - name: Enforce zero skipped tests (AGENTS.md §4 Skip = Unverified)
+        run: |
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+
+          suites = sorted(glob.glob("*/build/test-results/test/TEST-*.xml"))
+          if not suites:
+              print("ERROR: No JUnit XML test reports found!", file=sys.stderr)
+              sys.exit(1)
+
+          tests = skips = fails = errs = 0
+          skipped_cases = []
+          for path in suites:
+              root = ET.parse(path).getroot()
+              tests += int(root.attrib.get("tests", 0))
+              skips += int(root.attrib.get("skipped", 0))
+              fails += int(root.attrib.get("failures", 0))
+              errs += int(root.attrib.get("errors", 0))
+              for tc in root.findall("testcase"):
+                  if tc.find("skipped") is not None:
+                      skipped_cases.append(f"{tc.attrib.get('classname')}#{tc.attrib.get('name')}")
+
+          print(f"JUnit summary: suites={len(suites)}, tests={tests}, passed={tests - skips - fails - errs}, skipped={skips}, failures={fails}, errors={errs}")
+          if skips > 0 or fails > 0 or errs > 0 or tests == 0:
+              for sc in skipped_cases:
+                  print(f"  SKIPPED: {sc}", file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-test-reports
+          path: "**/build/reports/tests/"
+          retention-days: 7

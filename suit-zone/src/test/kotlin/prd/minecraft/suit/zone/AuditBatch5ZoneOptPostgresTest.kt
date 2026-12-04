@@ -186,4 +186,33 @@ class AuditBatch5ZoneOptPostgresTest {
             }
         }
     }
+
+    @Test
+    fun `ZoneSnapshotCache rejects stale snapshot versions and preserves pending dirty state across publish`() {
+        val cache = ZoneSnapshotCache()
+        var listenerCalls = 0
+        cache.addPublishListener { listenerCalls++ }
+
+        assertTrue(cache.publish(ZoneSnapshot(version = 3L)))
+        assertEquals(3L, cache.snapshot().version)
+        assertEquals(1, listenerCalls)
+        assertFalse(cache.isDirty())
+
+        // Mark dirty (requestedVersion -> 4); stale v2 must be rejected without firing listeners or clearing dirty
+        cache.markDirty()
+        assertTrue(cache.isDirty())
+        assertFalse(cache.publish(ZoneSnapshot(version = 2L)))
+        assertEquals(3L, cache.snapshot().version)
+        assertEquals(1, listenerCalls)
+        assertTrue(cache.isDirty())
+
+        // Re-publishing v3 while requestedVersion == 4 must NOT clear dirty
+        assertTrue(cache.publish(ZoneSnapshot(version = 3L)))
+        assertTrue(cache.isDirty())
+
+        // Publishing v4 resolves pending dirty
+        assertTrue(cache.publish(ZoneSnapshot(version = 4L)))
+        assertFalse(cache.isDirty())
+        assertEquals(4L, cache.snapshot().version)
+    }
 }

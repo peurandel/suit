@@ -54,8 +54,12 @@ object ExosuitModule {
     fun formatStaleSuitSummary(record: SuitRecord): String =
         "suit=${record.suitUuid} | owner=${record.ownerUuid} | model=${record.modelId} | reservedAt=${record.deliveryReservedAt} | token=${record.deliveryToken}"
 
-    fun formatStaleArmorySummary(record: ArmoryDeliveryRecord): String =
-        "armory=${record.deliveryId} | type=${record.packageType} | owner=${record.ownerUuid} | reservedAt=${record.deliveryReservedAt} | token=${record.deliveryToken}"
+    fun formatStaleArmorySummary(record: ArmoryDeliveryRecord): String {
+        val itemSummary = record.decodePayload().items.mapIndexed { idx, entry ->
+            "$idx:${entry.javaClass.simpleName}(${entry.label()})"
+        }.joinToString(", ")
+        return "armory=${record.deliveryId} | type=${record.packageType} | owner=${record.ownerUuid} | reservedAt=${record.deliveryReservedAt} | token=${record.deliveryToken} | items=[$itemSummary]"
+    }
 }
 
 /**
