@@ -71,5 +71,6 @@ git diff --check
 - **항상 먼저 읽기**: `.agent/memory/context.md` · `.agent/plans/roadmap.md` · `.agent/architecture.md`
 - **불변조건·검증**: `.agent/invariants.md` (36개 `INV-*` 추적표) · `.agent/testing.md`
 - **활성 계획서**: `.agent/plans/platform_foundation_plan.md` · `.agent/plans/phase3a_redesign_plan.md`
+- **차기 확장 아키텍처·기능 스펙 (`ADR-017 ~ ADR-019`)**: `.agent/specs/modular_jar_architecture_spec.md` (`Phase 3M` Core 1 + Service 10 + Feature 5 = 표준 16모듈 독립 JAR 전환) · `.agent/specs/expansion_systems_spec.md` (Storage · Mothership/Research · News/Quest · Construction · Robotics)
 - **Git 규칙**: `.agent/git/workflow.md` (`main`/`develop` 직접 커밋 금지)
 - **아카이브 (필요 시만)**: `.agent/history/phases.md` · `.agent/history/decisions_archive.md` · `.agent/history/plans/`

@@ -105,7 +105,7 @@ git diff --check
 
 ---
 
-## 로드맵 현황 (`ADR-011 ~ ADR-016` 반영)
+## 로드맵 현황 (`ADR-011 ~ ADR-019` 반영)
 
 - [x] **Phase 0**: Fabric + Kotlin + PostgreSQL/Flyway 기반 및 스레드/세션 경계 구축 (`V1`)
 - [x] **Phase 1**: 바자 코어(지정가/즉시 거래, 에스크로, 정산함, 지연 보관료, P0 동시성, `V2`)
@@ -115,9 +115,10 @@ git diff --check
 - [x] **Phase 3P Stage 0 ~ 2 (`ADR-014 ~ ADR-016`)**: 5모듈 Gradle DAG 전환(`Stage 0`) · `:social` 4계층 소셜/길드 RBAC/외교/용병/O(1) IFF(`Stage 1`, `V7`/`V7_1`) · `:zone-protection` 계층형 3D 보호구역·프로토스 플라즈마 방어막·실드 배터리·정밀 `WITHDRAW_ONLY` 임대·경계 방어 Mixin(`Stage 2`, `V8`)
 - [x] **2026-12-03 5모듈 전수 감사 하드닝·최적화 (57/57 전 항목 완료)**: 전역 락 DAG(`users FOR NO KEY UPDATE`)·`PROD` fail-closed 부트스트랩/종료 드레인·Fabric JiJ 16개 JAR 번들링(`verifyJarInJar`)·`V8_1 ~ V8_4` 마이그레이션(+롤백)·구역 방어 Mixin 19종 확장(총 24종)·핫패스 배치/무할당 최적화 (**45개 스위트 `185/185` 통과, `36/36 INV-* VERIFIED`**)
 - [ ] **Phase 3P Stage 3 (다음 최우선 예정 — `:combat-ballistics`)**: TaCZ 총기 이론 기반 서버사이드 가상 탄도체·히트박스·`armor_ignore`·엄폐물 관통·실물 탄약/재장전(`F`)/ADS/5부착물·탄환 전용 i-frame 우회·150ms 핑 보정(`V9`) 및 `SuitWeaponController`/실드 배율 흡수 통합
+- [ ] **Phase 3M (예정 — `ADR-017` 3계층 독립 JAR 전환)**: `suit-core`(7대 공식 API · 모듈별 독립 Flyway `flyway_history_<module>`) + Service 10 + Feature 5 = 표준 16개 독립 Fabric JAR 분리 및 선택적 Capability 조합 기반 구축
 - [ ] **Phase 3A-2 (예정)**: 나노입자 제3 자원, 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK`, `ARMORY_GANTRY`, `REMOTE_PARTS_SUMMON`), 다목적 비전투 유틸리티 슈트 모듈 기초
-- [ ] **Phase 3B (예정)**: 모선 소형 개인 락커, 복호화/Rekey 설비, 무법자 누더기 리그, 비정형 경매장, 길드 공동 금고 & 3계층 함선 인스턴스(길드 함선·소형 개인정), 노-레드스톤 Polymer 산업 설비 기초
-- [ ] **Phase 4 (예정)**: 등급별 외부 행성·환경 기믹, 공장 AI 2-Tier & 탄력 통화(중앙은행), 개인 기반 모선 의회, 이원화 언론(크로니클러 AI + 플레이어 언론), 틱 분할 청사진·제한적 구조물 이설, 대격변 방어전 계승형 소프트 시즌
+- [ ] **Phase 3B (예정 — `ADR-018`)**: `suit-storage`(DB 가상 Cargo·모선 개인 Cargo 작위 확장/범죄 제재·길드 `BREACHED` 약탈 + Item 내부 저장소), `suit-vessel-core`/`suit-mothership`(은행·바자·의회·조선소 허브), `suit-research`(모선 시즌 전역 기술 해금 & EULA 준수 현금 후원 가속), 길드 함선·소형 개인정·비정형 경매장, `suit-industry`(노-레드스톤 Polymer 산업 설비)
+- [ ] **Phase 4 (예정 — `ADR-019`)**: `suit-news-quest`(선-에스크로 계약형 퀘스트 + 3축 뉴스/스폰서 광고), `suit-construction`(틱 분할 청사진·제한적 구조물 이설 및 DB Cargo 단말기 `Unbind`), `suit-robotics`(고정 터렛·Cymaera 프로시저럴 스파이더 로봇·가상 궤도 격납고 순차 투하·3단계 LOD·`[opt: suit-storage]` 보급 포드·`[opt: suit-exosuit]` 하우스 파티 프로토콜 자율 슈트), `suit-planets`(등급별 행성·공장 AI 2-Tier·의회·대격변 소프트 시즌)
 
 ---
 

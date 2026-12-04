@@ -18,11 +18,14 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-009 | 운영 DB 명시 설정 강제(`A-05`) & `ServerSessionGuard` 런타임 검증 | Accepted | [archive](../history/decisions_archive.md#adr-009-운영-환경-db-명시-설정-강제a-05-및-serversessionguard-기반-스레드세션-불변조건-런타임-검증) |
 | ADR-010 | 캐리어 `CUSTOM_DATA["suit"]` 자기완결, `SBP1:` 설계도, 동적 변수, 암호화 키 | Accepted | 본 문서 하단 |
 | ADR-011 | 물리 무기고 워크벤치, 4부위 갑옷, 4대 전개 모드, 나노입자, 전투 핫바, 사망 드롭 | Accepted | 본 문서 하단 |
-| ADR-012 | 마스터 비전 정렬 (대격변 소프트 시즌·3계층 함선·Polymer 산업·정치 분리·언론) | Accepted (결정 2 일부 `ADR-015`로 개정) | 본 문서 하단 |
+| ADR-012 | 마스터 비전 정렬 (대격변 소프트 시즌·3계층 함선·Polymer 산업·정치 분리·언론) | Accepted (결정 2 일부 `ADR-015`·`ADR-018`로 개정) | 본 문서 하단 |
 | ADR-013 | 무기고 단일 TX 커밋·`armory_deliveries`·`V6` 양방향 복합 FK·워크벤치 책임 분리 & 기획 정합화 | Accepted | 본 문서 하단 |
-| ADR-014 | Gradle 멀티모듈 기반 통합 사회(`social`)·계층형 3D 보호구역(`zone-protection`)·TaCZ 서버사이드 전투(`combat-ballistics`) 플랫폼 전환 | Accepted | 본 문서 하단 |
+| ADR-014 | Gradle 멀티모듈 기반 통합 사회(`social`)·계층형 3D 보호구역(`zone-protection`)·TaCZ 서버사이드 전투(`combat-ballistics`) 플랫폼 전환 | Accepted (`Phase 3M` `ADR-017`로 3계층 16모듈 확장 예정) | 본 문서 하단 |
 | ADR-015 | 행성 길드 거점 보호구역 허용(`ADR-012` 결정 2 개정)·길드 RBAC/외교 `Phase 3P` 이관·전투 핫바 표기 통일 | Accepted | 본 문서 하단 |
 | ADR-016 | Suit 특화 동적 보호구역 엔진(`:zone-protection`): 프로토스 플라즈마 방어막(`SHIELD_ENGAGED`)·실드 배터리·선체 보존형 약탈·검문소·정밀 `WITHDRAW_ONLY` 임대 | Accepted | 본 문서 하단 |
+| ADR-017 | 3계층 독립 JAR 모듈 아키텍처(표준 16모듈: Core 1 + Service 10 + Feature 5)·Fabric Capability Registry·모듈별 독립 Flyway 히스토리 (`Phase 3M`) | Accepted (Design Baseline) | 본 문서 하단 |
+| ADR-018 | 2계층 Storage(DB Cargo·Item 내부 저장소)·모선 Cargo 범죄 제재(`ADR-012` 개정)·`vessel-core`←`mothership`/`guild-ships`·모선 연구 EULA 준수 후원 가속 | Accepted (Design Baseline) | 본 문서 하단 |
+| ADR-019 | 계약형 퀘스트 선에스크로 & 뉴스 광고(`suit-news-quest`)·청사진/이설 Cargo Unbind(`suit-construction`)·통합 터렛/스파이더 로봇/하우스 파티 프로토콜(`suit-robotics`) | Accepted (Design Baseline) | 본 문서 하단 |
 
 ---
 
@@ -54,7 +57,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 - **상태**: 채택 (Accepted — `2026-12-01`)
 - **결정**:
   1. **정체성 & 대격변 소프트 시즌**: 살아있는 SF 가상 사회, 1인 개발(+AI)·점진적 협업 모듈형, 시즌 말 대격변 방어전 성공 시설 + 청사진·명성·역사 계승(일반 경제·장비 초기화).
-  2. **계층형 약탈 & 다목적 슈트**: 야생·외부 행성 100% 무보호 약탈(절대 보호는 모선 중앙은행·정산함·소형 개인 락커만). 수평 중심 기술 발전 및 채굴·건축·공병·탐사 다목적 슈트 모듈 확장(슈트 단독 우주 항해 금지 유지). **→ `ADR-015`로 일부 개정: 행성 위 길드 소유 거점은 길드 함선과 동일한 보호 상태 머신을 적용한다.**
+  2. **계층형 약탈 & 다목적 슈트**: 야생·외부 행성 100% 무보호 약탈(절대 보호는 모선 중앙은행·정산함·소형 개인 락커만). 수평 중심 기술 발전 및 채굴·건축·공병·탐사 다목적 슈트 모듈 확장(슈트 단독 우주 항해 금지 유지). **→ `ADR-015`로 일부 개정: 행성 위 길드 소유 거점은 길드 함선과 동일한 보호 상태 머신을 적용한다. → `ADR-018`로 추가 개정: 모선 소형 개인 락커를 모선 개인 Cargo(`suit-storage`)로 확장하며, 타 유저 약탈 영구 불가는 유지하되 모선 공권력 범죄 제재(용량 축소 `WITHDRAW_ONLY`·일시 압류·감사 몰수)를 허용한다.**
   3. **3계층 함선 & 등급별 행성**: 모선 + 길드 함선(마인팜·승선권/객실 임대·선체 영속/모듈 파손 결투) + 소형 개인정(워프·소형 작업실만). 저/중/고위험 외부 행성.
   4. **노-레드스톤 Polymer 산업 & 공장 AI 경쟁/분업형**: Polymer 산업 설비 블록(시간차 지연 연산)으로 함선 자동화, 공장 AI(기본 보급·유동성)와 길드 설비(특화 중간재·부품) 분업.
   5. **건축 이설·오픈 설계도·5대 비전투 전문직**: 틱 분할 자동 시공, 비전투·고비용·창고 제외 제한적 구조물 이설, 자유 복제 오픈 설계도(커미션 수익), 5대 비전투 직군(상인·엔지니어/해커·함선 오퍼레이터·언론/큐레이터·정치/외교).
@@ -122,3 +125,44 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
   5. **유저 자치 Sub-zone & Anti-Rugpull 정밀 `WITHDRAW_ONLY` 임대 (`INV-ZONE-002`, `INV-ZONE-005`)**: 길드 `ZONE_MANAGE` 권한자가 부모 경계 100% 내부·형제 비겹침·역할 일치(`CABIN_LEASE`→`CABIN`/`GENERAL`, `DOCK_LEASE`→`DOCK`, `MODULE_BAY`/`VAULT` 금지) 조건 하에 분할·임대한다. 임대인의 조기 `revokeLease`는 즉시 파기가 아닌 24h+ `EVICTION_GRACE`로 전환되며, 유예 중 재해지·임대인 수거·임대인 `banPlayer`·부모 `deleteZone`·하위 구역 직접 `BREACHED`·양쪽 더블체스트/호퍼/엔티티 컨테이너 침해가 모두 차단된다. 세입자는 `RESTRICTED` 부모 함선 통로 통과 및 `WITHDRAW_ONLY` 회수가 보장되며 최종 만료 시 1회성 `ZoneEvictionHandler` SPI를 발행한다.
   6. **경계 방어 Mixin & 풀 UX 패키지**: Stage 2 구현에서 `Projectile.hitTargetOrDeflectSelf` 단일 훅(`ZoneProjectileMixin`), `LavaFluid.spreadTo`/`isFlammable`(`ZoneLavaMixin`), `DispenserBlock.dispenseFrom`(`ZoneDispenserMixin`), `pistonDirection` 기반 후퇴 스티키 피스톤 허용(`ZonePistonMixin`) 등 11종 구역 Mixin + 실시간 실드 BossBar·ActionBar·`/zone view` 3D 파티클·`/zone shield status|recharge|config`·`/zone acl ... REMOVE`를 구축했다.
 - **후속 하드닝 개정 (`2026-12-03`, PR #10 `6ac7db7`)**: 전수 감사 하드닝으로 ① 실드 배터리 충전 잠금을 전역 락 DAG 기준 `users FOR NO KEY UPDATE`로 통일하고 `V8_3` `zone_shield_schedules.shield_epoch` CAS 체크포인트를 도입했으며, ② `ZoneDuelVerifier`/`GuildDisbandGuard` SPI와 `ACTIVE`/`EVICTION_GRACE` 배타 임대 최우선 보호를 강화했고, ③ 구역 방어 Mixin을 8종 추가해 **19종**(총 24종 Mixin)으로 확장했다.
+
+---
+
+## ADR-017: 3계층 독립 JAR 모듈 아키텍처 (표준 16모듈: Core 1 + Service 10 + Feature 5) · Fabric Capability Registry · 모듈별 독립 Flyway 히스토리 (`Phase 3M`)
+
+- **상태**: 채택 (Accepted — Design Baseline, `/grill-me` 3라운드 합의 `2026-12-03`, 상세 스펙: [modular_jar_architecture_spec.md](../specs/modular_jar_architecture_spec.md))
+- **배경**: `ADR-014`의 5모듈 단일 `suit.jar`(JiJ) 구조만으로는 `Storage`, `Mothership`, `Research`, `News/Quest`, `Construction`, `Robotics` 등 대형 도메인을 독립 배포·선택 조합(예: `suit-storage` 미설치 상태에서도 `suit-robotics` 정상 로드, 동시 설치 시에만 보급 스파이더 활성화)하기 어렵고, 단일 전역 `flyway_schema_history`(`V1..Vn`)는 선택적 모듈 조합 시 버전 갭 충돌을 일으킨다.
+- **결정**:
+  1. **전환 시점 (`Phase 3M`)**: `Phase 3P Stage 3 (:combat-ballistics)`를 현 5모듈 구조에서 완료·검증한 직후 `Phase 3M`으로 3계층 독립 JAR 리팩토링을 수행하고, 이후 신규 기능을 새 독립 JAR 규격으로 순차 구축한다.
+  2. **Fabric 네이티브 독립 JAR & `suit-core` 7대 API**: 커스텀 ClassLoader 대신 표준 Fabric Mod JAR(`fabric.mod.json` `depends`/`suggests`/`mixins` + `suit:module` Entrypoint)와 `suit-core` `CapabilityRegistry`를 사용해 Mixin 호환성과 `NoClassDefFoundError` 없는 선택적 모듈 연동을 보장한다(`INV-MOD-001`). `suit-core`는 ① Module Loader/Dependency Manager, ② Event Bus(`ServerSyncEvent`/`DomainAsyncEvent`), ③ Entity/Polymer Registry, ④ Persistent Data API, ⑤ Permission/Ownership SPI, ⑥ Economy SPI(`users FOR NO KEY UPDATE`), ⑦ GUI/Interaction API(`sgui` + 구 `Stage 4 core-design` 디자인 언어 통합) 7대 API를 제공한다.
+  3. **표준 16모듈 입도**: **Core 1**(`suit-core`) + **Service 10**(`suit-social`, `suit-zone`, `suit-combat`, `suit-storage`, `suit-economy`, `suit-vessel-core`, `suit-mothership`, `suit-research`, `suit-news-quest`, `suit-construction`) + **Feature 5**(`suit-exosuit`, `suit-guild-ships`, `suit-robotics`, `suit-industry`, `suit-planets`).
+  4. **모듈별 독립 Flyway 히스토리 & 확장 락 DAG**: 각 모듈은 `classpath:db/migration/<module>`과 전용 `flyway_history_<module>` 테이블을 소유하며(`INV-MOD-002`), 기존 운영 DB(`V1~V9`)는 `Phase 3M` 1회성 idempotent baseline 이관 브릿지로 무중단 전환한다. 선택 의존성(`suggests`) 대상에는 물리 DB FK를 두지 않고 논리 참조 키를 사용하며, 전역 락 DAG(`users FOR NO KEY UPDATE` 최상위)를 전 모듈에 강제한다(`INV-MOD-003`).
+
+---
+
+## ADR-018: 2계층 Storage(`suit-storage`) · 모선 Cargo 범죄 제재(`ADR-012` 개정) · 공통 함선(`suit-vessel-core`)←모선/길드함선 분리 · 모선 연구(`suit-research`) EULA 준수 후원 가속
+
+- **상태**: 채택 (Accepted — Design Baseline, `/grill-me` 3라운드 합의 `2026-12-03`, 상세 스펙: [expansion_systems_spec.md](../specs/expansion_systems_spec.md) §1~2)
+- **배경**: 외부 행성에 절대 안전한 개인 공간이 없는 세계관에서 모선 중심 물류 저장소(Cargo)와 아이템 내장 저장소(가방/슈트)를 통합 추상화하고, 모선을 공통 함선 기반 위의 독립 공공 허브로 격상시키며, 시즌 기술 개방을 유저가 체감·참여할 수 있는 모선 연구 시스템으로 정립할 필요가 있다.
+- **결정**:
+  1. **2계층 Storage (`suit-storage`) & 바자 원장 분리 유지**:
+     - **DB 가상 Cargo/선반**: 바닐라 아이템·Polymer 슈트/부품·Typed 가상 리소스를 PostgreSQL SSOT로 관리하며 바자 정산과 동일한 3단계 `AVAILABLE -> DELIVERING -> DELIVERED` 인출 예약 및 멱등 입고를 적용한다(`INV-STR-001`). 바자 체결 에스크로·정산함은 서사상 모선 Cargo 물류로 표현하되 기존 검증된 `bazaar_escrow_ledger`/`bazaar_settlements` 테이블은 물리 분리 유지한다.
+     - **모선 개인 Cargo 보호·제재 경계 (`ADR-012` 결정 2 소형 개인 락커 개정)**: 모든 유저에게 첫 접속 시 기초 슬롯을 할당하고 공헌도·작위에 따라 확장한다. **타 유저·길드 약탈은 영구 불가(절대 보호 유지)**이되, 모선 공권력의 범죄 판정 시 **용량 축소(초과분 `WITHDRAW_ONLY` 반출 전용 동결) · 일시 접근 정지(압류) · 몰수(감사 로그 후 모선 국고/공공 경매 귀속)** 제재를 허용한다(`INV-STR-002`).
+     - **길드 함선 Cargo & Item 내부 저장소**: 길드 함선 DB Cargo는 `BREACHED` 시 3단계 `DELIVERING` 잠금을 경유해 약탈 가능하며, Item-Component 저장소(가방·착용 슈트 내부 창고)는 `CUSTOM_DATA`에 저장하되 **중첩 깊이 1 제한**(가방 안 가방 금지)과 DB 입고 시 페이로드 크기 상한을 강제한다(`INV-STR-003`).
+  2. **공통 함선 기반(`suit-vessel-core`) ← `suit-guild-ships` / `suit-mothership`**: 함선 코어·함교·차원추진기·방어막·가상 격납고 포트를 `suit-vessel-core`에 두고, `suit-mothership`이 이를 확장해 은행·바자·의회·**조선소(신규 길드 함선/개인정 건조)**·Cargo 허브·연구소·뉴스/퀘스트 게시판을 선택 마운트한다.
+  3. **모선 전역 연구(`suit-research`) & EULA 준수 현금 후원 가속**: 시간 경과 + 유저 인게임 자원/퀘스트 기여로 시즌 전역 기술(서비스·부품·터렛·함선·행성 좌표)을 순차 해금(`ResearchGate` SPI). 현금 후원은 **전 서버 공용 연구 진행도**만 가속하고 후원자에게는 **계정 영구 계승되는 칭호·해당 기능 전속 순수 외형 스킨(능력치 0)**만 지급해 Minecraft EULA를 준수하며, 노드별 **단축 상한(예: 최대 50% 또는 최소 잠금일)**과 멱등 영수증 키로 시즌 페이싱과 무결성을 보장한다(`INV-RES-001`).
+
+---
+
+## ADR-019: 계약형 퀘스트 선에스크로 & 뉴스 광고(`suit-news-quest`) · 청사진/이설 Cargo Unbind(`suit-construction`) · 통합 터렛/Cymaera 프로시저럴 스파이더/하우스 파티 프로토콜(`suit-robotics`)
+
+- **상태**: 채택 (Accepted — Design Baseline, `/grill-me` 3라운드 합의 `2026-12-03`, 상세 스펙: [expansion_systems_spec.md](../specs/expansion_systems_spec.md) §3~5)
+- **배경**: 플레이어·길드·공장 주도의 계약 경제와 언론 광고 루프를 연결하고, 건축 이설과 신규 DB Cargo 단말기 간 경계를 정리하며, 고정 포탑부터 프로시저럴 보행 스파이더 로봇·자율 전투 슈트까지 단일 로보틱스 모듈로 포괄할 아키텍처 기준이 필요하다.
+- **결정**:
+  1. **계약형 퀘스트 & 뉴스 광고 (`suit-news-quest`)**: 서버/고정 NPC·공장 AI·길드·유저 개인이 퀘스트를 발행한다. 모든 유저·길드 계약은 발행 시 보상 전액 PostgreSQL **선(先)에스크로**를 강제하며(`INV-QST-001`), 자동 검증(납품·처치/현상금·채굴·탐사)을 1차 지원하고 수동 승인 계약(건축 커미션 등)은 만료 타임아웃·분쟁 환불 규칙을 적용한다. 뉴스는 크로니클러 AI(공개 원장 클로닝)·모선 전속 작가/기자·플레이어 언론사 3축으로 운영하며, 스폰서 퀘스트 광고비는 모선 공식지 게재 시 소각(Sink), 플레이어 언론사 게재 시 해당 언론사 수익(수수료 일부 소각)으로 정산한다.
+  2. **건축 청사진 자동 시공 & 이설 경계 (`suit-construction`)**: 오픈 청사진 틱 분할 시공 및 고비용 비전투 구조물 이설 시 바닐라 컨테이너 내용물은 제외하고, **DB Cargo 단말기 블록은 `Unbind`(연결 해제) 후 프레임만 이설**해 새 좌표 권한 검증 후 재연동한다. `SHIELD_ENGAGED`/`BREACHED`/`DUEL_COMBAT` 및 미인가 구역에서는 전면 차단한다(`INV-CST-001`).
+  3. **통합 터렛 · Cymaera 프로시저럴 스파이더 로봇 · 하우스 파티 프로토콜 (`suit-robotics`)**:
+     - 바닐라 Display Entity + 서버사이드 IK(레퍼런스: Cymaera 프로시저럴 스파이더 로봇)로 고정 터렛·스파이더 로봇(AA·자폭·험지 로켓 추진·`[opt: suit-storage]` 보급 포드)을 구현한다.
+     - 함선 내 수백 대 스파이더는 **가상 DB 격납고(0 엔티티)**로 보관하며, 궤도 투하 시 동시 활성 상한·격파 시 예비대 자동 순차 증원·거리별 **3단계 IK LOD**로 20 TPS를 보호한다(`INV-ROB-002`).
+     - **`[opt: suit-exosuit]` 하우스 파티 프로토콜**: 두 모듈이 함께 로드될 때만 활성화되며, 실물 슈트 캐리어 투입(`INV-CORE-ONCE`, `INV-CIPHER-KEY`)·플레이어당 동시 출격 상한(기본 2~4기)·격파 시 착용 사망과 동일한 **코어 영구 파괴 + 갑옷/`RECOVERABLE` 부품 1회 드롭(`INV-DEATH-LOOT-ONCE`)**을 적용한다(`INV-ROB-003`).
+     - 모든 로봇·터렛·자율 슈트의 공격과 자폭은 `suit-combat` `CombatResolutionPipeline`, `suit-social` `SocialIffResolver`, `suit-zone` `ZonePolicyEvaluator`/`ZoneShieldCombatEngine`을 예외 없이 경유한다(`INV-ROB-001`).
