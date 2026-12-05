@@ -7,6 +7,7 @@ import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
+import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.vessel.VesselCoreModule
 import prd.minecraft.suit.zone.VirtualMothershipFallback
 import prd.minecraft.suit.zone.ZoneProtectionModule
@@ -69,6 +70,12 @@ object MothershipModule {
         ZoneProtectionModule.MODULE_ID,
         VesselCoreModule.MODULE_ID
     )
+
+    val MIGRATION_SPEC = prd.minecraft.suit.core.module.ModuleMigrationSpec(
+        moduleId = MODULE_ID,
+        historyTable = "flyway_history_mothership",
+        location = "classpath:db/migration/mothership"
+    )
 }
 
 /**
@@ -78,8 +85,14 @@ class MothershipModuleBootstrap : SuitModuleBootstrap {
     override val moduleId: String = MothershipModule.MODULE_ID
     override val tier: ModuleTier = ModuleTier.SERVICE
     override val requiredModules: List<String> = MothershipModule.requiredModules
+    override val migrationSpec = MothershipModule.MIGRATION_SPEC
 
     override fun onInitialize(context: SuitModuleContext) {
         MothershipSafezone.register()
+        val hub = InMemoryMothershipHubService().apply {
+            mountService(MothershipHubMount(MothershipHubServiceKind.COUNCIL, MothershipModule.MODULE_ID, "모선 의회", "/mothership council"))
+            mountService(MothershipHubMount(MothershipHubServiceKind.SHIPYARD, MothershipModule.MODULE_ID, "모선 조선소", "/mothership shipyard"))
+        }
+        context.capabilities.registerCapability<MothershipHubService>(hub)
     }
 }

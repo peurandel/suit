@@ -50,15 +50,15 @@
   - **EULA 컴플라이언스 (`ADR-020`)**: 모든 원거리 무장·탄약·역할군·시드 데이터를 비현실적 **SF 에너지·레일·플라즈마·음향·나노** 컨셉으로 고정(현실 총기·구경 0건)
   - **체감층 분리 & 검증**: 좌클릭 ADS·패킷 반동·150ms 손맛 튜닝은 얇은 `CombatFeelAdapter` 뒤로 분리; `CombatBallisticsUnitTest` · `CombatPipelineIntegrationTest` · `EngineMicroBenchmarkTest`(500발 멀티틱 시뮬레이션) · GameTest `combatBallisticIframeBypassPreservesVanillaIframes`(26종 Mixin 전수 감사) 통과
 
-### M4 — 확장 토대 및 온보딩 기반 (최우선 다음 구현 대상)
-- [ ] **`Phase 3A-2` (`:suit-exosuit` 도메인·DB 완결 — Display 연출 제외)**: 나노입자 제3 자원 다이얼·내구도 환수 계산, 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK`, `ARMORY_GANTRY`, `REMOTE_PARTS_SUMMON`) 상태 머신·암호키 포획, 비전투 채굴·건축·공병 유틸 모듈 `behavior_key` 로직 ([phase3a_redesign_plan.md](phase3a_redesign_plan.md))
-- [ ] **`:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` 도메인·DB·SPI 완결 (3D 맵 건축 제외)**: 공통 함선 코어·연료·워프 좌표·방어막 브릿지, 조선소 건조 트랜잭션(전역 락 DAG), 의회 1인 1표 투표 모델, 모선 공공 허브 `CapabilityRegistry` 마운트, 길드 함선 원장 및 현재 `DENY_ALL`인 `ZoneDuelVerifier` 실제 구현체 연결
-- [ ] **`:suit-news-quest` 계약 퀘스트 원장 한정 선구축 (언론·AI 제외, `flyway_history_news_quest`)**: 신규 유저 10~15분 온보딩용 고정 NPC 튜토리얼 + 선에스크로 계약 퀘스트(`quest_contracts`, `quest_claims`, `INV-QST-001`) 자동 검증(납품·채굴·좌표) 엔진만 먼저 구축
+### M4 — 확장 토대 및 온보딩 기반 (✅ 완료)
+- [x] **`M4-1` `Phase 3A-2` (`:suit-exosuit` 도메인·DB 완결 — Display 연출 제외, `exosuit V4`)**: `SuitNanoparticleEngine`(나노입자 제3 자원·`armorcost` 다이얼·카트리지·전개/환수 보존·현장 수복 + `SuitCarrierCodec` NBT 직렬화), `SuitDeploymentController` & `SuitDockService`(4대 전개 모드 상태 머신 + `suit_docked_stands` 부분 유니크·16-way 단일 회수/노획·암호키/안전구역 보호), `SuitUtilityController`(채굴 레이저·광맥 스캐너·정밀 호버·수리 빔 `behavior_key` 실행기 + `V4` 시드) — `Phase3A2UnitTest` · `SuitDockPostgresConcurrencyIntegrationTest` 통과 ([phase3a_redesign_plan.md](phase3a_redesign_plan.md))
+- [x] **`M4-2` `:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` 도메인·DB·SPI 완결 (3D 맵 건축 제외)**: `vessel V1`(`VesselService` 연료·워프·잔류 파동), `mothership V1`(`MothershipService` 1인 1표 의회·전역 락 DAG 조선소 원자적 건조·`MothershipHubService` `CapabilityRegistry` 마운트), 신규 독립 Feature JAR `:suit-guild-ships`(`guild_ships V1`, `GuildShipService`, `GuildShipDuelVerifier` → `ZoneRuntime.duelVerifier` 실구현체 연결) — `VesselCorePostgresConcurrencyIntegrationTest` · `MothershipPostgresConcurrencyIntegrationTest` · `GuildShipDuelPostgresConcurrencyIntegrationTest` 통과
+- [x] **`M4-3` `:suit-news-quest` 계약 퀘스트 원장 한정 선구축 (언론·AI 제외, `flyway_history_news_quest`, `INV-QST-001`)**: 신규 독립 Service JAR `:suit-news-quest` (`news_quest V1` + 롤백), 신규 유저 10~15분 온보딩 고정 NPC 튜토리얼 3종 시드(`per_account_limit = 1`), `QuestVerificationEngine`(납품·채굴·좌표 자동 검증), `QuestContractService`(100% 선에스크로·16-way 단일 정산·정산 vs 취소 환불 코인 보존) — `QuestContractPostgresConcurrencyIntegrationTest` 통과
 
-### M5 — 전역 직전 런칭 브릿지
-- [ ] **프로덕션 운영·재해복구(DR) 런북 작성**: 프로덕션 Docker Compose, PostgreSQL WAL/PITR 아카이빙, 월드+DB 이중 저장소(Dual-Store) 시점 동기화 백업·복구 절차 정립
-- [ ] **CBT 콜드스타트 대비 단순 룰 기반 Factory AI 마켓메이커 준비**: 초기 소규모 동접 환경의 바자 기본 유동성 공급용 룰 엔진 포트·시드 구축
-- [ ] **Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 `:suit-zone` 19종 Mixin 중 Fabric API 이벤트로 대체 가능한 지점을 선별 치환해 포팅 표면적을 줄이고 단일 일괄 업그레이드 수행, M2의 Headless GameTest 26종+ Mixin 회귀 스위트로 주입 지점 전수 검증
+### M5 — 전역 직전 런칭 브릿지 (진행 중 — `M5-1` · `M5-2` 완료, MC `27.x` 포팅만 잔여)
+- [x] **`M5-1` 프로덕션 운영·재해복구(DR) 키트**: [ops/docker-compose.prod.yml](../../ops/docker-compose.prod.yml)(MC `26.3` + PG16 WAL 아카이빙), [ops/scripts/backup-dual-store.sh](../../ops/scripts/backup-dual-store.sh)(RCON `save-off`/`save-all flush` + `pg_basebackup` + 월드 아카이브 시점 동기화), [ops/DR_RUNBOOK.md](../../ops/DR_RUNBOOK.md)(PITR·이중 저장소 복구 및 `DELIVERING` 수동 감사 절차)
+- [x] **`M5-2` CBT 콜드스타트 대비 단순 룰 기반 Factory AI 마켓메이커**: `:suit-economy` `ColdStartMarketMaker`(기존 `BazaarService` + 고정 시스템 UUID + 일일 코인 예산 하드캡) — `ColdStartMarketMakerPostgresIntegrationTest` 통과
+- [ ] **`M5-3` Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 `:suit-zone` 19종 Mixin 중 Fabric API 이벤트로 대체 가능한 지점을 선별 치환해 포팅 표면적을 줄이고 단일 일괄 업그레이드 수행, M2의 Headless GameTest 26종+ Mixin 회귀 스위트로 주입 지점 전수 검증
 
 ---
 

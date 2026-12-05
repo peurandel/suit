@@ -26,14 +26,16 @@
   - **`:suit-combat`** (Service JAR): `CombatModuleBootstrap`, `combat V1`, `CombatDefinitionRegistry`, `VirtualProjectileEngine`, `WeaponStateMachine`, `LagCompensationBuffer`, `CombatResolutionPipeline`, `CombatBallisticIframeMixin` (1종 Mixin)
   - **`:suit-economy`** (Service JAR — `suit-exosuit` 무의존): `EconomyModuleBootstrap`, `economy V1~V2`, `BazaarService` 파사드 + 4종 도메인 분리, `BazaarCoordinator`, `/bazaar`, `sgui`
   - **`:suit-storage`** (Service JAR — `suit-social`/`suit-zone` 무의존): `StorageModuleBootstrap`(`StaleDeliveryAuditor`), `storage V1`, `StorageService`, `ItemComponentStorageCodec`
-  - **`:suit-vessel-core`** & **`:suit-mothership`** (Service JARs — 골격 완료, M4 본구현 예정): `VesselCoreBootstrap`, `MothershipModuleBootstrap`/`MothershipSafezone`
+  - **`:suit-vessel-core`** & **`:suit-mothership`** (Service JARs — `M4-2` 완료): `VesselCoreBootstrap`(`vessel V1`, `VesselService`), `MothershipModuleBootstrap`(`mothership V1`, `MothershipSafezone`, `MothershipService` 의회/조선소, `MothershipHubService` `CapabilityRegistry` 마운트)
   - **`:suit-research`** (Service JAR): `ResearchModuleBootstrap`(`ResearchGate` 구현), `research V1`, `ResearchService`, `ResearchSnapshotCache`
-  - **`:suit-exosuit`** (Feature JAR — `suit-economy` 무의존): `ExosuitModuleBootstrap`, `exosuit V1~V3`, 슈트 캐리어·물리 무기고·전투 핫바·암호키·확정 사망, 5종 슈트 Mixin, `/suit`
+  - **`:suit-news-quest`** (Service JAR — `M4-3` 완료): `NewsQuestModuleBootstrap`(`news_quest V1`), `QuestContractService`(`INV-QST-001` 선에스크로·단일 정산·환불 보존·온보딩 NPC 3종), `QuestVerificationEngine`
+  - **`:suit-exosuit`** (Feature JAR — `suit-economy` 무의존): `ExosuitModuleBootstrap`, `exosuit V1~V4`, 슈트 캐리어·물리 무기고·전투 핫바·암호키·확정 사망·나노입자(`SuitNanoparticleEngine`)·4대 전개/도킹(`SuitDeploymentController`/`SuitDockService`)·비전투 유틸(`SuitUtilityController`), 5종 슈트 Mixin, `/suit`
+  - **`:suit-guild-ships`** (Feature JAR — `M4-2` 완료): `GuildShipsModuleBootstrap`(`guild_ships V1`), `GuildShipService`, `GuildShipDuelVerifier`(`ZoneRuntime.duelVerifier` 실구현체)
   - **`:suit-integration-tests`** (Test-Only): 크로스모듈 통합·동시성·보안 회귀 + `ModularJarArchitectureIntegrationTest` + `EngineMicroBenchmarkTest` + Headless Server GameTest(`SuitMixinRegressionGameTest`, 26종 Mixin 전수 감사)
 
-## 최근 검증 상태 (`2026-12-05` `M3` 완료 + 저장소 위생·크로스모듈 락 DAG 회귀 보강 기준)
-- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary` 통과 — **JUnit 57개 스위트 총 242/242 통과(skipped 0건, 5모듈 30-way `users` 행 잠금 경합 회귀 테스트 `CrossModuleUserLockDeadlockPostgresIntegrationTest` 포함), Headless Server GameTest 11/11 통과(26종 Mixin 전수 감사 + `INV-STR-003` 실아이템 중첩 차단 + `INV-CMB-002` MC 26.3 `damageCooldownTime` 실서버 우회 검증 포함), Kotlin 경고 0건, `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 10개 독립 JAR(800클래스/33패키지/0 split packages, 3계층 DAG 검증) 통과, `git diff --check` 통과**
-- **불변조건**: [invariants.md](../invariants.md) 기준 **48/48 `VERIFIED`** (기존 39 + 신규 `INV-STR-001~003`, `INV-RES-001`, `INV-CMB-001~005`)
+## 최근 검증 상태 (`2026-12-05` `M4` 완료 + `M5-1` DR/Docker · `M5-2` 콜드스타트 마켓메이커 + 저장소 위생 통합 기준)
+- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary` 통과 — **JUnit 64개 스위트 총 257/257 통과(skipped 0건, `CrossModuleUserLockDeadlockPostgresIntegrationTest` · `ColdStartMarketMakerPostgresIntegrationTest` 포함), Headless Server GameTest 11/11 통과(26종 Mixin 전수 감사), `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 12개 독립 JAR(892클래스/35패키지/0 split packages, 3계층 DAG 검증) 통과, `bash -n ops/scripts/backup-dual-store.sh` 및 `git diff --check` 통과**
+- **불변조건**: [invariants.md](../invariants.md) 기준 **49/49 `VERIFIED`** (기존 48 + 신규 `INV-QST-001`)
 
 ## 활성 계획·스펙 인덱스
 - **활성 계획서**: [platform_foundation_plan.md](../plans/platform_foundation_plan.md) · [roadmap.md](../plans/roadmap.md) · [phase3a_redesign_plan.md](../plans/phase3a_redesign_plan.md)

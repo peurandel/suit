@@ -39,6 +39,7 @@ object SuitCarrierCodec {
     const val KEY_SEALED: String = "sealed"
     const val KEY_TUNING_COUNT: String = "tuning_count"
     const val KEY_AUTHORIZED_WEARER_UUID: String = "authorized_wearer_uuid"
+    const val KEY_NANO_STATE: String = "nano_state"
 
     fun toSuitCompound(data: SuitCarrierData): CompoundTag {
         val suitTag = CompoundTag()
@@ -84,6 +85,17 @@ object SuitCarrierCodec {
         }
         data.armorSnapshot?.takeIf { !it.isEmpty }?.let {
             suitTag.put(KEY_ARMOR_SNAPSHOT, it.toCompoundTag())
+        }
+        data.nanoState?.let { ns ->
+            suitTag.put(KEY_NANO_STATE, CompoundTag().apply {
+                putInt("nano", ns.nano)
+                putInt("max_nano", ns.maxNano)
+                putBoolean("deployed", ns.deployed)
+                putInt("dial_head", ns.dial.headCost)
+                putInt("dial_chest", ns.dial.chestCost)
+                putInt("dial_legs", ns.dial.legsCost)
+                putInt("dial_feet", ns.dial.feetCost)
+            })
         }
         return suitTag
     }
@@ -155,6 +167,25 @@ object SuitCarrierCodec {
             ?.let { SuitPartLoadout.fromJson(it) }
             ?: parseLegacyLoadout(suitTag.getCompound(KEY_LOADOUT).orElse(null))
         val armorSnapshot = SuitArmorSnapshot.fromCompoundTag(suitTag.getCompound(KEY_ARMOR_SNAPSHOT).orElse(null))
+        val nanoState = suitTag.getCompound(KEY_NANO_STATE).orElse(null)?.let { nt ->
+            runCatching {
+                val maxNano = nt.getIntOr("max_nano", SuitNanoparticleState.DEFAULT_MAX_NANO)
+                    .coerceIn(1, SuitNanoparticleState.MAX_ALLOWED_NANO)
+                val nano = nt.getIntOr("nano", maxNano).coerceIn(0, maxNano)
+                val clampDial = { v: Int -> v.coerceIn(ArmorDurabilityDial.MIN_PIECE_COST, ArmorDurabilityDial.MAX_PIECE_COST) }
+                SuitNanoparticleState(
+                    nano = nano,
+                    maxNano = maxNano,
+                    dial = ArmorDurabilityDial(
+                        headCost = clampDial(nt.getIntOr("dial_head", ArmorDurabilityDial.DEFAULT_PIECE_COST)),
+                        chestCost = clampDial(nt.getIntOr("dial_chest", ArmorDurabilityDial.DEFAULT_PIECE_COST)),
+                        legsCost = clampDial(nt.getIntOr("dial_legs", ArmorDurabilityDial.DEFAULT_PIECE_COST)),
+                        feetCost = clampDial(nt.getIntOr("dial_feet", ArmorDurabilityDial.DEFAULT_PIECE_COST))
+                    ),
+                    deployed = nt.getBooleanOr("deployed", false)
+                )
+            }.getOrNull()
+        }
 
         return SuitCarrierData(
             identity = SuitCarrierIdentity(
@@ -176,7 +207,8 @@ object SuitCarrierCodec {
             deploymentMode = deploymentMode,
             sealed = sealed,
             tuningCount = tuningCount,
-            authorizedWearerUuid = authorizedWearerUuid
+            authorizedWearerUuid = authorizedWearerUuid,
+            nanoState = nanoState
         )
     }
 

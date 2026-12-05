@@ -1,0 +1,62 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${SUIT_DB_NAME:-suit_prod}
+      POSTGRES_USER: ${SUIT_DB_USER:-suit}
+      POSTGRES_PASSWORD: ${SUIT_DB_PASSWORD:?SUIT_DB_PASSWORD is required}
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=60
+      - -c
+      - archive_command=test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f
+      - -c
+      - max_wal_senders=4
+      - -c
+      - checkpoint_completion_target=0.9
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - pg_wal_archive:/var/lib/postgresql/wal_archive
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SUIT_DB_USER:-suit} -d ${SUIT_DB_NAME:-suit_prod}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minecraft:
+    image: itzg/minecraft-server:java25
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${MC_PORT:-25565}:25565"
+    environment:
+      EULA: "TRUE"
+      TYPE: FABRIC
+      VERSION: "26.3"
+      FABRIC_LOADER_VERSION: "0.20.1"
+      MEMORY: ${MC_MEMORY:-6G}
+      ONLINE_MODE: "TRUE"
+      ENABLE_RCON: "TRUE"
+      RCON_PASSWORD: ${RCON_PASSWORD:?RCON_PASSWORD is required}
+      SUIT_ENV: "prod"
+      SUIT_DB_URL: "jdbc:postgresql://postgres:5432/${SUIT_DB_NAME:-suit_prod}"
+      SUIT_DB_USER: ${SUIT_DB_USER:-suit}
+      SUIT_DB_PASSWORD: ${SUIT_DB_PASSWORD:?SUIT_DB_PASSWORD is required}
+      SUIT_DB_MAX_POOL_SIZE: ${SUIT_DB_MAX_POOL_SIZE:-16}
+    volumes:
+      - mc_world:/data/world
+      - ../build/distributions/modules:/data/mods:ro
+
+volumes:
+  pg_data:
+  pg_wal_archive:
+  mc_world:

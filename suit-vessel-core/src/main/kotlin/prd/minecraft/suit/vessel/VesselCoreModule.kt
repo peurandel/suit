@@ -19,6 +19,12 @@ object VesselCoreModule {
         ZoneProtectionModule.MODULE_ID
     )
 
+    val MIGRATION_SPEC = prd.minecraft.suit.core.module.ModuleMigrationSpec(
+        moduleId = MODULE_ID,
+        historyTable = "flyway_history_vessel",
+        location = "classpath:db/migration/vessel"
+    )
+
     /**
      * Binds a virtual safezone fallback provider onto `suit-zone`'s lock-free snapshot cache.
      */
@@ -31,4 +37,5 @@ class VesselCoreBootstrap : SuitModuleBootstrap {
     override val moduleId: String = VesselCoreModule.MODULE_ID
     override val tier: ModuleTier = ModuleTier.SERVICE
     override val requiredModules: List<String> = VesselCoreModule.requiredModules
+    override val migrationSpec = VesselCoreModule.MIGRATION_SPEC
 }

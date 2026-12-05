@@ -620,6 +620,67 @@ object SuitPartRegistry {
             projectionItemId = "minecraft:repeater",
             fuelCostMultiplier = 0.95,
             recoilReduction = 0.15
+        ),
+
+        // PHASE 3A-2 / ADR-012 NON-COMBAT UTILITY MODULES
+        SuitPartDefinition(
+            partId = "muzzle_mining_laser",
+            slot = SuitPartSlot.MUZZLE,
+            displayName = "광산 채굴 레이저 (Mining Laser)",
+            summary = "비전투 광석·암반 절단용 집속 레이저 (구역 보호 경계 준수, PvP 피해 0)",
+            behaviorKey = SuitUtilityController.BEHAVIOR_UTILITY_MINING_LASER,
+            costCoins = 6_500L,
+            projectionItemId = "minecraft:golden_pickaxe",
+            weaponRange = 16.0,
+            weaponDamage = 0.0f,
+            weaponFuelCost = 15,
+            weaponHeatGain = 6.0,
+            weaponCooldownMs = 250L,
+            weaponOffensive = false
+        ),
+        SuitPartDefinition(
+            partId = "tac_ore_scanner",
+            slot = SuitPartSlot.TACTICAL,
+            displayName = "지질 광맥 스캐너 (Ore Scanner)",
+            summary = "반경 내 희귀 광맥 분포를 탐지하는 비전투 지질 스캐너",
+            behaviorKey = SuitUtilityController.BEHAVIOR_UTILITY_ORE_SCANNER,
+            costCoins = 5_500L,
+            projectionItemId = "minecraft:compass",
+            effectRadius = 16.0,
+            weaponFuelCost = 25,
+            weaponHeatGain = 8.0,
+            weaponCooldownMs = 5_000L,
+            weaponOffensive = false
+        ),
+        SuitPartDefinition(
+            partId = "tac_precision_hover",
+            slot = SuitPartSlot.TACTICAL,
+            displayName = "정밀 호버 안정기 (Precision Hover)",
+            summary = "고소 건축·정비 작업 시 수직 드리프트를 억제하는 정밀 자세 유지 모듈",
+            behaviorKey = SuitUtilityController.BEHAVIOR_UTILITY_PRECISION_HOVER,
+            costCoins = 6_000L,
+            projectionItemId = "minecraft:feather",
+            effectDurationTicks = 200,
+            effectAmplifier = 1,
+            weaponFuelCost = 20,
+            weaponHeatGain = 5.0,
+            weaponCooldownMs = 4_000L,
+            weaponOffensive = false
+        ),
+        SuitPartDefinition(
+            partId = "tac_repair_beam",
+            slot = SuitPartSlot.TACTICAL,
+            displayName = "공병 수리 빔 (Repair Beam)",
+            summary = "자신 또는 아군 외골격 갑옷 내구도를 현장에서 복구하는 비전투 공병 빔",
+            behaviorKey = SuitUtilityController.BEHAVIOR_UTILITY_REPAIR_BEAM,
+            costCoins = 7_000L,
+            projectionItemId = "minecraft:blaze_rod",
+            weaponRange = 10.0,
+            effectAmplifier = 15,
+            weaponFuelCost = 30,
+            weaponHeatGain = 10.0,
+            weaponCooldownMs = 3_000L,
+            weaponOffensive = false
         )
     )
 }
