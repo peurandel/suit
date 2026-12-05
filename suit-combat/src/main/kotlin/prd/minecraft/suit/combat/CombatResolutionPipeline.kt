@@ -83,7 +83,7 @@ class CombatResolutionPipeline(
         val rewoundTargets = if (shooterLatencyMs > 0L) {
             targets.map { target ->
                 target.copy(
-                    box = lagBuffer.rewindBox(target.entityId, nowMs, shooterLatencyMs, target.box)
+                    box = lagBuffer.rewindBox(target.entityId, nowMs, shooterLatencyMs, target.box, projectile.dimensionId)
                 )
             }
         } else {
@@ -112,76 +112,52 @@ class CombatResolutionPipeline(
             }
         )
 
-        val brokenBlocks = trace.blockImpacts
-            .filter { it.block.mutableOnPierce && it.blockMutationAllowed }
-            .map { it.block }
-
         val outcomes = mutableListOf<HitOutcome>()
         var shieldAbsorbedOnce = false
         var finalProjectile = trace.nextProjectile
 
-        // Step 2: Check boundary cross into a SHIELD_ENGAGED zone (even when no entity is directly hit!)
+        // Step 2 (AUD-28): Swept segment [trace.startPos, trace.endPos] intersection against all SHIELD_ENGAGED domes
+        // Prevents tunneling completely across a dome in 1 tick while keeping pre-shield entity/block hits intact.
         val snapshot = zoneSnapshotCache.snapshot()
         val virtualFallback = zoneSnapshotCache.currentVirtualMothership()
-        val endZone = snapshot.primaryZoneAt(
-            projectile.dimensionId,
-            trace.endPos.x, trace.endPos.y, trace.endPos.z,
-            virtualFallback
-        )
         val originZone = snapshot.primaryZoneAt(
             projectile.dimensionId,
             projectile.origin.x, projectile.origin.y, projectile.origin.z,
             virtualFallback
         )
-        val sameDomeAsOrigin = originZone != null && endZone != null &&
-            shieldEngine.resolveShieldRoot(originZone, snapshot).zoneId ==
-            shieldEngine.resolveShieldRoot(endZone, snapshot).zoneId
+        val originRootId = originZone?.let { shieldEngine.resolveShieldRoot(it, snapshot).zoneId }
 
-        if (endZone != null && !sameDomeAsOrigin && !isAdminBypass) {
-            val endState = zoneEvaluator.effectiveOperationalState(endZone, snapshot, now)
-            if (endState == ZoneOperationalState.SHIELD_ENGAGED && shieldEngine.currentHp(shieldEngine.resolveShieldRoot(endZone, snapshot).zoneId) > 0L) {
-                val boundaryDecision = zoneEvaluator.evaluateBoundaryCross(
-                    dimensionId = projectile.dimensionId,
-                    fromX = projectile.origin.x,
-                    fromY = projectile.origin.y,
-                    fromZ = projectile.origin.z,
-                    toX = trace.endPos.x,
-                    toY = trace.endPos.y,
-                    toZ = trace.endPos.z,
-                    kind = BoundaryActionKind.PROJECTILE_ENTRY,
-                    now = now
-                )
-                if (!boundaryDecision.allowed) {
-                    val shieldDmg = projectile.ammo.baseDamage *
-                        projectile.falloff.multiplierAt(projectile.distanceTraveled) *
-                        projectile.damageScale
-                    val impact = shieldEngine.absorbHostileHit(
-                        targetZone = endZone,
-                        rawDamage = shieldDmg,
-                        kind = projectile.ammo.shieldDamageKind,
-                        evaluator = zoneEvaluator,
-                        now = now
-                    )
-                    if (impact.absorbed) {
-                        shieldAbsorbedOnce = true
-                        outcomes.add(HitOutcome.AbsorbedByShield(impact.zone ?: endZone, impact))
-                        finalProjectile = finalProjectile.copy(active = false)
-                        return ResolutionResult(trace.copy(nextProjectile = finalProjectile), outcomes, brokenBlocks)
-                    }
-                }
-            }
+        val shieldHit = if (!isAdminBypass) {
+            findEarliestShieldEntry(
+                dimensionId = projectile.dimensionId,
+                start = trace.startPos,
+                end = trace.endPos,
+                origin = projectile.origin,
+                originRootId = originRootId,
+                snapshot = snapshot,
+                now = now
+            )
+        } else {
+            null
         }
+        val shieldCutoffT = shieldHit?.first ?: Double.POSITIVE_INFINITY
 
-        // Step 3: Resolve each entity impact through occlusion -> IFF -> Zone/Shield -> Armor mitigation
+        // AUD-30 & AUD-28: Only pierced blocks strictly in front of any shield dome cutoff can break
+        val brokenBlocks = trace.blockImpacts
+            .filter { it.pierced && it.block.mutableOnPierce && it.blockMutationAllowed && it.t < shieldCutoffT }
+            .map { it.block }
+
+        // Step 3: Resolve each entity impact strictly in front of shieldCutoffT through occlusion -> IFF -> Zone/Shield -> Armor mitigation
         for (impact in trace.entityImpacts) {
+            if (impact.t >= shieldCutoffT) break
             val target = impact.target
 
-            // INV-CMB-003: Rewound shots must pass current-world solid cover occlusion check
+            // INV-CMB-003 & AUD-29: Rewound shots must pass current-world solid cover occlusion check from trace.startPos
             if (shooterLatencyMs > 0L && lagBuffer.isOccludedByCurrentWorld(
-                    shooterEye = projectile.origin,
+                    shooterEye = trace.startPos,
                     rewoundHitPoint = impact.hitPos,
                     currentSolidBlocks = blocks,
-                    ammoPenetrationPower = projectile.ammo.penetrationPower
+                    ammoPenetrationPower = projectile.remainingPenetration
                 )
             ) {
                 outcomes.add(HitOutcome.BlockedByWallOcclusion(target.entityId))
@@ -280,6 +256,107 @@ class CombatResolutionPipeline(
             )
         }
 
+        // Step 4 (AUD-28): Apply swept shield absorption once at exact dome entry distance after pre-shield hits
+        if (shieldHit != null && !shieldAbsorbedOnce) {
+            val (tShield, shieldZone, entryPos) = shieldHit
+            val segLength = trace.startPos.distanceTo(trace.endPos)
+            val hitDistMeters = projectile.distanceTraveled + segLength * tShield
+            // Compute remaining damage scale after any blocks/entities pierced strictly before tShield
+            var scaleAtShield = projectile.damageScale
+            for (b in trace.blockImpacts) {
+                if (b.t < tShield && b.pierced) scaleAtShield *= b.block.material.damageRetention
+            }
+            for (e in trace.entityImpacts) {
+                if (e.t < tShield) scaleAtShield *= 0.80
+            }
+            val shieldDmg = projectile.ammo.baseDamage *
+                projectile.falloff.multiplierAt(hitDistMeters) *
+                scaleAtShield
+            val impact = shieldEngine.absorbHostileHit(
+                targetZone = shieldZone,
+                rawDamage = shieldDmg,
+                kind = projectile.ammo.shieldDamageKind,
+                evaluator = zoneEvaluator,
+                now = now
+            )
+            if (impact.absorbed) {
+                shieldAbsorbedOnce = true
+                outcomes.add(HitOutcome.AbsorbedByShield(impact.zone ?: shieldZone, impact))
+                finalProjectile = finalProjectile.copy(position = entryPos, active = false)
+            }
+        }
+
         return ResolutionResult(trace.copy(nextProjectile = finalProjectile), outcomes, brokenBlocks)
+    }
+
+    private fun findEarliestShieldEntry(
+        dimensionId: String,
+        start: Vec3d,
+        end: Vec3d,
+        origin: Vec3d,
+        originRootId: UUID?,
+        snapshot: prd.minecraft.suit.zone.ZoneSnapshot,
+        now: Instant
+    ): Triple<Double, ZoneRecord, Vec3d>? {
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val dz = end.z - start.z
+        var bestT = Double.POSITIVE_INFINITY
+        var bestZone: ZoneRecord? = null
+        var bestPos: Vec3d? = null
+
+        for (zone in snapshot.zonesById.values) {
+            if (zone.dimensionId != dimensionId) continue
+            val root = shieldEngine.resolveShieldRoot(zone, snapshot)
+            if (originRootId != null && root.zoneId == originRootId) continue
+            if (zoneEvaluator.effectiveOperationalState(zone, snapshot, now) != ZoneOperationalState.SHIELD_ENGAGED) continue
+            if (shieldEngine.currentHp(root.zoneId) <= 0L) continue
+
+            val b = zone.bounds
+            val tAabb = AabbBox.intersectAabbRaw(
+                start.x, start.y, start.z, dx, dy, dz,
+                b.minBlockX.toDouble(), b.minBlockY.toDouble(), b.minBlockZ.toDouble(),
+                b.maxBlockX + 1.0, b.maxBlockY + 1.0, b.maxBlockZ + 1.0
+            )
+            if (tAabb < 0.0 || tAabb >= bestT) continue
+
+            val tEntry = if (b is prd.minecraft.suit.zone.ZoneBounds.Aabb3D) {
+                tAabb
+            } else {
+                findFineZoneEntryT(zone, start, end, tAabb) ?: continue
+            }
+            if (tEntry >= bestT) continue
+
+            val probeT = (tEntry + 1e-4).coerceAtMost(1.0)
+            val entryPos = start.lerp(end, probeT)
+            val boundaryDecision = zoneEvaluator.evaluateBoundaryCross(
+                dimensionId = dimensionId,
+                fromX = origin.x,
+                fromY = origin.y,
+                fromZ = origin.z,
+                toX = entryPos.x,
+                toY = entryPos.y,
+                toZ = entryPos.z,
+                kind = BoundaryActionKind.PROJECTILE_ENTRY,
+                now = now
+            )
+            if (!boundaryDecision.allowed) {
+                bestT = tEntry
+                bestZone = zone
+                bestPos = entryPos
+            }
+        }
+        return if (bestZone != null && bestPos != null) Triple(bestT, bestZone, bestPos) else null
+    }
+
+    private fun findFineZoneEntryT(zone: ZoneRecord, start: Vec3d, end: Vec3d, tMin: Double): Double? {
+        val steps = 32
+        val span = (1.0 - tMin).coerceAtLeast(0.0)
+        for (i in 0..steps) {
+            val t = tMin + span * (i.toDouble() / steps)
+            val p = start.lerp(end, t)
+            if (zone.bounds.contains(p.x, p.y, p.z)) return t
+        }
+        return null
     }
 }

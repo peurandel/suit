@@ -17,7 +17,6 @@ import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.combat.CombatTagTracker
 import prd.minecraft.suit.core.module.getCapability
 import prd.minecraft.suit.database.DatabaseManager
-import prd.minecraft.suit.social.SocialRuntime
 import prd.minecraft.suit.zone.EntryDecision
 import prd.minecraft.suit.zone.TrespassPolicy
 import prd.minecraft.suit.zone.VirtualMothershipFallback
@@ -501,19 +500,12 @@ internal object ZoneEnforcementTicker {
 
     fun reconcileDirtySnapshots() {
         if (SuitCoreRuntime.isShuttingDown) return
-        val socialDirty = SocialRuntime.snapshotCache.isDirty()
-        val zoneDirty = ZoneRuntime.snapshotCache.isDirty()
-        if (!socialDirty && !zoneDirty) return
+        if (!ZoneRuntime.snapshotCache.isDirty()) return
         val handle = DatabaseManager.handleOrNull() ?: return
         if (!snapshotReconcileInFlight.compareAndSet(false, true)) return
         SuitCoreRuntime.ioScope.launch {
             try {
-                if (socialDirty) {
-                    SocialRuntime.snapshotCache.reconcileIfDirty(handle)
-                }
-                if (zoneDirty) {
-                    ZoneRuntime.snapshotCache.reconcileIfDirty(handle)
-                }
+                ZoneRuntime.snapshotCache.reconcileIfDirty(handle)
             } finally {
                 snapshotReconcileInFlight.set(false)
             }

@@ -248,6 +248,35 @@ class CombatPipelineIntegrationTest {
         )
         val resCqb = pipeline.resolveStep(cqbShot, listOf(defenderTarget), emptyList(), nowMs = 20_000L)
         assertTrue(resCqb.outcomes.single() is CombatResolutionPipeline.HitOutcome.DamageApplied)
+
+        // 4. AUD-28: High-speed projectile tunneling completely THROUGH the dome [10..30] (from x=2 to x=52 in 1 tick)
+        // must still be absorbed by the dome, hit a pre-shield enemy at x=5, and NOT hit a post-shield enemy at x=40 or break post-shield glass.
+        val hpBeforeTunnel = shieldEngine.currentHp(shieldZone.zoneId)
+        val tunnelShot = hostileIn.copy(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = raider,
+            origin = Vec3d(2.0, 1.2, 0.0),
+            position = Vec3d(2.0, 1.2, 0.0),
+            velocity = Vec3d(50.0, 0.0, 0.0)
+        )
+        val preShieldTarget = VirtualProjectileEngine.TargetEntity(UUID.randomUUID(), true, false, AabbBox(5.0, 0.0, -0.4, 5.6, 1.8, 0.4))
+        val postShieldTarget = VirtualProjectileEngine.TargetEntity(UUID.randomUUID(), true, false, AabbBox(40.0, 0.0, -0.4, 40.6, 1.8, 0.4))
+        val postShieldGlass = VirtualProjectileEngine.BlockObstacle(35, 1, 0, MaterialClass.GLASS_OR_FOLIAGE, mutableOnPierce = true)
+
+        val tunnelRes = pipeline.resolveStep(
+            tunnelShot,
+            listOf(preShieldTarget, postShieldTarget),
+            listOf(postShieldGlass),
+            nowMs = 20_000L
+        )
+        assertEquals(2, tunnelRes.outcomes.size, "Expected pre-shield DamageApplied + dome AbsorbedByShield")
+        val preHit = tunnelRes.outcomes[0] as CombatResolutionPipeline.HitOutcome.DamageApplied
+        assertEquals(preShieldTarget.entityId, preHit.targetId)
+        val domeAbsorb = tunnelRes.outcomes[1] as CombatResolutionPipeline.HitOutcome.AbsorbedByShield
+        assertEquals(shieldZone.zoneId, domeAbsorb.zone.zoneId)
+        assertTrue(shieldEngine.currentHp(shieldZone.zoneId) < hpBeforeTunnel, "Shield must absorb tunneling projectile")
+        assertFalse(tunnelRes.trace.nextProjectile.active, "Tunneling projectile must stop at shield surface")
+        assertTrue(tunnelRes.brokenBlocks.isEmpty(), "Post-shield glass must not break after dome absorption")
     }
 
     @Test

@@ -30,12 +30,6 @@ public abstract class CombatBallisticIframeMixin {
     @Shadow
     protected float lastHurt;
 
-    @Unique
-    private int suitSavedDamageCooldownTime = -1;
-
-    @Unique
-    private float suitSavedLastHurt = 0.0f;
-
     @Inject(method = "hurtServer", at = @At("HEAD"))
     private void suitCombatBypassIframeOnBallisticHead(
         ServerLevel level,
@@ -43,12 +37,15 @@ public abstract class CombatBallisticIframeMixin {
         float amount,
         CallbackInfoReturnable<Boolean> cir
     ) {
-        if (!CombatDamageContext.isBallisticDamageActive()) {
-            return;
+        final int savedCooldown = this.damageCooldownTime;
+        final float savedLastHurt = this.lastHurt;
+        boolean entered = CombatDamageContext.tryBeginBypassForEntity(this, () -> {
+            this.damageCooldownTime = savedCooldown;
+            this.lastHurt = savedLastHurt;
+        });
+        if (entered) {
+            this.damageCooldownTime = 0;
         }
-        this.suitSavedDamageCooldownTime = this.damageCooldownTime;
-        this.suitSavedLastHurt = this.lastHurt;
-        this.damageCooldownTime = 0;
     }
 
     @Inject(method = "hurtServer", at = @At("RETURN"))
@@ -58,10 +55,6 @@ public abstract class CombatBallisticIframeMixin {
         float amount,
         CallbackInfoReturnable<Boolean> cir
     ) {
-        if (this.suitSavedDamageCooldownTime >= 0) {
-            this.damageCooldownTime = this.suitSavedDamageCooldownTime;
-            this.lastHurt = this.suitSavedLastHurt;
-            this.suitSavedDamageCooldownTime = -1;
-        }
+        CombatDamageContext.finishBypassForEntity(this);
     }
 }

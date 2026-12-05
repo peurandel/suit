@@ -63,7 +63,8 @@ class ZoneModuleBootstrap : SuitModuleBootstrap {
 
         context.capabilities.registerCapability<SuitOwnershipApi>(object : SuitOwnershipApi {
             override fun isInsideProtectedZone(dimensionId: String, x: Double, y: Double, z: Double): Boolean =
-                ZoneRuntime.policyEvaluator.primaryZoneAt(dimensionId, x, y, z) != null
+                ZoneRuntime.policyEvaluator.primaryZoneAt(dimensionId, x, y, z)
+                    ?.let { it.zoneType != ZoneType.DIMENSION } == true
 
             override fun ownerGuildAt(dimensionId: String, x: Double, y: Double, z: Double): UUID? =
                 ZoneRuntime.policyEvaluator.primaryZoneAt(dimensionId, x, y, z)?.ownerGuildId

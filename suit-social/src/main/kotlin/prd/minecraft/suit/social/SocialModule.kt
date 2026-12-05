@@ -1,7 +1,9 @@
 package prd.minecraft.suit.social
 
+import kotlinx.coroutines.launch
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.event.PlayerDisconnectedEvent
 import prd.minecraft.suit.core.event.PlayerJoinedEvent
 import prd.minecraft.suit.core.module.ModuleMigrationSpec
@@ -11,7 +13,9 @@ import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.permission.SuitPermissionApi
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.DatabaseManager
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Marker metadata for the `:suit-social` Service JAR module (`ADR-014`, `ADR-015`, `ADR-017`).
@@ -50,6 +54,8 @@ class SocialModuleBootstrap : SuitModuleBootstrap {
     override val migrationSpec: ModuleMigrationSpec = SocialModule.MIGRATION_SPEC
     override val failClosedInProdOnPreloadFailure: Boolean = true
 
+    private val snapshotReconcileInFlight = AtomicBoolean(false)
+
     override fun onInitialize(context: SuitModuleContext) {
         context.capabilities.registerCapability<SuitPermissionApi>(object : SuitPermissionApi {
             override fun areCombatAllies(actorUuid: UUID, targetUuid: UUID): Boolean =
@@ -72,12 +78,27 @@ class SocialModuleBootstrap : SuitModuleBootstrap {
             SocialRuntime.partyManager.onPlayerDisconnect(ev.playerUuid)
         }
 
-        var partyPruneTickCounter = 0
+        var tickCounter = 0
         ServerTickEvents.END_SERVER_TICK.register {
-            partyPruneTickCounter++
-            if (partyPruneTickCounter >= 20) {
-                partyPruneTickCounter = 0
+            tickCounter++
+            if (tickCounter >= 20) {
+                tickCounter = 0
                 SocialRuntime.partyManager.pruneExpiredDisconnects()
+                reconcileSocialSnapshotIfDirty()
+            }
+        }
+    }
+
+    private fun reconcileSocialSnapshotIfDirty() {
+        if (SuitCoreRuntime.isShuttingDown) return
+        if (!SocialRuntime.snapshotCache.isDirty()) return
+        val handle = DatabaseManager.handleOrNull() ?: return
+        if (!snapshotReconcileInFlight.compareAndSet(false, true)) return
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                SocialRuntime.snapshotCache.reconcileIfDirty(handle)
+            } finally {
+                snapshotReconcileInFlight.set(false)
             }
         }
     }

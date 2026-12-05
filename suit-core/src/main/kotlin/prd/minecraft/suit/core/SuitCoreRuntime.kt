@@ -8,6 +8,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -189,6 +191,7 @@ object SuitCoreRuntime {
 
         val (handle, config) = opened
         try {
+            currentCoroutineContext().ensureActive()
             for (module in modules) {
                 registry.setState(module.moduleId, ModuleLifecycleState.SCHEMA_READY)
                 val preloadResult = runCatching { module.onPreloadDatabase(handle, prodMode) }
@@ -211,6 +214,11 @@ object SuitCoreRuntime {
                 }
             }
 
+            currentCoroutineContext().ensureActive()
+            if (isShuttingDown) {
+                runCatching { handle.close() }
+                return SuitBootstrapOutcome.Failed("Server shutting down before handle publication")
+            }
             publishHandle(handle, config)
             for (module in modules) {
                 registry.setState(module.moduleId, ModuleLifecycleState.ACTIVE)
