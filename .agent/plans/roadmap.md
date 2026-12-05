@@ -55,10 +55,10 @@
 - [x] **`M4-2` `:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` 도메인·DB·SPI 완결 (3D 맵 건축 제외)**: `vessel V1`(`VesselService` 연료·워프·잔류 파동), `mothership V1`(`MothershipService` 1인 1표 의회·전역 락 DAG 조선소 원자적 건조·`MothershipHubService` `CapabilityRegistry` 마운트), 신규 독립 Feature JAR `:suit-guild-ships`(`guild_ships V1`, `GuildShipService`, `GuildShipDuelVerifier` → `ZoneRuntime.duelVerifier` 실구현체 연결) — `VesselCorePostgresConcurrencyIntegrationTest` · `MothershipPostgresConcurrencyIntegrationTest` · `GuildShipDuelPostgresConcurrencyIntegrationTest` 통과
 - [x] **`M4-3` `:suit-news-quest` 계약 퀘스트 원장 한정 선구축 (언론·AI 제외, `flyway_history_news_quest`, `INV-QST-001`)**: 신규 독립 Service JAR `:suit-news-quest` (`news_quest V1` + 롤백), 신규 유저 10~15분 온보딩 고정 NPC 튜토리얼 3종 시드(`per_account_limit = 1`), `QuestVerificationEngine`(납품·채굴·좌표 자동 검증), `QuestContractService`(100% 선에스크로·16-way 단일 정산·정산 vs 취소 환불 코인 보존) — `QuestContractPostgresConcurrencyIntegrationTest` 통과
 
-### M5 — 전역 직전 런칭 브릿지
-- [ ] **프로덕션 운영·재해복구(DR) 런북 작성**: 프로덕션 Docker Compose, PostgreSQL WAL/PITR 아카이빙, 월드+DB 이중 저장소(Dual-Store) 시점 동기화 백업·복구 절차 정립
-- [ ] **CBT 콜드스타트 대비 단순 룰 기반 Factory AI 마켓메이커 준비**: 초기 소규모 동접 환경의 바자 기본 유동성 공급용 룰 엔진 포트·시드 구축
-- [ ] **Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 단일 일괄 업그레이드 수행, M2의 Headless GameTest 25종+ Mixin 회귀 스위트로 주입 지점 전수 검증
+### M5 — 전역 직전 런칭 브릿지 (진행 중 — `M5-1` · `M5-2` 완료, MC `27.x` 포팅만 잔여)
+- [x] **`M5-1` 프로덕션 운영·재해복구(DR) 키트**: [ops/docker-compose.prod.yml](../../ops/docker-compose.prod.yml)(MC `26.3` + PG16 WAL 아카이빙), [ops/scripts/backup-dual-store.sh](../../ops/scripts/backup-dual-store.sh)(RCON `save-off`/`save-all flush` + `pg_basebackup` + 월드 아카이브 시점 동기화), [ops/DR_RUNBOOK.md](../../ops/DR_RUNBOOK.md)(PITR·이중 저장소 복구 및 `DELIVERING` 수동 감사 절차)
+- [x] **`M5-2` CBT 콜드스타트 대비 단순 룰 기반 Factory AI 마켓메이커**: `:suit-economy` `ColdStartMarketMaker`(기존 `BazaarService` + 고정 시스템 UUID + 일일 코인 예산 하드캡) — `ColdStartMarketMakerPostgresIntegrationTest` 통과
+- [ ] **`M5-3` Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 `:suit-zone` 19종 Mixin 중 Fabric API 이벤트로 대체 가능한 지점을 선별 치환해 포팅 표면적을 줄이고 단일 일괄 업그레이드 수행, M2의 Headless GameTest 26종+ Mixin 회귀 스위트로 주입 지점 전수 검증
 
 ---
 
