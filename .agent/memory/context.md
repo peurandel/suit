@@ -31,8 +31,8 @@
   - **`:suit-exosuit`** (Feature JAR — `suit-economy` 무의존): `ExosuitModuleBootstrap`, `exosuit V1~V3`, 슈트 캐리어·물리 무기고·전투 핫바·암호키·확정 사망, 5종 슈트 Mixin, `/suit`
   - **`:suit-integration-tests`** (Test-Only): 크로스모듈 통합·동시성·보안 회귀 + `ModularJarArchitectureIntegrationTest` + `EngineMicroBenchmarkTest` + Headless Server GameTest(`SuitMixinRegressionGameTest`, 26종 Mixin 전수 감사)
 
-## 최근 검증 상태 (`2026-12-05` `M3` 완료 기준)
-- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary` 통과 — **JUnit 56개 스위트 총 241/241 통과(skipped 0건), Headless Server GameTest 11/11 통과(6.004s, 26종 Mixin 전수 감사 + `INV-STR-003` 실아이템 중첩 차단 + `INV-CMB-002` MC 26.3 `damageCooldownTime` 실서버 우회 검증 포함), Kotlin 경고 0건, `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 10개 독립 JAR(800클래스/33패키지/0 split packages, 3계층 DAG 검증) 통과, `git diff --check` 통과**
+## 최근 검증 상태 (`2026-12-05` `M3` 완료 + 저장소 위생·크로스모듈 락 DAG 회귀 보강 기준)
+- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary` 통과 — **JUnit 57개 스위트 총 242/242 통과(skipped 0건, 5모듈 30-way `users` 행 잠금 경합 회귀 테스트 `CrossModuleUserLockDeadlockPostgresIntegrationTest` 포함), Headless Server GameTest 11/11 통과(26종 Mixin 전수 감사 + `INV-STR-003` 실아이템 중첩 차단 + `INV-CMB-002` MC 26.3 `damageCooldownTime` 실서버 우회 검증 포함), Kotlin 경고 0건, `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 10개 독립 JAR(800클래스/33패키지/0 split packages, 3계층 DAG 검증) 통과, `git diff --check` 통과**
 - **불변조건**: [invariants.md](../invariants.md) 기준 **48/48 `VERIFIED`** (기존 39 + 신규 `INV-STR-001~003`, `INV-RES-001`, `INV-CMB-001~005`)
 
 ## 활성 계획·스펙 인덱스

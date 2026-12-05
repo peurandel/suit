@@ -58,7 +58,7 @@
 ### M5 — 전역 직전 런칭 브릿지
 - [ ] **프로덕션 운영·재해복구(DR) 런북 작성**: 프로덕션 Docker Compose, PostgreSQL WAL/PITR 아카이빙, 월드+DB 이중 저장소(Dual-Store) 시점 동기화 백업·복구 절차 정립
 - [ ] **CBT 콜드스타트 대비 단순 룰 기반 Factory AI 마켓메이커 준비**: 초기 소규모 동접 환경의 바자 기본 유동성 공급용 룰 엔진 포트·시드 구축
-- [ ] **Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 단일 일괄 업그레이드 수행, M2의 Headless GameTest 25종+ Mixin 회귀 스위트로 주입 지점 전수 검증
+- [ ] **Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 `:suit-zone` 19종 Mixin 중 Fabric API 이벤트로 대체 가능한 지점을 선별 치환해 포팅 표면적을 줄이고 단일 일괄 업그레이드 수행, M2의 Headless GameTest 26종+ Mixin 회귀 스위트로 주입 지점 전수 검증
 
 ---
 

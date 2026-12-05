@@ -42,7 +42,7 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JA
 | **Language / Runtime** | Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`), Java `25`, Gradle `9.8.2` |
 | **Database** | PostgreSQL `16`, Exposed ORM `1.6.1`, Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` 8종 + 롤백 SQL + 레거시 `V8.4` 브릿지), HikariCP `6.2.1` (`:suit-core` JiJ 12개 공유 런타임 JAR 번들 & `verifyCoreJarInJar` 검증) |
 | **Server UI & Items** | `polymer-core` `0.18.7+26.3`, `sgui` `2.2.1+26.3` |
-| **Testing & Packaging** | JUnit `6.1.3` (56개 스위트 `241/241` 통과, `48/48 INV-* VERIFIED`) · Headless Server GameTest (`11/11`, 26종 Mixin 전수 감사) · `assembleModules` & `verifyModuleJars` (10개 독립 JAR, 800클래스, 0 split packages) |
+| **Testing & Packaging** | JUnit `6.1.3` (57개 스위트 `242/242` 통과, `48/48 INV-* VERIFIED`) · Headless Server GameTest (`11/11`, 26종 Mixin 전수 감사) · `assembleModules` & `verifyModuleJars` (10개 독립 JAR, 800클래스, 0 split packages) |
 
 ---
 
@@ -100,10 +100,10 @@ export SUIT_TEST_DB_PASSWORD=<password>
 ### 실행 명령어
 
 ```bash
-# 전체 단위·통합 테스트, 8개 독립 JAR 조립(build/distributions/modules/) 및 무결성 검증
+# 전체 단위·통합 테스트, 10개 독립 JAR 조립(build/distributions/modules/) 및 무결성 검증
 ./gradlew test build assembleModules verifyModuleJars --no-daemon
 
-# 코드 탐색 도우미 (8+1모듈 요약 / 아웃라인 / 심볼 / 참조 / 불변조건)
+# 코드 탐색 도우미 (10+1모듈 요약 / 아웃라인 / 심볼 / 참조 / 불변조건)
 python3 scripts/code_map.py summary
 
 # diff 공백 및 충돌 마커 점검
@@ -118,26 +118,26 @@ git diff --check
 - [x] **Phase 3P Stage 0 ~ 2 (`ADR-014 ~ ADR-016`)**: 멀티모듈 DAG(`Stage 0`) · `:suit-social` 소셜/길드 RBAC/외교/용병/O(1) IFF(`Stage 1`) · `:suit-zone` 계층형 3D 보호구역/프로토스 플라즈마 방어막/임대/19종 경계 방어 Mixin(`Stage 2`)
 - [x] **2026-12-03 전수 감사 하드닝(57/57) & Phase 3M (`ADR-017` 8모듈 독립 JAR 전환)**: `suit-core`(7대 API · JiJ 12 JAR · 독립 Flyway `flyway_history_<domain>` · 레거시 `V8.4` 브릿지) + Service 6 + Feature 1(`suit-exosuit`) 완결 (0 split packages)
 - [x] **M1 완료 — 2026-12-04 심층 감사 하드닝(`BUG-01~10`)·최적화(`OPT-01~06`) & 대형 서비스 4종 분리**: PR #15 `f93c201` + `ZoneService`/`BazaarService`/`SocialService`/`ZoneEnforcementController` 도메인별 분리·공통 JDBC 헬퍼(`SuitJdbcSupport`)·`verifyModuleJars` 3계층 DAG 검증
-- [x] **M2 완료 — 테스트 안전망 & 최소 SRE 훅 2종**: Headless Server GameTest CI(`:suit-integration-tests:runGameTest`, 25종 Mixin 전수 감사 + 9/9 통과, `ZoneHopperMixin.java` 기동 크래시 수정) · 순수 엔진 마이크로 벤치마크(`EngineMicroBenchmarkTest`) · `:suit-core` `SuitMetricsRegistry`/`SuitMetricsSink` & `StaleDeliveryAlertSink` (**JUnit 51개 스위트 `221/221` + GameTest `9/9`, `39/39 INV-* VERIFIED`, 8 JAR / 692클래스 / 0 split packages**)
-- [ ] **M3 (최우선 다음 예정 — CBT 필수 백엔드)**: `:suit-storage`(2계층 Cargo·범죄 제재·`BREACHED` 약탈), `:suit-research`(`ResearchGate` SPI·EULA 준수 후원 가속), `:suit-combat`(순수 서버사이드 SF 탄도·상태 머신·`combat V1`·EULA 준수 비현실적 SF 무장 데이터, ADS/반동/핑 보정 손맛 튜닝은 전역 후 어댑터 분리)
-- [ ] **M4 (확장 토대 & 온보딩)**: `Phase 3A-2`(나노입자·4대 전개·비전투 유틸 로직), `:suit-vessel-core`/`:suit-mothership`/`:suit-guild-ships` 도메인·DB·`ZoneDuelVerifier`, `:suit-news-quest` 선에스크로/자동 검증 퀘스트 원장
-- [ ] **M5 → 전역 후 3단계 점진적 런칭 (`ADR-020`)**: 프로덕션 Docker/WAL·PITR 이중 저장소 런북 · 콜드스타트 마켓메이커 · 최신 안정 MC(`27.x`) 1회 일괄 포팅 → **1단계 CBT**(최소 3D 리소스팩·전투 손맛·안티치트·방어막 전투 중 충전 밸런싱) → **2단계 시즌 1**(`:suit-industry`·길드 전쟁·EULA 후원·SRE 표준화) → **3단계 Phase 4 확장팩**(`:suit-robotics`·`:suit-planets`·`:suit-construction`·언론/광고·Hermes LLM·멀티서버 스케일아웃)
+- [x] **M2 완료 — 테스트 안전망 & 최소 SRE 훅 2종**: Headless Server GameTest CI(`:suit-integration-tests:runGameTest`, 25종 Mixin 전수 감사 + 9/9 통과, `ZoneHopperMixin.java` 기동 크래시 수정) · 순수 엔진 마이크로 벤치마크(`EngineMicroBenchmarkTest`) · `:suit-core` `SuitMetricsRegistry`/`SuitMetricsSink` & `StaleDeliveryAlertSink`
+- [x] **M3 완료 — CBT 필수 백엔드 (`:suit-storage`, `:suit-research`, `:suit-combat`)**: 2계층 Cargo 저장소(`storage V1`, `INV-STR-001~003`), 모선 글로벌 연구·`ResearchGate` SPI(`research V1`, `INV-RES-001`), EULA 준수 SF 탄도 전투·150ms 핑 보정·`CombatBallisticIframeMixin`(`combat V1`, `INV-CMB-001~005`) (**JUnit 57개 스위트 `242/242` + GameTest `11/11`, `48/48 INV-* VERIFIED`, 10 JAR / 800클래스 / 0 split packages**)
+- [ ] **M4 (최우선 다음 예정 — 확장 토대 & 온보딩)**: `Phase 3A-2`(나노입자·4대 전개·비전투 유틸 로직), `:suit-vessel-core`/`:suit-mothership`/`:suit-guild-ships` 도메인·DB·`ZoneDuelVerifier`, `:suit-news-quest` 선에스크로/자동 검증 퀘스트 원장
+- [ ] **M5 → 전역 후 3단계 점진적 런칭 (`ADR-020`)**: 프로덕션 Docker/WAL·PITR 이중 저장소 런북 · 콜드스타트 마켓메이커 · `:suit-zone` Mixin → Fabric API 이벤트 치환 점검 & 최신 안정 MC(`27.x`) 1회 일괄 포팅 → **1단계 CBT**(최소 3D 리소스팩·전투 손맛·안티치트·방어막 전투 중 충전 밸런싱) → **2단계 시즌 1**(`:suit-industry`·길드 전쟁·EULA 후원·SRE 표준화) → **3단계 Phase 4 확장팩**(`:suit-robotics`·`:suit-planets`·`:suit-construction`·언론/광고·Hermes LLM·멀티서버 스케일아웃)
 
 ---
 
 ## 개발 규칙 및 문서
 
-프로젝트의 구조, 아키텍처, 불변조건(`INV-*`), 로드맵, Git Flow 브랜치 전략은 아래 문서를 기준으로 관리됩니다.
-- [STRUCTURE.md](STRUCTURE.md): 8모듈 독립 JAR DAG·핵심 파일·탐색/빌드 명령어 1장 요약
+프로젝트의 구조, 아키텍처, 불변조건(`INV-*`), 로드맵, Git Flow 브랜치 전략은 아래 문서를 기준으로 관리됩니다. (규칙 원본은 `AGENTS.md` SSOT 단일 관리이며, `.agent/`는 설계·불변조건·로드맵 문서를, `.agents/`는 클라우드 환경 부트스트랩 및 에이전트 스킬만 보관합니다.)
+- [STRUCTURE.md](STRUCTURE.md): 10모듈 독립 JAR DAG·핵심 파일·탐색/빌드 명령어 1장 요약
 - [AGENTS.md](AGENTS.md): 프로젝트 규칙 단일 진실 원천 (SSOT)
 - [.agent/memory/context.md](.agent/memory/context.md): 현재 구현·검증 활성 상태
 - [.agent/plans/roadmap.md](.agent/plans/roadmap.md): 단계별 로드맵 및 남은 태스크
 - [.agent/architecture.md](.agent/architecture.md): 스레드·트랜잭션·DB·모듈 경계
-- [.agent/invariants.md](.agent/invariants.md): 39개 도메인 불변조건 및 추적표
+- [.agent/invariants.md](.agent/invariants.md): 48개 도메인 불변조건 및 추적표
 - [.agent/git/workflow.md](.agent/git/workflow.md): Git Flow 및 커밋/PR 규칙
 
 ---
 
 ## 라이선스
 
-`All-Rights-Reserved` (자세한 내용은 [`fabric.mod.json`](suit-core/src/main/resources/fabric.mod.json)을 참고하세요.)
+`All-Rights-Reserved` (자세한 내용은 [LICENSE](LICENSE) 및 [`fabric.mod.json`](suit-core/src/main/resources/fabric.mod.json)을 참고하세요.)
