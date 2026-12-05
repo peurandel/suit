@@ -81,10 +81,11 @@
 - **INV-CMB-003 — Bounded 150ms lag compensation & current-world occlusion**: `LagCompensationBuffer` 리와인드는 최근 4틱 링 버퍼 내 최대 `150ms` 상한을 강제하며, 현재 월드 고체 엄폐물 차폐 검증(`isOccludedByCurrentWorld`)을 통과하지 못한 리와인드 피격은 거부한다.
 - **INV-CMB-004 — Atomic weapon reload, swap delay & zero ammo dup/loss**: `WeaponStateMachine`은 `drawTimeMs` 전개 지연을 강제하며, 재장전 완료 틱에 `InventoryAmmoPort`에서 원자적으로 탄약을 차감해 스왑·취소·중단 시 탄약 복제·증발이 발생하지 않는다.
 - **INV-CMB-005 — SHIELD_ENGAGED single absorption & zone-guarded block pierce**: `SHIELD_ENGAGED` 구역 경계를 통과하는 적대 SF 탄도는 실드 HP > 0인 동안 탄종별 `ZoneShieldDamageKind` 배율로 정확히 1회 흡수되어 내부 피격자에게 전달되지 않으며(비대칭 방어자 외부 사격·동일 돔 Lock-in CQB 보존), 엄폐물 관통 블록 변형은 `ZonePolicyEvaluator.evaluateBlockBreak`를 우회하지 않는다.
+- **INV-QST-001 — Contract quest upfront escrow, single settlement & exact refund**: 모든 `PLAYER`/`GUILD` 계약 퀘스트는 발행 시점 `users FOR NO KEY UPDATE` 하에 보상 총액(`reward_coins * max_completions`)을 100% 선에스크로 예치해야 `OPEN` 상태가 되며, 목표 달성 정산(`ACTIVE -> PAID`)은 정확히 1회만 지급되고, 취소·만료 시 잔여 에스크로는 발행자에게 오차 없이 환불된다(`paid + refunded == escrowed`). 고정 NPC 튜토리얼 퀘스트는 `per_account_limit`을 DB 트랜잭션으로 강제한다.
 
 ## Implementation and test traceability
 
-> 2026-12-05 `ADR-020 M3` (`:suit-storage` · `:suit-research` · `:suit-combat`) 완료 기준 현행화 (**48/48 `VERIFIED`**, OpenJDK 25.0.5.1 + 격리 PostgreSQL 16 `JUnit 56개 스위트 241/241 통과, 0 skipped, Headless Server GameTest 11/11 통과(6.004s, 26종 Mixin 전수 감사), Kotlin 경고 0건, verifyCoreJarInJar 12개 JiJ JAR 통과, verifyModuleJars 10개 JAR / 800클래스 / 33패키지 / 0 split packages 통과`).
+> 2026-12-05 `ADR-020 M4` (`Phase 3A-2` · `:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` · `:suit-news-quest`) 완료 기준 현행화 (**49/49 `VERIFIED`**, OpenJDK 25.0.5.1 + 격리 PostgreSQL 16 `JUnit 62개 스위트 255/255 통과, 0 skipped, Headless Server GameTest 11/11 통과(26종 Mixin 전수 감사), verifyCoreJarInJar 12개 JiJ JAR 통과, verifyModuleJars 12개 JAR / 887클래스 / 35패키지 / 0 split packages 통과`).
 
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|
@@ -136,6 +137,7 @@
 | INV-CMB-003 | `LagCompensationBuffer`, `CombatResolutionPipeline` | 4틱(200ms) 링 버퍼 + `0..150ms` 강제 클램핑 + `isOccludedByCurrentWorld` 현재 월드 엄폐물 차폐 검증 | `CombatBallisticsUnitTest` | VERIFIED |
 | INV-CMB-004 | `WeaponStateMachine`, `ComposedWeaponStats`, `InventoryAmmoPort` | `drawTimeMs` 전개 지연 + `SEMI`/`BURST`/`AUTO` + 전술/공탄 재장전·약실 `+1` + 완료 틱 원자적 탄약 차감 | `CombatBallisticsUnitTest` | VERIFIED |
 | INV-CMB-005 | `CombatResolutionPipeline`, `VirtualProjectileEngine`, `CombatDefinitionRegistry` (`combat V1`), `ZoneShieldCombatEngine`, `ZonePolicyEvaluator.evaluateBlockBreak` | `SHIELD_ENGAGED` 경계 탄종별 `ZoneShieldDamageKind` 1회 흡수 + 비대칭 방어자 외부 사격/Lock-in CQB 보존 + 블록 관통 구역 정책 경유 | `CombatPipelineIntegrationTest`, `CombatBallisticsUnitTest`, `EngineMicroBenchmarkTest` | VERIFIED |
+| INV-QST-001 | `QuestContractService`, `QuestVerificationEngine`, `NewsQuestModuleBootstrap` (`news_quest V1`) | `users FOR NO KEY UPDATE` → `quest_contracts FOR UPDATE` → `quest_claims FOR UPDATE` + 100% 선에스크로 `CHECK` + 16-way 단일 정산·정산 vs 취소 환불 코인 보존 + `per_account_limit` | `QuestContractPostgresConcurrencyIntegrationTest` | VERIFIED |
 
 `SUIT_TEST_DB_*`가 없으면 PostgreSQL 통합 테스트는 skip되며 그 실행에서는 미검증으로 보고한다.
 

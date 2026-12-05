@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-news-quest",
+  "version": "${version}",
+  "name": "Suit News & Quest",
+  "description": "Upfront-escrowed contract quests, deterministic objective verification, and onboarding NPC quest ledger (INV-QST-001, ADR-019/020).",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": {
+    "suit:module": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.newsquest.NewsQuestModuleBootstrap"
+      }
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}",
+    "suit-core": "*"
+  }
+}

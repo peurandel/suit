@@ -30,6 +30,7 @@ include(
     "suit-vessel-core",
     "suit-mothership",
     "suit-research",
+    "suit-news-quest",
     // Feature Tier (2 JARs)
     "suit-exosuit",
     "suit-guild-ships",

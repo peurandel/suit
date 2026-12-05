@@ -12,6 +12,7 @@ import prd.minecraft.suit.core.module.SuitModuleRegistry
 import prd.minecraft.suit.exosuit.ExosuitModule
 import prd.minecraft.suit.guildships.GuildShipsModule
 import prd.minecraft.suit.mothership.MothershipModule
+import prd.minecraft.suit.newsquest.NewsQuestModule
 import prd.minecraft.suit.research.ResearchModule
 import prd.minecraft.suit.social.SocialModule
 import prd.minecraft.suit.storage.StorageModule
@@ -39,6 +40,7 @@ class MultiModuleBoundaryTest {
                 VesselCoreModule.MODULE_ID,
                 MothershipModule.MODULE_ID,
                 ResearchModule.MODULE_ID,
+                NewsQuestModule.MODULE_ID,
                 ExosuitModule.MODULE_ID,
                 GuildShipsModule.MODULE_ID
             ),
@@ -71,6 +73,7 @@ class MultiModuleBoundaryTest {
         assertEquals(ModuleTier.SERVICE, byId.getValue(VesselCoreModule.MODULE_ID).tier)
         assertEquals(ModuleTier.SERVICE, byId.getValue(MothershipModule.MODULE_ID).tier)
         assertEquals(ModuleTier.SERVICE, byId.getValue(ResearchModule.MODULE_ID).tier)
+        assertEquals(ModuleTier.SERVICE, byId.getValue(NewsQuestModule.MODULE_ID).tier)
         assertEquals(ModuleTier.FEATURE, byId.getValue(ExosuitModule.MODULE_ID).tier)
         assertEquals(ModuleTier.FEATURE, byId.getValue(GuildShipsModule.MODULE_ID).tier)
 
