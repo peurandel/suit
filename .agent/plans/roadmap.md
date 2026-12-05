@@ -33,16 +33,16 @@
 - [x] **`verifyModuleJars` 3계층(Core→Service→Feature) DAG 금지 의존성 검증 일반화** (PR #15 `f93c201`, `build.gradle.kts`)
 - [x] **대형 서비스/컨트롤러 4종 도메인별 분리 & 공통 JDBC 헬퍼 정리** (`refactor/m1-service-decomposition`, **49개 스위트 218/218, 0 skipped, Kotlin 경고 0건, 8 JAR / 687클래스 / 0 split packages**): `ZoneService`(2,703→267줄 + `ZoneCrudService`/`ZoneLeaseService`/`ZoneShieldService`/`ZoneSqlSupport`), `BazaarService`(2,072→204줄 + `BazaarOrderMatchingService`/`BazaarSettlementService`/`BazaarQueryService`/`BazaarSqlSupport`), `SocialService`(1,844→167줄 + `SocialRelationService`/`SocialGuildService`/`SocialDiplomacyService`/`SocialSqlSupport`), `ZoneEnforcementController`(1,824→720줄 + `ZoneBoundaryGuard`/`ZoneEnforcementTicker`), `:suit-core` `SuitJdbcSupport`·`SuitEconomyApi` 락 DAG 공용화, `:suit-combat` EULA SF 메타데이터 정렬
 
-### M2 — 테스트 안전망 & 최소 SRE 훅 구축 (최우선 다음 구현 대상)
-- [ ] **Headless Server GameTest CI 도입 (`src/gametest`)**: `fabric-loader-junit` + Fabric Loom 서버 GameTest를 `.github/workflows/ci.yml`에 연동해 클라이언트 없이 실제 20 TPS 틱 루프 검증
-- [ ] **기존 25종 Mixin 회귀 테스트 스위트**: `:suit-zone` 19종(피스톤·폭발·호퍼·발사기·유체·텔레포트·`WITHDRAW_ONLY` 등) + `:suit-exosuit` 5종(확정 사망·암호키·전투 패킷·피해 경감) + `:suit-core` 1종 회귀 시나리오 고정 (M5 `26.3 → 27.x` 일괄 포팅 안전망)
-- [ ] **순수 엔진 마이크로 벤치마크 테스트**: `SocialIffResolver` · `ZonePolicyEvaluator` · (M3 이후) `VirtualProjectile` 20 TPS 처리 시간 및 힙 할당량 정량 회귀 테스트
-- [ ] **`:suit-core` 최소 SRE 훅 2종 (Ponytail YAGNI)**:
-  1. 메트릭 수집 SPI (HikariCP 풀 사용률, `ioScope` 대기열, 스냅샷 리프레시 빈도, Stale 누적 건수)
-  2. `StaleDeliveryMonitor` 외부 알림 웹훅 SPI
+### M2 — 테스트 안전망 & 최소 SRE 훅 구축 (✅ 완료)
+- [x] **Headless Server GameTest CI 도입 (`src/gametest`)**: `suit-integration-tests`에 Fabric Loom `fabricApi.configureTests`(`runGameTest`) 및 `.github/workflows/ci.yml` 연동 완료 (클라이언트 없이 실제 MC `26.3` 20 TPS 서버 부팅 및 자동 검증)
+- [x] **기존 25종 Mixin 회귀 테스트 스위트**: `SuitMixinRegressionGameTest`에서 `MixinEnvironment.audit()` 전수 감사(25종 Mixin 전원 적용 검증 — 도입 즉시 `ZoneHopperMixin.kt` Kotlin `Companion` 정적 필드 기동 크래시 적발·`ZoneHopperMixin.java` 전환 수정) + 실월드 피스톤·폭발·유체·호퍼·발사기·낙하 블록·전투 태그·슈트 캐리어 9/9 통과(`5.88s`)
+- [x] **순수 엔진 마이크로 벤치마크 테스트**: `EngineMicroBenchmarkTest` 추가 (`SocialIffResolver` 10만 회 `1.53 µs/op`·`16.5 B/op`, `ZonePolicyEvaluator` 64구역 15만 회 `2.13 µs/op` — 20 TPS 여유분 정량 회귀 게이트)
+- [x] **`:suit-core` 최소 SRE 훅 2종 (Ponytail YAGNI)**:
+  1. 메트릭 수집 SPI (`SuitMetricsRegistry` · `SuitMetricsSink` · `DatabaseHandle.poolMetrics()` · `SuitCoreRuntime.activeIoJobCount()` · `SocialSnapshotCache`/`ZoneSnapshotCache` 리프레시 카운터)
+  2. `StaleDeliveryMonitor` 외부 알림 웹훅 SPI (`StaleDeliveryAlertSink`, 예외 격리 + `CancellationException` 전파 — `SuitMetricsAndAlertSpiTest` 검증)
   *(멀티서버용 `CacheInvalidationBus`와 콜드스타트용 Factory AI 마켓메이커 포트는 실제 소비자가 생기는 M5/전역 후로 유예)*
 
-### M3 — CBT 필수 백엔드 완성 (순서 재배치 — `ADR-018`, `ADR-020`)
+### M3 — CBT 필수 백엔드 완성 (최우선 다음 구현 대상 — 순서 재배치 `ADR-018`, `ADR-020`)
 - [ ] **`:suit-storage` 완전 구현 (`Phase 3B`에서 앞당김, `flyway_history_storage`)**: 2계층 저장소(DB 가상 Cargo/선반 `AVAILABLE -> DELIVERING -> DELIVERED` 3단계 인출·모선 개인 Cargo 작위 확장/범죄 제재[`WITHDRAW_ONLY` 축소·동결·몰수]·길드 `BREACHED` 동시 약탈 락 + Item 내부 컴포넌트 저장소 중첩 깊이 1), `INV-STR-001 ~ 003` 동시성 테스트 완결
 - [ ] **`:suit-research` 완전 구현 (`Phase 3B`에서 앞당김, `flyway_history_research`)**: `:suit-core` **`ResearchGate` SPI**(미로드 시 `UNLOCKED` 폴백) 조기 확정 + `research_nodes`·`research_contributions`·`account_cosmetic_entitlements`, Pacing Cap 및 멱등 영수증(`INV-RES-001`) 동시성 테스트 완결
 - [ ] **`:suit-combat` 순수 엔진·DB·SF 무장 데이터 완결 (`Phase 3P Stage 3`, `flyway_history_combat`)**:

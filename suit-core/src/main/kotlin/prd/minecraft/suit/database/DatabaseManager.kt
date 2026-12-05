@@ -223,6 +223,20 @@ class DatabaseHandle private constructor(
         }
     }
 
+    /**
+     * Reads current HikariCP connection pool utilization metrics (`ADR-020` M2).
+     */
+    fun poolMetrics(): prd.minecraft.suit.core.persistence.DbPoolMetrics {
+        val mx = dataSource.hikariPoolMXBean
+        return prd.minecraft.suit.core.persistence.DbPoolMetrics(
+            activeConnections = mx?.activeConnections ?: 0,
+            idleConnections = mx?.idleConnections ?: 0,
+            totalConnections = mx?.totalConnections ?: 0,
+            threadsAwaitingConnection = mx?.threadsAwaitingConnection ?: 0,
+            maxPoolSize = dataSource.maximumPoolSize
+        )
+    }
+
     override fun close() {
         if (open.compareAndSet(true, false)) {
             dataSource.close()

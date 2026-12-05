@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-gametest",
+  "version": "${version}",
+  "name": "Suit Headless Server GameTest Suite",
+  "description": "Headless Minecraft 26.3 server GameTest and 25-Mixin regression verification harness (ADR-020 M2).",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": {
+    "fabric-gametest": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.gametest.SuitMixinRegressionGameTest"
+      }
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}",
+    "suit-core": "*",
+    "suit-social": "*",
+    "suit-zone": "*",
+    "suit-combat": "*",
+    "suit-economy": "*",
+    "suit-vessel-core": "*",
+    "suit-mothership": "*",
+    "suit-exosuit": "*"
+  }
+}
