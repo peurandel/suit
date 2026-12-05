@@ -114,9 +114,8 @@ git diff --check
 - [x] **Phase 0 ~ Phase 3A-1.5**: MC `26.3`/Kotlin/PostgreSQL·Flyway 기반, 바자 코어, 데이터 주도 슈트·물리 무기고 워크벤치(`armory_deliveries`)·`웅크리기+F` 전투 핫바·암호키·확정 사망 드롭, 글리치 감사 하드닝
 - [x] **Phase 3P Stage 0 ~ 2 (`ADR-014 ~ ADR-016`)**: 멀티모듈 DAG(`Stage 0`) · `:suit-social` 소셜/길드 RBAC/외교/용병/O(1) IFF(`Stage 1`) · `:suit-zone` 계층형 3D 보호구역/프로토스 플라즈마 방어막/임대/19종 경계 방어 Mixin(`Stage 2`)
 - [x] **2026-12-03 전수 감사 하드닝(57/57) & Phase 3M (`ADR-017` 8모듈 독립 JAR 전환)**: `suit-core`(7대 API · JiJ 12 JAR · 독립 Flyway `flyway_history_<domain>` · 레거시 `V8.4` 브릿지) + Service 6 + Feature 1(`suit-exosuit`) 완결 (0 split packages)
-- [x] **M1 1차 — 2026-12-04 심층 감사 하드닝(`BUG-01~10`) & 최적화(`OPT-01~06`)**: PR #15 `f93c201`, `verifyModuleJars` 3계층 DAG 일반화 (**49개 스위트 `218/218` 통과, `39/39 INV-* VERIFIED`**)
-- [ ] **M1 잔여 (최우선 다음 예정)**: 대형 서비스/컨트롤러 4종(`ZoneService`, `BazaarService`, `SocialService`, `ZoneEnforcementController`) 도메인별 분리
-- [ ] **M2 (테스트 안전망 & 최소 SRE 훅)**: Headless Server GameTest CI(`fabric-loader-junit`, 기존 25종 Mixin 회귀 + 순수 엔진 벤치마크), `:suit-core` 메트릭 수집 SPI & `StaleDeliveryMonitor` 외부 알림 웹훅 SPI
+- [x] **M1 완료 — 2026-12-04 심층 감사 하드닝(`BUG-01~10`)·최적화(`OPT-01~06`) & 대형 서비스 4종 분리**: PR #15 `f93c201` + `ZoneService`/`BazaarService`/`SocialService`/`ZoneEnforcementController` 도메인별 분리·공통 JDBC 헬퍼(`SuitJdbcSupport`)·`verifyModuleJars` 3계층 DAG 검증 (**49개 스위트 `218/218` 통과, `39/39 INV-* VERIFIED`, 8 JAR / 687클래스 / 0 split packages**)
+- [ ] **M2 (최우선 다음 예정 — 테스트 안전망 & 최소 SRE 훅)**: Headless Server GameTest CI(`fabric-loader-junit`, 기존 25종 Mixin 회귀 + 순수 엔진 벤치마크), `:suit-core` 메트릭 수집 SPI & `StaleDeliveryMonitor` 외부 알림 웹훅 SPI
 - [ ] **M3 (CBT 필수 백엔드 — 순서 재배치)**: `:suit-storage`(2계층 Cargo·범죄 제재·`BREACHED` 약탈), `:suit-research`(`ResearchGate` SPI·EULA 준수 후원 가속), `:suit-combat`(순수 서버사이드 SF 탄도·상태 머신·`combat V1`·EULA 준수 비현실적 SF 무장 데이터, ADS/반동/핑 보정 손맛 튜닝은 전역 후 어댑터 분리)
 - [ ] **M4 (확장 토대 & 온보딩)**: `Phase 3A-2`(나노입자·4대 전개·비전투 유틸 로직), `:suit-vessel-core`/`:suit-mothership`/`:suit-guild-ships` 도메인·DB·`ZoneDuelVerifier`, `:suit-news-quest` 선에스크로/자동 검증 퀘스트 원장
 - [ ] **M5 → 전역 후 3단계 점진적 런칭 (`ADR-020`)**: 프로덕션 Docker/WAL·PITR 이중 저장소 런북 · 콜드스타트 마켓메이커 · 최신 안정 MC(`27.x`) 1회 일괄 포팅 → **1단계 CBT**(최소 3D 리소스팩·전투 손맛·안티치트·방어막 전투 중 충전 밸런싱) → **2단계 시즌 1**(`:suit-industry`·길드 전쟁·EULA 후원·SRE 표준화) → **3단계 Phase 4 확장팩**(`:suit-robotics`·`:suit-planets`·`:suit-construction`·언론/광고·Hermes LLM·멀티서버 스케일아웃)

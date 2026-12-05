@@ -28,12 +28,12 @@
 > **핵심 원칙 (`ADR-020`)**: 실서버 플레이테스트가 불가한 전역 전 기간에는 **JUnit·PostgreSQL·GameTest CI로 100% 검증되는 결정적(Deterministic) 도메인 엔진·DB 스키마·동시성·SPI 계약만 완결**하고, 체감·아트·밸런스·버전 종속 영역은 얇은 어댑터/데이터 계약 뒤로 유예한다. **Minecraft 버전은 전역 직전(M5)까지 `26.3`에 동결(Freeze)**한다.
 > 상세 아키텍처·모듈 명세: [platform_foundation_plan.md](platform_foundation_plan.md) · [phase3a_redesign_plan.md](phase3a_redesign_plan.md) · [expansion_systems_spec.md](../specs/expansion_systems_spec.md) · [modular_jar_architecture_spec.md](../specs/modular_jar_architecture_spec.md)
 
-### M1 — 안정화 & 기술 부채 청산 (진행 중 — 최우선 다음 구현 대상)
+### M1 — 안정화 & 기술 부채 청산 (✅ 완료)
 - [x] **심층 감사 하드닝 (`BUG-01 ~ BUG-10`) & 핫패스 최적화 (`OPT-01 ~ OPT-06`)** (PR #15 `f93c201`, **49개 스위트 218/218, 0 skipped, Kotlin 경고 0건**): 무기고 슬롯 overflow 보존(`BUG-01`), `ShieldLiveTuple` 단일 CAS(`BUG-02`), `CoreModuleBootstrap` PROD fail-closed·유계 종료 펌프(`BUG-03`), 확정 사망 DB 재시도(`BUG-04`), 바자 구조적 suspend·배치 수령(`BUG-05`), 단조 시계·`BazaarReadGuard`(`BUG-06`), 세금 `Long` 포화(`BUG-07`), 순환 부모·실드 내부/동맹 오폭 차단(`BUG-08`), 종료 훅 정렬(`BUG-09`), `delivery_token=NULL`·정밀 다각형 겹침(`BUG-10`), `OPT-01 ~ OPT-06`(`readOnlyJdbc`, `reWriteBatchedInserts`, `SUIT_DB_MAX_POOL_SIZE`, Fastutil 청크 인덱스, 무복사 NBT, 비트마스크 인벤토리)
 - [x] **`verifyModuleJars` 3계층(Core→Service→Feature) DAG 금지 의존성 검증 일반화** (PR #15 `f93c201`, `build.gradle.kts`)
-- [ ] **대형 서비스/컨트롤러 4종 도메인별 분리 (별도 PR)**: `ZoneService.kt`(2,703줄) · `BazaarService.kt`(2,072줄) · `SocialService.kt`(1,844줄) · `ZoneEnforcementController.kt`(1,824줄) 도메인 하위 분리 및 분리 과정에서 반복이 드러나는 Raw JDBC 매핑 헬퍼 경량 정리
+- [x] **대형 서비스/컨트롤러 4종 도메인별 분리 & 공통 JDBC 헬퍼 정리** (`refactor/m1-service-decomposition`, **49개 스위트 218/218, 0 skipped, Kotlin 경고 0건, 8 JAR / 687클래스 / 0 split packages**): `ZoneService`(2,703→267줄 + `ZoneCrudService`/`ZoneLeaseService`/`ZoneShieldService`/`ZoneSqlSupport`), `BazaarService`(2,072→204줄 + `BazaarOrderMatchingService`/`BazaarSettlementService`/`BazaarQueryService`/`BazaarSqlSupport`), `SocialService`(1,844→167줄 + `SocialRelationService`/`SocialGuildService`/`SocialDiplomacyService`/`SocialSqlSupport`), `ZoneEnforcementController`(1,824→720줄 + `ZoneBoundaryGuard`/`ZoneEnforcementTicker`), `:suit-core` `SuitJdbcSupport`·`SuitEconomyApi` 락 DAG 공용화, `:suit-combat` EULA SF 메타데이터 정렬
 
-### M2 — 테스트 안전망 & 최소 SRE 훅 구축
+### M2 — 테스트 안전망 & 최소 SRE 훅 구축 (최우선 다음 구현 대상)
 - [ ] **Headless Server GameTest CI 도입 (`src/gametest`)**: `fabric-loader-junit` + Fabric Loom 서버 GameTest를 `.github/workflows/ci.yml`에 연동해 클라이언트 없이 실제 20 TPS 틱 루프 검증
 - [ ] **기존 25종 Mixin 회귀 테스트 스위트**: `:suit-zone` 19종(피스톤·폭발·호퍼·발사기·유체·텔레포트·`WITHDRAW_ONLY` 등) + `:suit-exosuit` 5종(확정 사망·암호키·전투 패킷·피해 경감) + `:suit-core` 1종 회귀 시나리오 고정 (M5 `26.3 → 27.x` 일괄 포팅 안전망)
 - [ ] **순수 엔진 마이크로 벤치마크 테스트**: `SocialIffResolver` · `ZonePolicyEvaluator` · (M3 이후) `VirtualProjectile` 20 TPS 처리 시간 및 힙 할당량 정량 회귀 테스트

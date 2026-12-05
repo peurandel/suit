@@ -7,7 +7,7 @@ import prd.minecraft.suit.social.SocialModule
 import prd.minecraft.suit.zone.ZoneProtectionModule
 
 /**
- * Marker metadata for the `:suit-combat` Service JAR module (`ADR-014`, `ADR-017` — Stage 3 scaffolding).
+ * Marker metadata for the `:suit-combat` Service JAR module (`ADR-014`, `ADR-017`, `ADR-020` — M3 EULA-compliant SF ballistics scaffolding).
  */
 object CombatBallisticsModule {
     const val MODULE_ID: String = "suit-combat"

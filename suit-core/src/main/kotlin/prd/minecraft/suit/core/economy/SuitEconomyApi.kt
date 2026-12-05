@@ -37,6 +37,43 @@ object SuitEconomyApi {
         }
 
     /**
+     * Acquires `FOR NO KEY UPDATE` on `users` for [userUuid] and returns `true` if the row exists.
+     */
+    fun lockUserForNoKeyUpdate(conn: Connection, userUuid: UUID): Boolean =
+        conn.prepareStatement("SELECT uuid FROM users WHERE uuid = ? FOR NO KEY UPDATE").use { stmt ->
+            stmt.setObject(1, userUuid)
+            stmt.executeQuery().use { it.next() }
+        }
+
+    /**
+     * Acquires `FOR NO KEY UPDATE` on `users` for all distinct [userUuids] in canonical `ORDER BY uuid` order.
+     * Returns `true` iff every distinct UUID exists in `users`.
+     */
+    fun lockUsersCanonical(conn: Connection, userUuids: Collection<UUID>): Boolean {
+        val distinct = userUuids.distinct()
+        if (distinct.isEmpty()) return true
+        if (distinct.size == 1) return lockUserForNoKeyUpdate(conn, distinct[0])
+        var count = 0
+        val arr = conn.createArrayOf("uuid", distinct.toTypedArray())
+        try {
+            conn.prepareStatement(
+                "SELECT uuid FROM users WHERE uuid = ANY(?) ORDER BY uuid FOR NO KEY UPDATE"
+            ).use { stmt ->
+                stmt.setArray(1, arr)
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) count++
+                }
+            }
+        } finally {
+            arr.free()
+        }
+        return count == distinct.size
+    }
+
+    fun lockUsersCanonical(conn: Connection, first: UUID, second: UUID): Boolean =
+        lockUsersCanonical(conn, listOf(first, second))
+
+    /**
      * Atomically debits [amount] from [userUuid] assuming the caller has already locked `users` with `FOR NO KEY UPDATE`
      * (or acquires the lock and updates atomically with `balance >= ?`). Returns the remaining balance or `null` if insufficient.
      */
