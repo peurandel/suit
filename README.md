@@ -1,7 +1,7 @@
 # Suit
 
 우주 SF 컨셉의 **Minecraft 26.3 Fabric 서버 사이드 모듈형 플랫폼**입니다.
-PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JAR 아키텍처(`suit-core` + 6 Service + `suit-exosuit`)** 위에서 **바자(Bazaar) 거래소**, **다목적 외골격 슈트(Exosuit)·물리 무기고·암호화 키**, **통합 사회 관계 및 IFF**, **계층형 3D 보호구역 및 프로토스 플라즈마 방어막** 시스템을 제공합니다.
+PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JAR 아키텍처(`suit-core` + 8 Service + `suit-exosuit`)** 위에서 **바자(Bazaar) 거래소**, **2계층 저장소(Storage)**, **모선 글로벌 연구(Research)**, **EULA 준수 SF 탄도 전투(Combat)**, **다목적 외골격 슈트(Exosuit)·물리 무기고·암호화 키**, **통합 사회 관계 및 IFF**, **계층형 3D 보호구역 및 프로토스 플라즈마 방어막** 시스템을 제공합니다.
 
 ---
 
@@ -40,34 +40,37 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JA
 |---|---|
 | **Platform** | Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar`), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Fabric Loom `1.19.4` |
 | **Language / Runtime** | Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`), Java `25`, Gradle `9.8.2` |
-| **Database** | PostgreSQL `16`, Exposed ORM `1.6.1`, Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` 5종 + 롤백 SQL + 레거시 `V8.4` 브릿지), HikariCP `6.2.1` (`:suit-core` JiJ 12개 공유 런타임 JAR 번들 & `verifyCoreJarInJar` 검증) |
+| **Database** | PostgreSQL `16`, Exposed ORM `1.6.1`, Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` 8종 + 롤백 SQL + 레거시 `V8.4` 브릿지), HikariCP `6.2.1` (`:suit-core` JiJ 12개 공유 런타임 JAR 번들 & `verifyCoreJarInJar` 검증) |
 | **Server UI & Items** | `polymer-core` `0.18.7+26.3`, `sgui` `2.2.1+26.3` |
-| **Testing & Packaging** | JUnit `6.1.3` (51개 스위트 `221/221` 통과, `39/39 INV-* VERIFIED`) · Headless Server GameTest (`9/9`, 25종 Mixin 전수 감사) · `assembleModules` & `verifyModuleJars` (8개 독립 JAR, 0 split packages) |
+| **Testing & Packaging** | JUnit `6.1.3` (56개 스위트 `241/241` 통과, `48/48 INV-* VERIFIED`) · Headless Server GameTest (`11/11`, 26종 Mixin 전수 감사) · `assembleModules` & `verifyModuleJars` (10개 독립 JAR, 800클래스, 0 split packages) |
 
 ---
 
-## 프로젝트 구조 (3계층 독립 Fabric JAR 8모듈 + 통합 테스트 — `ADR-017`)
+## 프로젝트 구조 (3계층 독립 Fabric JAR 10모듈 + 통합 테스트 — `ADR-017`, `ADR-018`, `ADR-020`)
 
 ```text
                        ┌─► :suit-economy
+                       ├─► :suit-storage
 :suit-core ────────────┼─► :suit-social ──► :suit-zone ──► :suit-combat ──► :suit-exosuit
-  (7대 API, JiJ 12 JAR)│                               └──► :suit-vessel-core ──► :suit-mothership
+  (7대 API+ResearchGate│                               └──► :suit-vessel-core ──► :suit-mothership ──► :suit-research
 ```
 
 ```text
 suit/
-├── suit-core/              # [Core] 7대 공식 API, DB/독립 Flyway/레거시 브릿지(core V1), 동적 파라미터,
-│                           #        ServerSessionGuard, CombatTagTracker, CoreCombatTagMixin, /balance, JiJ 12 JAR
-├── suit-social/            # [Service] 친구·차단·파티·길드 RBAC·2단계 초대·외교·용병(social V1~V3), O(1) IFF
+├── suit-core/              # [Core] 7대 공식 API + ResearchGate SPI + 최소 SRE 훅 2종, DB/독립 Flyway(core V1),
+│                           #        동적 파라미터, ServerSessionGuard, CoreCombatTagMixin, /balance, JiJ 12 JAR
+├── suit-social/            # [Service] 친구·차단·파티·길드 RBAC·외교·용병(social V1~V3), O(1) IFF
 ├── suit-zone/              # [Service] 계층형 3D 구역(zone V1~V2), 프로토스 실드, ZoneEnforcementController, /zone, 19 Mixin
-├── suit-combat/            # [Service] (M3 착수 예정) EULA 준수 서버사이드 통합 SF 탄도·무장·부착물 파이프라인
+├── suit-combat/            # [Service] EULA SF 가상 탄도·상태 머신·150ms 핑 보정·CombatResolutionPipeline(combat V1), 1 Mixin
 ├── suit-economy/           # [Service] 바자 거래소·에스크로·정산함·지연 보관료(economy V1~V2), /bazaar, sgui
+├── suit-storage/           # [Service] 2계층 DB Cargo·3단계 인출·모선 제재 감사·Item 중첩 깊이 1 가드(storage V1)
 ├── suit-vessel-core/       # [Service] 공통 함선 코어·가상 안전구역 브릿지 기반
 ├── suit-mothership/        # [Service] 모선 안전구역·모선 허브 기반
+├── suit-research/          # [Service] 모선 글로벌 연구 트리·Pacing Cap·영구 코스메틱·ResearchGate 구현(research V1)
 ├── suit-exosuit/           # [Feature] 외골격 슈트·물리 무기고·암호키·전투 핫바·사망 드롭(exosuit V1~V3), /suit, 5 Mixin
-├── suit-integration-tests/ # [Test-Only] 크로스모듈 통합·동시성·보안 회귀·INV-MOD-001~003 검증 (JAR 미배포)
+├── suit-integration-tests/ # [Test-Only] 크로스모듈 통합·동시성·벤치마크·Headless GameTest 26-Mixin 감사 (JAR 미배포)
 ├── scripts/                # code_map.py (심볼/아웃라인/불변조건 탐색), setup-cloud-env.sh (클라우드 테스트 DB 부트스트랩)
-├── STRUCTURE.md            # 8모듈 독립 JAR DAG·핵심 파일·명령어 1장 구조 지도
+├── STRUCTURE.md            # 10모듈 독립 JAR DAG·핵심 파일·명령어 1장 구조 지도
 └── AGENTS.md               # AI 에이전트 규칙 단일 진실 원천 (SSOT)
 ```
 

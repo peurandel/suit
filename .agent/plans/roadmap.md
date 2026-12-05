@@ -42,15 +42,15 @@
   2. `StaleDeliveryMonitor` 외부 알림 웹훅 SPI (`StaleDeliveryAlertSink`, 예외 격리 + `CancellationException` 전파 — `SuitMetricsAndAlertSpiTest` 검증)
   *(멀티서버용 `CacheInvalidationBus`와 콜드스타트용 Factory AI 마켓메이커 포트는 실제 소비자가 생기는 M5/전역 후로 유예)*
 
-### M3 — CBT 필수 백엔드 완성 (최우선 다음 구현 대상 — 순서 재배치 `ADR-018`, `ADR-020`)
-- [ ] **`:suit-storage` 완전 구현 (`Phase 3B`에서 앞당김, `flyway_history_storage`)**: 2계층 저장소(DB 가상 Cargo/선반 `AVAILABLE -> DELIVERING -> DELIVERED` 3단계 인출·모선 개인 Cargo 작위 확장/범죄 제재[`WITHDRAW_ONLY` 축소·동결·몰수]·길드 `BREACHED` 동시 약탈 락 + Item 내부 컴포넌트 저장소 중첩 깊이 1), `INV-STR-001 ~ 003` 동시성 테스트 완결
-- [ ] **`:suit-research` 완전 구현 (`Phase 3B`에서 앞당김, `flyway_history_research`)**: `:suit-core` **`ResearchGate` SPI**(미로드 시 `UNLOCKED` 폴백) 조기 확정 + `research_nodes`·`research_contributions`·`account_cosmetic_entitlements`, Pacing Cap 및 멱등 영수증(`INV-RES-001`) 동시성 테스트 완결
-- [ ] **`:suit-combat` 순수 엔진·DB·SF 무장 데이터 완결 (`Phase 3P Stage 3`, `flyway_history_combat`)**:
-  - `VirtualProjectile` 스웹트 선분 레이캐스트, `DistanceDamageFalloff`, `HitZone`, `armor_ignore`+슈트 장갑 통합 공식, 엄폐물/엔티티 관통, 탄약·약실(+1)·재장전 상태 머신, 5부착물 보정치, `CombatResolutionPipeline` ↔ `SocialIffResolver` ↔ `ZoneShieldCombatEngine` 1회 경유 계약, `combat V1` 및 `INV-CMB-001 ~ 005` 완결 ([platform_foundation_plan.md §5](platform_foundation_plan.md))
-  - **EULA 컴플라이언스 (`ADR-020`)**: 모든 원거리 무장·탄약·역할군은 비현실적 **SF 에너지·레일·플라즈마·음향·나노** 컨셉으로 고정(현실 총기·구경 배제)
-  - **체감층 분리**: 좌클릭 ADS·패킷 반동·150ms 핑 보정 미세 손맛 튜닝은 얇은 어댑터 뒤로 분리해 전역 후 CBT에서 확정
+### M3 — CBT 필수 백엔드 완성 (✅ 완료 — `ADR-018`, `ADR-020`, `feature/m3-cbt-core-backends`)
+- [x] **`:suit-storage` 완전 구현 (`flyway_history_storage`, `INV-STR-001 ~ 003`)**: 2계층 저장소(DB 가상 Cargo/선반 `AVAILABLE -> DELIVERING -> DELIVERED` 3단계 인출·모선 개인 Cargo 약탈 영구 불가 및 작위/범죄 제재[`WITHDRAW_ONLY` 축소·동결·몰수 감사 로그]·길드 `BREACHED` 16-way 동시 약탈 락 + `ItemComponentStorageCodec` 중첩 깊이 1 & 64 KiB 가드) — `StoragePostgresConcurrencyIntegrationTest` · `ItemComponentStorageCodecTest` · GameTest `storageItemComponentNestingGuard` 통과
+- [x] **`:suit-research` 완전 구현 (`flyway_history_research`, `INV-RES-001`)**: `:suit-core` **`ResearchGate` SPI**(미로드 시 `UNLOCKED` 폴백, `INV-MOD-001`) + `research_nodes`·`research_contributions`·`account_cosmetic_entitlements` + Pacing Cap(`max_donation_ratio` + `min_unlock_at`)·멱등 영수증(`receipt_id`)·단조 해금·영구 코스메틱 — `ResearchPostgresConcurrencyIntegrationTest` 통과
+- [x] **`:suit-combat` 순수 엔진·DB·SF 무장 데이터 완결 (`flyway_history_combat` `combat V1`, `INV-CMB-001 ~ 005`)**:
+  - `VirtualProjectileEngine`(스웹트 선분 레이캐스트·히트스캔·`DistanceDamageFalloff`·비례 `HitZone`·`armor_ignore`+STF 탄속 방호·관통), `WeaponStateMachine`(원자적 장전·약실 `+1`·`drawTimeMs`·5부착물 보정치), `LagCompensationBuffer`(4틱 링 버퍼·`0..150ms` 클램핑·현재 월드 차폐), `CombatBallisticIframeMixin`(MC `26.3` `LivingEntity.damageCooldownTime` 탄도체 전용 i-frame 우회), `CombatResolutionPipeline` ↔ `SocialIffResolver` ↔ `ZonePolicyEvaluator`/`ZoneShieldCombatEngine` 1회 흡수 + 비대칭 벙커 + Lock-in CQB 완결 ([platform_foundation_plan.md §5](platform_foundation_plan.md))
+  - **EULA 컴플라이언스 (`ADR-020`)**: 모든 원거리 무장·탄약·역할군·시드 데이터를 비현실적 **SF 에너지·레일·플라즈마·음향·나노** 컨셉으로 고정(현실 총기·구경 0건)
+  - **체감층 분리 & 검증**: 좌클릭 ADS·패킷 반동·150ms 손맛 튜닝은 얇은 `CombatFeelAdapter` 뒤로 분리; `CombatBallisticsUnitTest` · `CombatPipelineIntegrationTest` · `EngineMicroBenchmarkTest`(500발 멀티틱 시뮬레이션) · GameTest `combatBallisticIframeBypassPreservesVanillaIframes`(26종 Mixin 전수 감사) 통과
 
-### M4 — 확장 토대 및 온보딩 기반
+### M4 — 확장 토대 및 온보딩 기반 (최우선 다음 구현 대상)
 - [ ] **`Phase 3A-2` (`:suit-exosuit` 도메인·DB 완결 — Display 연출 제외)**: 나노입자 제3 자원 다이얼·내구도 환수 계산, 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK`, `ARMORY_GANTRY`, `REMOTE_PARTS_SUMMON`) 상태 머신·암호키 포획, 비전투 채굴·건축·공병 유틸 모듈 `behavior_key` 로직 ([phase3a_redesign_plan.md](phase3a_redesign_plan.md))
 - [ ] **`:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` 도메인·DB·SPI 완결 (3D 맵 건축 제외)**: 공통 함선 코어·연료·워프 좌표·방어막 브릿지, 조선소 건조 트랜잭션(전역 락 DAG), 의회 1인 1표 투표 모델, 모선 공공 허브 `CapabilityRegistry` 마운트, 길드 함선 원장 및 현재 `DENY_ALL`인 `ZoneDuelVerifier` 실제 구현체 연결
 - [ ] **`:suit-news-quest` 계약 퀘스트 원장 한정 선구축 (언론·AI 제외, `flyway_history_news_quest`)**: 신규 유저 10~15분 온보딩용 고정 NPC 튜토리얼 + 선에스크로 계약 퀘스트(`quest_contracts`, `quest_claims`, `INV-QST-001`) 자동 검증(납품·채굴·좌표) 엔진만 먼저 구축
