@@ -28,12 +28,12 @@
   - **`:suit-storage`** (Service JAR — `suit-social`/`suit-zone` 무의존): `StorageModuleBootstrap`(`StaleDeliveryAuditor`), `storage V1`, `StorageService`, `ItemComponentStorageCodec`
   - **`:suit-vessel-core`** & **`:suit-mothership`** (Service JARs — 골격 완료, M4 본구현 예정): `VesselCoreBootstrap`, `MothershipModuleBootstrap`/`MothershipSafezone`
   - **`:suit-research`** (Service JAR): `ResearchModuleBootstrap`(`ResearchGate` 구현), `research V1`, `ResearchService`, `ResearchSnapshotCache`
-  - **`:suit-exosuit`** (Feature JAR — `suit-economy` 무의존): `ExosuitModuleBootstrap`, `exosuit V1~V3`, 슈트 캐리어·물리 무기고·전투 핫바·암호키·확정 사망, 5종 슈트 Mixin, `/suit`
+  - **`:suit-exosuit`** (Feature JAR — `suit-economy` 무의존): `ExosuitModuleBootstrap`, `exosuit V1~V4`, 슈트 캐리어·물리 무기고·전투 핫바·암호키·확정 사망·나노입자(`SuitNanoparticleEngine`)·4대 전개/도킹(`SuitDeploymentController`/`SuitDockService`)·비전투 유틸(`SuitUtilityController`), 5종 슈트 Mixin, `/suit`
   - **`:suit-integration-tests`** (Test-Only): 크로스모듈 통합·동시성·보안 회귀 + `ModularJarArchitectureIntegrationTest` + `EngineMicroBenchmarkTest` + Headless Server GameTest(`SuitMixinRegressionGameTest`, 26종 Mixin 전수 감사)
 
-## 최근 검증 상태 (`2026-12-05` `M3` 완료 기준)
-- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary` 통과 — **JUnit 56개 스위트 총 241/241 통과(skipped 0건), Headless Server GameTest 11/11 통과(6.004s, 26종 Mixin 전수 감사 + `INV-STR-003` 실아이템 중첩 차단 + `INV-CMB-002` MC 26.3 `damageCooldownTime` 실서버 우회 검증 포함), Kotlin 경고 0건, `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 10개 독립 JAR(800클래스/33패키지/0 split packages, 3계층 DAG 검증) 통과, `git diff --check` 통과**
-- **불변조건**: [invariants.md](../invariants.md) 기준 **48/48 `VERIFIED`** (기존 39 + 신규 `INV-STR-001~003`, `INV-RES-001`, `INV-CMB-001~005`)
+## 최근 검증 상태 (`2026-12-05` `M4-1` `Phase 3A-2` 완료 기준)
+- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary` 통과 — **JUnit 58개 스위트 총 246/246 통과(skipped 0건, `Phase3A2UnitTest` + `SuitDockPostgresConcurrencyIntegrationTest` 16-way 도킹 회수/노획 경합 포함), Headless Server GameTest 11/11 통과(26종 Mixin 전수 감사), `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 10개 독립 JAR(832클래스/33패키지/0 split packages, 3계층 DAG 검증) 통과, `git diff --check` 통과**
+- **불변조건**: [invariants.md](../invariants.md) 기준 **48/48 `VERIFIED`** (기존 39 + `INV-STR-001~003`, `INV-RES-001`, `INV-CMB-001~005`, `M4-1` `REQ-3A2-001~006` 검증 완료)
 
 ## 활성 계획·스펙 인덱스
 - **활성 계획서**: [platform_foundation_plan.md](../plans/platform_foundation_plan.md) · [roadmap.md](../plans/roadmap.md) · [phase3a_redesign_plan.md](../plans/phase3a_redesign_plan.md)

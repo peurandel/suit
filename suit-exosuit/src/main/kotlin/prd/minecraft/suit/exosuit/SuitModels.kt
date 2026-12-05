@@ -238,7 +238,8 @@ data class SuitCarrierData(
     val deploymentMode: SuitDeploymentMode = SuitDeploymentMode.DIRECT_CHEST,
     val sealed: Boolean = false,
     val tuningCount: Int = 0,
-    val authorizedWearerUuid: UUID? = null
+    val authorizedWearerUuid: UUID? = null,
+    val nanoState: SuitNanoparticleState? = null
 )
 
 /**
