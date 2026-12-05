@@ -1,5 +1,6 @@
 package prd.minecraft.suit.exosuit
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
@@ -144,7 +145,7 @@ object SuitFlightController {
         var reconcileInFlightSinceMs: Long = 0L,
         var lastReconcileAttemptMs: Long = 0L,
         var authorizedWhileWorn: Boolean = false,
-        val equippedAtMs: Long = System.currentTimeMillis(),
+        val equippedAtMs: Long = CombatTagTracker.monotonicMillis(),
         var cachedInvTimesChanged: Int = Int.MIN_VALUE,
         var cachedOffhandRef: ItemStack? = null,
         var cachedCarriedRef: ItemStack? = null,
@@ -231,24 +232,24 @@ object SuitFlightController {
         return if (elapsed in 0L until EQUIP_WARMUP_MS) EQUIP_WARMUP_MS - elapsed else 0L
     }
 
-    fun recordCombatActivity(playerUuid: UUID, nowMs: Long = System.currentTimeMillis()) {
+    fun recordCombatActivity(playerUuid: UUID, nowMs: Long = CombatTagTracker.monotonicMillis()) {
         CombatTagTracker.recordCombatActivity(playerUuid, nowMs)
     }
 
-    fun recordPvpCombatActivity(playerUuid: UUID, nowMs: Long = System.currentTimeMillis()) {
+    fun recordPvpCombatActivity(playerUuid: UUID, nowMs: Long = CombatTagTracker.monotonicMillis()) {
         CombatTagTracker.recordPvpCombatActivity(playerUuid, nowMs)
     }
 
-    fun isCombatTagged(playerUuid: UUID, nowMs: Long = System.currentTimeMillis()): Boolean =
+    fun isCombatTagged(playerUuid: UUID, nowMs: Long = CombatTagTracker.monotonicMillis()): Boolean =
         CombatTagTracker.isCombatTagged(playerUuid, nowMs)
 
-    fun isPvpCombatTagged(playerUuid: UUID, nowMs: Long = System.currentTimeMillis()): Boolean =
+    fun isPvpCombatTagged(playerUuid: UUID, nowMs: Long = CombatTagTracker.monotonicMillis()): Boolean =
         CombatTagTracker.isPvpCombatTagged(playerUuid, nowMs)
 
     fun checkUnequipAllowed(
         player: ServerPlayer,
         notify: Boolean = true,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = CombatTagTracker.monotonicMillis()
     ): Boolean {
         val supportedTerrain = player.onGround() || player.isInWater || player.onClimbable() || player.isPassenger
         val reason = evaluateUnequipBlockReason(
@@ -273,7 +274,7 @@ object SuitFlightController {
         return false
     }
 
-    fun getRemainingEquipWarmupMs(player: ServerPlayer, nowMs: Long = System.currentTimeMillis()): Long {
+    fun getRemainingEquipWarmupMs(player: ServerPlayer, nowMs: Long = CombatTagTracker.monotonicMillis()): Long {
         if (player.isCreative) return 0L
         val cached = wornCache[player.uuid] ?: return 0L
         return remainingEquipWarmupMs(cached.equippedAtMs, nowMs)
@@ -322,29 +323,40 @@ object SuitFlightController {
         else -> cachedState
     }
 
+    /**
+     * Ordered shutdown phase 1 (`BUG-09`): invoked by `ExosuitModuleBootstrap.onServerStoppingBeforeDrain`
+     * BEFORE `playerList.saveAll()` and IO/DB drain so worn carriers flush cleanly while `wornCache` is intact.
+     */
+    internal fun onServerStoppingBeforeDrain(server: MinecraftServer) {
+        val nowMs = System.currentTimeMillis()
+        (activeServer ?: server).playerList.players.forEach { player ->
+            SuitCombatModeController.exitCombatMode(player, notify = false)
+            flushPlayerCarrierState(player, nowMs)
+            clearArmorScale(player)
+        }
+    }
+
+    /**
+     * Ordered shutdown phase 2 (`BUG-09`): invoked by `ExosuitModuleBootstrap.onServerStoppingAfterDrain`
+     * AFTER in-flight IO coroutines have drained so reconciliation callbacks never race with cleared maps.
+     */
+    internal fun onServerStoppingAfterDrain() {
+        activeServer = null
+        wornCache.clear()
+        ownershipTracker.clear()
+        lastSneakAirTrigger.clear()
+        lastDuplicateWarnMs.clear()
+        lastUnregisteredWarnMs.clear()
+        CombatTagTracker.clearAll()
+        SuitWeaponController.clearAllState()
+        SuitCombatModeController.clearAll()
+    }
+
     fun register() {
         SuitCombatModeController.register()
 
         ServerLifecycleEvents.SERVER_STARTED.register { server ->
             activeServer = server
-        }
-
-        ServerLifecycleEvents.SERVER_STOPPING.register {
-            val nowMs = System.currentTimeMillis()
-            activeServer?.playerList?.players?.forEach { player ->
-                SuitCombatModeController.exitCombatMode(player, notify = false)
-                flushPlayerCarrierState(player, nowMs)
-                clearArmorScale(player)
-            }
-            activeServer = null
-            wornCache.clear()
-            ownershipTracker.clear()
-            lastSneakAirTrigger.clear()
-            lastDuplicateWarnMs.clear()
-            lastUnregisteredWarnMs.clear()
-            CombatTagTracker.clearAll()
-            SuitWeaponController.clearAllState()
-            SuitCombatModeController.clearAll()
         }
 
         ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
@@ -384,7 +396,7 @@ object SuitFlightController {
                     }
                     clearArmorScale(player)
                     if (cached?.reconcileState == SuitReconcileState.UNREGISTERED_BLOCKED) {
-                        warnUnregisteredSuit(player, carrier.identity.displayName, carrier.identity.suitUuid, nowMs)
+                        warnUnregisteredSuit(player, carrier.identity.displayName, carrier.identity.suitUuid)
                     }
                     continue
                 }
@@ -455,7 +467,7 @@ object SuitFlightController {
                         SuitCombatModeController.exitCombatMode(player, notify = false)
                     }
                     clearArmorScale(player)
-                    warnDuplicateSuit(player, carrier.identity.displayName, carrier.identity.suitUuid, nowMs)
+                    warnDuplicateSuit(player, carrier.identity.displayName, carrier.identity.suitUuid)
                     continue
                 }
 
@@ -463,9 +475,10 @@ object SuitFlightController {
                 syncArmorScale(player, carrier.loadout?.scaleModifier ?: 1.0)
 
                 // Trigger Impulse when sneaking mid-air with upward jump momentum (simple vanilla-friendly gesture)
+                val monoMs = CombatTagTracker.monotonicMillis()
                 if (player.isShiftKeyDown && !player.onGround() && player.deltaMovement.y > 0.25) {
-                    val lastTrigger = lastSneakAirTrigger[player.uuid] ?: 0L
-                    if (nowMs - lastTrigger >= params.sneakJumpCooldownMs) {
+                    val lastTrigger = lastSneakAirTrigger[player.uuid] ?: Long.MIN_VALUE
+                    if (lastTrigger == Long.MIN_VALUE || (monoMs - lastTrigger) >= params.sneakJumpCooldownMs) {
                         tryTriggerImpulse(player, nowMs, bypassCooldown = false)
                     }
                 }
@@ -520,7 +533,7 @@ object SuitFlightController {
         if (!isSuitReconciliationVerified(cached?.reconcileState, DatabaseManager.isReady)) {
             clearArmorScale(player)
             if (cached?.reconcileState == SuitReconcileState.UNREGISTERED_BLOCKED) {
-                warnUnregisteredSuit(player, rawCarrier.identity.displayName, rawCarrier.identity.suitUuid, nowMs)
+                warnUnregisteredSuit(player, rawCarrier.identity.displayName, rawCarrier.identity.suitUuid)
             } else {
                 player.sendOverlayMessage(
                     Component.literal("[${rawCarrier.identity.displayName}] 슈트 식별자 DB 검증 중... 잠시 후 다시 시도하세요.")
@@ -548,8 +561,9 @@ object SuitFlightController {
             return false
         }
 
-        // H-5: enforce equip warmup after suit equip/swap and internal cooldown floor.
-        val warmupRemaining = getRemainingEquipWarmupMs(player, nowMs)
+        // H-5 / BUG-06: enforce equip warmup after suit equip/swap and internal cooldown floor using monotonic clock.
+        val monoMs = CombatTagTracker.monotonicMillis()
+        val warmupRemaining = getRemainingEquipWarmupMs(player, monoMs)
         if (warmupRemaining > 0L) {
             val sec = String.format("%.1f", warmupRemaining / 1000.0)
             player.sendOverlayMessage(
@@ -561,8 +575,8 @@ object SuitFlightController {
 
         val params = DynamicParameterRegistry.snapshot()
         if (!bypassCooldown) {
-            val lastTrigger = lastSneakAirTrigger[player.uuid] ?: 0L
-            if (nowMs - lastTrigger < params.sneakJumpCooldownMs) {
+            val lastTrigger = lastSneakAirTrigger[player.uuid] ?: Long.MIN_VALUE
+            if (lastTrigger != Long.MIN_VALUE && (monoMs - lastTrigger) in 0L until params.sneakJumpCooldownMs) {
                 return false
             }
         }
@@ -584,7 +598,7 @@ object SuitFlightController {
         val server = activeServer ?: player.level().server
         if (!acquireOwnership(server, player, rawCarrier.identity.suitUuid)) {
             clearArmorScale(player)
-            warnDuplicateSuit(player, rawCarrier.identity.displayName, rawCarrier.identity.suitUuid, nowMs)
+            warnDuplicateSuit(player, rawCarrier.identity.displayName, rawCarrier.identity.suitUuid, monoMs)
             return false
         }
 
@@ -617,7 +631,7 @@ object SuitFlightController {
             return false
         }
 
-        lastSneakAirTrigger[player.uuid] = nowMs
+        lastSneakAirTrigger[player.uuid] = monoMs
 
         // Persist updated runtime_state directly into the carrier ItemStack on discrete Impulse firing.
         SuitCarrierCodec.updateRuntimeState(chest, evaluation.state)
@@ -680,7 +694,7 @@ object SuitFlightController {
             lastReconcileAttemptMs = if (sameSuit) existing.lastReconcileAttemptMs else 0L,
             authorizedWhileWorn = (if (sameSuit) existing.authorizedWhileWorn else false) ||
                 (nextCarrier.authorizedWearerUuid == player.uuid),
-            equippedAtMs = if (sameSuit) existing.equippedAtMs else System.currentTimeMillis(),
+            equippedAtMs = if (sameSuit) existing.equippedAtMs else CombatTagTracker.monotonicMillis(),
             cachedInvTimesChanged = if (sameSuit) existing.cachedInvTimesChanged else Int.MIN_VALUE,
             cachedOffhandRef = if (sameSuit) existing.cachedOffhandRef else null,
             cachedCarriedRef = if (sameSuit) existing.cachedCarriedRef else null,
@@ -757,7 +771,7 @@ object SuitFlightController {
         val cached = wornCache[player.uuid]
         if (!isSuitReconciliationVerified(cached?.reconcileState, DatabaseManager.isReady)) {
             if (cached?.reconcileState == SuitReconcileState.UNREGISTERED_BLOCKED) {
-                warnUnregisteredSuit(player, resolved.identity.displayName, suitUuid, System.currentTimeMillis())
+                warnUnregisteredSuit(player, resolved.identity.displayName, suitUuid)
             }
             return false
         }
@@ -822,19 +836,20 @@ object SuitFlightController {
                 evictPlayer(player.uuid)
                 return null
             }
-            // M-5: Recover from stale in-flight reconciliation wedge if timeout elapsed.
+            // M-5 / BUG-06: Recover from stale in-flight reconciliation wedge using monotonic clock.
+            val monoMs = CombatTagTracker.monotonicMillis()
             if (existing.reconcileInFlight &&
-                (nowMs - existing.reconcileInFlightSinceMs) >= RECONCILE_INFLIGHT_TIMEOUT_MS
+                (monoMs - existing.reconcileInFlightSinceMs) >= RECONCILE_INFLIGHT_TIMEOUT_MS
             ) {
                 existing.reconcileInFlight = false
             }
             if (existing.reconcileState == SuitReconcileState.PENDING &&
                 !existing.reconcileInFlight &&
-                (nowMs - existing.lastReconcileAttemptMs) >= RECONCILE_RETRY_BACKOFF_MS
+                (monoMs - existing.lastReconcileAttemptMs) >= RECONCILE_RETRY_BACKOFF_MS
             ) {
                 existing.reconcileInFlight = true
-                existing.reconcileInFlightSinceMs = nowMs
-                existing.lastReconcileAttemptMs = nowMs
+                existing.reconcileInFlightSinceMs = monoMs
+                existing.lastReconcileAttemptMs = monoMs
                 triggerAsyncDestroyReconciliation(player, existing.carrier.identity.suitUuid)
             }
             return existing.carrier
@@ -848,6 +863,7 @@ object SuitFlightController {
             return null
         }
 
+        val monoMs = CombatTagTracker.monotonicMillis()
         val sameSuit = existing != null && existing.carrier.identity.suitUuid == parsed.identity.suitUuid
         val inheritedState = inheritReconcileState(
             previousSuitUuid = existing?.carrier?.identity?.suitUuid,
@@ -856,7 +872,7 @@ object SuitFlightController {
         )
         val inFlightStillValid = sameSuit &&
             existing.reconcileInFlight &&
-            (nowMs - existing.reconcileInFlightSinceMs) < RECONCILE_INFLIGHT_TIMEOUT_MS
+            (monoMs - existing.reconcileInFlightSinceMs) < RECONCILE_INFLIGHT_TIMEOUT_MS
         val shouldStartReconcile = inheritedState == SuitReconcileState.PENDING && !inFlightStillValid
         val entry = CachedWornCarrier(
             customDataRef = customData,
@@ -865,11 +881,11 @@ object SuitFlightController {
             dimensionKey = dimKey,
             reconcileState = inheritedState,
             reconcileInFlight = if (shouldStartReconcile) true else inFlightStillValid,
-            reconcileInFlightSinceMs = if (shouldStartReconcile) nowMs else (if (sameSuit) existing.reconcileInFlightSinceMs else 0L),
-            lastReconcileAttemptMs = if (shouldStartReconcile) nowMs else (if (sameSuit) existing.lastReconcileAttemptMs else 0L),
+            reconcileInFlightSinceMs = if (shouldStartReconcile) monoMs else (if (sameSuit) existing.reconcileInFlightSinceMs else 0L),
+            lastReconcileAttemptMs = if (shouldStartReconcile) monoMs else (if (sameSuit) existing.lastReconcileAttemptMs else 0L),
             authorizedWhileWorn = (if (sameSuit) existing.authorizedWhileWorn else false) ||
                 (parsed.authorizedWearerUuid == player.uuid),
-            equippedAtMs = if (sameSuit) existing.equippedAtMs else nowMs
+            equippedAtMs = if (sameSuit) existing.equippedAtMs else monoMs
         )
         wornCache[player.uuid] = entry
         if (!isSuitReconciliationVerified(inheritedState, DatabaseManager.isReady)) {
@@ -924,9 +940,14 @@ object SuitFlightController {
             }
         }
 
-    private fun warnDuplicateSuit(player: ServerPlayer, displayName: String, suitUuid: UUID, nowMs: Long) {
-        val lastWarn = lastDuplicateWarnMs[player.uuid] ?: 0L
-        if (nowMs - lastWarn < DUPLICATE_WARN_INTERVAL_MS) return
+    private fun warnDuplicateSuit(
+        player: ServerPlayer,
+        displayName: String,
+        suitUuid: UUID,
+        nowMs: Long = CombatTagTracker.monotonicMillis()
+    ) {
+        val lastWarn = lastDuplicateWarnMs[player.uuid]
+        if (lastWarn != null && (nowMs - lastWarn) in 0L until DUPLICATE_WARN_INTERVAL_MS) return
         lastDuplicateWarnMs[player.uuid] = nowMs
         player.sendOverlayMessage(
             Component.literal("[$displayName] 중복 식별자(${suitUuid.toString().take(8)}) 감지: 가동 차단")
@@ -938,9 +959,14 @@ object SuitFlightController {
         )
     }
 
-    private fun warnUnregisteredSuit(player: ServerPlayer, displayName: String, suitUuid: UUID, nowMs: Long) {
-        val lastWarn = lastUnregisteredWarnMs[player.uuid] ?: 0L
-        if (nowMs - lastWarn < UNREGISTERED_WARN_INTERVAL_MS) return
+    private fun warnUnregisteredSuit(
+        player: ServerPlayer,
+        displayName: String,
+        suitUuid: UUID,
+        nowMs: Long = CombatTagTracker.monotonicMillis()
+    ) {
+        val lastWarn = lastUnregisteredWarnMs[player.uuid]
+        if (lastWarn != null && (nowMs - lastWarn) in 0L until UNREGISTERED_WARN_INTERVAL_MS) return
         lastUnregisteredWarnMs[player.uuid] = nowMs
         player.sendOverlayMessage(
             Component.literal("[$displayName] 미등록 슈트 식별자(${suitUuid.toString().take(8)}): DB 검증 실패로 가동이 차단되었습니다.")
@@ -1011,7 +1037,7 @@ object SuitFlightController {
                                 }
                                 clearArmorScale(livePlayer)
                                 val displayName = cached?.carrier?.identity?.displayName ?: "Suit"
-                                warnUnregisteredSuit(livePlayer, displayName, suitUuid, System.currentTimeMillis())
+                                warnUnregisteredSuit(livePlayer, displayName, suitUuid)
                             }
                         }
 
@@ -1070,6 +1096,8 @@ object SuitFlightController {
                         }
                     }
                 }
+            } catch (ex: CancellationException) {
+                throw ex
             } catch (ex: Exception) {
                 // Keep PENDING so reconciliation retries after backoff instead of permanently skipping (C-3 / M-5).
                 server.execute {

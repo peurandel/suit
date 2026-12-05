@@ -45,20 +45,26 @@ class PartyManager(
         require(!reconnectGrace.isNegative) { "reconnectGrace must be non-negative" }
     }
 
-    private data class MutableParty(
+    private class MutableParty(
         val partyId: UUID,
         var leaderUuid: UUID,
         val members: LinkedHashSet<UUID>,
         var friendlyFireAllowed: Boolean,
         val createdAt: Instant
     ) {
-        fun toImmutable(): PartyState = PartyState(
+        private var cachedState: PartyState? = null
+
+        fun invalidateCache() {
+            cachedState = null
+        }
+
+        fun toImmutable(): PartyState = cachedState ?: PartyState(
             partyId = partyId,
             leaderUuid = leaderUuid,
             members = members.toSet(),
             friendlyFireAllowed = friendlyFireAllowed,
             createdAt = createdAt
-        )
+        ).also { cachedState = it }
     }
 
     private val lock = ReentrantLock()
@@ -144,6 +150,7 @@ class PartyManager(
             return SocialActionResult.fail("파티 정원(${maxPartySize}명)이 가득 찼습니다.")
         }
         party.members.add(playerUuid)
+        party.invalidateCache()
         partyIdByMember[playerUuid] = partyId
         disconnectedDeadlines.remove(playerUuid)
         publishLocked()
@@ -180,6 +187,7 @@ class PartyManager(
             return SocialActionResult.fail("대상 플레이어가 같은 파티에 없습니다.")
         }
         party.leaderUuid = newLeaderUuid
+        party.invalidateCache()
         publishLocked()
         SocialActionResult.ok("파티장을 위임했습니다.", party.toImmutable())
     }
@@ -188,6 +196,7 @@ class PartyManager(
         val party = partyForLeaderLocked(leaderUuid)
             ?: return SocialActionResult.fail("파티장만 친선 사격 설정을 변경할 수 있습니다.")
         party.friendlyFireAllowed = allowed
+        party.invalidateCache()
         publishLocked()
         SocialActionResult.ok(
             if (allowed) "파티 내 친선 사격을 허용했습니다." else "파티 내 친선 사격을 차단했습니다.",
@@ -223,17 +232,24 @@ class PartyManager(
      * Returns the set of evicted member UUIDs.
      */
     fun pruneExpiredDisconnects(now: Instant = clock.instant()): Set<UUID> = lock.withLock {
-        pruneAllExpiredInvitesLocked(now)
+        if (pendingInvites.isNotEmpty()) {
+            pruneAllExpiredInvitesLocked(now)
+        }
+        if (disconnectedDeadlines.isEmpty()) return emptySet()
 
-        val expired = disconnectedDeadlines.entries
-            .filter { (_, deadline) -> !now.isBefore(deadline) }
-            .map { it.key }
-            .toSet()
-        if (expired.isEmpty()) return emptySet()
+        var expired: HashSet<UUID>? = null
+        val iter = disconnectedDeadlines.entries.iterator()
+        while (iter.hasNext()) {
+            val (uuid, deadline) = iter.next()
+            if (!now.isBefore(deadline)) {
+                iter.remove()
+                (expired ?: HashSet<UUID>().also { expired = it }).add(uuid)
+            }
+        }
+        val evicted = expired ?: return emptySet()
 
         var mutated = false
-        for (uuid in expired) {
-            disconnectedDeadlines.remove(uuid)
+        for (uuid in evicted) {
             if (removeMemberLocked(uuid)) {
                 mutated = true
             }
@@ -241,7 +257,7 @@ class PartyManager(
         if (mutated) {
             publishLocked()
         }
-        expired
+        evicted
     }
 
     fun clearAll() = lock.withLock {
@@ -263,6 +279,7 @@ class PartyManager(
         disconnectedDeadlines.remove(playerUuid)
         val party = partiesById[partyId] ?: return true
         party.members.remove(playerUuid)
+        party.invalidateCache()
         if (party.members.isEmpty()) {
             partiesById.remove(partyId)
             removeInvitesForPartyLocked(partyId)

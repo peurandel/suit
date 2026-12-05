@@ -187,7 +187,7 @@ class SocialSnapshotCache {
     suspend fun refreshFromDatabase(db: DatabaseHandle): SocialSnapshot {
         val targetVersion = requestedVersion.incrementAndGet()
         return refreshMutex.withLock {
-            if (loadedVersion.get() >= targetVersion && !isDirty()) {
+            if (loadedVersion.get() >= targetVersion) {
                 return@withLock current.get()
             }
             val versionAtStart = requestedVersion.get()
@@ -231,7 +231,7 @@ class SocialSnapshotCache {
                 stmt.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             }
 
-            val friends = HashMap<UUID, MutableSet<UUID>>()
+            val friends = HashMap<UUID, Set<UUID>>()
             jdbc.prepareStatement(
                 "SELECT user_a, user_b FROM social_friends WHERE status = 'ACCEPTED'"
             ).use { stmt ->
@@ -239,13 +239,14 @@ class SocialSnapshotCache {
                     while (rs.next()) {
                         val a = rs.getObject("user_a", UUID::class.java)
                         val b = rs.getObject("user_b", UUID::class.java)
-                        friends.computeIfAbsent(a) { HashSet() }.add(b)
-                        friends.computeIfAbsent(b) { HashSet() }.add(a)
+                        (friends.computeIfAbsent(a) { HashSet() } as MutableSet<UUID>).add(b)
+                        (friends.computeIfAbsent(b) { HashSet() } as MutableSet<UUID>).add(a)
                     }
                 }
             }
+            friends.replaceAll { _, v -> Collections.unmodifiableSet(v) }
 
-            val blocks = HashMap<UUID, MutableSet<UUID>>()
+            val blocks = HashMap<UUID, Set<UUID>>()
             jdbc.prepareStatement(
                 "SELECT blocker_uuid, blocked_uuid FROM social_blocks"
             ).use { stmt ->
@@ -253,10 +254,11 @@ class SocialSnapshotCache {
                     while (rs.next()) {
                         val blocker = rs.getObject("blocker_uuid", UUID::class.java)
                         val blocked = rs.getObject("blocked_uuid", UUID::class.java)
-                        blocks.computeIfAbsent(blocker) { HashSet() }.add(blocked)
+                        (blocks.computeIfAbsent(blocker) { HashSet() } as MutableSet<UUID>).add(blocked)
                     }
                 }
             }
+            blocks.replaceAll { _, v -> Collections.unmodifiableSet(v) }
 
             val members = HashMap<UUID, GuildMemberSnapshot>()
             jdbc.prepareStatement(
@@ -283,7 +285,7 @@ class SocialSnapshotCache {
             }
 
             val diplomacy = HashMap<CanonicalUuidPair, DiplomacyStatus>()
-            val diplomacyAdj = HashMap<UUID, HashMap<UUID, DiplomacyStatus>>()
+            val diplomacyAdj = HashMap<UUID, Map<UUID, DiplomacyStatus>>()
             jdbc.prepareStatement(
                 "SELECT guild_a, guild_b, status FROM guild_diplomacy WHERE status <> 'NEUTRAL'"
             ).use { stmt ->
@@ -293,14 +295,14 @@ class SocialSnapshotCache {
                         val b = rs.getObject("guild_b", UUID::class.java)
                         val status = DiplomacyStatus.valueOf(rs.getString("status"))
                         diplomacy[CanonicalUuidPair.of(a, b)] = status
-                        diplomacyAdj.computeIfAbsent(a) { HashMap() }[b] = status
-                        diplomacyAdj.computeIfAbsent(b) { HashMap() }[a] = status
+                        (diplomacyAdj.computeIfAbsent(a) { HashMap() } as MutableMap<UUID, DiplomacyStatus>)[b] = status
+                        (diplomacyAdj.computeIfAbsent(b) { HashMap() } as MutableMap<UUID, DiplomacyStatus>)[a] = status
                     }
                 }
             }
+            diplomacyAdj.replaceAll { _, v -> Collections.unmodifiableMap(v) }
 
-            val mercenaries = HashMap<UUID, MutableList<ActiveMercenaryWindow>>()
-            val mercenaryExpires = HashMap<UUID, HashMap<UUID, Instant>>()
+            val mercenaryExpires = HashMap<UUID, Map<UUID, Instant>>()
             jdbc.prepareStatement(
                 """
                 SELECT employer_guild_id, mercenary_uuid, expires_at
@@ -313,9 +315,7 @@ class SocialSnapshotCache {
                         val mercUuid = rs.getObject("mercenary_uuid", UUID::class.java)
                         val employerGuildId = rs.getObject("employer_guild_id", UUID::class.java)
                         val expiresAt = rs.getTimestamp("expires_at").toInstant()
-                        mercenaries.computeIfAbsent(mercUuid) { ArrayList() }
-                            .add(ActiveMercenaryWindow(employerGuildId, expiresAt))
-                        val byGuild = mercenaryExpires.computeIfAbsent(mercUuid) { HashMap() }
+                        val byGuild = mercenaryExpires.computeIfAbsent(mercUuid) { HashMap() } as MutableMap<UUID, Instant>
                         val existing = byGuild[employerGuildId]
                         if (existing == null || expiresAt.isAfter(existing)) {
                             byGuild[employerGuildId] = expiresAt
@@ -323,32 +323,17 @@ class SocialSnapshotCache {
                     }
                 }
             }
-
-            // O-02: Wrap inner private collections in place without copying elements a second time.
-            val immutableFriends = HashMap<UUID, Set<UUID>>(friends.size)
-            for ((k, v) in friends) immutableFriends[k] = Collections.unmodifiableSet(v)
-
-            val immutableBlocks = HashMap<UUID, Set<UUID>>(blocks.size)
-            for ((k, v) in blocks) immutableBlocks[k] = Collections.unmodifiableSet(v)
-
-            val immutableMercs = HashMap<UUID, List<ActiveMercenaryWindow>>(mercenaries.size)
-            for ((k, v) in mercenaries) immutableMercs[k] = Collections.unmodifiableList(v)
-
-            val immutableMercExpires = HashMap<UUID, Map<UUID, Instant>>(mercenaryExpires.size)
-            for ((k, v) in mercenaryExpires) immutableMercExpires[k] = Collections.unmodifiableMap(v)
-
-            val immutableDiplomacyAdj = HashMap<UUID, Map<UUID, DiplomacyStatus>>(diplomacyAdj.size)
-            for ((k, v) in diplomacyAdj) immutableDiplomacyAdj[k] = Collections.unmodifiableMap(v)
+            mercenaryExpires.replaceAll { _, v -> Collections.unmodifiableMap(v) }
 
             return SocialSnapshot(
-                acceptedFriendsByUser = Collections.unmodifiableMap(immutableFriends),
-                blocksByBlocker = Collections.unmodifiableMap(immutableBlocks),
+                acceptedFriendsByUser = Collections.unmodifiableMap(friends),
+                blocksByBlocker = Collections.unmodifiableMap(blocks),
                 guildMemberByUser = Collections.unmodifiableMap(members),
                 diplomacyByPair = Collections.unmodifiableMap(diplomacy),
-                mercenaryByUser = Collections.unmodifiableMap(immutableMercs),
+                mercenaryByUser = emptyMap(),
                 loadedAt = Instant.now(),
-                diplomacyByGuild = Collections.unmodifiableMap(immutableDiplomacyAdj),
-                mercenaryExpiresByUser = Collections.unmodifiableMap(immutableMercExpires)
+                diplomacyByGuild = Collections.unmodifiableMap(diplomacyAdj),
+                mercenaryExpiresByUser = Collections.unmodifiableMap(mercenaryExpires)
             )
         }
     }

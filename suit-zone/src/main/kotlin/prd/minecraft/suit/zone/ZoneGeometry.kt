@@ -40,6 +40,24 @@ sealed class ZoneBounds {
         contains(bx + 0.5, by + 0.5, bz + 0.5)
 
     /**
+     * Zero-allocation inline enumeration of packed `(chunkX, chunkZ)` keys overlapped by this zone (`OPT-02`).
+     */
+    inline fun forEachChunkKey(action: (Long) -> Unit) {
+        if (this is Dimension) return
+        val minCx = Math.floorDiv(minBlockX, 16)
+        val maxCx = Math.floorDiv(maxBlockX, 16)
+        val minCz = Math.floorDiv(minBlockZ, 16)
+        val maxCz = Math.floorDiv(maxBlockZ, 16)
+        for (cx in minCx..maxCx) {
+            for (cz in minCz..maxCz) {
+                if (intersectsChunk(cx, cz)) {
+                    action(packChunkKey(cx, cz))
+                }
+            }
+        }
+    }
+
+    /**
      * Enumerates packed `(chunkX, chunkZ)` keys overlapped by this zone.
      * Returns empty for [Dimension] since dimension-wide zones are indexed per-dimension directly.
      */
@@ -195,8 +213,11 @@ sealed class ZoneBounds {
         }
         if (this is Aabb3D && other is CylinderY) return rectOverlapsCircle(this, other)
         if (this is CylinderY && other is Aabb3D) return rectOverlapsCircle(other, this)
+        if (this is Polygon2DWithY && other is Aabb3D) return polygonOverlapsRect(this, other)
+        if (this is Aabb3D && other is Polygon2DWithY) return polygonOverlapsRect(other, this)
+        if (this is Polygon2DWithY && other is CylinderY) return polygonOverlapsCircle(this, other)
+        if (this is CylinderY && other is Polygon2DWithY) return polygonOverlapsCircle(other, this)
 
-        // General fallback (involving Polygon2DWithY): bounding-box already overlaps; check vertices/edges/center
         if (this is Polygon2DWithY && other is Polygon2DWithY) {
             if (vertices.any { other.containsHorizontal(it.x, it.z) }) return true
             if (other.vertices.any { containsHorizontal(it.x, it.z) }) return true
@@ -464,6 +485,38 @@ sealed class ZoneBounds {
             val closestX = circle.centerX.coerceIn(rect.minX.toDouble(), rect.maxX + 1.0)
             val closestZ = circle.centerZ.coerceIn(rect.minZ.toDouble(), rect.maxZ + 1.0)
             return circle.containsHorizontal(closestX, closestZ)
+        }
+
+        private fun polygonOverlapsRect(poly: Polygon2DWithY, rect: Aabb3D): Boolean {
+            val minXd = rect.minX.toDouble()
+            val minZd = rect.minZ.toDouble()
+            val maxXd = rect.maxX + 1.0
+            val maxZd = rect.maxZ + 1.0
+            for (v in poly.vertices) {
+                if (v.x >= minXd && v.x <= maxXd && v.z >= minZd && v.z <= maxZd) return true
+            }
+            if (poly.containsHorizontal(minXd, minZd) ||
+                poly.containsHorizontal(maxXd, minZd) ||
+                poly.containsHorizontal(minXd, maxZd) ||
+                poly.containsHorizontal(maxXd, maxZd)
+            ) {
+                return true
+            }
+            return polygonEdgesIntersectRectInterior(poly.vertices, minXd, minZd, maxXd, maxZd)
+        }
+
+        private fun polygonOverlapsCircle(poly: Polygon2DWithY, circle: CylinderY): Boolean {
+            if (poly.containsHorizontal(circle.centerX, circle.centerZ)) return true
+            val verts = poly.vertices
+            val rSq = circle.radiusSquared + 1e-9
+            for (i in verts.indices) {
+                val a = verts[i]
+                val b = verts[(i + 1) % verts.size]
+                if (pointToSegmentDistSq(circle.centerX, circle.centerZ, a.x, a.z, b.x, b.z) <= rSq) {
+                    return true
+                }
+            }
+            return false
         }
 
         private fun pointOnSegment(px: Double, pz: Double, ax: Double, az: Double, bx: Double, bz: Double): Boolean {

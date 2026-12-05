@@ -766,7 +766,7 @@ object ZoneEnforcementController {
 
     fun enableBoundaryView(playerUuid: UUID, durationSeconds: Int = 30) {
         val clamped = durationSeconds.coerceIn(5, 120)
-        activeVisualizersUntilMs[playerUuid] = System.currentTimeMillis() + clamped * 1_000L
+        activeVisualizersUntilMs[playerUuid] = CombatTagTracker.monotonicMillis() + clamped * 1_000L
     }
 
     fun disableBoundaryView(playerUuid: UUID) {
@@ -775,7 +775,7 @@ object ZoneEnforcementController {
 
     fun isBoundaryViewActive(playerUuid: UUID): Boolean {
         val until = activeVisualizersUntilMs[playerUuid] ?: return false
-        return System.currentTimeMillis() < until
+        return CombatTagTracker.monotonicMillis() < until
     }
 
     /**
@@ -878,7 +878,10 @@ object ZoneEnforcementController {
                 by = pos.y,
                 bz = pos.z,
                 isBreachableBlock = isBreachableBlock(state),
-                isAdminBypass = isZoneAdmin(player)
+                isAdminBypass = isZoneAdmin(player),
+                actorX = player.x,
+                actorY = player.y,
+                actorZ = player.z
             )
             if (!decision.allowed) {
                 if (decision.reason == "shield_absorbed" && decision.zone != null && level is ServerLevel) {
@@ -1071,10 +1074,10 @@ object ZoneEnforcementController {
             if (damageSource.`is`(DamageTypeTags.BYPASSES_INVULNERABILITY)) {
                 return@register true
             }
-            val nowMs = System.currentTimeMillis()
+            val monoNowMs = CombatTagTracker.monotonicMillis()
             if (entity is ServerPlayer && damageSource.`is`(DamageTypeTags.IS_FALL)) {
                 val graceUntil = flightDisarmFallGraceUntilMs[entity.uuid]
-                if (graceUntil != null && nowMs <= graceUntil) {
+                if (graceUntil != null && monoNowMs <= graceUntil) {
                     flightDisarmFallGraceUntilMs.remove(entity.uuid)
                     return@register false
                 }
@@ -1314,7 +1317,7 @@ object ZoneEnforcementController {
 
     private fun tickPlayerCheckpointsAndSuitPolicies(server: MinecraftServer) {
         val now = Instant.now()
-        val nowMs = now.toEpochMilli()
+        val monoNowMs = CombatTagTracker.monotonicMillis()
         val evaluator = ZoneRuntime.policyEvaluator
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
 
@@ -1323,7 +1326,7 @@ object ZoneEnforcementController {
             val uuid = player.uuid
             val dimId = player.level().dimension().identifier().toString()
             val isAdmin = isZoneAdmin(player)
-            val pvpCombatTagged = CombatTagTracker.isPvpCombatTagged(uuid, nowMs)
+            val pvpCombatTagged = CombatTagTracker.isPvpCombatTagged(uuid, monoNowMs)
 
             // Clean up or force-close expired WITHDRAW_ONLY container sessions (INV-ZONE-002)
             val withdrawSession = withdrawOnlySessions[uuid]
@@ -1376,11 +1379,11 @@ object ZoneEnforcementController {
                     continue
                 }
                 is EntryDecision.DenyBanned -> {
-                    handleUnauthorizedPresence(server, player, entry.zone, "출입 금지: ${entry.reason}", nowMs, isBanned = true)
+                    handleUnauthorizedPresence(server, player, entry.zone, "출입 금지: ${entry.reason}", monoNowMs, isBanned = true)
                     continue
                 }
                 is EntryDecision.DenyUnauthorized -> {
-                    handleUnauthorizedPresence(server, player, entry.zone, "[${entry.zone.displayName}] 승선권/출입 권한이 없는 구역입니다.", nowMs, isBanned = false)
+                    handleUnauthorizedPresence(server, player, entry.zone, "[${entry.zone.displayName}] 승선권/출입 권한이 없는 구역입니다.", monoNowMs, isBanned = false)
                     continue
                 }
             }
@@ -1403,7 +1406,7 @@ object ZoneEnforcementController {
                     val vel = player.deltaMovement
                     player.setDeltaMovement(vel.x * 0.7, vel.y.coerceAtMost(0.05), vel.z * 0.7)
                     player.needsSync = true
-                    flightDisarmFallGraceUntilMs[uuid] = nowMs + FLIGHT_DISARM_FALL_GRACE_MS
+                    flightDisarmFallGraceUntilMs[uuid] = monoNowMs + FLIGHT_DISARM_FALL_GRACE_MS
                     warnPlayer(player, "[${suitPolicy.primaryZone?.displayName ?: "Zone"}] 비행 제한 구역: 추진 감속 및 안전 착륙 유도 중.")
                 }
             }
@@ -1696,6 +1699,9 @@ object ZoneEnforcementController {
         if (dirty.isEmpty() && stuckCollapses.isEmpty()) return
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
+            if (dirty.isNotEmpty()) {
+                ZoneRuntime.shieldCombatEngine.restoreDirtyCheckpoints(dirty)
+            }
             stuckCollapses.forEach { ZoneRuntime.shieldCombatEngine.markCollapseFailed(it.zoneId) }
             return
         }
@@ -1706,8 +1712,10 @@ object ZoneEnforcementController {
                     // O-09: Persist all dirty shield HP checkpoints in a single batched PostgreSQL transaction.
                     svc.persistShieldHpCheckpointsBatch(dirty)
                 } catch (ex: kotlinx.coroutines.CancellationException) {
+                    ZoneRuntime.shieldCombatEngine.restoreDirtyCheckpoints(dirty)
                     throw ex
                 } catch (ex: Exception) {
+                    ZoneRuntime.shieldCombatEngine.restoreDirtyCheckpoints(dirty)
                     SuitCoreRuntime.logger.error("Failed to batch checkpoint {} dirty shield HP rows", dirty.size, ex)
                 }
             }
@@ -1742,8 +1750,8 @@ object ZoneEnforcementController {
         if (dimChunks != null) {
             for (cx in (centerCx - 2)..(centerCx + 2)) {
                 for (cz in (centerCz - 2)..(centerCz + 2)) {
-                    val list = dimChunks[prd.minecraft.suit.zone.ZoneBounds.packChunkKey(cx, cz)] ?: continue
-                    for (zRec in list) {
+                    val arr = dimChunks.get(prd.minecraft.suit.zone.ZoneBounds.packChunkKey(cx, cz)) ?: continue
+                    for (zRec in arr) {
                         result.putIfAbsent(zRec.zoneId, zRec)
                     }
                 }
@@ -1806,9 +1814,9 @@ object ZoneEnforcementController {
     }
 
     private fun warnPlayer(player: ServerPlayer, message: String) {
-        val nowMs = System.currentTimeMillis()
-        val prev = lastWarnMs[player.uuid] ?: 0L
-        if (nowMs - prev >= ACTIONBAR_WARN_COOLDOWN_MS) {
+        val nowMs = CombatTagTracker.monotonicMillis()
+        val prev = lastWarnMs[player.uuid]
+        if (prev == null || (nowMs - prev) >= ACTIONBAR_WARN_COOLDOWN_MS) {
             lastWarnMs[player.uuid] = nowMs
             player.sendOverlayMessage(Component.literal(message).withStyle(ChatFormatting.YELLOW))
         }

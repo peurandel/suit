@@ -248,15 +248,7 @@ class SuitArmoryGui private constructor(
         renderArmorSlot(2, EquipmentSlot.LEGS, Items.IRON_LEGGINGS)
         renderArmorSlot(3, EquipmentSlot.FEET, Items.IRON_BOOTS)
         renderPrimarySlot(4)
-        setSlot(
-            8,
-            GuiElementBuilder(Items.BOOK)
-                .setName(Component.literal("무기고 사용 안내").withStyle(ChatFormatting.AQUA))
-                .addLoreLine(Component.literal("1. 하단 인벤토리에서 코어(또는 기존 슈트), 갑옷, 부품을 클릭해 투입").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("2. 상단 슬롯을 다시 클릭하면 회수 가능").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("3. GUI를 닫으면 미확정 아이템은 100% 안전 반환(만석 시 /suit claim 보관).").withStyle(ChatFormatting.GREEN))
-                .build()
-        )
+        setSlot(8, GUIDE_BOOK_ELEMENT)
 
         // Row 1: 4 Core Functional Part Slots (10, 12, 14, 16)
         renderFunctionalSlot(10, SuitPartSlot.ARMOR, Items.IRON_CHESTPLATE)
@@ -269,36 +261,18 @@ class SuitArmoryGui private constructor(
         for (i in 0 until SuitSlotLimits.MAX_TACTICAL_SLOTS) {
             val guiSlot = 19 + i
             if (i >= tacCap) {
-                setSlot(
-                    guiSlot,
-                    GuiElementBuilder(Items.IRON_BARS)
-                        .setName(Component.literal("전술 슬롯 #${i + 1} (코어 미지원)").withStyle(ChatFormatting.DARK_GRAY))
-                        .build()
-                )
+                setSlot(guiSlot, LOCKED_TACTICAL_ELEMENTS[i])
             } else {
                 val stack = session.tacticalStack(i)
                 if (stack.isEmpty) {
-                    setSlot(
-                        guiSlot,
-                        GuiElementBuilder(Items.GLASS_PANE)
-                            .setName(Component.literal("전술 슬롯 #${i + 1} (비어 있음)").withStyle(ChatFormatting.LIGHT_PURPLE))
-                            .addLoreLine(Component.literal("인벤토리에서 전술/유틸 부품 클릭 투입").withStyle(ChatFormatting.GRAY))
-                            .build()
-                    )
+                    setSlot(guiSlot, EMPTY_TACTICAL_ELEMENTS[i])
                 } else {
                     setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
-                        if (!session.isCommitting) {
-                            val removable = session.peekPlayerRemovableTactical(i)
-                            if (removable != null && !InventoryDelivery.canFitAll(viewer.inventory, removable, removable.count)) {
-                                viewer.sendOverlayMessage(
-                                    Component.literal("[Armory] 인벤토리 공간이 부족해 부품을 회수할 수 없습니다.").withStyle(ChatFormatting.RED)
-                                )
-                                return@setSlot
-                            }
-                            val removed = session.removeTactical(i)
-                            if (!removed.isEmpty) insertIntoInventoryReturningOverflow(viewer, listOf(removed))
-                            renderWorkbench()
-                        }
+                        tryRetrieveSingleSlotItem(
+                            itemLabel = "부품",
+                            peek = { session.peekPlayerRemovableTactical(i) },
+                            remove = { session.removeTactical(i) }
+                        )
                     }
                 }
             }
@@ -309,36 +283,18 @@ class SuitArmoryGui private constructor(
         for (i in 0 until SuitSlotLimits.MAX_SOFTWARE_SLOTS) {
             val guiSlot = 28 + i
             if (i >= swCap) {
-                setSlot(
-                    guiSlot,
-                    GuiElementBuilder(Items.IRON_BARS)
-                        .setName(Component.literal("소프트웨어 #${i + 1} (코어 미지원)").withStyle(ChatFormatting.DARK_GRAY))
-                        .build()
-                )
+                setSlot(guiSlot, LOCKED_SOFTWARE_ELEMENTS[i])
             } else {
                 val stack = session.softwareStack(i)
                 if (stack.isEmpty) {
-                    setSlot(
-                        guiSlot,
-                        GuiElementBuilder(Items.GLASS_PANE)
-                            .setName(Component.literal("소프트웨어 슬롯 #${i + 1} (비어 있음)").withStyle(ChatFormatting.BLUE))
-                            .addLoreLine(Component.literal("인벤토리에서 소프트웨어 칩 클릭 투입").withStyle(ChatFormatting.GRAY))
-                            .build()
-                    )
+                    setSlot(guiSlot, EMPTY_SOFTWARE_ELEMENTS[i])
                 } else {
                     setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
-                        if (!session.isCommitting) {
-                            val removable = session.peekPlayerRemovableSoftware(i)
-                            if (removable != null && !InventoryDelivery.canFitAll(viewer.inventory, removable, removable.count)) {
-                                viewer.sendOverlayMessage(
-                                    Component.literal("[Armory] 인벤토리 공간이 부족해 칩을 회수할 수 없습니다.").withStyle(ChatFormatting.RED)
-                                )
-                                return@setSlot
-                            }
-                            val removed = session.removeSoftware(i)
-                            if (!removed.isEmpty) insertIntoInventoryReturningOverflow(viewer, listOf(removed))
-                            renderWorkbench()
-                        }
+                        tryRetrieveSingleSlotItem(
+                            itemLabel = "칩",
+                            peek = { session.peekPlayerRemovableSoftware(i) },
+                            remove = { session.removeSoftware(i) }
+                        )
                     }
                 }
             }
@@ -460,18 +416,11 @@ class SuitArmoryGui private constructor(
             )
         } else {
             setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
-                if (!session.isCommitting) {
-                    val removable = session.peekPlayerRemovableArmor(armorSlot)
-                    if (removable != null && !InventoryDelivery.canFitAll(viewer.inventory, removable, removable.count)) {
-                        viewer.sendOverlayMessage(
-                            Component.literal("[Armory] 인벤토리 공간이 부족해 갑옷을 회수할 수 없습니다.").withStyle(ChatFormatting.RED)
-                        )
-                        return@setSlot
-                    }
-                    val removed = session.removeArmorPiece(armorSlot)
-                    if (!removed.isEmpty) insertIntoInventoryReturningOverflow(viewer, listOf(removed))
-                    renderWorkbench()
-                }
+                tryRetrieveSingleSlotItem(
+                    itemLabel = "갑옷",
+                    peek = { session.peekPlayerRemovableArmor(armorSlot) },
+                    remove = { session.removeArmorPiece(armorSlot) }
+                )
             }
         }
     }
@@ -488,20 +437,41 @@ class SuitArmoryGui private constructor(
             )
         } else {
             setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
-                if (!session.isCommitting) {
-                    val removable = session.peekPlayerRemovableFunctionalPart(partSlot)
-                    if (removable != null && !InventoryDelivery.canFitAll(viewer.inventory, removable, removable.count)) {
-                        viewer.sendOverlayMessage(
-                            Component.literal("[Armory] 인벤토리 공간이 부족해 부품을 회수할 수 없습니다.").withStyle(ChatFormatting.RED)
-                        )
-                        return@setSlot
-                    }
-                    val removed = session.removeFunctionalPart(partSlot)
-                    if (!removed.isEmpty) insertIntoInventoryReturningOverflow(viewer, listOf(removed))
-                    renderWorkbench()
-                }
+                tryRetrieveSingleSlotItem(
+                    itemLabel = "부품",
+                    peek = { session.peekPlayerRemovableFunctionalPart(partSlot) },
+                    remove = { session.removeFunctionalPart(partSlot) }
+                )
             }
         }
+    }
+
+    private fun tryRetrieveSingleSlotItem(
+        itemLabel: String,
+        peek: () -> ItemStack?,
+        remove: () -> ItemStack
+    ) {
+        executeSingleSlotRetrieval(
+            isEditable = session.escrow.isEditable,
+            peek = peek,
+            canFit = { stack -> InventoryDelivery.canFitAll(viewer.inventory, stack, stack.count) },
+            remove = { remove().takeIf { !it.isEmpty } },
+            insertReturningOverflow = { stack -> insertIntoInventoryReturningOverflow(viewer, listOf(stack)) },
+            onCannotFit = {
+                viewer.sendOverlayMessage(
+                    Component.literal("[Armory] 인벤토리 공간이 부족해 ${itemLabel}을(를) 회수할 수 없습니다.").withStyle(ChatFormatting.RED)
+                )
+            },
+            onOverflow = { overflow ->
+                persistOverflowOrDropLastResort(
+                    player = viewer,
+                    overflow = overflow,
+                    synchronous = false,
+                    notifyPlayerOnResult = true
+                )
+            },
+            onCompleted = { renderWorkbench() }
+        )
     }
 
     private fun renderPresetGuideSlot(guiSlot: Int, preset: SuitArmoryPreset, icon: Item) {
@@ -603,6 +573,81 @@ class SuitArmoryGui private constructor(
         private const val MAX_STATION_DISTANCE_SQ: Double = 64.0
         private val openGuis = ConcurrentHashMap<UUID, SuitArmoryGui>()
         private val committingSessions = ConcurrentHashMap<UUID, java.util.concurrent.CopyOnWriteArrayList<ArmoryWorkbenchSession>>()
+
+        private val GUIDE_BOOK_ELEMENT by lazy {
+            GuiElementBuilder(Items.BOOK)
+                .setName(Component.literal("무기고 사용 안내").withStyle(ChatFormatting.AQUA))
+                .addLoreLine(Component.literal("1. 하단 인벤토리에서 코어(또는 기존 슈트), 갑옷, 부품을 클릭해 투입").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("2. 상단 슬롯을 다시 클릭하면 회수 가능").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("3. GUI를 닫으면 미확정 아이템은 100% 안전 반환(만석 시 /suit claim 보관).").withStyle(ChatFormatting.GREEN))
+                .build()
+        }
+
+        private val LOCKED_TACTICAL_ELEMENTS by lazy {
+            Array(SuitSlotLimits.MAX_TACTICAL_SLOTS) { i ->
+                GuiElementBuilder(Items.IRON_BARS)
+                    .setName(Component.literal("전술 슬롯 #${i + 1} (코어 미지원)").withStyle(ChatFormatting.DARK_GRAY))
+                    .build()
+            }
+        }
+
+        private val EMPTY_TACTICAL_ELEMENTS by lazy {
+            Array(SuitSlotLimits.MAX_TACTICAL_SLOTS) { i ->
+                GuiElementBuilder(Items.GLASS_PANE)
+                    .setName(Component.literal("전술 슬롯 #${i + 1} (비어 있음)").withStyle(ChatFormatting.LIGHT_PURPLE))
+                    .addLoreLine(Component.literal("인벤토리에서 전술/유틸 부품 클릭 투입").withStyle(ChatFormatting.GRAY))
+                    .build()
+            }
+        }
+
+        private val LOCKED_SOFTWARE_ELEMENTS by lazy {
+            Array(SuitSlotLimits.MAX_SOFTWARE_SLOTS) { i ->
+                GuiElementBuilder(Items.IRON_BARS)
+                    .setName(Component.literal("소프트웨어 #${i + 1} (코어 미지원)").withStyle(ChatFormatting.DARK_GRAY))
+                    .build()
+            }
+        }
+
+        private val EMPTY_SOFTWARE_ELEMENTS by lazy {
+            Array(SuitSlotLimits.MAX_SOFTWARE_SLOTS) { i ->
+                GuiElementBuilder(Items.GLASS_PANE)
+                    .setName(Component.literal("소프트웨어 슬롯 #${i + 1} (비어 있음)").withStyle(ChatFormatting.BLUE))
+                    .addLoreLine(Component.literal("인벤토리에서 소프트웨어 칩 클릭 투입").withStyle(ChatFormatting.GRAY))
+                    .build()
+            }
+        }
+
+        /**
+         * Unified single-slot Armory retrieval flow (`BUG-01`, `INV-PART-CONSERVATION`):
+         * Enforces `isEditable` + `peek` + capacity precheck, and guarantees any post-insert overflow
+         * is forwarded to [onOverflow] (DB rollback escrow or ground-drop last resort) rather than discarded.
+         */
+        internal fun <T> executeSingleSlotRetrieval(
+            isEditable: Boolean,
+            peek: () -> T?,
+            canFit: (T) -> Boolean,
+            remove: () -> T?,
+            insertReturningOverflow: (T) -> List<T>,
+            onCannotFit: () -> Unit,
+            onOverflow: (List<T>) -> Unit,
+            onCompleted: () -> Unit
+        ): Boolean {
+            if (!isEditable) return false
+            val removable = peek()
+            if (removable != null && !canFit(removable)) {
+                onCannotFit()
+                return false
+            }
+            val removed = remove()
+            if (removed != null) {
+                val overflow = insertReturningOverflow(removed)
+                if (overflow.isNotEmpty()) {
+                    onOverflow(overflow)
+                }
+            }
+            onCompleted()
+            return true
+        }
 
         fun registerCommittingSession(playerUuid: UUID, session: ArmoryWorkbenchSession) {
             val list = committingSessions.computeIfAbsent(playerUuid) { java.util.concurrent.CopyOnWriteArrayList() }

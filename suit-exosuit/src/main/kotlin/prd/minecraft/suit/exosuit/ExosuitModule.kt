@@ -146,11 +146,13 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
     }
 
     override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {
-        // C-5: Flush open Armory GUI escrows BEFORE playerList.saveAll() and BEFORE shutting down DB/ioScope.
+        // C-5 / BUG-09: Flush open Armory GUI escrows and worn Suit carriers BEFORE playerList.saveAll() and DB/ioScope shutdown.
         SuitArmoryGui.flushAllOpenGuisOnShutdown()
+        SuitFlightController.onServerStoppingBeforeDrain(server)
     }
 
     override fun onServerStoppingAfterDrain(server: MinecraftServer, context: SuitModuleContext) {
+        SuitFlightController.onServerStoppingAfterDrain()
         SuitCommand.clearInFlightForShutdown()
         SuitArmoryGui.clearCommittingSessionsForShutdown()
     }

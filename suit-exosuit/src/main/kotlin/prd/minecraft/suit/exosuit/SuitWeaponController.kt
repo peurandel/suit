@@ -53,12 +53,21 @@ object SuitWeaponController {
 
     private data class NanoRampTracker(val targetUuid: UUID, val stacks: Int, val lastHitMs: Long)
 
-    private val lastMuzzleFireMs = ConcurrentHashMap<UUID, Long>()
-    private val lastTacticalUseMs = ConcurrentHashMap<String, Long>()
+    private class PlayerWeaponCooldowns {
+        @Volatile
+        var lastMuzzleFireMs: Long = Long.MIN_VALUE
+        val lastTacticalUseMs = ConcurrentHashMap<String, Long>()
+    }
+
+    private const val COOLDOWN_TTL_MS: Long = 300_000L
+    private const val PRUNE_INTERVAL_NS: Long = 5_000_000_000L
+
+    private val playerCooldowns = ConcurrentHashMap<UUID, PlayerWeaponCooldowns>()
     private val nanoBeamRamp = ConcurrentHashMap<UUID, NanoRampTracker>()
+    private val lastPruneMonoNs = java.util.concurrent.atomic.AtomicLong(0L)
 
     /**
-     * Pure deterministic fuel/heat/cooldown check for unit testing and server execution (`H-4`).
+     * Pure deterministic fuel/heat/cooldown check for unit testing and server execution (`H-4`, `BUG-06`).
      */
     fun evaluateActivation(
         currentState: SuitFlightState,
@@ -67,10 +76,11 @@ object SuitWeaponController {
         heatGain: Double,
         cooldownMs: Long,
         lastUsedMs: Long?,
-        nowMs: Long
+        nowMs: Long,
+        cooldownNowMs: Long = nowMs
     ): WeaponActivationResult {
         val advanced = ImpulseThrusterPhysics.advanceState(currentState, nowMs, bakedSpec)
-        if (lastUsedMs != null && (nowMs - lastUsedMs) < cooldownMs) {
+        if (lastUsedMs != null && (cooldownNowMs - lastUsedMs) in 0L until cooldownMs) {
             return WeaponActivationResult(false, advanced, WeaponRejectionReason.COOLDOWN)
         }
         if (advanced.overheated || advanced.heat >= bakedSpec.maxHeat || (advanced.heat + heatGain) > bakedSpec.maxHeat) {
@@ -121,11 +131,14 @@ object SuitWeaponController {
         return hasClearLineOfSight(center, targetCenter)
     }
 
-    private fun canShooterHarm(shooter: ServerPlayer, target: LivingEntity): Boolean {
+    private fun canShooterHarm(
+        shooter: ServerPlayer,
+        target: LivingEntity,
+        now: java.time.Instant = java.time.Instant.now()
+    ): Boolean {
         // M-7: Exclude armor stands, non-pickable/marker entities, invulnerable entities, and own/allied pets.
         if (target is ArmorStand || !target.isPickable || target.isInvulnerable) return false
         val iffResolver = prd.minecraft.suit.social.SocialRuntime.iffResolver
-        val now = java.time.Instant.now()
         if (target is OwnableEntity) {
             val owner = target.owner
             if (owner === shooter) return false
@@ -231,7 +244,8 @@ object SuitWeaponController {
 
     /**
      * Channels hostile Suit weapon rays hitting blocks/hull inside a `SHIELD_ENGAGED` zone into its Protoss Plasma Shield.
-     * Audit C-10: Excludes self-guild, active hired mercenaries, and `ALLY` guild members from draining friendly shields!
+     * Audit C-10 / BUG-08: Excludes self-guild, active hired mercenaries, `ALLY` guild members, and active mercenaries
+     * hired by `ALLY` guilds from draining friendly shields (while respecting `WAR` override)!
      */
     private fun tryAbsorbShieldBlockHit(
         level: ServerLevel,
@@ -257,18 +271,13 @@ object SuitWeaponController {
         val shooterRootId = shooterPrimary?.let {
             prd.minecraft.suit.zone.ZoneRuntime.shieldCombatEngine.resolveShieldRoot(it, snapshot).zoneId
         }
-        // Only exterior strikes drain the dome; also skip self-guild, active mercenaries, and ALLY guild friendly fire!
+        // Only exterior strikes drain the dome; also skip self-guild, active mercenaries, and ALLY guild/merc friendly fire!
         if (shooterRootId == hitRoot.zoneId) return
         val ownerGuildId = hitRoot.ownerGuildId
-        if (ownerGuildId != null) {
-            val iff = prd.minecraft.suit.social.SocialRuntime.iffResolver
-            if (iff.isInGuildOrActiveMercenary(shooter.uuid, ownerGuildId, now)) return
-            val shooterGuildId = iff.guildIdOf(shooter.uuid)
-            if (shooterGuildId != null &&
-                iff.diplomacyBetween(shooterGuildId, ownerGuildId) == prd.minecraft.suit.social.DiplomacyStatus.ALLY
-            ) {
-                return
-            }
+        if (ownerGuildId != null &&
+            prd.minecraft.suit.social.SocialRuntime.iffResolver.isFriendlyToGuild(shooter.uuid, ownerGuildId, now)
+        ) {
+            return
         }
         prd.minecraft.suit.zone.world.ZoneEnforcementController.handleShieldImpact(
             level = level,
@@ -370,7 +379,11 @@ object SuitWeaponController {
         return null
     }
 
-    fun tryFireMuzzle(player: ServerPlayer, nowMs: Long = System.currentTimeMillis()): Boolean {
+    fun tryFireMuzzle(
+        player: ServerPlayer,
+        nowMs: Long = System.currentTimeMillis(),
+        cooldownNowMs: Long = prd.minecraft.suit.core.combat.CombatTagTracker.monotonicMillis()
+    ): Boolean {
         if (!SuitFlightController.canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
             return false
         }
@@ -394,7 +407,7 @@ object SuitWeaponController {
             player.sendOverlayMessage(Component.literal("[Suit] 암호화 키가 없어 무장이 잠겨 있습니다.").withStyle(ChatFormatting.RED))
             return false
         }
-        val warmupRemaining = SuitFlightController.getRemainingEquipWarmupMs(player, nowMs)
+        val warmupRemaining = SuitFlightController.getRemainingEquipWarmupMs(player, cooldownNowMs)
         if (warmupRemaining > 0L) {
             val sec = String.format("%.1f", warmupRemaining / 1000.0)
             player.sendOverlayMessage(
@@ -418,18 +431,19 @@ object SuitWeaponController {
             fuelCost = part.weaponFuelCost,
             heatGain = part.weaponHeatGain,
             cooldownMs = part.weaponCooldownMs,
-            lastUsedMs = lastMuzzleFireMs[player.uuid],
-            nowMs = nowMs
+            lastUsedMs = getLastMuzzleFireMs(player.uuid),
+            nowMs = nowMs,
+            cooldownNowMs = cooldownNowMs
         )
         if (!eval.allowed) {
             sendRejection(player, part.displayName, eval.rejectionReason)
             return false
         }
 
-        lastMuzzleFireMs[player.uuid] = nowMs
-        pruneExpiredCooldowns(nowMs)
+        playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastMuzzleFireMs = cooldownNowMs
+        pruneExpiredCooldowns(cooldownNowMs)
         if (SuitBehaviorRegistry.isOffensivePart(part)) {
-            SuitFlightController.recordCombatActivity(player.uuid, nowMs)
+            SuitFlightController.recordCombatActivity(player.uuid, cooldownNowMs)
         }
         SuitCarrierCodec.updateRuntimeState(chest, eval.nextState)
         SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, eval.nextState)
@@ -459,7 +473,7 @@ object SuitWeaponController {
         }
 
         val target = ray.hitEntity
-        if (target != null && canShooterHarm(player, target)) {
+        if (target != null) {
             if (!isProtectedInSafezone(level, dimId, player, target, baseDamage.toDouble())) {
                 val targetLoadout = (target as? ServerPlayer)
                     ?.let { SuitDefenseMitigation.resolveAuthorizedLoadout(it) }
@@ -474,12 +488,12 @@ object SuitWeaponController {
                     }
                     BEHAVIOR_NANO_CORROSIVE_BEAM -> {
                         val prev = nanoBeamRamp[player.uuid]
-                        val nextStacks = if (prev != null && prev.targetUuid == target.uuid && (nowMs - prev.lastHitMs) <= 3_000L) {
+                        val nextStacks = if (prev != null && prev.targetUuid == target.uuid && (cooldownNowMs - prev.lastHitMs) in 0L..3_000L) {
                             (prev.stacks + 1).coerceAtMost(3)
                         } else {
                             1
                         }
-                        nanoBeamRamp[player.uuid] = NanoRampTracker(target.uuid, nextStacks, nowMs)
+                        nanoBeamRamp[player.uuid] = NanoRampTracker(target.uuid, nextStacks, cooldownNowMs)
                         val mult = when (nextStacks) {
                             1 -> 1.0f
                             2 -> 2.0f
@@ -494,7 +508,7 @@ object SuitWeaponController {
                     }
                 }
             }
-        } else if (target == null && SuitBehaviorRegistry.isOffensivePart(part)) {
+        } else if (SuitBehaviorRegistry.isOffensivePart(part)) {
             tryAbsorbShieldBlockHit(level, dimId, player, ray.hitPos, look, baseDamage.toDouble())
         }
 
@@ -509,7 +523,8 @@ object SuitWeaponController {
     fun tryActivateTactical(
         player: ServerPlayer,
         slotIndex1Based: Int,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        cooldownNowMs: Long = prd.minecraft.suit.core.combat.CombatTagTracker.monotonicMillis()
     ): Boolean {
         if (!SuitFlightController.canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
             return false
@@ -541,7 +556,7 @@ object SuitWeaponController {
             player.sendOverlayMessage(Component.literal("[Suit] 암호화 키가 없어 전술 모듈이 잠겨 있습니다.").withStyle(ChatFormatting.RED))
             return false
         }
-        val warmupRemaining = SuitFlightController.getRemainingEquipWarmupMs(player, nowMs)
+        val warmupRemaining = SuitFlightController.getRemainingEquipWarmupMs(player, cooldownNowMs)
         if (warmupRemaining > 0L) {
             val sec = String.format("%.1f", warmupRemaining / 1000.0)
             player.sendOverlayMessage(
@@ -613,7 +628,7 @@ object SuitWeaponController {
                 toX = resolvedBlinkDest.x,
                 toY = resolvedBlinkDest.y,
                 toZ = resolvedBlinkDest.z,
-                isPvpCombatTagged = SuitFlightController.isPvpCombatTagged(player.uuid, nowMs),
+                isPvpCombatTagged = SuitFlightController.isPvpCombatTagged(player.uuid, cooldownNowMs),
                 isAdminBypass = prd.minecraft.suit.zone.world.ZoneEnforcementController.isZoneAdmin(player)
             )
             if (!blinkZoneCheck.allowed) {
@@ -624,25 +639,25 @@ object SuitWeaponController {
             }
         }
 
-        val cooldownKey = "${player.uuid}:$partId"
         val eval = evaluateActivation(
             currentState = carrier.runtimeState,
             bakedSpec = carrier.bakedSpec,
             fuelCost = part.weaponFuelCost,
             heatGain = part.weaponHeatGain,
             cooldownMs = part.weaponCooldownMs,
-            lastUsedMs = lastTacticalUseMs[cooldownKey],
-            nowMs = nowMs
+            lastUsedMs = getLastTacticalUseMs(player.uuid, partId),
+            nowMs = nowMs,
+            cooldownNowMs = cooldownNowMs
         )
         if (!eval.allowed) {
             sendRejection(player, part.displayName, eval.rejectionReason)
             return false
         }
 
-        lastTacticalUseMs[cooldownKey] = nowMs
-        pruneExpiredCooldowns(nowMs)
+        playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastTacticalUseMs[partId] = cooldownNowMs
+        pruneExpiredCooldowns(cooldownNowMs)
         if (SuitBehaviorRegistry.isOffensivePart(part)) {
-            SuitFlightController.recordCombatActivity(player.uuid, nowMs)
+            SuitFlightController.recordCombatActivity(player.uuid, cooldownNowMs)
         }
         SuitCarrierCodec.updateRuntimeState(chest, eval.nextState)
         SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, eval.nextState)
@@ -660,20 +675,22 @@ object SuitWeaponController {
                     center.x - radius, center.y - radius, center.z - radius,
                     center.x + radius, center.y + radius, center.z + radius
                 )
+                val nowInstant = java.time.Instant.now()
                 val candidates = level.getEntitiesOfClass(LivingEntity::class.java, box) { entity ->
-                    canShooterHarm(player, entity)
+                    entity !== player && entity.isAlive && entity.isPickable && !entity.isInvulnerable && entity !is ArmorStand
                 }
                 var affectedCount = 0
                 var blockedByZone = false
                 val hitShieldRoots = HashSet<UUID>()
                 for (target in candidates) {
-                    // Audit H-07: Enforce spherical radius and solid-wall LOS BEFORE checking safezone / draining shields!
+                    // Audit H-07: Enforce spherical radius and solid-wall LOS BEFORE IFF / safezone / draining shields!
                     val targetCenter = target.boundingBox.center
                     val unobstructed = isWithinUnobstructedAoe(center, targetCenter, radius) { from, to ->
                         level.clip(ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
                             .type == HitResult.Type.MISS
                     }
                     if (!unobstructed) continue
+                    if (!canShooterHarm(player, target, nowInstant)) continue
                     if (isProtectedInSafezone(level, dimId, player, target, dmg.toDouble(), dedupShieldRootIds = hitShieldRoots)) {
                         blockedByZone = true
                         continue
@@ -714,7 +731,7 @@ object SuitWeaponController {
                 val look = player.lookAngle
                 val ray = traceRay(level, player, player.eyePosition, look, range)
                 val target = ray.hitEntity
-                if (target != null && canShooterHarm(player, target) && !isProtectedInSafezone(level, dimId, player, target, baseDmg.toDouble())) {
+                if (target != null && !isProtectedInSafezone(level, dimId, player, target, baseDmg.toDouble())) {
                     var feedbackDamage = baseDmg
                     var cooledTargetPair: Pair<net.minecraft.world.item.ItemStack, SuitFlightState>? = null
                     if (target is ServerPlayer) {
@@ -760,39 +777,49 @@ object SuitWeaponController {
      * Clears transient combo ramp state on disconnect while preserving active weapon/tactical
      * cooldown timestamps (`H-10`) so relogging cannot reset 6-12s tactical cooldowns.
      */
-    fun clearPlayerState(playerUuid: UUID, nowMs: Long = System.currentTimeMillis()) {
+    fun clearPlayerState(
+        playerUuid: UUID,
+        nowMs: Long = prd.minecraft.suit.core.combat.CombatTagTracker.monotonicMillis()
+    ) {
         nanoBeamRamp.remove(playerUuid)
         pruneExpiredCooldowns(nowMs)
     }
 
     internal fun recordCooldownForTest(playerUuid: UUID, partId: String?, nowMs: Long) {
+        val state = playerCooldowns.computeIfAbsent(playerUuid) { PlayerWeaponCooldowns() }
         if (partId == null) {
-            lastMuzzleFireMs[playerUuid] = nowMs
+            state.lastMuzzleFireMs = nowMs
         } else {
-            lastTacticalUseMs["$playerUuid:$partId"] = nowMs
+            state.lastTacticalUseMs[partId] = nowMs
         }
     }
 
     internal fun getLastTacticalUseMs(playerUuid: UUID, partId: String): Long? =
-        lastTacticalUseMs["$playerUuid:$partId"]
+        playerCooldowns[playerUuid]?.lastTacticalUseMs?.get(partId)
 
     internal fun getLastMuzzleFireMs(playerUuid: UUID): Long? =
-        lastMuzzleFireMs[playerUuid]
+        playerCooldowns[playerUuid]?.lastMuzzleFireMs?.takeIf { it != Long.MIN_VALUE }
 
     private fun pruneExpiredCooldowns(nowMs: Long) {
-        val ttlMs = 300_000L // 5 minutes upper bound well beyond any weapon/tactical cooldown
-        if (lastMuzzleFireMs.size > 256) {
-            lastMuzzleFireMs.entries.removeIf { (_, ts) -> (nowMs - ts) > ttlMs }
-        }
-        if (lastTacticalUseMs.size > 512) {
-            lastTacticalUseMs.entries.removeIf { (_, ts) -> (nowMs - ts) > ttlMs }
+        if (playerCooldowns.size <= 256) return
+        val monoNs = System.nanoTime()
+        val prevNs = lastPruneMonoNs.get()
+        if (monoNs - prevNs < PRUNE_INTERVAL_NS || !lastPruneMonoNs.compareAndSet(prevNs, monoNs)) return
+        val iter = playerCooldowns.entries.iterator()
+        while (iter.hasNext()) {
+            val state = iter.next().value
+            state.lastTacticalUseMs.entries.removeIf { (_, ts) -> (nowMs - ts) > COOLDOWN_TTL_MS }
+            val muzzleExpired = state.lastMuzzleFireMs == Long.MIN_VALUE || (nowMs - state.lastMuzzleFireMs) > COOLDOWN_TTL_MS
+            if (muzzleExpired && state.lastTacticalUseMs.isEmpty()) {
+                iter.remove()
+            }
         }
     }
 
     fun clearAllState() {
-        lastMuzzleFireMs.clear()
-        lastTacticalUseMs.clear()
+        playerCooldowns.clear()
         nanoBeamRamp.clear()
+        lastPruneMonoNs.set(0L)
     }
 
     private data class RayHit(val hitPos: Vec3, val hitEntity: LivingEntity?)
@@ -811,15 +838,20 @@ object SuitWeaponController {
         var bestEntity: LivingEntity? = null
 
         val searchBox = shooter.boundingBox.expandTowards(direction.scale(maxDistance)).inflate(1.5)
+        // OPT-03: Broadphase with cheap primitive checks; defer Social IFF resolution strictly to ray-intersecting closer hits.
         val candidates = level.getEntitiesOfClass(LivingEntity::class.java, searchBox) { entity ->
-            canShooterHarm(shooter, entity)
+            entity !== shooter && entity.isAlive && entity.isPickable && !entity.isInvulnerable && entity !is ArmorStand
         }
+        if (candidates.isEmpty()) {
+            return RayHit(bestPos, null)
+        }
+        val nowInstant = java.time.Instant.now()
         for (candidate in candidates) {
             val hitOpt = candidate.boundingBox.inflate(0.3).clip(start, bestPos)
             if (hitOpt.isPresent) {
                 val hit = hitOpt.get()
                 val distSq = start.distanceToSqr(hit)
-                if (distSq < bestDistSq) {
+                if (distSq < bestDistSq && canShooterHarm(shooter, candidate, nowInstant)) {
                     bestDistSq = distSq
                     bestPos = hit
                     bestEntity = candidate

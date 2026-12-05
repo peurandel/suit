@@ -53,7 +53,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
     override val tier: ModuleTier = ModuleTier.CORE
     override val requiredModules: List<String> = emptyList()
     override val migrationSpec: ModuleMigrationSpec = MIGRATION_SPEC
-    override val failClosedInProdOnPreloadFailure: Boolean = false
+    override val failClosedInProdOnPreloadFailure: Boolean = true
 
     override fun onInitialize(context: SuitModuleContext) {
         CorePlayerJoinListener.register()
@@ -106,6 +106,7 @@ object SuitCoreRuntime {
     private const val BOOTSTRAP_TIMEOUT_MS: Long = 30_000L
     private const val SHUTDOWN_DRAIN_TIMEOUT_MS: Long = 5_000L
     private const val SHUTDOWN_DRAIN_SLICE_MS: Long = 25L
+    private const val SHUTDOWN_MAX_POLL_PER_SLICE: Int = 64
 
     val logger: Logger = LoggerFactory.getLogger(MOD_ID)
 
@@ -249,7 +250,11 @@ object SuitCoreRuntime {
         val outcome = runBlocking {
             withTimeoutOrNull(timeoutMs) {
                 deferred.await()
-            } ?: SuitBootstrapOutcome.Failed("Database bootstrap timed out after ${timeoutMs}ms")
+            } ?: run {
+                // Cancel timed-out bootstrap so a late DB connect cannot publish handles after failure/shutdown (BUG-03).
+                deferred.cancel()
+                SuitBootstrapOutcome.Failed("Database bootstrap timed out after ${timeoutMs}ms")
+            }
         }
 
         if (prodMode && outcome !is SuitBootstrapOutcome.Ready) {
@@ -264,7 +269,7 @@ object SuitCoreRuntime {
 
     /**
      * Interleaves pumping queued Minecraft server-thread tasks with bounded IO job waits
-     * so chained `ioScope -> server.execute -> ioScope` completions drain cleanly (`C-01`).
+     * so chained `ioScope -> server.execute -> ioScope` completions drain cleanly (`C-01`, `BUG-03`).
      */
     fun drainIoAndServerTasksForShutdown(
         scope: CoroutineScope,
@@ -272,26 +277,33 @@ object SuitCoreRuntime {
         timeoutMs: Long = SHUTDOWN_DRAIN_TIMEOUT_MS,
         sliceMs: Long = SHUTDOWN_DRAIN_SLICE_MS
     ): Boolean = runBlocking {
-        val deadlineMs = System.currentTimeMillis() + timeoutMs
+        val deadlineNs = System.nanoTime() + timeoutMs.coerceAtLeast(0L) * 1_000_000L
         while (true) {
-            while (pollServerTask()) {
-                if (System.currentTimeMillis() >= deadlineMs) {
+            var pumped = 0
+            while (pumped < SHUTDOWN_MAX_POLL_PER_SLICE && pollServerTask()) {
+                pumped++
+                if (System.nanoTime() - deadlineNs >= 0L) {
                     logger.warn("Timed out pumping queued server tasks after {}ms during shutdown", timeoutMs)
                     return@runBlocking false
                 }
             }
             val activeChildren = scope.coroutineContext[Job]?.children?.filter { it.isActive }?.toList().orEmpty()
             if (activeChildren.isEmpty()) {
-                if (!pollServerTask()) {
+                if (pumped < SHUTDOWN_MAX_POLL_PER_SLICE && !pollServerTask()) {
                     return@runBlocking true
+                }
+                if (System.nanoTime() - deadlineNs >= 0L) {
+                    logger.warn("Timed out pumping queued server tasks after {}ms during shutdown", timeoutMs)
+                    return@runBlocking false
                 }
                 continue
             }
-            val remainingMs = deadlineMs - System.currentTimeMillis()
-            if (remainingMs <= 0L) {
+            val remainingNs = deadlineNs - System.nanoTime()
+            if (remainingNs <= 0L) {
                 logger.warn("Timed out waiting {}ms for {} in-flight Suit IO jobs during shutdown", timeoutMs, activeChildren.size)
                 return@runBlocking false
             }
+            val remainingMs = ((remainingNs + 999_999L) / 1_000_000L).coerceAtLeast(1L)
             val waitSlice = minOf(sliceMs.coerceAtLeast(1L), remainingMs)
             withTimeoutOrNull(waitSlice) {
                 activeChildren.joinAll()
@@ -338,6 +350,7 @@ object SuitCoreRuntime {
 
         ServerLifecycleEvents.SERVER_STARTING.register { server ->
             isShuttingDown = false
+            ServerSessionGuard.bindServerThread(Thread.currentThread())
             if (ioScope.coroutineContext[Job]?.isCancelled == true) {
                 ioScope = newIoScope()
                 bootstrapDeferred = ioScope.async {
@@ -374,19 +387,21 @@ object SuitCoreRuntime {
             drainIoAndServerTasksForShutdown(
                 scope = ioScope,
                 pollServerTask = {
-                    if (server.pendingTasksCount <= 0) {
+                    val before = server.pendingTasksCount
+                    if (before <= 0) {
                         false
                     } else {
-                        var polled = false
+                        var stepped = false
                         server.managedBlock {
-                            if (polled || server.pendingTasksCount <= 0) {
+                            if (stepped || server.pendingTasksCount <= 0) {
                                 true
                             } else {
-                                polled = true
+                                stepped = true
                                 false
                             }
                         }
-                        polled
+                        // Only report progress if pendingTasksCount actually decreased so delayed tasks cannot spin-starve IO drain (BUG-03).
+                        server.pendingTasksCount < before
                     }
                 }
             )

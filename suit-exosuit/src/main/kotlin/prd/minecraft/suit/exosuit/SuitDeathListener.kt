@@ -3,10 +3,13 @@ package prd.minecraft.suit.exosuit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
+import net.minecraft.core.BlockPos
 import net.minecraft.core.HolderLookup
 import net.minecraft.network.chat.Component
+import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.EquipmentSlot
@@ -39,8 +42,9 @@ import kotlin.random.Random
  * - Enforces DB-confirmed 1-time salvage (`C-4`, `INV-DEATH-LOOT-ONCE`): spawns embedded 4-piece armor
  *   (excluding Curse of Vanishing pieces on ground drop, `M-3b`) and `RECOVERABLE` functional parts at the
  *   death site ONLY after PostgreSQL confirms `ACTIVE -> DESTROYED` (`destroySuitOnDeath == true`).
- *   When `keepInventory` is enabled or the server is shutting down, confirmed salvage is persisted into
- *   PostgreSQL `armory_deliveries` (`DETACHED_SALVAGE`) for safe `/suit claim` recovery.
+ *   When `keepInventory` is enabled, the server is shutting down, or the death chunk is no longer loaded,
+ *   confirmed salvage is persisted into PostgreSQL `armory_deliveries` (`DETACHED_SALVAGE`) for safe
+ *   `/suit claim` recovery.
  */
 data class DeathSalvagePlan(
     val armorSnbts: Map<EquipmentSlot, String>,
@@ -48,6 +52,9 @@ data class DeathSalvagePlan(
 )
 
 object SuitDeathListener {
+    const val DEFAULT_DB_RETRY_ATTEMPTS: Int = 4
+    const val DEFAULT_DB_RETRY_BASE_DELAY_MS: Long = 100L
+
     fun register() {
         SuitCoreRuntime.logger.info("Confirmed-death Permadeath & Salvage Loot listener active (hooked at ServerPlayer.die HEAD)")
     }
@@ -131,11 +138,89 @@ object SuitDeathListener {
         random: Random = Random.Default
     ): List<ItemStack> = materializeSalvagePlan(computeSalvagePlan(carrier, partDropRate, random), lookup)
 
+    private fun buildSalvageDeliveryEntries(plan: DeathSalvagePlan): List<ArmoryDeliveryItemEntry> = buildList {
+        plan.armorSnbts.forEach { (slot, snbt) ->
+            add(ArmoryDeliveryItemEntry.RawItemSnbt(snbt, "사망 회수 갑옷(${slot.name})"))
+        }
+        plan.recoverableParts.forEach { part ->
+            add(ArmoryDeliveryItemEntry.PhysicalPart(part, 1))
+        }
+    }
+
+    private suspend fun <T> retryIoOp(
+        maxAttempts: Int,
+        baseDelayMs: Long,
+        operationLabel: String,
+        block: suspend () -> T
+    ): T {
+        val attempts = maxAttempts.coerceAtLeast(1)
+        var lastError: Exception? = null
+        for (attempt in 1..attempts) {
+            try {
+                return block()
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                lastError = ex
+                if (attempt < attempts) {
+                    val backoffMs = baseDelayMs.coerceAtLeast(0L) * (1L shl (attempt - 1).coerceAtMost(4))
+                    SuitCoreRuntime.logger.warn(
+                        "Transient failure during {} (attempt {}/{}); retrying in {}ms",
+                        operationLabel, attempt, attempts, backoffMs, ex
+                    )
+                    if (backoffMs > 0L) delay(backoffMs)
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("$operationLabel failed without exception")
+    }
+
+    private suspend fun persistSalvageToArmoryDeliveries(
+        suitUuid: UUID,
+        playerUuid: UUID,
+        destroyedDisplayName: String,
+        cause: String,
+        confirmedPlan: DeathSalvagePlan,
+        reason: String,
+        server: MinecraftServer
+    ) {
+        val entries = buildSalvageDeliveryEntries(confirmedPlan)
+        if (entries.isNotEmpty()) {
+            retryIoOp(
+                maxAttempts = DEFAULT_DB_RETRY_ATTEMPTS,
+                baseDelayMs = DEFAULT_DB_RETRY_BASE_DELAY_MS,
+                operationLabel = "persistSalvage(suitUuid=$suitUuid)"
+            ) {
+                val handle = DatabaseManager.handleOrNull()
+                    ?: throw IllegalStateException("Database handle unavailable for salvage persistence")
+                SuitArmoryService(handle).createRollbackEscrowDelivery(
+                    ownerUuid = playerUuid,
+                    payload = ArmoryDeliveryPayload(entries),
+                    suitUuid = suitUuid,
+                    packageType = ArmoryDeliveryPackageType.DETACHED_SALVAGE
+                )
+            }
+        }
+        SuitCoreRuntime.logger.info(
+            "Suit permadeath confirmed & salvage persisted to armory_deliveries (reason={}): suitUuid={}, owner={}, cause={}, entries={}",
+            reason, suitUuid, playerUuid, cause, entries.size
+        )
+        if (!SuitCoreRuntime.isShuttingDown) {
+            server.execute {
+                server.playerList.getPlayer(playerUuid)?.sendSystemMessage(
+                    Component.literal(
+                        "[Suit] 치명적 손상! 장착 중이던 $destroyedDisplayName 코어가 영구 파괴되었으며, 갑옷·회수 부품 ${entries.size}개가 /suit claim 보관함으로 보존되었습니다."
+                    ).withStyle(ChatFormatting.YELLOW)
+                )
+            }
+        }
+    }
+
     /**
-     * Testable DB-confirmed permadeath salvage coordinator (`C-4`, `INV-DEATH-LOOT-ONCE`, `INV-THR-001 ~ 002`).
-     * Executes [destroyInDb] asynchronously on [scope] and invokes [onConfirmedSalvage] ONLY when
-     * PostgreSQL confirms `ACTIVE -> DESTROYED == true`. Duplicate/already-destroyed suits and DB errors
-     * NEVER spawn salvage drops.
+     * Testable DB-confirmed permadeath salvage coordinator (`C-4`, `BUG-04`, `INV-DEATH-LOOT-ONCE`, `INV-THR-001 ~ 002`).
+     * Executes [destroyInDb] asynchronously on [scope] with bounded exponential-backoff retry for transient
+     * DB/pool errors and invokes [onConfirmedSalvage] ONLY when PostgreSQL confirms `ACTIVE -> DESTROYED == true`.
+     * Duplicate/already-destroyed suits and exhausted DB errors NEVER spawn salvage drops.
      */
     fun launchDbConfirmedSalvage(
         suitUuid: UUID,
@@ -148,15 +233,24 @@ object SuitDeathListener {
         onConfirmedSalvage: (DeathSalvagePlan) -> Unit,
         onDuplicateBlocked: () -> Unit = {},
         onDbFailure: (Exception) -> Unit = {},
-        onConfirmedOnIo: (suspend (DeathSalvagePlan) -> Boolean)? = null
+        onConfirmedOnIo: (suspend (DeathSalvagePlan) -> Boolean)? = null,
+        maxDbAttempts: Int = DEFAULT_DB_RETRY_ATTEMPTS,
+        retryBaseDelayMs: Long = DEFAULT_DB_RETRY_BASE_DELAY_MS
     ): Job = scope.launch {
         val transitioned = try {
-            destroyInDb()
+            retryIoOp(
+                maxAttempts = maxDbAttempts,
+                baseDelayMs = retryBaseDelayMs,
+                operationLabel = "destroySuitOnDeath(suitUuid=$suitUuid)"
+            ) {
+                destroyInDb()
+            }
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Exception) {
             SuitCoreRuntime.logger.error(
-                "CRITICAL: Failed DB permadeath transition for suitUuid={}, owner={}, cause={}; salvage withheld to prevent dupe laundering (armorSlots={}, recoverableParts={})",
+                "CRITICAL: Failed DB permadeath transition after {} attempt(s) for suitUuid={}, owner={}, cause={}; salvage withheld to prevent dupe laundering (armorSlots={}, recoverableParts={})",
+                maxDbAttempts.coerceAtLeast(1),
                 suitUuid,
                 playerUuid,
                 cause,
@@ -242,6 +336,7 @@ object SuitDeathListener {
         val cause = damageSource.msgId
         val deathLevel = entity.level()
         val deathPos = entity.position()
+        val deathBlockPos = BlockPos.containing(deathPos)
         val server = deathLevel.server
         val keepInventory = deathLevel.gameRules.get(GameRules.KEEP_INVENTORY)
 
@@ -256,66 +351,62 @@ object SuitDeathListener {
         val dropRate = DynamicParameterRegistry.snapshot().deathPartDropRate
         val salvagePlan = computeSalvagePlan(carrier = carrier, partDropRate = dropRate)
 
-        val handle = DatabaseManager.handleOrNull()
-        if (handle == null) {
-            SuitCoreRuntime.logger.error(
-                "CRITICAL: Database unavailable during confirmed suit death for suitUuid={}, owner={}, cause={}; salvage withheld (armorSlots={}, recoverableParts={})",
-                suitUuid,
-                playerUuid,
-                cause,
-                salvagePlan.armorSnbts.keys.joinToString(","),
-                salvagePlan.recoverableParts.joinToString(",") { it.partId }
-            )
-            return
-        }
-
-        val service = SuitService(handle)
-        val armoryService = SuitArmoryService(handle)
         launchDbConfirmedSalvage(
             suitUuid = suitUuid,
             playerUuid = playerUuid,
             cause = cause,
             salvagePlan = salvagePlan,
             scope = SuitCoreRuntime.ioScope,
-            destroyInDb = { service.destroySuitOnDeath(suitUuid, playerUuid, cause) },
+            destroyInDb = {
+                val handle = DatabaseManager.handleOrNull()
+                    ?: throw IllegalStateException("Database unavailable during confirmed suit death")
+                SuitService(handle).destroySuitOnDeath(suitUuid, playerUuid, cause)
+            },
             executeOnServer = { task -> server.execute(task) },
             onConfirmedOnIo = { confirmedPlan ->
                 if (!keepInventory && !SuitCoreRuntime.isShuttingDown) {
                     true
                 } else {
-                    val entries = buildList<ArmoryDeliveryItemEntry> {
-                        confirmedPlan.armorSnbts.forEach { (slot, snbt) ->
-                            add(ArmoryDeliveryItemEntry.RawItemSnbt(snbt, "사망 회수 갑옷(${slot.name})"))
-                        }
-                        confirmedPlan.recoverableParts.forEach { part ->
-                            add(ArmoryDeliveryItemEntry.PhysicalPart(part, 1))
-                        }
-                    }
-                    if (entries.isNotEmpty()) {
-                        armoryService.createRollbackEscrowDelivery(
-                            ownerUuid = playerUuid,
-                            payload = ArmoryDeliveryPayload(entries),
-                            suitUuid = suitUuid,
-                            packageType = ArmoryDeliveryPackageType.DETACHED_SALVAGE
-                        )
-                    }
-                    SuitCoreRuntime.logger.info(
-                        "Suit permadeath confirmed & salvage persisted to armory_deliveries (keepInventory={}, shuttingDown={}): suitUuid={}, owner={}, cause={}, entries={}",
-                        keepInventory, SuitCoreRuntime.isShuttingDown, suitUuid, playerUuid, cause, entries.size
+                    persistSalvageToArmoryDeliveries(
+                        suitUuid = suitUuid,
+                        playerUuid = playerUuid,
+                        destroyedDisplayName = destroyedDisplayName,
+                        cause = cause,
+                        confirmedPlan = confirmedPlan,
+                        reason = if (keepInventory) "keepInventory" else "shuttingDown",
+                        server = server
                     )
-                    if (!SuitCoreRuntime.isShuttingDown) {
-                        server.execute {
-                            server.playerList.getPlayer(playerUuid)?.sendSystemMessage(
-                                Component.literal(
-                                    "[Suit] 치명적 손상! 장착 중이던 $destroyedDisplayName 코어가 영구 파괴되었으며, 갑옷·회수 부품 ${entries.size}개가 /suit claim 보관함으로 보존되었습니다."
-                                ).withStyle(ChatFormatting.YELLOW)
-                            )
-                        }
-                    }
                     false
                 }
             },
             onConfirmedSalvage = { confirmedPlan ->
+                // BUG-04: Re-check shutdown & loaded chunk on server thread before spawning world ItemEntities.
+                // If shutdown started or the death chunk unloaded in the async gap, persist to armory_deliveries instead.
+                if (SuitCoreRuntime.isShuttingDown || !deathLevel.isLoaded(deathBlockPos)) {
+                    val reason = if (SuitCoreRuntime.isShuttingDown) "shutdownRace" else "chunkUnloaded"
+                    SuitCoreRuntime.ioScope.launch {
+                        try {
+                            persistSalvageToArmoryDeliveries(
+                                suitUuid = suitUuid,
+                                playerUuid = playerUuid,
+                                destroyedDisplayName = destroyedDisplayName,
+                                cause = cause,
+                                confirmedPlan = confirmedPlan,
+                                reason = reason,
+                                server = server
+                            )
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (ex: Exception) {
+                            SuitCoreRuntime.logger.error(
+                                "CRITICAL: Failed fallback salvage persistence (reason={}) for suitUuid={}, owner={}",
+                                reason, suitUuid, playerUuid, ex
+                            )
+                        }
+                    }
+                    return@launchDbConfirmedSalvage
+                }
+
                 val drops = materializeSalvagePlan(confirmedPlan, deathLevel.registryAccess())
                 var droppedSalvageCount = 0
                 var vanishedCount = 0

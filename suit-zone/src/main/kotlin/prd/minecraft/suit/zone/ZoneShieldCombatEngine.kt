@@ -3,8 +3,7 @@ package prd.minecraft.suit.zone
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Lock-free 20 TPS Protoss Plasma Shield runtime engine (`ADR-016`, `INV-THR-001`, `INV-ZONE-004`).
@@ -12,29 +11,31 @@ import java.util.concurrent.atomic.AtomicLong
  * - Evaluates and deducts live Shield HP strictly in memory on the server thread (zero DB I/O).
  * - Never auto-regenerates; restoration happens exclusively via resource-consuming Shield Battery
  *   recharges persisted atomically in PostgreSQL ([ZoneService.rechargeShieldBattery]).
- * - Tracks dirty zones for periodic async DB checkpointing and signals single-shot collapse to
- *   `BREACHED` the instant HP crosses `> 0 -> 0`.
+ * - Packs `(hp, maxHp, invulnerable, epoch, dirty, collapsePending)` in a single immutable
+ *   [ShieldLiveTuple] inside an [AtomicReference] so hits, recharges, snapshot syncs, and checkpoint
+ *   drains transition atomically via CAS with zero torn reads (`BUG-02`).
  */
 class ZoneShieldCombatEngine(
     private val snapshotCache: ZoneSnapshotCache
 ) {
-    private data class LiveShieldState(
-        val hp: AtomicLong,
-        @Volatile var maxHp: Long,
-        @Volatile var invulnerable: Boolean,
-        @Volatile var epoch: Long = 0L,
-        val dirty: AtomicBoolean = AtomicBoolean(false),
-        val collapsePending: AtomicBoolean = AtomicBoolean(false)
+    private data class ShieldLiveTuple(
+        val hp: Long,
+        val maxHp: Long,
+        val invulnerable: Boolean,
+        val epoch: Long = 0L,
+        val dirty: Boolean = false,
+        val collapsePending: Boolean = false
     )
 
-    private val liveStates = ConcurrentHashMap<UUID, LiveShieldState>()
+    private val liveStates = ConcurrentHashMap<UUID, AtomicReference<ShieldLiveTuple>>()
 
     /**
      * Resolves the shield-bearing root zone for [zone] (subzones share their parent ship/outpost's dome).
      */
     fun resolveShieldRoot(zone: ZoneRecord, snapshot: ZoneSnapshot): ZoneRecord {
+        if (zone.parentZoneId == null) return zone
         var cur = zone
-        val visited = HashSet<UUID>()
+        val visited = HashSet<UUID>(4)
         visited.add(cur.zoneId)
         while (cur.parentZoneId != null) {
             val parent = snapshot.zonesById[cur.parentZoneId] ?: break
@@ -45,7 +46,7 @@ class ZoneShieldCombatEngine(
     }
 
     /**
-     * Synchronizes newly loaded DB snapshot schedules into live shield state.
+     * Synchronizes newly loaded DB snapshot schedules into live shield state via atomic CAS (`BUG-02`).
      * - If DB `shieldEpoch` advanced beyond live `epoch`, adopts the authoritative DB HP & epoch (`C-08`).
      * - Within the same epoch, preserves lower in-memory HP if a local combat tick is dirty.
      */
@@ -53,28 +54,53 @@ class ZoneShieldCombatEngine(
         val validIds = snapshot.shieldSchedulesByZone.keys
         liveStates.keys.removeIf { it !in validIds }
         for ((zoneId, schedule) in snapshot.shieldSchedulesByZone) {
-            val existing = liveStates[zoneId]
-            if (existing == null) {
-                liveStates[zoneId] = LiveShieldState(
-                    hp = AtomicLong(schedule.shieldHp.coerceIn(0L, schedule.shieldMaxHp)),
-                    maxHp = schedule.shieldMaxHp,
+            val safeMax = schedule.shieldMaxHp.coerceAtLeast(0L)
+            val dbHp = schedule.shieldHp.coerceIn(0L, safeMax)
+            val ref = liveStates[zoneId]
+            if (ref == null) {
+                val created = ShieldLiveTuple(
+                    hp = dbHp,
+                    maxHp = safeMax,
                     invulnerable = schedule.shieldInvulnerable,
                     epoch = schedule.shieldEpoch
                 )
-            } else {
-                existing.maxHp = schedule.shieldMaxHp
-                existing.invulnerable = schedule.shieldInvulnerable
-                if (schedule.shieldEpoch > existing.epoch) {
-                    existing.epoch = schedule.shieldEpoch
-                    existing.hp.set(schedule.shieldHp.coerceIn(0L, schedule.shieldMaxHp))
-                    existing.dirty.set(false)
-                    existing.collapsePending.set(false)
-                } else if (!existing.dirty.get() && !existing.collapsePending.get()) {
-                    existing.hp.set(schedule.shieldHp.coerceIn(0L, schedule.shieldMaxHp))
-                } else {
-                    // Clamp if maxHp was reduced by admin config
-                    existing.hp.updateAndGet { cur -> cur.coerceIn(0L, schedule.shieldMaxHp) }
+                val raced = liveStates.putIfAbsent(zoneId, AtomicReference(created))
+                if (raced != null) {
+                    applySnapshotCas(raced, dbHp, safeMax, schedule.shieldInvulnerable, schedule.shieldEpoch)
                 }
+            } else {
+                applySnapshotCas(ref, dbHp, safeMax, schedule.shieldInvulnerable, schedule.shieldEpoch)
+            }
+        }
+    }
+
+    private fun applySnapshotCas(
+        ref: AtomicReference<ShieldLiveTuple>,
+        dbHp: Long,
+        safeMax: Long,
+        invulnerable: Boolean,
+        scheduleEpoch: Long
+    ) {
+        ref.updateAndGet { cur ->
+            when {
+                scheduleEpoch > cur.epoch -> ShieldLiveTuple(
+                    hp = dbHp,
+                    maxHp = safeMax,
+                    invulnerable = invulnerable,
+                    epoch = scheduleEpoch,
+                    dirty = false,
+                    collapsePending = false
+                )
+                scheduleEpoch == cur.epoch && !cur.dirty && !cur.collapsePending -> cur.copy(
+                    hp = dbHp,
+                    maxHp = safeMax,
+                    invulnerable = invulnerable
+                )
+                else -> cur.copy(
+                    hp = cur.hp.coerceIn(0L, safeMax),
+                    maxHp = safeMax,
+                    invulnerable = invulnerable
+                )
             }
         }
     }
@@ -89,27 +115,28 @@ class ZoneShieldCombatEngine(
         invulnerable: Boolean = false,
         newEpoch: Long? = null
     ) {
-        val clamped = newHp.coerceIn(0L, maxHp.coerceAtLeast(0L))
-        liveStates.compute(zoneId) { _, existing ->
-            if (existing == null) {
-                LiveShieldState(AtomicLong(clamped), maxHp, invulnerable, epoch = newEpoch ?: 0L)
-            } else {
-                existing.maxHp = maxHp
-                existing.invulnerable = invulnerable
-                if (newEpoch != null && newEpoch >= existing.epoch) {
-                    existing.epoch = newEpoch
-                }
-                existing.hp.set(clamped)
-                existing.dirty.set(false)
-                existing.collapsePending.set(false)
-                existing
-            }
+        val safeMax = maxHp.coerceAtLeast(0L)
+        val clamped = newHp.coerceIn(0L, safeMax)
+        val ref = liveStates.computeIfAbsent(zoneId) {
+            AtomicReference(ShieldLiveTuple(clamped, safeMax, invulnerable, epoch = newEpoch ?: 0L))
+        }
+        ref.updateAndGet { cur ->
+            val nextEpoch = if (newEpoch != null && newEpoch >= cur.epoch) newEpoch else cur.epoch
+            ShieldLiveTuple(
+                hp = clamped,
+                maxHp = safeMax,
+                invulnerable = invulnerable,
+                epoch = nextEpoch,
+                dirty = false,
+                collapsePending = false
+            )
         }
     }
 
     /**
-     * Applies an additive HP delta from a paid Shield Battery recharge (`C-08`) so combat hits absorbed
-     * concurrently during the DB recharge transaction are NEVER silently erased by `hp.set(...)`.
+     * Applies an additive HP delta from a paid Shield Battery recharge (`C-08`, `BUG-02`).
+     * Epoch-idempotent: if `cur.epoch >= newEpoch` (e.g. already applied by [syncFromSnapshot]), skips the
+     * delta so paid HP is NEVER double-credited; otherwise updates `(hp, epoch, dirty)` atomically in one CAS.
      */
     fun applyRechargeDelta(
         zoneId: UUID,
@@ -120,26 +147,57 @@ class ZoneShieldCombatEngine(
     ) {
         val safeMax = maxHp.coerceAtLeast(0L)
         val safeDelta = addedHp.coerceAtLeast(0L)
-        liveStates.compute(zoneId) { _, existing ->
-            if (existing == null) {
-                LiveShieldState(AtomicLong(safeDelta.coerceIn(0L, safeMax)), safeMax, invulnerable, epoch = newEpoch)
+        val initial = ShieldLiveTuple(
+            hp = safeDelta.coerceIn(0L, safeMax),
+            maxHp = safeMax,
+            invulnerable = invulnerable,
+            epoch = newEpoch,
+            dirty = false,
+            collapsePending = false
+        )
+        val existing = liveStates.putIfAbsent(zoneId, AtomicReference(initial)) ?: return
+        existing.updateAndGet { cur ->
+            if (cur.epoch >= newEpoch) {
+                // Already reflected at or beyond this epoch (idempotency guard against snapshot-vs-callback double credit).
+                cur.copy(
+                    hp = cur.hp.coerceIn(0L, safeMax),
+                    maxHp = safeMax,
+                    invulnerable = invulnerable
+                )
             } else {
-                existing.maxHp = safeMax
-                existing.invulnerable = invulnerable
-                if (newEpoch > existing.epoch) {
-                    existing.epoch = newEpoch
-                }
-                val updated = existing.hp.updateAndGet { cur ->
-                    (cur + safeDelta).coerceIn(0L, safeMax)
-                }
-                if (updated > 0L) {
-                    existing.collapsePending.set(false)
-                }
-                // Mark dirty so if concurrent hits occurred during the DB TX, the next checkpoint under newEpoch
-                // monotonically reconciles DB HP downward without ever clobbering the recharge.
-                existing.dirty.set(true)
-                existing
+                val updatedHp = (cur.hp + safeDelta).coerceIn(0L, safeMax)
+                ShieldLiveTuple(
+                    hp = updatedHp,
+                    maxHp = safeMax,
+                    invulnerable = invulnerable,
+                    epoch = newEpoch,
+                    dirty = true,
+                    collapsePending = if (updatedHp > 0L) false else cur.collapsePending
+                )
             }
+        }
+    }
+
+    /**
+     * Restores `dirty = true` when an async DB checkpoint persistence fails (`BUG-02`), so combat damage
+     * is retried on the next flush instead of being silently lost. Skips stale epochs superseded by newer writes.
+     */
+    fun restoreDirty(zoneId: UUID, expectedEpoch: Long? = null) {
+        val ref = liveStates[zoneId] ?: return
+        ref.updateAndGet { cur ->
+            if (cur.dirty) {
+                cur
+            } else if (expectedEpoch != null && cur.epoch != expectedEpoch) {
+                cur
+            } else {
+                cur.copy(dirty = true)
+            }
+        }
+    }
+
+    fun restoreDirtyCheckpoints(checkpoints: Map<UUID, ShieldCheckpoint>) {
+        for ((zoneId, cp) in checkpoints) {
+            restoreDirty(zoneId, cp.epoch)
         }
     }
 
@@ -148,7 +206,9 @@ class ZoneShieldCombatEngine(
      * so a 0-HP shield can NEVER stay permanently stuck in `SHIELD_ENGAGED`.
      */
     fun markCollapseFailed(zoneId: UUID) {
-        liveStates[zoneId]?.collapsePending?.set(false)
+        liveStates[zoneId]?.updateAndGet { cur ->
+            if (cur.collapsePending) cur.copy(collapsePending = false) else cur
+        }
     }
 
     /**
@@ -161,17 +221,24 @@ class ZoneShieldCombatEngine(
     ): List<ZoneRecord> {
         val snapshot = snapshotCache.snapshot()
         val stuck = mutableListOf<ZoneRecord>()
-        for ((zoneId, state) in liveStates) {
-            if (state.invulnerable || state.maxHp <= 0L) continue
-            if (state.hp.get() > 0L) continue
+        for ((zoneId, ref) in liveStates) {
+            val cur = ref.get()
+            if (cur.invulnerable || cur.maxHp <= 0L || cur.hp > 0L) continue
             val zone = snapshot.zonesById[zoneId] ?: continue
             val effective = evaluator.effectiveOperationalState(zone, snapshot, now)
             if (effective != ZoneOperationalState.SHIELD_ENGAGED && effective != ZoneOperationalState.DUEL_COMBAT) {
-                state.collapsePending.set(false)
+                if (cur.collapsePending) {
+                    ref.updateAndGet { t -> if (t.collapsePending) t.copy(collapsePending = false) else t }
+                }
                 continue
             }
-            if (state.collapsePending.compareAndSet(false, true)) {
-                stuck.add(zone)
+            while (true) {
+                val latest = ref.get()
+                if (latest.invulnerable || latest.maxHp <= 0L || latest.hp > 0L || latest.collapsePending) break
+                if (ref.compareAndSet(latest, latest.copy(collapsePending = true))) {
+                    stuck.add(zone)
+                    break
+                }
             }
         }
         return stuck
@@ -179,19 +246,19 @@ class ZoneShieldCombatEngine(
 
     fun currentHp(zoneId: UUID): Long {
         val live = liveStates[zoneId]
-        if (live != null) return live.hp.get()
+        if (live != null) return live.get().hp
         return snapshotCache.snapshot().shieldSchedulesByZone[zoneId]?.shieldHp ?: 0L
     }
 
     fun currentEpoch(zoneId: UUID): Long {
         val live = liveStates[zoneId]
-        if (live != null) return live.epoch
+        if (live != null) return live.get().epoch
         return snapshotCache.snapshot().shieldSchedulesByZone[zoneId]?.shieldEpoch ?: 0L
     }
 
     fun maxHp(zoneId: UUID): Long {
         val live = liveStates[zoneId]
-        if (live != null) return live.maxHp
+        if (live != null) return live.get().maxHp
         return snapshotCache.snapshot().shieldSchedulesByZone[zoneId]?.shieldMaxHp ?: 0L
     }
 
@@ -219,53 +286,58 @@ class ZoneShieldCombatEngine(
             return ShieldImpactResult(false, root, 0L, currentHp(root.zoneId), schedule.shieldMaxHp, false)
         }
 
-        val live = liveStates.computeIfAbsent(root.zoneId) {
-            LiveShieldState(
-                hp = AtomicLong(schedule.shieldHp.coerceIn(0L, schedule.shieldMaxHp)),
-                maxHp = schedule.shieldMaxHp,
-                invulnerable = schedule.shieldInvulnerable,
-                epoch = schedule.shieldEpoch
+        val ref = liveStates.computeIfAbsent(root.zoneId) {
+            val safeMax = schedule.shieldMaxHp.coerceAtLeast(0L)
+            AtomicReference(
+                ShieldLiveTuple(
+                    hp = schedule.shieldHp.coerceIn(0L, safeMax),
+                    maxHp = safeMax,
+                    invulnerable = schedule.shieldInvulnerable,
+                    epoch = schedule.shieldEpoch
+                )
             )
         }
 
-        if (live.invulnerable || live.maxHp <= 0L) {
-            return ShieldImpactResult(true, root, 0L, live.hp.get(), live.maxHp, false)
-        }
-
         val dmg = ZoneShieldEvaluator.effectiveShieldDamage(rawDamage, kind)
-        if (dmg <= 0L) {
-            return ShieldImpactResult(true, root, 0L, live.hp.get(), live.maxHp, false)
+        while (true) {
+            val cur = ref.get()
+            if (cur.invulnerable || cur.maxHp <= 0L || dmg <= 0L) {
+                return ShieldImpactResult(true, root, 0L, cur.hp, cur.maxHp, false)
+            }
+            val nextHp = (cur.hp - dmg).coerceAtLeast(0L)
+            val actualDealt = (cur.hp - nextHp).coerceAtLeast(0L)
+            val collapsed = nextHp == 0L && !cur.collapsePending
+            val next = cur.copy(
+                hp = nextHp,
+                dirty = cur.dirty || actualDealt > 0L,
+                collapsePending = cur.collapsePending || collapsed
+            )
+            if (ref.compareAndSet(cur, next)) {
+                return ShieldImpactResult(
+                    absorbed = true,
+                    zone = root,
+                    damageDealt = actualDealt,
+                    remainingHp = nextHp,
+                    maxHp = next.maxHp,
+                    collapsedToBreached = collapsed
+                )
+            }
         }
-
-        var prevHp = 0L
-        val nextHp = live.hp.updateAndGet { cur ->
-            prevHp = cur
-            (cur - dmg).coerceAtLeast(0L)
-        }
-        val actualDealt = (prevHp - nextHp).coerceAtLeast(0L)
-        if (actualDealt > 0L) {
-            live.dirty.set(true)
-        }
-
-        val collapsed = nextHp == 0L && live.collapsePending.compareAndSet(false, true)
-        return ShieldImpactResult(
-            absorbed = true,
-            zone = root,
-            damageDealt = actualDealt,
-            remainingHp = nextHp,
-            maxHp = live.maxHp,
-            collapsedToBreached = collapsed
-        )
     }
 
     /**
-     * Drains all zones whose live HP changed since the last DB checkpoint along with their monotonic `epoch` (`C-08`).
+     * Atomically drains all dirty zones along with their consistent `(hp, epoch)` snapshot (`C-08`, `BUG-02`).
      */
     fun drainDirtyCheckpointsWithEpoch(): Map<UUID, ShieldCheckpoint> {
         val out = LinkedHashMap<UUID, ShieldCheckpoint>()
-        for ((zoneId, state) in liveStates) {
-            if (state.dirty.compareAndSet(true, false)) {
-                out[zoneId] = ShieldCheckpoint(hp = state.hp.get(), epoch = state.epoch)
+        for ((zoneId, ref) in liveStates) {
+            while (true) {
+                val cur = ref.get()
+                if (!cur.dirty) break
+                if (ref.compareAndSet(cur, cur.copy(dirty = false))) {
+                    out[zoneId] = ShieldCheckpoint(hp = cur.hp, epoch = cur.epoch)
+                    break
+                }
             }
         }
         return out

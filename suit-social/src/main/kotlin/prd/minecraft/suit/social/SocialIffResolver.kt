@@ -34,73 +34,24 @@ class SocialIffResolver(
 
         val actorOwnGuild = socialSnapshot.guildIdOf(actorUuid)
         val targetOwnGuild = socialSnapshot.guildIdOf(targetUuid)
-        val actorMercs = socialSnapshot.mercenaryByUser[actorUuid]
-        val targetMercs = socialSnapshot.mercenaryByUser[targetUuid]
+        val actorMercs = socialSnapshot.mercenaryExpiresByUser[actorUuid]
+        val targetMercs = socialSnapshot.mercenaryExpiresByUser[targetUuid]
 
-        var sameGuildOrMerc = false
-        var sawAlly = false
-        var sawWar = false
-        var sawHostile = false
-
-        // O-01: Zero-allocation fast path for the common case (neither player holds active mercenary contracts).
-        if (actorMercs == null && targetMercs == null) {
+        // OPT-03: Use Int bitmask instead of local-function captured vars (eliminates 4x Ref$BooleanRef allocations).
+        val flags = if (actorMercs == null && targetMercs == null) {
             if (actorOwnGuild != null && targetOwnGuild != null) {
-                if (actorOwnGuild == targetOwnGuild) {
-                    sameGuildOrMerc = true
-                } else {
-                    when (socialSnapshot.diplomacyBetween(actorOwnGuild, targetOwnGuild)) {
-                        DiplomacyStatus.ALLY -> sawAlly = true
-                        DiplomacyStatus.WAR -> sawWar = true
-                        DiplomacyStatus.HOSTILE -> sawHostile = true
-                        DiplomacyStatus.NEUTRAL -> Unit
-                    }
-                }
+                compareGuildPair(socialSnapshot, actorOwnGuild, targetOwnGuild)
+            } else {
+                0
             }
         } else {
-            // Zero-allocation mercenary comparison loop (no intermediate HashSet/SingletonSet allocations).
-            fun comparePair(ag: UUID, tg: UUID) {
-                if (ag == tg) {
-                    sameGuildOrMerc = true
-                } else {
-                    when (socialSnapshot.diplomacyBetween(ag, tg)) {
-                        DiplomacyStatus.ALLY -> sawAlly = true
-                        DiplomacyStatus.WAR -> sawWar = true
-                        DiplomacyStatus.HOSTILE -> sawHostile = true
-                        DiplomacyStatus.NEUTRAL -> Unit
-                    }
-                }
-            }
-
-            fun compareAgainstTarget(ag: UUID) {
-                if (sawWar) return
-                if (targetOwnGuild != null) {
-                    comparePair(ag, targetOwnGuild)
-                    if (sawWar) return
-                }
-                if (targetMercs != null) {
-                    for (j in 0 until targetMercs.size) {
-                        val tw = targetMercs[j]
-                        if (tw.isActiveAt(now)) {
-                            comparePair(ag, tw.employerGuildId)
-                            if (sawWar) return
-                        }
-                    }
-                }
-            }
-
-            if (actorOwnGuild != null) {
-                compareAgainstTarget(actorOwnGuild)
-            }
-            if (!sawWar && actorMercs != null) {
-                for (i in 0 until actorMercs.size) {
-                    val aw = actorMercs[i]
-                    if (aw.isActiveAt(now)) {
-                        compareAgainstTarget(aw.employerGuildId)
-                        if (sawWar) break
-                    }
-                }
-            }
+            evaluateAffiliations(socialSnapshot, actorOwnGuild, actorMercs, targetOwnGuild, targetMercs, now)
         }
+
+        val sawWar = (flags and FLAG_WAR) != 0
+        val sameGuildOrMerc = (flags and FLAG_SAME) != 0
+        val sawAlly = (flags and FLAG_ALLY) != 0
+        val sawHostile = (flags and FLAG_HOSTILE) != 0
 
         // Guild/mercenary/allied zone friendliness is independent of temporary party membership.
         // H-04: If dual affiliation introduces a WAR conflict, withhold BOTH sameGuildOrMerc and ALLY protection
@@ -144,7 +95,93 @@ class SocialIffResolver(
         }
     }
 
+    /**
+     * Returns true if [playerUuid] (via own guild OR any active mercenary employer guild) is the same guild
+     * or `ALLY` with [guildId], without any `WAR` conflict across affiliated guilds (`BUG-08`).
+     */
+    fun isFriendlyToGuild(playerUuid: UUID, guildId: UUID, now: Instant = Instant.now()): Boolean {
+        val socialSnapshot = snapshotCache.snapshot()
+        var flags = 0
+        val ownGuild = socialSnapshot.guildIdOf(playerUuid)
+        if (ownGuild != null) {
+            flags = flags or compareGuildPair(socialSnapshot, ownGuild, guildId)
+            if ((flags and FLAG_WAR) != 0) return false
+        }
+        val mercs = socialSnapshot.mercenaryExpiresByUser[playerUuid]
+        if (mercs != null) {
+            for ((employerGuildId, expiresAt) in mercs) {
+                if (now.isBefore(expiresAt)) {
+                    flags = flags or compareGuildPair(socialSnapshot, employerGuildId, guildId)
+                    if ((flags and FLAG_WAR) != 0) return false
+                }
+            }
+        }
+        return (flags and (FLAG_SAME or FLAG_ALLY)) != 0
+    }
+
+    private fun compareGuildPair(socialSnapshot: SocialSnapshot, ag: UUID, tg: UUID): Int {
+        if (ag == tg) return FLAG_SAME
+        return when (socialSnapshot.diplomacyBetween(ag, tg)) {
+            DiplomacyStatus.ALLY -> FLAG_ALLY
+            DiplomacyStatus.WAR -> FLAG_WAR
+            DiplomacyStatus.HOSTILE -> FLAG_HOSTILE
+            DiplomacyStatus.NEUTRAL -> 0
+        }
+    }
+
+    private fun compareGuildAgainstTarget(
+        socialSnapshot: SocialSnapshot,
+        ag: UUID,
+        targetOwnGuild: UUID?,
+        targetMercs: Map<UUID, Instant>?,
+        now: Instant
+    ): Int {
+        var flags = 0
+        if (targetOwnGuild != null) {
+            flags = flags or compareGuildPair(socialSnapshot, ag, targetOwnGuild)
+            if ((flags and FLAG_WAR) != 0) return flags
+        }
+        if (targetMercs != null) {
+            for ((employerGuildId, expiresAt) in targetMercs) {
+                if (now.isBefore(expiresAt)) {
+                    flags = flags or compareGuildPair(socialSnapshot, ag, employerGuildId)
+                    if ((flags and FLAG_WAR) != 0) return flags
+                }
+            }
+        }
+        return flags
+    }
+
+    private fun evaluateAffiliations(
+        socialSnapshot: SocialSnapshot,
+        actorOwnGuild: UUID?,
+        actorMercs: Map<UUID, Instant>?,
+        targetOwnGuild: UUID?,
+        targetMercs: Map<UUID, Instant>?,
+        now: Instant
+    ): Int {
+        var flags = 0
+        if (actorOwnGuild != null) {
+            flags = flags or compareGuildAgainstTarget(socialSnapshot, actorOwnGuild, targetOwnGuild, targetMercs, now)
+            if ((flags and FLAG_WAR) != 0) return flags
+        }
+        if (actorMercs != null) {
+            for ((employerGuildId, expiresAt) in actorMercs) {
+                if (now.isBefore(expiresAt)) {
+                    flags = flags or compareGuildAgainstTarget(socialSnapshot, employerGuildId, targetOwnGuild, targetMercs, now)
+                    if ((flags and FLAG_WAR) != 0) return flags
+                }
+            }
+        }
+        return flags
+    }
+
     companion object {
+        private const val FLAG_SAME: Int = 1
+        private const val FLAG_ALLY: Int = 2
+        private const val FLAG_HOSTILE: Int = 4
+        private const val FLAG_WAR: Int = 8
+
         private val SELF_RESOLUTION = IffResolution(
             relation = IffRelation.SELF,
             friendlyFireBlocked = false,

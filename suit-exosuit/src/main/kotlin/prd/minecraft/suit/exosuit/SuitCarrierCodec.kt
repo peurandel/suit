@@ -264,9 +264,37 @@ object SuitCarrierCodec {
     fun readSuitUuid(stack: ItemStack): UUID? =
         readActiveFromStack(stack)?.identity?.suitUuid
 
+    private class LightCustomDataCacheEntry(
+        val ref: java.lang.ref.WeakReference<CustomData>,
+        val projectionItemId: String?,
+        val identity: SuitCarrierIdentity?
+    )
+
+    private const val LIGHT_CACHE_MASK: Int = 255 // 256-slot direct-mapped lock-free cache
+    private val lightCustomDataCache = java.util.concurrent.atomic.AtomicReferenceArray<LightCustomDataCacheEntry?>(LIGHT_CACHE_MASK + 1)
+
+    private fun readLightCached(customData: CustomData): LightCustomDataCacheEntry {
+        val slot = System.identityHashCode(customData) and LIGHT_CACHE_MASK
+        val existing = lightCustomDataCache.get(slot)
+        if (existing != null && existing.ref.get() === customData) {
+            return existing
+        }
+        val rootTag = customData.copyTag()
+        val identity = readIdentityFromRootTag(rootTag)
+        val projectionId = identity?.projectionItemId ?: readProjectionItemIdFromRootTag(rootTag)
+        val fresh = LightCustomDataCacheEntry(
+            ref = java.lang.ref.WeakReference(customData),
+            projectionItemId = projectionId,
+            identity = identity
+        )
+        lightCustomDataCache.set(slot, fresh)
+        return fresh
+    }
+
     /**
-     * Lightweight Polymer hot-path reader (`O-06`): reads ONLY `suit.identity.projection_item_id`
-     * without parsing `baked_spec`, `runtime_state`, `cipher`, or `loadout_json` (Gson).
+     * Lightweight Polymer hot-path reader (`O-06`, `OPT-01`): reads ONLY `suit.identity.projection_item_id`
+     * without parsing `baked_spec`, `runtime_state`, `cipher`, or `loadout_json` (Gson), and caches per
+     * immutable `CustomData` reference identity (`===`) to avoid repeated `copyTag()` deep copies.
      */
     fun readProjectionItemIdFromRootTag(rootTag: CompoundTag): String? {
         val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return null
@@ -277,12 +305,12 @@ object SuitCarrierCodec {
     fun readProjectionItemId(stack: ItemStack): String? {
         if (stack.isEmpty) return null
         val customData = stack.get(DataComponents.CUSTOM_DATA) ?: return null
-        return readProjectionItemIdFromRootTag(customData.copyTag())
+        return readLightCached(customData).projectionItemId
     }
 
     /**
-     * Lightweight Polymer hot-path reader (`O-06`): reads ONLY `suit.identity` (name, tint, trim)
-     * without parsing `loadout_json` (Gson) or `armor_snapshot`.
+     * Lightweight Polymer hot-path reader (`O-06`, `OPT-01`): reads ONLY `suit.identity` (name, tint, trim)
+     * without parsing `loadout_json` (Gson) or `armor_snapshot`, cached per immutable `CustomData` ref.
      */
     fun readIdentityFromRootTag(rootTag: CompoundTag): SuitCarrierIdentity? {
         val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return null
@@ -314,7 +342,7 @@ object SuitCarrierCodec {
     fun readIdentity(stack: ItemStack): SuitCarrierIdentity? {
         if (stack.isEmpty) return null
         val customData = stack.get(DataComponents.CUSTOM_DATA) ?: return null
-        return readIdentityFromRootTag(customData.copyTag())
+        return readLightCached(customData).identity
     }
 
     fun updateRuntimeState(stack: ItemStack, runtimeState: SuitFlightState): Boolean {

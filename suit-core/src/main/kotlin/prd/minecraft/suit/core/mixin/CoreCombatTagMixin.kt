@@ -29,7 +29,7 @@ abstract class CoreCombatTagMixin {
         cir: CallbackInfoReturnable<Boolean>
     ) {
         if (!cir.returnValue) return
-        val nowMs = System.currentTimeMillis()
+        val nowMs = CombatTagTracker.monotonicMillis()
         val self = this as Any
         val victim = self as? ServerPlayer
         if (victim != null) {

@@ -56,26 +56,33 @@ object StaleDeliveryMonitor {
     val DEFAULT_CHECK_INTERVAL_MS: Long
         get() = DynamicParameterRegistry.snapshot().staleCheckIntervalMs
 
+    const val MIN_CHECK_INTERVAL_MS: Long = 10_000L
+
+    private val lifecycleLock = Any()
     private val activeJob = AtomicReference<Job?>(null)
 
     fun start(
         staleThresholdMinutes: Long? = null,
         checkIntervalMs: Long? = null
     ) {
-        val job = SuitCoreRuntime.ioScope.launch {
-            delay(5_000L)
-            while (isActive) {
-                val threshold = staleThresholdMinutes ?: DEFAULT_STALE_THRESHOLD_MINUTES
-                val interval = checkIntervalMs ?: DEFAULT_CHECK_INTERVAL_MS
-                runCheckOnce(threshold)
-                delay(interval)
+        synchronized(lifecycleLock) {
+            val job = SuitCoreRuntime.ioScope.launch {
+                delay(5_000L)
+                while (isActive) {
+                    val threshold = staleThresholdMinutes ?: DEFAULT_STALE_THRESHOLD_MINUTES
+                    val interval = (checkIntervalMs ?: DEFAULT_CHECK_INTERVAL_MS).coerceAtLeast(MIN_CHECK_INTERVAL_MS)
+                    runCheckOnce(threshold)
+                    delay(interval)
+                }
             }
+            activeJob.getAndSet(job)?.cancel()
         }
-        activeJob.getAndSet(job)?.cancel()
     }
 
     fun stop() {
-        activeJob.getAndSet(null)?.cancel()
+        synchronized(lifecycleLock) {
+            activeJob.getAndSet(null)?.cancel()
+        }
     }
 
     suspend fun runCheckOnce(staleThresholdMinutes: Long = DEFAULT_STALE_THRESHOLD_MINUTES): List<StaleDeliveryEntry> {

@@ -85,27 +85,31 @@ object InventoryDelivery {
         }
 
         var remaining = requestedQuantity
+        var emptyMask = 0L
 
-        // Pass 1: top up existing matching partial stacks.
+        // Pass 1: top up existing matching partial stacks while recording empty slot bitmask.
         for (i in 0 until MAIN_INVENTORY_SIZE) {
-            if (remaining <= 0) break
-            val existing = slots[i] ?: continue
-            if (existing.spec.matches(template) && existing.count < template.maxStackSize) {
+            val existing = slots[i]
+            if (existing == null) {
+                emptyMask = emptyMask or (1L shl i)
+                continue
+            }
+            if (remaining > 0 && existing.spec.matches(template) && existing.count < template.maxStackSize) {
                 val space = template.maxStackSize - existing.count
                 val toAdd = minOf(remaining, space)
                 existing.count += toAdd
                 remaining -= toAdd
+                if (remaining <= 0) break
             }
         }
 
-        // Pass 2: fill empty main slots.
-        for (i in 0 until MAIN_INVENTORY_SIZE) {
-            if (remaining <= 0) break
-            if (slots[i] == null) {
-                val toAdd = minOf(remaining, template.maxStackSize)
-                slots[i] = SlotStack(template, toAdd)
-                remaining -= toAdd
-            }
+        // Pass 2: fill empty main slots directly from bitmask.
+        while (remaining > 0 && emptyMask != 0L) {
+            val i = java.lang.Long.numberOfTrailingZeros(emptyMask)
+            emptyMask = emptyMask and (emptyMask - 1L)
+            val toAdd = minOf(remaining, template.maxStackSize)
+            slots[i] = SlotStack(template, toAdd)
+            remaining -= toAdd
         }
 
         return DeliveryInsertResult(
@@ -134,15 +138,26 @@ object InventoryDelivery {
             "Main inventory must have exactly $MAIN_INVENTORY_SIZE slots, got ${slots.size}"
         }
         require(requestedQuantity > 0) { "requestedQuantity must be positive" }
-        if (countMatching(slots, template) < requestedQuantity) {
+
+        var matched = 0L
+        var matchMask = 0L
+        for (i in 0 until MAIN_INVENTORY_SIZE) {
+            val existing = slots[i] ?: continue
+            if (existing.spec.matches(template)) {
+                matchMask = matchMask or (1L shl i)
+                matched += existing.count
+                if (matched >= requestedQuantity) break
+            }
+        }
+        if (matched < requestedQuantity) {
             return false
         }
 
         var remaining = requestedQuantity
-        for (i in 0 until MAIN_INVENTORY_SIZE) {
-            if (remaining <= 0) break
+        while (remaining > 0 && matchMask != 0L) {
+            val i = java.lang.Long.numberOfTrailingZeros(matchMask)
+            matchMask = matchMask and (matchMask - 1L)
             val existing = slots[i] ?: continue
-            if (!existing.spec.matches(template)) continue
             val toRemove = minOf(remaining, existing.count)
             existing.count -= toRemove
             if (existing.count == 0) {
@@ -190,27 +205,31 @@ object InventoryDelivery {
         }
 
         var remaining = requestedQuantity
+        var emptyMask = 0L
 
-        // Pass 1: top up existing partial stacks with identical item & components (INV-INST-003).
+        // Pass 1: top up existing partial stacks while recording empty slot bitmask (INV-INST-003).
         for (slot in 0 until MAIN_INVENTORY_SIZE) {
-            if (remaining <= 0) break
             val existing = inventory.getItem(slot)
-            if (!existing.isEmpty && ItemStack.isSameItemSameComponents(existing, template) && existing.count < maxStack) {
+            if (existing.isEmpty) {
+                emptyMask = emptyMask or (1L shl slot)
+                continue
+            }
+            if (remaining > 0 && existing.count < maxStack && ItemStack.isSameItemSameComponents(existing, template)) {
                 val space = maxStack - existing.count
                 val toAdd = minOf(remaining, space)
                 existing.grow(toAdd)
                 remaining -= toAdd
+                if (remaining <= 0) break
             }
         }
 
-        // Pass 2: place into empty main inventory slots (0..35).
-        for (slot in 0 until MAIN_INVENTORY_SIZE) {
-            if (remaining <= 0) break
-            if (inventory.getItem(slot).isEmpty) {
-                val toAdd = minOf(remaining, maxStack)
-                inventory.setItem(slot, template.copyWithCount(toAdd))
-                remaining -= toAdd
-            }
+        // Pass 2: place into empty main inventory slots (0..35) directly from bitmask.
+        while (remaining > 0 && emptyMask != 0L) {
+            val slot = java.lang.Long.numberOfTrailingZeros(emptyMask)
+            emptyMask = emptyMask and (emptyMask - 1L)
+            val toAdd = minOf(remaining, maxStack)
+            inventory.setItem(slot, template.copyWithCount(toAdd))
+            remaining -= toAdd
         }
 
         val inserted = requestedQuantity - remaining
@@ -238,15 +257,28 @@ object InventoryDelivery {
 
     fun removeExact(inventory: Inventory, template: ItemStack, requestedQuantity: Int): Boolean {
         require(requestedQuantity > 0) { "requestedQuantity must be positive" }
-        if (template.isEmpty || countMatching(inventory, template) < requestedQuantity) {
+        if (template.isEmpty) return false
+
+        var matched = 0L
+        var matchMask = 0L
+        for (slot in 0 until MAIN_INVENTORY_SIZE) {
+            val existing = inventory.getItem(slot)
+            if (!existing.isEmpty && ItemStack.isSameItemSameComponents(existing, template)) {
+                matchMask = matchMask or (1L shl slot)
+                matched += existing.count
+                if (matched >= requestedQuantity) break
+            }
+        }
+        if (matched < requestedQuantity) {
             return false
         }
 
         var remaining = requestedQuantity
-        for (slot in 0 until MAIN_INVENTORY_SIZE) {
-            if (remaining <= 0) break
+        while (remaining > 0 && matchMask != 0L) {
+            val slot = java.lang.Long.numberOfTrailingZeros(matchMask)
+            matchMask = matchMask and (matchMask - 1L)
             val existing = inventory.getItem(slot)
-            if (existing.isEmpty || !ItemStack.isSameItemSameComponents(existing, template)) continue
+            if (existing.isEmpty) continue
             val toRemove = minOf(remaining, existing.count)
             existing.shrink(toRemove)
             if (existing.isEmpty) {
