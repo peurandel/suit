@@ -7,6 +7,12 @@ import net.minecraft.core.Direction
 import net.minecraft.core.component.DataComponents
 import net.minecraft.gametest.framework.GameTestHelper
 import net.minecraft.network.chat.Component
+import net.minecraft.server.level.ServerPlayer
+import net.minecraft.world.InteractionHand
+import net.minecraft.world.InteractionResult
+import net.minecraft.world.entity.EntityTypes
+import net.minecraft.world.entity.item.ItemEntity
+import net.minecraft.world.entity.vehicle.minecart.MinecartHopper
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.BundleContents
@@ -16,8 +22,12 @@ import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.DispenserBlock
 import net.minecraft.world.level.block.entity.ChestBlockEntity
 import net.minecraft.world.level.block.entity.DispenserBlockEntity
+import net.minecraft.world.level.block.entity.DropperBlockEntity
 import net.minecraft.world.level.block.entity.HopperBlockEntity
 import net.minecraft.world.level.block.piston.PistonBaseBlock
+import net.minecraft.world.phys.BlockHitResult
+import net.minecraft.world.phys.Vec3
+import net.fabricmc.fabric.api.event.player.UseBlockCallback
 import org.spongepowered.asm.mixin.MixinEnvironment
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.combat.CombatTagTracker
@@ -40,13 +50,14 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Headless Minecraft 26.3 Server GameTest & 25-Mixin regression suite (`ADR-020` M2).
+ * Headless Minecraft 26.3 Server GameTest & 27-Mixin regression suite (`ADR-020` M2, `AUD-45`, `AUD-46`).
  *
  * Runs without a client or external server via `./gradlew :suit-integration-tests:runGameTest`:
- * - Audits all 25 Mixins (`suit-core` 1 + `suit-zone` 19 + `suit-exosuit` 5) via [MixinEnvironment.audit]
- *   to catch any target/injection breakage during future Minecraft upgrades (`26.3 -> 27.x` in M5).
+ * - Audits all 27 Mixins (`suit-core` 1 + `suit-zone` 20 + `suit-combat` 1 + `suit-exosuit` 5) via [MixinEnvironment.audit]
+ *   and verifies all 12 standalone Fabric JAR modules are loaded in topological order.
  * - Exercises live 20 TPS server tick + world Mixin behavior across pistons, explosions, fluids,
- *   hoppers, dispensers, falling blocks, combat tags, and exosuit carrier items.
+ *   hoppers, minecart hoppers, droppers, fire, lava, dispensers, falling blocks, UseBlock OFF_HAND,
+ *   CoreCombatTagMixin, CombatBallisticIframeMixin, and exosuit carrier items.
  */
 class SuitMixinRegressionGameTest {
 
@@ -114,11 +125,11 @@ class SuitMixinRegressionGameTest {
     }
 
     @GameTest(maxTicks = 20)
-    fun auditAll25MixinsAndModules(helper: GameTestHelper) {
-        // 1. Force Sponge Mixin to transform & verify EVERY Mixin across all 8 mods (defaultRequire = 1)
+    fun auditAll27MixinsAnd12Modules(helper: GameTestHelper) {
+        // 1. Force Sponge Mixin to transform & verify EVERY Mixin across all 12 mods (defaultRequire = 1)
         MixinEnvironment.getCurrentEnvironment().audit()
 
-        // 2. Verify all 8 standalone Fabric modules are loaded and registered in topological order
+        // 2. Verify all 12 standalone Fabric modules are loaded and registered in topological order (AUD-45)
         val expectedMods = listOf(
             "suit-core",
             "suit-social",
@@ -129,7 +140,9 @@ class SuitMixinRegressionGameTest {
             "suit-vessel-core",
             "suit-mothership",
             "suit-research",
-            "suit-exosuit"
+            "suit-news-quest",
+            "suit-exosuit",
+            "suit-guild-ships"
         )
         val loader = FabricLoader.getInstance()
         for (modId in expectedMods) {
@@ -319,12 +332,21 @@ class SuitMixinRegressionGameTest {
 
     @GameTest(maxTicks = 20)
     fun coreCombatTagAndExosuitCarrierLiveServerCheck(helper: GameTestHelper) {
-        val player = helper.makeMockServerPlayerInLevel()
+        val player = mockConnectedServerPlayer(helper)
+        val targetMob = helper.spawn(EntityTypes.ZOMBIE, BlockPos(2, 2, 2))
+        CombatTagTracker.clearPlayer(player.uuid)
+        val level = helper.level
+        // AUD-46: Exercise live CoreCombatTagMixin via real LivingEntity.hurtServer
+        val hurtLanded = targetMob.hurtServer(level, level.damageSources().playerAttack(player), 2.0f)
+        if (!hurtLanded || CombatTagTracker.lastCombatActivityMsOrNull(player.uuid) == null) {
+            helper.fail(Component.literal("CoreCombatTagMixin failed to record combat activity on live hurtServer (hurt=$hurtLanded)"))
+        }
         val nowMs = CombatTagTracker.monotonicMillis()
         CombatTagTracker.recordPvpCombatActivity(player.uuid, nowMs)
         if (!CombatTagTracker.isPvpCombatTagged(player.uuid, nowMs + 100L)) {
             helper.fail(Component.literal("CombatTagTracker failed to track PvP combat activity on live server"))
         }
+        CombatTagTracker.clearPlayer(player.uuid)
 
         val suitUuid = UUID.randomUUID()
         val encryptionUuid = UUID.randomUUID()
@@ -380,7 +402,7 @@ class SuitMixinRegressionGameTest {
 
     @GameTest(maxTicks = 20)
     fun combatBallisticIframeBypassPreservesVanillaIframes(helper: GameTestHelper) {
-        val mob = helper.spawn(net.minecraft.world.entity.EntityTypes.ZOMBIE, BlockPos(2, 2, 2))
+        val mob = helper.spawn(EntityTypes.ZOMBIE, BlockPos(2, 2, 2))
         val level = helper.level
         val src = level.damageSources().generic()
 
@@ -394,10 +416,10 @@ class SuitMixinRegressionGameTest {
 
         // 2. Two rapid :suit-combat ballistic hits on the same tick while vanilla i-frame is active -> BOTH land!
         val hpBeforeBallistic = mob.health
-        val ball1 = prd.minecraft.suit.combat.CombatDamageContext.withBallisticDamage {
+        val ball1 = prd.minecraft.suit.combat.CombatDamageContext.withBallisticDamage(mob) {
             mob.hurtServer(level, src, 2.0f)
         }
-        val ball2 = prd.minecraft.suit.combat.CombatDamageContext.withBallisticDamage {
+        val ball2 = prd.minecraft.suit.combat.CombatDamageContext.withBallisticDamage(mob) {
             mob.hurtServer(level, src, 2.0f)
         }
         if (!ball1 || !ball2 || mob.health >= hpBeforeBallistic - 2.5f) {
@@ -411,4 +433,115 @@ class SuitMixinRegressionGameTest {
         }
         helper.succeed()
     }
+
+    @GameTest(maxTicks = 40)
+    fun zoneMinecartHopperFloorSuckBlocked(helper: GameTestHelper) {
+        val zoneId = registerProtectedBox(
+            helper = helper,
+            relMin = BlockPos(2, 1, 2),
+            relMax = BlockPos(4, 3, 4),
+            flags = mapOf(ZoneFlag.CONTAINER_ACCESS to FlagValue.DENY)
+        )
+        helper.setBlock(BlockPos(1, 1, 2), Blocks.STONE)
+        helper.setBlock(BlockPos(2, 1, 2), Blocks.STONE)
+        helper.setBlock(BlockPos(1, 2, 2), Blocks.RAIL)
+        val cartPos = helper.absolutePos(BlockPos(1, 2, 2))
+        val cart = MinecartHopper(EntityTypes.HOPPER_MINECART, helper.level).apply {
+            setPos(cartPos.x + 0.9, cartPos.y + 0.0625, cartPos.z + 0.5)
+        }
+        helper.level.addFreshEntity(cart)
+
+        val dropPos = helper.absolutePos(BlockPos(2, 2, 2))
+        val dropped = ItemEntity(helper.level, dropPos.x + 0.05, dropPos.y + 0.1, dropPos.z + 0.5, ItemStack(Items.DIAMOND, 1)).apply {
+            setDeltaMovement(Vec3.ZERO)
+        }
+        helper.level.addFreshEntity(dropped)
+
+        helper.runAfterDelay(15L) {
+            try {
+                if (!cart.getItem(0).isEmpty) {
+                    helper.fail(Component.literal("AUD-11 ZoneMinecartHopperMixin failed: minecart hopper sucked protected ground item"))
+                }
+                helper.succeed()
+            } finally {
+                cart.discard()
+                dropped.discard()
+                unregisterZone(zoneId)
+            }
+        }
+    }
+
+    @GameTest(maxTicks = 40)
+    fun zoneDropperAndLavaCrossBoundaryBlocked(helper: GameTestHelper) {
+        val zoneId = registerProtectedBox(
+            helper = helper,
+            relMin = BlockPos(2, 1, 2),
+            relMax = BlockPos(4, 3, 4),
+            flags = mapOf(
+                ZoneFlag.CONTAINER_ACCESS to FlagValue.DENY,
+                ZoneFlag.BLOCK_PLACE to FlagValue.DENY,
+                ZoneFlag.FLUID_FLOW to FlagValue.DENY,
+                ZoneFlag.FIRE_SPREAD to FlagValue.DENY
+            )
+        )
+        // 1. ZoneDropperMixin: Dropper outside zone facing into protected chest must be blocked
+        helper.setBlock(BlockPos(2, 2, 2), Blocks.CHEST)
+        helper.setBlock(
+            BlockPos(1, 2, 2),
+            Blocks.DROPPER.defaultBlockState().setValue(DispenserBlock.FACING, Direction.EAST)
+        )
+        val dropper = helper.getBlockEntity(BlockPos(1, 2, 2), DropperBlockEntity::class.java)
+        dropper.setItem(0, ItemStack(Items.IRON_INGOT, 1))
+        helper.setBlock(BlockPos(0, 2, 2), Blocks.REDSTONE_BLOCK)
+
+        // 2. ZoneLavaMixin: Lava outside zone must not spread into protected zone
+        helper.setBlock(BlockPos(2, 1, 4), Blocks.STONE)
+        helper.setBlock(BlockPos(1, 1, 4), Blocks.STONE)
+        helper.setBlock(BlockPos(2, 2, 4), Blocks.AIR)
+        helper.setBlock(BlockPos(1, 2, 4), Blocks.LAVA)
+
+        helper.runAfterDelay(25L) {
+            try {
+                val chest = helper.getBlockEntity(BlockPos(2, 2, 2), ChestBlockEntity::class.java)
+                if (!chest.getItem(0).isEmpty) {
+                    helper.fail(Component.literal("ZoneDropperMixin failed: dropper injected item into protected chest"))
+                }
+                helper.assertBlockPresent(Blocks.AIR, BlockPos(2, 2, 4))
+                helper.succeed()
+            } finally {
+                unregisterZone(zoneId)
+            }
+        }
+    }
+
+    @GameTest(maxTicks = 20)
+    fun zoneUseBlockOffhandTntBypassBlocked(helper: GameTestHelper) {
+        val zoneId = registerProtectedBox(
+            helper = helper,
+            relMin = BlockPos(2, 1, 2),
+            relMax = BlockPos(4, 3, 4),
+            flags = mapOf(
+                ZoneFlag.CONTAINER_ACCESS to FlagValue.ALLOW,
+                ZoneFlag.BLOCK_PLACE to FlagValue.DENY
+            )
+        )
+        try {
+            helper.setBlock(BlockPos(2, 2, 2), Blocks.CHEST)
+            val player = mockConnectedServerPlayer(helper)
+            player.setItemInHand(InteractionHand.OFF_HAND, ItemStack(Items.TNT, 1))
+            val chestAbs = helper.absolutePos(BlockPos(2, 2, 2))
+            val hit = BlockHitResult(Vec3.atCenterOf(chestAbs), Direction.UP, chestAbs, false)
+            val result = UseBlockCallback.EVENT.invoker().interact(player, helper.level, InteractionHand.OFF_HAND, hit)
+            if (result != InteractionResult.FAIL) {
+                helper.fail(Component.literal("AUD-08 UseBlockCallback failed: OFF_HAND TNT on chest returned $result instead of FAIL"))
+            }
+            helper.succeed()
+        } finally {
+            unregisterZone(zoneId)
+        }
+    }
+
+    @Suppress("DEPRECATION") // MC 26.3 makeMockServerPlayer(GameType) leaves connection=null; makeMockServerPlayerInLevel attaches mock ServerGamePacketListenerImpl.
+    private fun mockConnectedServerPlayer(helper: GameTestHelper): ServerPlayer =
+        helper.makeMockServerPlayerInLevel()
 }

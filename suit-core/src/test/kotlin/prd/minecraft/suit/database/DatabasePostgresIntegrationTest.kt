@@ -41,6 +41,7 @@ class DatabasePostgresIntegrationTest {
 
     @AfterAll
     fun tearDownIsolatedSchema() {
+        DynamicParameterRegistry.resetToDefaults()
         handle?.close()
         val cfg = baseConfig ?: return
         val schemaName = isolatedSchema ?: return

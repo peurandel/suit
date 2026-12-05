@@ -45,10 +45,20 @@ import prd.minecraft.suit.exosuit.ExosuitModuleBootstrap
 import prd.minecraft.suit.exosuit.SuitArmoryService
 import prd.minecraft.suit.exosuit.SuitPartRegistry
 import prd.minecraft.suit.exosuit.SuitService
+import prd.minecraft.suit.guildships.GuildShipsModule
+import prd.minecraft.suit.guildships.GuildShipsModuleBootstrap
+import prd.minecraft.suit.mothership.MothershipModule
 import prd.minecraft.suit.mothership.MothershipModuleBootstrap
+import prd.minecraft.suit.newsquest.NewsQuestModule
+import prd.minecraft.suit.newsquest.NewsQuestModuleBootstrap
+import prd.minecraft.suit.research.ResearchModule
+import prd.minecraft.suit.research.ResearchModuleBootstrap
 import prd.minecraft.suit.social.SocialModule
 import prd.minecraft.suit.social.SocialModuleBootstrap
+import prd.minecraft.suit.storage.StorageModule
+import prd.minecraft.suit.storage.StorageModuleBootstrap
 import prd.minecraft.suit.vessel.VesselCoreBootstrap
+import prd.minecraft.suit.vessel.VesselCoreModule
 import prd.minecraft.suit.zone.ZoneModuleBootstrap
 import prd.minecraft.suit.zone.ZoneProtectionModule
 import prd.minecraft.suit.zone.ZoneSuitEnforcementHook
@@ -68,12 +78,8 @@ class ModularJarArchitectureIntegrationTest {
 
     private val schemasToDrop = mutableListOf<String>()
 
-    private fun testDbBaseConfig(): DatabaseConfig? {
-        val url = System.getenv("SUIT_TEST_DB_URL")?.takeIf { it.isNotBlank() } ?: return null
-        val user = System.getenv("SUIT_TEST_DB_USER")?.takeIf { it.isNotBlank() } ?: return null
-        val pass = System.getenv("SUIT_TEST_DB_PASSWORD") ?: return null
-        return DatabaseConfig(jdbcUrl = url, username = user, password = pass, maxPoolSize = 8)
-    }
+    private fun testDbBaseConfig(): DatabaseConfig? =
+        DatabaseConfig.fromTestEnv()?.copy(maxPoolSize = 8)
 
     private fun newIsolatedSchema(prefix: String): String {
         val s = "${prefix}_${UUID.randomUUID().toString().replace("-", "").take(12)}"
@@ -83,6 +89,9 @@ class ModularJarArchitectureIntegrationTest {
 
     @AfterEach
     fun tearDownSchemas() {
+        DynamicParameterRegistry.resetToDefaults()
+        SuitPartRegistry.resetToDefaults()
+        CombatTagTracker.clearAll()
         val cfg = testDbBaseConfig() ?: return
         if (schemasToDrop.isEmpty()) return
         DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
@@ -93,7 +102,6 @@ class ModularJarArchitectureIntegrationTest {
             }
         }
         schemasToDrop.clear()
-        CombatTagTracker.clearAll()
     }
 
     private fun createIsolatedContext(): Pair<SuitModuleRegistry, SuitModuleContext> {
@@ -123,7 +131,7 @@ class ModularJarArchitectureIntegrationTest {
     }
 
     @Test
-    fun `INV-MOD-001 optional subset boot isolates missing feature modules and full stack wires all SPI hooks`() {
+    fun `INV-MOD-001 optional subset boot isolates missing feature modules and full 12-module stack wires all SPI hooks`() {
         // 1. Subset [suit-core, suit-social, suit-zone] boots cleanly WITHOUT suit-exosuit or suit-economy.
         val (zoneReg, zoneCtx) = createIsolatedContext()
         val zoneSubset = listOf(CoreModuleBootstrap(), SocialModuleBootstrap(), ZoneModuleBootstrap())
@@ -152,11 +160,15 @@ class ModularJarArchitectureIntegrationTest {
         assertEquals(listOf("bazaar-settlement"), econAuditors.map { it.domainName })
         assertNull(econCtx.capabilities.getCapability<SuitPermissionApi>())
 
-        // 3. Full 8-module stack sorts cleanly and wires all core/service SPI capabilities.
+        // 3. Full 12-module stack sorts cleanly and wires all core/service/feature SPI capabilities (AUD-45).
         val (fullReg, fullCtx) = createIsolatedContext()
         val fullStack = listOf(
+            GuildShipsModuleBootstrap(),
             ExosuitModuleBootstrap(),
+            ResearchModuleBootstrap(),
             MothershipModuleBootstrap(),
+            NewsQuestModuleBootstrap(),
+            StorageModuleBootstrap(),
             EconomyModuleBootstrap(),
             CombatModuleBootstrap(),
             VesselCoreBootstrap(),
@@ -165,15 +177,19 @@ class ModularJarArchitectureIntegrationTest {
             CoreModuleBootstrap()
         )
         val sortedFull = fullReg.registerAll(fullStack)
-        assertEquals(8, sortedFull.size)
+        assertEquals(12, sortedFull.size)
+        assertEquals(12, sortedFull.mapNotNull { it.migrationSpec }.size)
         SocialModuleBootstrap().onInitialize(fullCtx)
         ZoneModuleBootstrap().onInitialize(fullCtx)
         EconomyModuleBootstrap().onInitialize(fullCtx)
+        StorageModuleBootstrap().onInitialize(fullCtx)
         MothershipModuleBootstrap().onInitialize(fullCtx)
+        ResearchModuleBootstrap().onInitialize(fullCtx)
         assertNotNull(fullCtx.capabilities.getCapability<SuitPermissionApi>())
         assertNotNull(fullCtx.capabilities.getCapability<SuitOwnershipApi>())
         val fullAuditors = fullCtx.capabilities.getCapabilities<StaleDeliveryAuditor>()
         assertTrue(fullAuditors.any { it.domainName == "bazaar-settlement" })
+        assertTrue(fullAuditors.any { it.domainName == "storage-delivery" })
     }
 
     @Test

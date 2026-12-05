@@ -22,9 +22,13 @@ MODULES = [
     "suit-zone",
     "suit-combat",
     "suit-economy",
+    "suit-storage",
     "suit-vessel-core",
     "suit-mothership",
+    "suit-research",
+    "suit-news-quest",
     "suit-exosuit",
+    "suit-guild-ships",
     "suit-integration-tests",
 ]
 
@@ -106,9 +110,24 @@ def cmd_summary(root: Path, args: argparse.Namespace) -> int:
 
     for module in MODULES:
         mod_src = root / module / "src"
-        main_files = sorted((mod_src / "main").rglob("*.kt")) if (mod_src / "main").exists() else []
-        test_files = sorted((mod_src / "test").rglob("*.kt")) if (mod_src / "test").exists() else []
-        sql_files = sorted((mod_src / "main").rglob("*.sql")) if (mod_src / "main").exists() else []
+        main_dir = mod_src / "main"
+        test_dir = mod_src / "test"
+        gametest_dir = mod_src / "gametest"
+        main_files = (
+            sorted(p for p in main_dir.rglob("*") if p.is_file() and p.suffix in {".kt", ".java"})
+            if main_dir.exists()
+            else []
+        )
+        test_files = (
+            sorted(p for p in test_dir.rglob("*") if p.is_file() and p.suffix in {".kt", ".java"})
+            if test_dir.exists()
+            else []
+        ) + (
+            sorted(p for p in gametest_dir.rglob("*") if p.is_file() and p.suffix in {".kt", ".java"})
+            if gametest_dir.exists()
+            else []
+        )
+        sql_files = sorted(main_dir.rglob("*.sql")) if main_dir.exists() else []
         main_lines = 0
         for f in main_files:
             line_count = len(f.read_text(encoding="utf-8", errors="replace").splitlines())
@@ -130,7 +149,7 @@ def cmd_summary(root: Path, args: argparse.Namespace) -> int:
 
     large_files.sort(reverse=True)
     top_n = max(1, args.top)
-    print(f"\nTop {top_n} largest main Kotlin files:")
+    print(f"\nTop {top_n} largest main Kotlin/Java files:")
     for lines, rel in large_files[:top_n]:
         print(f"  {lines:>5} lines  {rel}")
     return 0

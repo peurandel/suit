@@ -1,4 +1,4 @@
-# Suit Production Operations & Disaster Recovery (DR) Runbook (`M5-1`)
+# Suit Production Operations & Disaster Recovery (DR) Runbook (`M5-1`, `AUD-02`, `AUD-03`, `AUD-38`)
 
 > 대상: Minecraft `26.3` Fabric (12개 독립 JAR, `SUIT_ENV=prod`) + PostgreSQL 16 (`WAL/PITR` 활성)
 
@@ -6,17 +6,20 @@
 
 ```bash
 ./gradlew assembleModules verifyModuleJars --no-daemon
+# build/distributions/modules/ 외에 런타임 필수 선행 모드(fabric-api, fabric-language-kotlin)를
+# ops/runtime-mods/ (또는 SUIT_MODS_DIR)에 함께 배치해야 Fabric Loader가 기동된다 (AUD-02).
 export SUIT_DB_PASSWORD="<strong-password>"
 export RCON_PASSWORD="<strong-rcon-password>"
 docker compose -f ops/docker-compose.prod.yml up -d
 ```
 
-- `SUIT_ENV=prod`에서는 DB 연결·모듈별 Flyway 마이그레이션·fail-closed 모듈(`:suit-social`, `:suit-zone`) 프리로드가 `SERVER_STARTING` 단계에서 완료되기 전까지 플레이어 접속이 차단된다 (`INV-MOD-003`).
+- `SUIT_ENV=prod`에서는 DB 연결·12개 모듈별 Flyway 마이그레이션·fail-closed 모듈 6종(`:suit-core`, `:suit-social`, `:suit-zone`, `:suit-combat`, `:suit-research`, `:suit-guild-ships`) 프리로드가 `SERVER_STARTING` 단계에서 완료되기 전까지 플레이어 접속이 차단된다 (`INV-MOD-003`).
 - `ONLINE_MODE=TRUE`를 반드시 유지한다 (`INV-IDN-001`).
+- `postgres` 컨테이너는 `postgres:16-alpine`(UID/GID `70:70`)으로 실행되며, `pg_wal_archive` 볼륨 소유권은 초기 기동 시 `postgres-init`가 `70:70`(`0700`)으로 정렬한다.
 
-## 2. 이중 저장소(Dual-Store) 시점 동기화 백업
+## 2. 이중 저장소(Dual-Store) 시점 동기화 백업 (`AUD-03`)
 
-월드 파일(인벤토리·청크)과 PostgreSQL(잔고·바자·에스크로·슈트·Cargo·퀘스트) 간 시점 불일치를 막기 위해 RCON `save-off` → `save-all flush` 직후 `pg_basebackup`과 `world.tar.gz`를 동일 타임스탬프로 묶어 보관한다.
+월드 파일(인벤토리·청크)과 PostgreSQL(잔고·바자·에스크로·슈트·Cargo·퀘스트) 간 시점 역전을 막기 위해 **반드시 `pg_basebackup`을 먼저(T0) 실행한 뒤**, RCON `save-off` → `save-all flush`로 월드를 동결(T1 ≥ T0)하고 즉시 `pg_create_restore_point('suit_sync_<STAMP>')`를 기록한 다음 원자적으로 `world.tar.gz`를 묶고 `pg_switch_wal()`로 WAL 세그먼트를 아카이빙한다.
 
 ```bash
 chmod +x ops/scripts/backup-dual-store.sh
@@ -24,6 +27,7 @@ bash ops/scripts/backup-dual-store.sh
 ```
 
 - 권장 주기: 일 1회 전체 스냅샷 + PostgreSQL `archive_timeout=60` 연속 WAL 아카이빙.
+- 생성 산출물: `pg_base/base.tar.gz`, `world.tar.gz`, `manifest.txt` (`RESTORE_POINT=suit_sync_<STAMP>`, `WAL_LSN=...`).
 
 ## 3. PostgreSQL PITR (특정 시점 복구) 절차
 
@@ -31,14 +35,15 @@ bash ops/scripts/backup-dual-store.sh
    ```bash
    docker compose -f ops/docker-compose.prod.yml stop minecraft postgres
    ```
-2. **가장 가까운 직전 `pg_base` 복원** (`pg_data` 볼륨 초기화 후 `base.tar.gz` 해제) 및 `postgresql.auto.conf`에 복구 지점 지정:
+2. **가장 가까운 직전 `pg_base` 복원** (`pg_data` 볼륨 초기화 후 `base.tar.gz` 해제, 권한 `chown -R 70:70` · `chmod 0700` 필수!) 및 `postgresql.auto.conf`에 `manifest.txt`의 `RESTORE_POINT` 지정:
    ```conf
    restore_command = 'cp /var/lib/postgresql/wal_archive/%f %p'
-   recovery_target_time = '2026-12-05 10:00:00+00'
+   recovery_target_name = 'suit_sync_<STAMP>'
+   recovery_target_inclusive = true
    recovery_target_action = 'promote'
    ```
-   `PGDATA` 루트에 빈 `recovery.signal` 파일을 생성한다.
-3. **동일 시점 직전 `world.tar.gz` 복원** (`mc_world` 볼륨).
+   `PGDATA` 루트에 빈 `recovery.signal` 파일을 생성하고 소유권을 `70:70`, 디렉토리 권한을 `0700`으로 확인한다.
+3. **동일 시점의 `world.tar.gz` 복원** (`mc_data` 볼륨의 `/data/world`).
 4. **PostgreSQL 먼저 기동 → PITR 승격 확인 → Minecraft 기동**:
    ```bash
    docker compose -f ops/docker-compose.prod.yml up -d postgres
@@ -49,5 +54,5 @@ bash ops/scripts/backup-dual-store.sh
 ## 4. 복구 직후 필수 정합성 점검 (`INV-CNC-005`)
 
 - 크래시/복구 경계에서 `DELIVERING` 상태로 남은 행(`bazaar_settlements`, `suits`, `armory_deliveries`, `storage_deliveries`)은 **절대 자동 재지급하지 않는다**.
-- 기동 후 관리자가 `/bazaar admin stale` 및 `StaleDeliveryMonitor` 로그/웹훅을 확인하여 플레이어 실제 인벤토리 보유 여부를 대조한 뒤 수동 확정(`DELIVERED`) 또는 복구(`AVAILABLE`) 처리한다.
-- 마이그레이션 롤백이 필요한 경우 반드시 해당 모듈의 `src/main/resources/db/rollback/<domain>/V*__rollback_*.sql` 계획을 먼저 검토하고 실행한다 (`INV-MOD-002`).
+- 기동 후 관리자가 `/bazaar admin stale`, `/suit admin stale` 및 `StaleDeliveryMonitor` 로그/외부 웹훅(`StaleDeliveryAlertSink`)을 확인하여 플레이어 실제 인벤토리 보유 여부를 대조한 뒤 수동 확정(`DELIVERED`) 또는 복구(`AVAILABLE`) 처리한다.
+- 마이그레이션 롤백이 필요한 경우 반드시 해당 모듈의 `src/main/resources/db/rollback/<domain>/V*__rollback*.sql` 계획을 먼저 검토하고 역순 실행한다 (`INV-MOD-002`).

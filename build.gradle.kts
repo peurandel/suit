@@ -103,7 +103,7 @@ val modulesDistributionDir = layout.buildDirectory.dir("distributions/modules")
 
 val assembleModules = tasks.register<Sync>("assembleModules") {
     group = "distribution"
-    description = "Collects all 8 standalone ADR-017 Fabric Mod JARs into build/distributions/modules/."
+    description = "Collects all 12 standalone ADR-017 Fabric Mod JARs into build/distributions/modules/."
     into(modulesDistributionDir)
     productionModuleNames.forEach { modName ->
         from(project(":$modName").tasks.named<Jar>("jar"))
@@ -112,7 +112,7 @@ val assembleModules = tasks.register<Sync>("assembleModules") {
 
 val verifyModuleJars = tasks.register("verifyModuleJars") {
     group = "verification"
-    description = "Verifies all 8 standalone Fabric Mod JARs: fabric.mod.json, ServiceLoader, Mixins, zero split packages, and core JiJ."
+    description = "Verifies all 12 standalone Fabric Mod JARs: fabric.mod.json, ServiceLoader, Mixins, zero split packages, and core JiJ."
     dependsOn(assembleModules, project(":suit-core").tasks.named("verifyCoreJarInJar"))
 
     val distDirProvider = modulesDistributionDir

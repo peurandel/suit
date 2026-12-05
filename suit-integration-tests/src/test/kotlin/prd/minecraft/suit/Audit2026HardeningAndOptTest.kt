@@ -183,9 +183,10 @@ class Audit2026HardeningAndOptTest {
         assertEquals(1, reDrained.size)
         assertEquals(drained[zoneId], reDrained[zoneId])
 
-        // If epoch advanced since failed write (and epoch=3 is already flushed), stale epoch=2 restoreDirty is ignored
+        // AUD-01: Recharge with zero unpersisted pendingDamage does not create a redundant dirty checkpoint,
+        // and stale epoch=2 restoreDirtyCheckpoints is ignored once epoch advances to 3.
         engine.applyRechargeDelta(zoneId, addedHp = 500L, maxHp = 10_000L, newEpoch = 3L)
-        assertEquals(1, engine.drainDirtyCheckpointsWithEpoch().size)
+        assertTrue(engine.drainDirtyCheckpointsWithEpoch().isEmpty())
         engine.restoreDirtyCheckpoints(drained) // epoch=2 is stale vs current epoch=3
         assertTrue(engine.drainDirtyCheckpointsWithEpoch().isEmpty())
     }
@@ -517,6 +518,7 @@ class Audit2026HardeningAndOptTest {
             assertTrue(DynamicParameterRegistry.listParameters(db).any { it.paramKey == "bazaar.trade_tax_rate" && it.paramValue == "0.03" })
             assertTrue(DynamicParameterRegistry.listAuditLogs(db, limit = 5).any { it.paramKey == "bazaar.trade_tax_rate" })
         } finally {
+            DynamicParameterRegistry.resetToDefaults()
             db.close()
             DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
                 conn.createStatement().use { it.execute("DROP SCHEMA IF EXISTS \"$schemaName\" CASCADE") }

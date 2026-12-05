@@ -99,9 +99,10 @@ class MothershipPostgresConcurrencyIntegrationTest {
         assertTrue(service.castVote(proposalId, voterB, CouncilVoteChoice.YES, nowOverride = now.plusSeconds(20)).success)
         val finalized = service.finalizeProposal(proposalId, nowOverride = closesAt.plusSeconds(1))
         assertTrue(finalized.success)
-        assertEquals(CouncilProposalStatus.PASSED, finalized.data!!.status)
-        assertEquals(2, finalized.data!!.yesVotes)
-        assertEquals(0, finalized.data!!.noVotes)
+        val finalizedData = requireNotNull(finalized.data)
+        assertEquals(CouncilProposalStatus.PASSED, finalizedData.status)
+        assertEquals(2, finalizedData.yesVotes)
+        assertEquals(0, finalizedData.noVotes)
     }
 
     @Test
@@ -138,7 +139,7 @@ class MothershipPostgresConcurrencyIntegrationTest {
         assertEquals(0L, requireNotNull(users.findByUuid(buyer)).balance)
 
         // Idempotent replay does not charge again and returns the original vessel
-        val firstOrder = winners.first().data!!
+        val firstOrder = requireNotNull(winners.first().data)
         val replay = service.commissionVessel(
             buyerUuid = buyer,
             ownerType = VesselOwnerType.PLAYER,
@@ -150,8 +151,9 @@ class MothershipPostgresConcurrencyIntegrationTest {
             idempotencyKey = firstOrder.order.idempotencyKey
         )
         assertTrue(replay.success)
-        assertTrue(replay.data!!.idempotentReplay)
-        assertEquals(firstOrder.vessel.vesselUuid, replay.data!!.vessel.vesselUuid)
+        val replayData = requireNotNull(replay.data)
+        assertTrue(replayData.idempotentReplay)
+        assertEquals(firstOrder.vessel.vesselUuid, replayData.vessel.vesselUuid)
     }
 
     @Test
@@ -162,5 +164,72 @@ class MothershipPostgresConcurrencyIntegrationTest {
         assertTrue(hub.isMounted(MothershipHubServiceKind.BAZAAR))
         assertTrue(hub.isMounted(MothershipHubServiceKind.RESEARCH_LAB))
         assertEquals(2, hub.mountedServices().size)
+    }
+
+    @Test
+    fun `AUD-34 and AUD-47 shipyard scopes idempotencyKey per buyer and rejects invalid fuel or ownerType mismatches`() = runBlocking {
+        val buyerA = UUID.randomUUID()
+        val buyerB = UUID.randomUUID()
+        users.upsertOnJoin(buyerA, "BuyerA")
+        users.upsertOnJoin(buyerB, "BuyerB")
+        db!!.dbQuery {
+            val conn = connection.connection as Connection
+            SuitEconomyApi.creditLocked(conn, buyerA, 200_000L)
+            SuitEconomyApi.creditLocked(conn, buyerB, 200_000L)
+        }
+
+        val sharedKey = UUID.randomUUID()
+        val resA = service.commissionVessel(
+            buyerUuid = buyerA,
+            ownerType = VesselOwnerType.PLAYER,
+            ownerId = buyerA,
+            vesselClass = VesselClass.PERSONAL_CRAFT,
+            displayName = "CraftA",
+            hullTier = 1,
+            costCoins = 50_000L,
+            idempotencyKey = sharedKey
+        )
+        val resB = service.commissionVessel(
+            buyerUuid = buyerB,
+            ownerType = VesselOwnerType.PLAYER,
+            ownerId = buyerB,
+            vesselClass = VesselClass.PERSONAL_CRAFT,
+            displayName = "CraftB",
+            hullTier = 1,
+            costCoins = 50_000L,
+            idempotencyKey = sharedKey
+        )
+        assertTrue(resA.success, resA.message)
+        assertTrue(resB.success, "Distinct buyers must succeed independently with the same idempotencyKey: ${resB.message}")
+        assertTrue(resA.data!!.vessel.vesselUuid != resB.data!!.vessel.vesselUuid)
+        assertEquals(150_000L, requireNotNull(users.findByUuid(buyerA)).balance)
+        assertEquals(150_000L, requireNotNull(users.findByUuid(buyerB)).balance)
+
+        // Invalid maxFuel <= 0 rejected
+        val badFuel = service.commissionVessel(
+            buyerUuid = buyerA,
+            ownerType = VesselOwnerType.PLAYER,
+            ownerId = buyerA,
+            vesselClass = VesselClass.PERSONAL_CRAFT,
+            displayName = "BadFuel",
+            hullTier = 1,
+            costCoins = 10_000L,
+            maxFuel = 0L,
+            idempotencyKey = UUID.randomUUID()
+        )
+        assertTrue(!badFuel.success)
+
+        // Mismatched ownerType/vesselClass (GUILD owning PERSONAL_CRAFT) rejected
+        val badClass = service.commissionVessel(
+            buyerUuid = buyerA,
+            ownerType = VesselOwnerType.GUILD,
+            ownerId = UUID.randomUUID(),
+            vesselClass = VesselClass.PERSONAL_CRAFT,
+            displayName = "BadClass",
+            hullTier = 1,
+            costCoins = 10_000L,
+            idempotencyKey = UUID.randomUUID()
+        )
+        assertTrue(!badClass.success)
     }
 }

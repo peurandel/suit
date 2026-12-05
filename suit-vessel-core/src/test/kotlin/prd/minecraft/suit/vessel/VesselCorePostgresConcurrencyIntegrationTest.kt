@@ -109,5 +109,32 @@ class VesselCorePostgresConcurrencyIntegrationTest {
         val refueled = service.refuelVessel(captain, vesselId, 5_000L)
         assertTrue(refueled.success)
         assertEquals(2_000L, refueled.data!!.fuel)
+
+        // AUD-33 & AUD-47: Unauthorized actor rejected on refuelVessel and executeWarp
+        val intruder = UUID.randomUUID()
+        users.upsertOnJoin(intruder, "WarpIntruder")
+        assertTrue(!service.refuelVessel(intruder, vesselId, 100L).success, "Unauthorized refuel must be rejected")
+        assertTrue(
+            !service.executeWarp(
+                actorUuid = intruder,
+                vesselUuid = vesselId,
+                destination = dest,
+                cooldown = Duration.ZERO,
+                nowOverride = now.plusSeconds(3600)
+            ).success,
+            "Unauthorized warp must be rejected"
+        )
+
+        // Extreme-distance fuel cost saturates cleanly without Long overflow
+        val saturatedCost = VesselService.calculateWarpFuelCost(
+            origin = VesselCoordinates("minecraft:overworld", -30_000_000.0, 64.0, -30_000_000.0),
+            destination = VesselCoordinates("minecraft:overworld", 30_000_000.0, 64.0, 30_000_000.0)
+        )
+        assertTrue(saturatedCost > 0L, "Fuel cost must never overflow to negative: $saturatedCost")
+
+        // Long.MAX_VALUE refuel saturates cleanly to maxFuel without SQL CHECK error
+        val maxRefuel = service.refuelVessel(captain, vesselId, Long.MAX_VALUE)
+        assertTrue(maxRefuel.success, maxRefuel.message)
+        assertEquals(2_000L, maxRefuel.data!!.fuel)
     }
 }

@@ -55,6 +55,7 @@ class SuitDockPostgresConcurrencyIntegrationTest {
         @JvmStatic
         @AfterAll
         fun tearDown() {
+            SuitPartRegistry.resetToDefaults()
             db?.close()
             val cfg = baseCfg ?: return
             val s = schema ?: return
