@@ -377,4 +377,38 @@ class SuitMixinRegressionGameTest {
         }
         helper.succeed()
     }
+
+    @GameTest(maxTicks = 20)
+    fun combatBallisticIframeBypassPreservesVanillaIframes(helper: GameTestHelper) {
+        val mob = helper.spawn(net.minecraft.world.entity.EntityTypes.ZOMBIE, BlockPos(2, 2, 2))
+        val level = helper.level
+        val src = level.damageSources().generic()
+
+        // 1. Two rapid vanilla hits on the same tick -> 2nd hit blocked by vanilla 10-tick damageCooldownTime i-frame
+        val firstVanilla = mob.hurtServer(level, src, 2.0f)
+        val vanillaCooldown = mob.damageCooldownTime
+        val secondVanilla = mob.hurtServer(level, src, 2.0f)
+        if (!firstVanilla || secondVanilla || vanillaCooldown <= 10) {
+            helper.fail(Component.literal("Vanilla i-frame baseline unexpected: first=$firstVanilla, second=$secondVanilla, cooldown=$vanillaCooldown"))
+        }
+
+        // 2. Two rapid :suit-combat ballistic hits on the same tick while vanilla i-frame is active -> BOTH land!
+        val hpBeforeBallistic = mob.health
+        val ball1 = prd.minecraft.suit.combat.CombatDamageContext.withBallisticDamage {
+            mob.hurtServer(level, src, 2.0f)
+        }
+        val ball2 = prd.minecraft.suit.combat.CombatDamageContext.withBallisticDamage {
+            mob.hurtServer(level, src, 2.0f)
+        }
+        if (!ball1 || !ball2 || mob.health >= hpBeforeBallistic - 2.5f) {
+            helper.fail(Component.literal("INV-CMB-002 violation: ballistic hits failed to bypass i-frame (ball1=$ball1, ball2=$ball2, hp=${mob.health}, before=$hpBeforeBallistic)"))
+        }
+
+        // 3. Vanilla i-frame timer is 100% preserved -> a subsequent vanilla hit on the same tick is STILL blocked!
+        val thirdVanilla = mob.hurtServer(level, src, 2.0f)
+        if (thirdVanilla || mob.damageCooldownTime != vanillaCooldown) {
+            helper.fail(Component.literal("INV-CMB-002 violation: vanilla damageCooldownTime mutated (expected=$vanillaCooldown, actual=${mob.damageCooldownTime}, thirdVanilla=$thirdVanilla)"))
+        }
+        helper.succeed()
+    }
 }

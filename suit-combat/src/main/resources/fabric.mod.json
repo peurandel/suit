@@ -3,7 +3,7 @@
   "id": "suit-combat",
   "version": "${version}",
   "name": "Suit Combat Ballistics",
-  "description": "Server-side EULA-compliant SF virtual ballistics, weapon state machine, i-frame bypass, and lag compensation (M3 scaffolding).",
+  "description": "Server-side EULA-compliant SF virtual ballistics, weapon state machine, projectile-only i-frame bypass, bounded lag compensation, and CombatResolutionPipeline (ADR-014, ADR-020 M3).",
   "authors": [
     "Suit Dev Team"
   ],
@@ -17,6 +17,9 @@
       }
     ]
   },
+  "mixins": [
+    "suit-combat.mixins.json"
+  ],
   "depends": {
     "fabricloader": ">=${loader_version}",
     "minecraft": "~${minecraft_version}",

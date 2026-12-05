@@ -1,6 +1,7 @@
 package prd.minecraft.suit
 
 import com.sun.management.ThreadMXBean
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
@@ -203,5 +204,59 @@ class EngineMicroBenchmarkTest {
         assertTrue(denied > 0)
         // 150k spatial lookups must remain well below 25 us/op even on busy CI nodes (typical <1 us/op)
         assertTrue(nsPerOp < 25_000.0, "ZonePolicyEvaluator regressed beyond 25 us/op: $nsPerOp ns/op")
+    }
+
+    @Test
+    fun `ADR-020 M3 VirtualProjectile 500-shot swept raycast benchmark stays well below 50ms server tick budget`() {
+        val registry = prd.minecraft.suit.combat.CombatDefinitionRegistry()
+        val ammo = registry.ammo("pulse_cell_std")!!
+        val weapon = registry.weapon("pulse_carbine_mk1")!!
+        val shooter = UUID.randomUUID()
+        val targets = List(20) { i ->
+            prd.minecraft.suit.combat.VirtualProjectileEngine.TargetEntity(
+                entityId = UUID.randomUUID(),
+                isPlayer = true,
+                isNonHostile = false,
+                box = prd.minecraft.suit.combat.AabbBox(10.0 + i * 2.0, 0.0, -0.4, 10.6 + i * 2.0, 1.8, 0.4)
+            )
+        }
+        val blocks = listOf(
+            prd.minecraft.suit.combat.VirtualProjectileEngine.BlockObstacle(5, 1, 0, prd.minecraft.suit.combat.MaterialClass.GLASS_OR_FOLIAGE)
+        )
+        val baseProj = prd.minecraft.suit.combat.VirtualProjectileEngine.VirtualProjectile(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = shooter,
+            dimensionId = "minecraft:overworld",
+            weaponKey = weapon.weaponKey,
+            ammo = ammo,
+            falloff = weapon.falloff,
+            origin = prd.minecraft.suit.combat.Vec3d(0.0, 1.2, 0.0),
+            position = prd.minecraft.suit.combat.Vec3d(0.0, 1.2, 0.0),
+            velocity = prd.minecraft.suit.combat.Vec3d(4.2, 0.0, 0.0)
+        )
+
+        // Warmup
+        repeat(2_000) {
+            prd.minecraft.suit.combat.VirtualProjectileEngine.simulateStep(baseProj, targets, blocks)
+        }
+
+        val shots = 500
+        val startNs = System.nanoTime()
+        var hits = 0
+        repeat(shots) {
+            var cur = baseProj
+            var ticks = 0
+            while (cur.active && ticks < 10) {
+                val trace = prd.minecraft.suit.combat.VirtualProjectileEngine.simulateStep(cur, targets, blocks)
+                hits += trace.entityImpacts.size
+                cur = trace.nextProjectile
+                ticks++
+            }
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+        logger.info("M3 Benchmark VirtualProjectileEngine: {} full multi-tick shots in {} ms (hits={})", shots, "%.2f".format(elapsedMs), hits)
+
+        assertEquals(shots, hits)
+        assertTrue(elapsedMs < 50.0, "500 VirtualProjectile simulations exceeded single 50ms server tick: $elapsedMs ms")
     }
 }
