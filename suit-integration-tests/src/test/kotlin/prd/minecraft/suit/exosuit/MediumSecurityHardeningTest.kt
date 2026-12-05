@@ -131,14 +131,26 @@ class MediumSecurityHardeningTest {
         assertEquals(88.5, primaryEntry.runtimeState?.heat ?: 0.0, 1e-6)
         assertTrue(primaryEntry.runtimeState?.overheated == true)
 
-        // M-2 sparse tactical slot compaction: removing index 0 compacts index 1 -> 0
+        // Hotbar 0..7 preserves sparse player-chosen slots (all 8 hotbar slots are visible; no hidden locked slots)
         val freshSession = ArmoryWorkbenchSession()
         assertTrue(freshSession.inventory.insertPartDefinition(tac1) is WorkbenchInsertResult.Accepted)
         assertTrue(freshSession.inventory.insertPartDefinition(tac2) is WorkbenchInsertResult.Accepted)
-        assertEquals(setOf(0, 1), freshSession.escrow.tacticalSlots.keys)
-        freshSession.removeTactical(0)
-        assertEquals(setOf(0), freshSession.escrow.tacticalSlots.keys, "Remaining tactical part must compact to index 0")
-        assertEquals(tac2.partId, freshSession.escrow.tacticalSlots[0]?.partDef?.partId)
+        assertEquals(setOf(0, 1), freshSession.escrow.hotbarSlots.keys)
+        freshSession.removeHotbar(0)
+        assertEquals(setOf(1), freshSession.escrow.hotbarSlots.keys, "Remaining hotbar part preserves its player-assigned index")
+        assertEquals(tac2.partId, freshSession.escrow.hotbarSlots[1]?.partDef?.partId)
+        assertTrue(freshSession.moveOrSwapHotbarSlot(1, 5))
+        assertEquals(setOf(5), freshSession.escrow.hotbarSlots.keys)
+        assertEquals(tac2.partId, freshSession.escrow.hotbarSlots[5]?.partDef?.partId)
+
+        // M-2 sparse software slot compaction: removing index 0 compacts index 1 -> 0 so no chip is hidden behind locked core slots
+        val sw1 = SuitPartRegistry.findPart(SuitPartCatalog.SOFTWARE_THERMAL_GOVERNOR_ID)!!
+        val sw2 = SuitPartRegistry.findPart(SuitPartCatalog.SOFTWARE_BALLISTIC_COPILOT_ID)!!
+        assertTrue(freshSession.inventory.insertPartDefinition(sw1) is WorkbenchInsertResult.Accepted)
+        assertTrue(freshSession.inventory.insertPartDefinition(sw2) is WorkbenchInsertResult.Accepted)
+        freshSession.removeSoftware(0)
+        assertEquals(1, freshSession.mountedSoftwareCount())
+        assertEquals(sw2.partId, freshSession.softwarePartDef(0)?.partId)
     }
 
     @Test

@@ -43,11 +43,13 @@ class WorkbenchAssembler(
             ?: return Result.failure(IllegalStateException("추진계(PROPULSION) 부품이 필요합니다."))
         val frameDef = escrow.corePartSlots[SuitPartSlot.FRAME]?.let { it.partDef ?: SuitPartItem.readPartDefinition(it.stack) }
             ?: return Result.failure(IllegalStateException("골격(FRAME) 부품이 필요합니다."))
-        val muzzleDef = escrow.corePartSlots[SuitPartSlot.MUZZLE]?.let { it.partDef ?: SuitPartItem.readPartDefinition(it.stack) }
-            ?: return Result.failure(IllegalStateException("주무장 포구(MUZZLE) 부품이 필요합니다."))
 
-        val tacticalDefs = escrow.tacticalSlots.entries.sortedBy { it.key }
-            .mapNotNull { it.value.partDef ?: SuitPartItem.readPartDefinition(it.value.stack) }
+        val hotbarDefs = escrow.hotbarSlots.entries.sortedBy { it.key }
+            .mapNotNull { (idx, entry) ->
+                val def = entry.partDef ?: SuitPartItem.readPartDefinition(entry.stack)
+                if (def != null) idx to def else null
+            }
+            .toMap()
         val softwareDefs = escrow.softwareSlots.entries.sortedBy { it.key }
             .mapNotNull { it.value.partDef ?: SuitPartItem.readPartDefinition(it.value.stack) }
         val armorPieces = escrow.armorSlots.mapValues { it.value.stack }.filterValues { !it.isEmpty }
@@ -67,13 +69,12 @@ class WorkbenchAssembler(
                 armor = armorDef,
                 propulsion = propDef,
                 frame = frameDef,
-                muzzle = muzzleDef,
-                tacticals = tacticalDefs,
                 softwares = softwareDefs,
                 armorPieces = armorPieces,
                 lookup = lookup,
                 customDisplayName = existing?.identity?.displayName,
-                tuningCount = nextTuningCount
+                tuningCount = nextTuningCount,
+                hotbarParts = hotbarDefs
             )
         }.getOrElse { return Result.failure(it) }
 
@@ -97,10 +98,10 @@ class WorkbenchAssembler(
             )
         }
 
-        // Re-tuning existing suit: delegate to pure WorkbenchDetachAccounting
+        // Re-tuning existing suit: delegate to pure WorkbenchDetachAccounting (preserves 1-to-1 duplicate counts)
         val retainedOriginalPartDefs = buildList {
             escrow.corePartSlots.values.filter { it.fromExistingSuit }.mapNotNull { it.originalPartDef }.forEach { add(it) }
-            escrow.tacticalSlots.values.filter { it.fromExistingSuit }.mapNotNull { it.originalPartDef }.forEach { add(it) }
+            escrow.hotbarSlots.values.filter { it.fromExistingSuit }.mapNotNull { it.originalPartDef }.forEach { add(it) }
             escrow.softwareSlots.values.filter { it.fromExistingSuit }.mapNotNull { it.originalPartDef }.forEach { add(it) }
         }
         val retainedArmorSlots = escrow.armorSlots.entries

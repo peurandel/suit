@@ -305,6 +305,7 @@ object SuitCommand {
                 )
                 .then(prd.minecraft.suit.core.command.SuitConfigCommand.buildSubcommand())
                 .then(SuitBlueprintSubcommand.build())
+                .then(SuitLoadoutBlueprintSubcommand.build())
                 .then(SuitCipherSubcommand.build())
                 .then(SuitArmorySubcommand.buildCore())
                 .then(SuitArmorySubcommand.buildPart())

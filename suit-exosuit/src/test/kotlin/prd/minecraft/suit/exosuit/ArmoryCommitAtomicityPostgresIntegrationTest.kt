@@ -372,7 +372,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
                 is WorkbenchInsertResult.Accepted
         )
         wb.removeFunctionalPart(SuitPartSlot.ARMOR)
-        wb.removeFunctionalPart(SuitPartSlot.MUZZLE)
+        wb.removeHotbar(0)
         assertTrue(wb.insertPartDefinition(SuitPartRegistry.findPart(SuitPartCatalog.ARMOR_STF_NANOMESH_ID)!!) is WorkbenchInsertResult.Accepted)
         assertTrue(wb.insertPartDefinition(SuitPartRegistry.findPart(SuitPartCatalog.MUZZLE_ROTARY_VENTURI_ID)!!) is WorkbenchInsertResult.Accepted)
         val plan = wb.buildCommitPlan(500L).getOrThrow()
@@ -498,7 +498,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
 
         val wbB = ArmoryWorkbenchSession()
         assertTrue(wbB.insertExistingCarrierData(carrierB) is WorkbenchInsertResult.Accepted)
-        wbB.removeFunctionalPart(SuitPartSlot.MUZZLE)
+        wbB.removeHotbar(0)
         assertTrue(wbB.insertPartDefinition(SuitPartRegistry.findPart(SuitPartCatalog.MUZZLE_ROTARY_VENTURI_ID)!!) is WorkbenchInsertResult.Accepted)
         val planB = wbB.buildCommitPlan(500L).getOrThrow()
 
@@ -563,7 +563,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         val wb = ArmoryWorkbenchSession()
         assertTrue(wb.insertExistingCarrierData(carrierData) is WorkbenchInsertResult.Accepted)
         wb.removeFunctionalPart(SuitPartSlot.ARMOR)
-        wb.removeFunctionalPart(SuitPartSlot.MUZZLE)
+        wb.removeHotbar(0)
         assertTrue(wb.insertPartDefinition(SuitPartRegistry.findPart(SuitPartCatalog.ARMOR_SPACED_HULL_ID)!!) is WorkbenchInsertResult.Accepted)
         assertTrue(wb.insertPartDefinition(SuitPartRegistry.findPart(SuitPartCatalog.MUZZLE_ROTARY_VENTURI_ID)!!) is WorkbenchInsertResult.Accepted)
         val plan = wb.buildCommitPlan(500L).getOrThrow()
@@ -839,21 +839,31 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         }
         assertEquals("23503", crossLinkEx.sqlState)
 
-        // 6. suit_part_definitions CHECK rejects tactical_slot_count > 6 and software_slot_count > 4
-        val badSlotEx = assertThrows(SQLException::class.java) {
-            runBlocking {
-                db.dbQuery {
-                    val conn = connection.connection as java.sql.Connection
-                    conn.prepareStatement(
-                        """
-                        INSERT INTO suit_part_definitions (part_id, revision, slot_type, display_name, detach_policy, spec_json)
-                        VALUES ('core_bad_slots', 1, 'CORE', '초과 슬롯 코어', 'RECOVERABLE', '{"tactical_slot_count": 7, "software_slot_count": 1}'::jsonb)
-                        """.trimIndent()
-                    ).use { it.executeUpdate() }
+        // 6. suit_part_definitions CHECK (V5) rejects tactical_slot_count > 8, muzzle_slot_count > 8, and software_slot_count > 36
+        for ((partId, specJson) in listOf(
+            "core_bad_tac" to """{"tactical_slot_count": 9, "software_slot_count": 1}""",
+            "frame_bad_muzzle" to """{"muzzle_slot_count": 9}""",
+            "core_bad_sw" to """{"tactical_slot_count": 2, "software_slot_count": 37}"""
+        )) {
+            val badSlotEx = assertThrows(SQLException::class.java) {
+                runBlocking {
+                    db.dbQuery {
+                        val conn = connection.connection as java.sql.Connection
+                        conn.prepareStatement(
+                            """
+                            INSERT INTO suit_part_definitions (part_id, revision, slot_type, display_name, detach_policy, spec_json)
+                            VALUES (?, 1, 'CORE', '초과 슬롯 부품', 'RECOVERABLE', ?::jsonb)
+                            """.trimIndent()
+                        ).use {
+                            it.setString(1, partId)
+                            it.setString(2, specJson)
+                            it.executeUpdate()
+                        }
+                    }
                 }
             }
+            assertEquals("23514", badSlotEx.sqlState)
         }
-        assertEquals("23514", badSlotEx.sqlState)
 
         // 7. Confirmed death sets destroyed_at on linked suit_core while keeping bidirectional link intact
         assertTrue(suits.destroySuitOnDeath(suit1.suitUuid, pilot, "void"))
@@ -863,18 +873,29 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         assertNotNull(destroyedCore1.assembledAt)
         assertNotNull(destroyedCore1.destroyedAt)
 
-        // 8. Explicit V6 rollback SQL + re-apply verification on a dedicated isolated schema
+        // 8. Explicit V5 -> V4 -> V3 rollback SQL + V3 -> V4 -> V5 re-apply verification on a dedicated isolated schema
         val cfg = requireNotNull(baseConfig)
         val rollbackSchema = "suit_v6rb_${UUID.randomUUID().toString().replace("-", "").take(10)}"
         val rbHandle = DatabaseHandle.connect(cfg.copy(schema = rollbackSchema), runMigrations = true)
         try {
-            val rollbackSql = requireNotNull(Thread.currentThread().contextClassLoader.getResourceAsStream("db/rollback/exosuit/V3__rollback_harden_armory_integrity_and_deliveries.sql")).bufferedReader().use { it.readText() }
-            val forwardV6Sql = requireNotNull(Thread.currentThread().contextClassLoader.getResourceAsStream("db/migration/exosuit/V3__harden_armory_integrity_and_deliveries.sql")).bufferedReader().use { it.readText() }
+            fun readSql(path: String): String =
+                requireNotNull(Thread.currentThread().contextClassLoader.getResourceAsStream(path)) { "Missing $path" }
+                    .bufferedReader().use { it.readText() }
+            val rbV5 = readSql("db/rollback/exosuit/V5__rollback_armory_hardpoints_and_loadout_blueprints.sql")
+            val rbV4 = readSql("db/rollback/exosuit/V4__rollback_phase3a2_nanoparticles_docks_and_utilities.sql")
+            val rbV3 = readSql("db/rollback/exosuit/V3__rollback_harden_armory_integrity_and_deliveries.sql")
+            val fwV3 = readSql("db/migration/exosuit/V3__harden_armory_integrity_and_deliveries.sql")
+            val fwV4 = readSql("db/migration/exosuit/V4__phase3a2_nanoparticles_docks_and_utilities.sql")
+            val fwV5 = readSql("db/migration/exosuit/V5__armory_hardpoints_and_loadout_blueprints.sql")
             rbHandle.dbQuery {
                 val conn = connection.connection as java.sql.Connection
                 conn.createStatement().use { stmt ->
-                    stmt.execute(rollbackSql)
-                    stmt.execute(forwardV6Sql)
+                    stmt.execute(rbV5)
+                    stmt.execute(rbV4)
+                    stmt.execute(rbV3)
+                    stmt.execute(fwV3)
+                    stmt.execute(fwV4)
+                    stmt.execute(fwV5)
                 }
             }
         } finally {

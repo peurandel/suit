@@ -11,25 +11,33 @@ package prd.minecraft.suit.exosuit
  *   `behavior_key` handlers ([SuitBehaviorRegistry]).
  */
 object SuitSlotLimits {
-    /** Maximum variable tactical active slots supported simultaneously by DB CHECK, Armory GUI, Combat Hotbar, and commands. */
-    const val MAX_TACTICAL_SLOTS: Int = 6
+    /** Total assignable slots on the virtual combat hotbar (slots 1..8; slot 9 is fixed Unequip/Dock). */
+    const val MAX_HOTBAR_SLOTS: Int = 8
 
-    /** Maximum variable software/passive chip slots supported simultaneously by DB CHECK and Armory GUI. */
-    const val MAX_SOFTWARE_SLOTS: Int = 4
+    /** Maximum variable MUZZLE hardpoint slots governed by FRAME definition (0..8, optional). */
+    const val MAX_MUZZLE_SLOTS: Int = MAX_HOTBAR_SLOTS
+
+    /** Maximum variable tactical active slots governed by CORE definition (0..8, bounded by total hotbar slots). */
+    const val MAX_TACTICAL_SLOTS: Int = MAX_HOTBAR_SLOTS
+
+    /** Maximum variable software/passive chip slots governed by CORE definition (paginated Software sub-view). */
+    const val MAX_SOFTWARE_SLOTS: Int = 36
+
+    /** Default MUZZLE hardpoint capacity when no frame is inserted in the workbench or legacy frame omits the field. */
+    const val DEFAULT_MUZZLE_SLOTS: Int = 1
 
     /** Default tactical slot count when no core is inserted in the workbench. */
     const val DEFAULT_TACTICAL_SLOTS: Int = 2
 
     /** Default software slot count when no core is inserted in the workbench. */
-    const val DEFAULT_SOFTWARE_SLOTS: Int = 1
+    const val DEFAULT_SOFTWARE_SLOTS: Int = 4
 
-    /** Core 5 mandatory functional slots required to assemble any suit. */
+    /** Core 4 mandatory functional slots required to assemble any suit (MUZZLE is optional 0..N via FRAME). */
     val REQUIRED_FUNCTIONAL_SLOTS: List<SuitPartSlot> = listOf(
         SuitPartSlot.CORE,
         SuitPartSlot.ARMOR,
         SuitPartSlot.PROPULSION,
-        SuitPartSlot.FRAME,
-        SuitPartSlot.MUZZLE
+        SuitPartSlot.FRAME
     )
 }
 

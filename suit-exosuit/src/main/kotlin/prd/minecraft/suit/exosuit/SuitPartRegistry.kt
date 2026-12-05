@@ -273,14 +273,14 @@ object SuitPartRegistry {
             partId = SuitPartCatalog.CORE_STANDARD_MK1_ID,
             slot = SuitPartSlot.CORE,
             displayName = "표준 Mk.1 동력 코어",
-            summary = "균형 잡힌 출력과 발열 특성을 지닌 범용 코어 (가변 전술 2 / 소프트웨어 1)",
+            summary = "균형 잡힌 출력과 발열 특성을 지닌 범용 코어 (전술 2 / 소프트웨어 4)",
             costCoins = 5_000L,
             projectionItemId = "minecraft:heart_of_the_sea",
             deploymentMode = SuitDeploymentMode.DIRECT_CHEST,
             mutabilityPolicy = SuitMutabilityPolicy.MUTABLE_AT_ARMORY,
             armorConstraint = ArmorConstraint.ANY,
             tacticalSlotCount = 2,
-            softwareSlotCount = 1,
+            softwareSlotCount = 4,
             usesNanoparticles = false,
             tuningFeeCoins = 500L
         ),
@@ -302,7 +302,7 @@ object SuitPartRegistry {
                 allowedMaterials = setOf("diamond", "netherite")
             ),
             tacticalSlotCount = 2,
-            softwareSlotCount = 1,
+            softwareSlotCount = 6,
             usesNanoparticles = false,
             tuningFeeCoins = 800L
         ),
@@ -310,7 +310,7 @@ object SuitPartRegistry {
             partId = SuitPartCatalog.CORE_CRYO_ENDOTHERMIC_ID,
             slot = SuitPartSlot.CORE,
             displayName = "극저온 흡열 크라이오 코어",
-            summary = "발열 누적 -65% 억제 및 냉각 +40%, 아머스탠드 도킹형(전술 3 / 소프트웨어 2)",
+            summary = "발열 누적 -65% 억제 및 냉각 +40%, 아머스탠드 도킹형(전술 3 / 소프트웨어 8)",
             costCoins = 8_500L,
             projectionItemId = "minecraft:blue_ice",
             fuelDelta = -100,
@@ -321,7 +321,7 @@ object SuitPartRegistry {
             mutabilityPolicy = SuitMutabilityPolicy.MUTABLE_AT_ARMORY,
             armorConstraint = ArmorConstraint.ANY,
             tacticalSlotCount = 3,
-            softwareSlotCount = 2,
+            softwareSlotCount = 8,
             usesNanoparticles = false,
             tuningFeeCoins = 700L
         ),
@@ -329,7 +329,7 @@ object SuitPartRegistry {
             partId = SuitPartCatalog.CORE_NANO_MK61_ID,
             slot = SuitPartSlot.CORE,
             displayName = "나노 매트릭스 Mk.61 코어",
-            summary = "나노입자 전개 대응 고집적 코어 (가변 전술 2 / 소프트웨어 2, 경량 기동)",
+            summary = "나노입자 전개 대응 고집적 코어 (전술 2 / 소프트웨어 12, 경량 기동)",
             costCoins = 12_000L,
             projectionItemId = "minecraft:amethyst_cluster",
             fuelDelta = 200,
@@ -338,7 +338,7 @@ object SuitPartRegistry {
             mutabilityPolicy = SuitMutabilityPolicy.MUTABLE_AT_ARMORY,
             armorConstraint = ArmorConstraint.ANY,
             tacticalSlotCount = 2,
-            softwareSlotCount = 2,
+            softwareSlotCount = 12,
             usesNanoparticles = true,
             tuningFeeCoins = 1_000L
         ),
@@ -356,7 +356,7 @@ object SuitPartRegistry {
             mutabilityPolicy = SuitMutabilityPolicy.SEALED_ON_SHIP,
             armorConstraint = ArmorConstraint.ANY,
             tacticalSlotCount = 2,
-            softwareSlotCount = 1,
+            softwareSlotCount = 10,
             usesNanoparticles = false,
             tuningFeeCoins = 0L
         ),
@@ -447,30 +447,33 @@ object SuitPartRegistry {
             partId = SuitPartCatalog.FRAME_STANDARD_ID,
             slot = SuitPartSlot.FRAME,
             displayName = "표준 외골격 프레임",
-            summary = "균형 잡힌 관절 응답과 반동 20% 저감",
+            summary = "균형 잡힌 관절 응답과 반동 20% 저감 (포구 최대 1문)",
             costCoins = 1_500L,
             projectionItemId = "minecraft:piston",
-            recoilReduction = 0.20
+            recoilReduction = 0.20,
+            muzzleSlotCount = 1
         ),
         SuitPartDefinition(
             partId = SuitPartCatalog.FRAME_GYRO_DAMPER_ID,
             slot = SuitPartSlot.FRAME,
             displayName = "카운터-토크 자이로 댐퍼 암",
-            summary = "사격 수직 반동 85% 상쇄, 관성 증가로 추력 -5%",
+            summary = "사격 수직 반동 85% 상쇄, 관성 증가로 추력 -5% (쌍포 대응, 포구 최대 2문)",
             costCoins = 3_000L,
             projectionItemId = "minecraft:sticky_piston",
             thrustMultiplier = 0.95,
-            recoilReduction = 0.85
+            recoilReduction = 0.85,
+            muzzleSlotCount = 2
         ),
         SuitPartDefinition(
             partId = SuitPartCatalog.FRAME_SERVO_STABILIZER_ID,
             slot = SuitPartSlot.FRAME,
             displayName = "3축 서보 유압식 관성 분배기",
-            summary = "공중 사격 넉백 상쇄(반동 65% 저감) 및 수직 기동 +10%",
+            summary = "공중 사격 넉백 상쇄(반동 65% 저감) 및 수직 기동 +10% (포구 최대 2문)",
             costCoins = 2_800L,
             projectionItemId = "minecraft:observer",
             verticalLiftMultiplier = 1.10,
-            recoilReduction = 0.65
+            recoilReduction = 0.65,
+            muzzleSlotCount = 2
         ),
 
         // MUZZLES

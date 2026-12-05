@@ -26,6 +26,15 @@ data class SuitArmoryPreset(
         addAll(tacticalPartIds)
         addAll(softwarePartIds)
     }
+
+    fun toRecipe(): SuitLoadoutRecipe = SuitLoadoutRecipe(
+        corePartId = corePartId,
+        armorPartId = armorPartId,
+        propulsionPartId = propulsionPartId,
+        framePartId = framePartId,
+        hotbarSlots = SuitPartLoadout.defaultHotbarSlots(listOf(muzzlePartId), tacticalPartIds),
+        softwarePartIds = softwarePartIds
+    )
 }
 
 /**

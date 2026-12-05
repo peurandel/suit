@@ -19,8 +19,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 sealed class CombatHotbarAction {
-    data object FireMuzzle : CombatHotbarAction()
-    data class ActivateTactical(val slot1Based: Int) : CombatHotbarAction()
+    data class FireMuzzle(val hotbarIndex: Int) : CombatHotbarAction()
+    data class ActivateTactical(val hotbarIndex: Int) : CombatHotbarAction()
     data object UnequipOrDock : CombatHotbarAction()
     data object EmptySlot : CombatHotbarAction()
 }
@@ -35,8 +35,8 @@ data class VirtualHotbarSlot(
  * Zero-Inventory-Mutation Combat Mode controller (`REQ-3A1-008`, `INV-COMBAT-HUD-SAFE`).
  *
  * - Toggled via `Sneak + F` (Swap Hands packet intercepted on server thread).
- * - Projects a virtual hotbar (`1=Muzzle, 2..1+K=Tactical, 9=Unequip/Dock`) purely via
- *   `ClientboundContainerSetSlotPacket` without EVER mutating `player.inventory` slots 0..8.
+ * - Projects a virtual hotbar (`1..8 = player-assigned MUZZLE/TACTICAL slots, 9 = Unequip/Dock`)
+ *   purely via `ClientboundContainerSetSlotPacket` without EVER mutating `player.inventory` slots 0..8.
  * - Immediately restores real hotbar packets on exit, inventory click, unequip, death, disconnect, or shutdown.
  */
 object SuitCombatModeController {
@@ -113,77 +113,65 @@ object SuitCombatModeController {
      */
     fun buildVirtualHotbarSlot(carrier: SuitCarrierData, hotbarIndex: Int): VirtualHotbarSlot? {
         if (hotbarIndex !in 0..UNEQUIP_HOTBAR_INDEX) return null
-        val loadout = carrier.loadout
-        return when {
-            hotbarIndex == 0 -> {
-                val muzzleDef = loadout?.resolvePart(loadout.muzzlePartId)
-                val muzzleItem = resolveItem(muzzleDef?.projectionItemId, Items.CROSSBOW)
-                val muzzleStack = ItemStack(muzzleItem, 1).apply {
+        if (hotbarIndex == UNEQUIP_HOTBAR_INDEX) {
+            val dockIcon = when (carrier.deploymentMode) {
+                SuitDeploymentMode.ARMOR_STAND_DOCK -> Items.ARMOR_STAND
+                SuitDeploymentMode.NANO_DEPLOY -> Items.AMETHYST_SHARD
+                else -> Items.CHEST_MINECART
+            }
+            val unequipStack = ItemStack(dockIcon, 1).apply {
+                set(
+                    DataComponents.CUSTOM_NAME,
+                    Component.literal("[9] 슈트 해제 / 도킹 (${carrier.deploymentMode.displayName})").withStyle(ChatFormatting.YELLOW)
+                )
+            }
+            return VirtualHotbarSlot(
+                hotbarIndex = UNEQUIP_HOTBAR_INDEX,
+                action = CombatHotbarAction.UnequipOrDock,
+                iconStack = unequipStack
+            )
+        }
+
+        val part = carrier.loadout?.resolveHotbarPart(hotbarIndex)
+        return when (part?.slot) {
+            SuitPartSlot.MUZZLE -> {
+                val muzzleStack = ItemStack(resolveItem(part.projectionItemId, Items.CROSSBOW), 1).apply {
                     set(
                         DataComponents.CUSTOM_NAME,
-                        Component.literal("[1] 포구: ${muzzleDef?.displayName ?: "미장착"} (우클릭 사격)").withStyle(ChatFormatting.RED)
+                        Component.literal("[${hotbarIndex + 1}] 포구: ${part.displayName} (우클릭 사격)").withStyle(ChatFormatting.RED)
                     )
                 }
                 VirtualHotbarSlot(
-                    hotbarIndex = 0,
-                    action = if (muzzleDef != null) CombatHotbarAction.FireMuzzle else CombatHotbarAction.EmptySlot,
+                    hotbarIndex = hotbarIndex,
+                    action = CombatHotbarAction.FireMuzzle(hotbarIndex),
                     iconStack = muzzleStack
                 )
             }
-            hotbarIndex == UNEQUIP_HOTBAR_INDEX -> {
-                val dockIcon = when (carrier.deploymentMode) {
-                    SuitDeploymentMode.ARMOR_STAND_DOCK -> Items.ARMOR_STAND
-                    SuitDeploymentMode.NANO_DEPLOY -> Items.AMETHYST_SHARD
-                    else -> Items.CHEST_MINECART
-                }
-                val unequipStack = ItemStack(dockIcon, 1).apply {
+            SuitPartSlot.TACTICAL -> {
+                val tacStack = ItemStack(resolveItem(part.projectionItemId, Items.AMETHYST_SHARD), 1).apply {
                     set(
                         DataComponents.CUSTOM_NAME,
-                        Component.literal("[9] 슈트 해제 / 도킹 (${carrier.deploymentMode.displayName})").withStyle(ChatFormatting.YELLOW)
+                        Component.literal("[${hotbarIndex + 1}] 전술: ${part.displayName} (우클릭 발동)").withStyle(ChatFormatting.LIGHT_PURPLE)
                     )
                 }
                 VirtualHotbarSlot(
-                    hotbarIndex = UNEQUIP_HOTBAR_INDEX,
-                    action = CombatHotbarAction.UnequipOrDock,
-                    iconStack = unequipStack
+                    hotbarIndex = hotbarIndex,
+                    action = CombatHotbarAction.ActivateTactical(hotbarIndex),
+                    iconStack = tacStack
                 )
             }
             else -> {
-                val tacIdx0 = hotbarIndex - 1
-                val tacticalIds = loadout?.tacticalPartIds ?: emptyList()
-                val tacticalCap = (loadout?.tacticalSlotCapacity ?: SuitSlotLimits.DEFAULT_TACTICAL_SLOTS)
-                    .coerceIn(0, SuitSlotLimits.MAX_TACTICAL_SLOTS)
-                val tacDef = if (tacIdx0 < tacticalCap) {
-                    tacticalIds.getOrNull(tacIdx0)?.let { loadout?.resolvePart(it) }
-                } else {
-                    null
-                }
-                if (tacDef != null) {
-                    val tacStack = ItemStack(resolveItem(tacDef.projectionItemId, Items.AMETHYST_SHARD), 1).apply {
-                        set(
-                            DataComponents.CUSTOM_NAME,
-                            Component.literal("[${hotbarIndex + 1}] 모듈: ${tacDef.displayName} (우클릭 발동)")
-                                .withStyle(ChatFormatting.LIGHT_PURPLE)
-                        )
-                    }
-                    VirtualHotbarSlot(
-                        hotbarIndex = hotbarIndex,
-                        action = CombatHotbarAction.ActivateTactical(tacIdx0 + 1),
-                        iconStack = tacStack
-                    )
-                } else {
-                    val emptyStack = ItemStack(Items.GLASS_PANE, 1).apply {
-                        set(
-                            DataComponents.CUSTOM_NAME,
-                            Component.literal("[${hotbarIndex + 1}] 빈 슈트 슬롯").withStyle(ChatFormatting.DARK_GRAY)
-                        )
-                    }
-                    VirtualHotbarSlot(
-                        hotbarIndex = hotbarIndex,
-                        action = CombatHotbarAction.EmptySlot,
-                        iconStack = emptyStack
+                val emptyStack = ItemStack(Items.GLASS_PANE, 1).apply {
+                    set(
+                        DataComponents.CUSTOM_NAME,
+                        Component.literal("[${hotbarIndex + 1}] 빈 슈트 슬롯").withStyle(ChatFormatting.DARK_GRAY)
                     )
                 }
+                VirtualHotbarSlot(
+                    hotbarIndex = hotbarIndex,
+                    action = CombatHotbarAction.EmptySlot,
+                    iconStack = emptyStack
+                )
             }
         }
     }
@@ -197,48 +185,17 @@ object SuitCombatModeController {
     /**
      * Pure deterministic 9-slot combat action resolver (operable without ItemStack component binding).
      */
-    fun resolveAllActions(carrier: SuitCarrierData): List<CombatHotbarAction> {
-        val loadout = carrier.loadout
-        val muzzleDef = loadout?.resolvePart(loadout.muzzlePartId)
-        val tacticalIds = loadout?.tacticalPartIds ?: emptyList()
-        val tacticalCap = (loadout?.tacticalSlotCapacity ?: SuitSlotLimits.DEFAULT_TACTICAL_SLOTS)
-            .coerceIn(0, SuitSlotLimits.MAX_TACTICAL_SLOTS)
-        return (0..8).map { idx ->
-            when {
-                idx == 0 -> if (muzzleDef != null) CombatHotbarAction.FireMuzzle else CombatHotbarAction.EmptySlot
-                idx in 1 until UNEQUIP_HOTBAR_INDEX -> {
-                    val tacIdx0 = idx - 1
-                    val tacDef = if (tacIdx0 < tacticalCap) {
-                        tacticalIds.getOrNull(tacIdx0)?.let { loadout?.resolvePart(it) }
-                    } else {
-                        null
-                    }
-                    if (tacDef != null) CombatHotbarAction.ActivateTactical(tacIdx0 + 1) else CombatHotbarAction.EmptySlot
-                }
-                idx == UNEQUIP_HOTBAR_INDEX -> CombatHotbarAction.UnequipOrDock
-                else -> CombatHotbarAction.EmptySlot
-            }
-        }
-    }
+    fun resolveAllActions(carrier: SuitCarrierData): List<CombatHotbarAction> =
+        (0..UNEQUIP_HOTBAR_INDEX).map { idx -> resolveAction(carrier, idx) }
 
     fun resolveAction(carrier: SuitCarrierData, selectedHotbarIndex: Int): CombatHotbarAction {
-        if (selectedHotbarIndex !in 0..8) return CombatHotbarAction.EmptySlot
-        val loadout = carrier.loadout
-        return when {
-            selectedHotbarIndex == 0 ->
-                if (loadout?.resolvePart(loadout.muzzlePartId) != null) CombatHotbarAction.FireMuzzle else CombatHotbarAction.EmptySlot
-            selectedHotbarIndex == UNEQUIP_HOTBAR_INDEX -> CombatHotbarAction.UnequipOrDock
-            else -> {
-                val tacIdx0 = selectedHotbarIndex - 1
-                val tacticalCap = (loadout?.tacticalSlotCapacity ?: SuitSlotLimits.DEFAULT_TACTICAL_SLOTS)
-                    .coerceIn(0, SuitSlotLimits.MAX_TACTICAL_SLOTS)
-                val tacDef = if (tacIdx0 < tacticalCap) {
-                    loadout?.tacticalPartIds?.getOrNull(tacIdx0)?.let { loadout.resolvePart(it) }
-                } else {
-                    null
-                }
-                if (tacDef != null) CombatHotbarAction.ActivateTactical(tacIdx0 + 1) else CombatHotbarAction.EmptySlot
-            }
+        if (selectedHotbarIndex !in 0..UNEQUIP_HOTBAR_INDEX) return CombatHotbarAction.EmptySlot
+        if (selectedHotbarIndex == UNEQUIP_HOTBAR_INDEX) return CombatHotbarAction.UnequipOrDock
+        val part = carrier.loadout?.resolveHotbarPart(selectedHotbarIndex) ?: return CombatHotbarAction.EmptySlot
+        return when (part.slot) {
+            SuitPartSlot.MUZZLE -> CombatHotbarAction.FireMuzzle(selectedHotbarIndex)
+            SuitPartSlot.TACTICAL -> CombatHotbarAction.ActivateTactical(selectedHotbarIndex)
+            else -> CombatHotbarAction.EmptySlot
         }
     }
 
@@ -292,9 +249,9 @@ object SuitCombatModeController {
 
         activeCombatPlayers.add(player.uuid)
         sendVirtualHotbar(player, carrier)
-        val activeTacticals = minOf(carrier.loadout.tacticalPartIds.size, carrier.loadout.tacticalSlotCapacity, SuitSlotLimits.MAX_TACTICAL_SLOTS)
+        val mountedCount = carrier.loadout.hotbarSlots.size
         player.sendOverlayMessage(
-            Component.literal("[Suit 운용 모드 ON] 1=주장비 | 2..${1 + activeTacticals}=모듈 | 9=해제 (웅크리기+F 해제)")
+            Component.literal("[Suit 운용 모드 ON] 1~8=장착 무장/모듈(${mountedCount}개) | 9=해제 (웅크리기+F 해제)")
                 .withStyle(ChatFormatting.GOLD)
         )
         return true
@@ -344,13 +301,12 @@ object SuitCombatModeController {
 
         val selected = player.inventory.selectedSlot
         when (val action = resolveAction(carrier, selected)) {
-            CombatHotbarAction.FireMuzzle -> {
-                SuitWeaponController.tryFireMuzzle(player)
-                // O-07 / OPT-01: Resend only the clicked hotbar slot from cached projection.
+            is CombatHotbarAction.FireMuzzle -> {
+                SuitWeaponController.tryFireMuzzle(player, hotbarIndex = action.hotbarIndex)
                 sendSingleVirtualHotbarSlot(player, carrier, selected)
             }
             is CombatHotbarAction.ActivateTactical -> {
-                SuitWeaponController.tryActivateTactical(player, action.slot1Based)
+                SuitWeaponController.tryActivateHotbarTactical(player, hotbarIndex = action.hotbarIndex)
                 sendSingleVirtualHotbarSlot(player, carrier, selected)
             }
             CombatHotbarAction.UnequipOrDock -> {

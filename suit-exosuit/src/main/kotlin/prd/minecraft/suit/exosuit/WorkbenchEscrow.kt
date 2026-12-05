@@ -89,7 +89,8 @@ class WorkbenchEscrow {
 
     internal val armorSlots = mutableMapOf<EquipmentSlot, EscrowedSlot>()
     internal val corePartSlots = mutableMapOf<SuitPartSlot, EscrowedSlot>()
-    val tacticalSlots = mutableMapOf<Int, EscrowedSlot>()
+    /** Virtual combat hotbar slots 0..7 (slots 1..8) holding both MUZZLE and TACTICAL escrowed parts. */
+    val hotbarSlots = mutableMapOf<Int, EscrowedSlot>()
     internal val softwareSlots = mutableMapOf<Int, EscrowedSlot>()
 
     // Track original items unpacked from an existing suit for exact detach accounting
@@ -107,33 +108,42 @@ class WorkbenchEscrow {
     fun activeCoreDefinition(): SuitPartDefinition? =
         primaryCoreData?.bakedDefinition ?: existingCoreDef
 
+    fun activeFrameDefinition(): SuitPartDefinition? =
+        corePartSlots[SuitPartSlot.FRAME]?.let { it.partDef ?: SuitPartItem.readPartDefinition(it.stack) }
+
     fun primaryItemStack(): ItemStack = primaryStack
 
     fun armorStack(slot: EquipmentSlot): ItemStack = armorSlots[slot]?.stack ?: ItemStack.EMPTY
 
     fun partStack(slot: SuitPartSlot): ItemStack = corePartSlots[slot]?.stack ?: ItemStack.EMPTY
 
-    fun tacticalStack(index: Int): ItemStack = tacticalSlots[index]?.stack ?: ItemStack.EMPTY
+    fun hotbarStack(index: Int): ItemStack = hotbarSlots[index]?.stack ?: ItemStack.EMPTY
+
+    fun hotbarPartDef(index: Int): SuitPartDefinition? =
+        hotbarSlots[index]?.let { it.partDef ?: SuitPartItem.readPartDefinition(it.stack) }
 
     fun softwareStack(index: Int): ItemStack = softwareSlots[index]?.stack ?: ItemStack.EMPTY
+
+    fun softwarePartDef(index: Int): SuitPartDefinition? =
+        softwareSlots[index]?.let { it.partDef ?: SuitPartItem.readPartDefinition(it.stack) }
+
+    fun muzzleCapacity(): Int = activeFrameDefinition()?.muzzleSlotCount ?: SuitSlotLimits.DEFAULT_MUZZLE_SLOTS
 
     fun tacticalCapacity(): Int = activeCoreDefinition()?.tacticalSlotCount ?: SuitSlotLimits.DEFAULT_TACTICAL_SLOTS
 
     fun softwareCapacity(): Int = activeCoreDefinition()?.softwareSlotCount ?: SuitSlotLimits.DEFAULT_SOFTWARE_SLOTS
 
-    /**
-     * Re-indexes tactical slots contiguously to `0 until size` so swapping to a smaller core
-     * never hides parts behind locked GUI slots or allows exceeding capacity (`M-2`).
-     */
-    internal fun compactTacticalSlots() {
-        if (tacticalSlots.isEmpty()) return
-        val ordered = tacticalSlots.entries.sortedBy { it.key }.map { it.value }
-        tacticalSlots.clear()
-        ordered.forEachIndexed { idx, slot -> tacticalSlots[idx] = slot }
+    fun mountedMuzzleCount(): Int = hotbarSlots.values.count {
+        (it.partDef ?: SuitPartItem.readPartDefinition(it.stack))?.slot == SuitPartSlot.MUZZLE
+    }
+
+    fun mountedTacticalCount(): Int = hotbarSlots.values.count {
+        (it.partDef ?: SuitPartItem.readPartDefinition(it.stack))?.slot == SuitPartSlot.TACTICAL
     }
 
     /**
-     * Re-indexes software slots contiguously to `0 until size` (`M-2`).
+     * Re-indexes software slots contiguously to `0 until size` so swapping to a smaller core
+     * never hides chips behind locked GUI slots (`M-2`).
      */
     internal fun compactSoftwareSlots() {
         if (softwareSlots.isEmpty()) return
@@ -313,7 +323,7 @@ class WorkbenchEscrow {
         }
         collect(armorSlots.values)
         collect(corePartSlots.values)
-        collect(tacticalSlots.values)
+        collect(hotbarSlots.values)
         collect(softwareSlots.values)
         clearAllSlots()
         return EscrowDrainResult(stacks = stacks, entries = entries)
@@ -327,7 +337,7 @@ class WorkbenchEscrow {
         existingCoreDef = null
         armorSlots.clear()
         corePartSlots.clear()
-        tacticalSlots.clear()
+        hotbarSlots.clear()
         softwareSlots.clear()
         originalPartInstances.clear()
         originalArmorBySlot.clear()

@@ -282,10 +282,11 @@ class SuitArmoryService(
         }
         check(promotedRows == 1) { "Failed to promote locked suit_core $coreUuid to ASSEMBLED" }
 
+        val muzzleSummary = assembly.loadout.muzzlePartIds.joinToString(",").ifEmpty { "NONE" }
         val detail = "Assembled from core=${coreUuid.toString().take(8)} " +
             "[core=${assembly.loadout.corePartId}, armor=${assembly.loadout.armorPartId}, " +
             "prop=${assembly.loadout.propulsionPartId}, frame=${assembly.loadout.framePartId}, " +
-            "muzzle=${assembly.loadout.muzzlePartId}, tactical=${assembly.loadout.tacticalPartIds.joinToString(",")}, " +
+            "muzzles=$muzzleSummary, tactical=${assembly.loadout.tacticalPartIds.joinToString(",")}, " +
             "software=${assembly.loadout.softwarePartIds.joinToString(",")}, mode=${assembly.deploymentMode}]"
         insertSuitEvent(conn, suitUuid, assemblerUuid, SuitEventType.ASSEMBLED, detail, now)
         if (assembly.sealed) {
@@ -497,12 +498,13 @@ class SuitArmoryService(
             }
         }
 
+        val tunedMuzzles = updatedAssembly.loadout.muzzlePartIds.joinToString(",").ifEmpty { "NONE" }
         insertSuitEvent(
             conn,
             suitUuid,
             actorUuid,
             SuitEventType.TUNED,
-            "Tuned #${updatedSuit.tuningCount} (fee=$tuningFeeCoins) [muzzle=${updatedAssembly.loadout.muzzlePartId}, armor=${updatedAssembly.loadout.armorPartId}]",
+            "Tuned #${updatedSuit.tuningCount} (fee=$tuningFeeCoins) [muzzles=$tunedMuzzles, armor=${updatedAssembly.loadout.armorPartId}]",
             now
         )
         if (updatedSuit.sealed) {

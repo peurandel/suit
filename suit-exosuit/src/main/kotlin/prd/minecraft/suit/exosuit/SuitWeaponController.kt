@@ -54,8 +54,7 @@ object SuitWeaponController {
     private data class NanoRampTracker(val targetUuid: UUID, val stacks: Int, val lastHitMs: Long)
 
     private class PlayerWeaponCooldowns {
-        @Volatile
-        var lastMuzzleFireMs: Long = Long.MIN_VALUE
+        val lastMuzzleFireMsBySlot = ConcurrentHashMap<Int, Long>()
         val lastTacticalUseMs = ConcurrentHashMap<String, Long>()
     }
 
@@ -381,6 +380,7 @@ object SuitWeaponController {
 
     fun tryFireMuzzle(
         player: ServerPlayer,
+        hotbarIndex: Int? = null,
         nowMs: Long = System.currentTimeMillis(),
         cooldownNowMs: Long = prd.minecraft.suit.core.combat.CombatTagTracker.monotonicMillis()
     ): Boolean {
@@ -395,7 +395,7 @@ object SuitWeaponController {
         }
         val loadout = carrier.loadout
         if (loadout == null) {
-            player.sendOverlayMessage(Component.literal("[Suit] 무기고에서 포구(Muzzle)가 조립된 슈트만 사격할 수 있습니다.").withStyle(ChatFormatting.YELLOW))
+            player.sendOverlayMessage(Component.literal("[Suit] 무기고에서 조립된 슈트만 무장을 사용할 수 있습니다.").withStyle(ChatFormatting.YELLOW))
             return false
         }
         if (!SuitFlightController.isActiveAuthorizedWearer(player, carrier.identity.suitUuid)) {
@@ -416,7 +416,23 @@ object SuitWeaponController {
             return false
         }
 
-        val part = loadout.resolvePart(loadout.muzzlePartId) ?: return false
+        val resolvedPair: Pair<Int, SuitPartDefinition> = if (hotbarIndex != null) {
+            val def = loadout.resolveHotbarPart(hotbarIndex)?.takeIf { it.slot == SuitPartSlot.MUZZLE }
+            if (def == null) {
+                player.sendOverlayMessage(Component.literal("[Suit] 핫바 [${hotbarIndex + 1}]에 장착된 포구가 없습니다.").withStyle(ChatFormatting.YELLOW))
+                return false
+            }
+            hotbarIndex to def
+        } else {
+            val firstMuzzle = loadout.resolvedHotbarEntries().firstOrNull { it.second.slot == SuitPartSlot.MUZZLE }
+            if (firstMuzzle == null) {
+                player.sendOverlayMessage(Component.literal("[Suit] 장착된 포구 무장이 없습니다.").withStyle(ChatFormatting.YELLOW))
+                return false
+            }
+            firstMuzzle
+        }
+        val resolvedSlot = resolvedPair.first
+        val part = resolvedPair.second
         val level = player.level()
         val dimId = level.dimension().identifier().toString()
         val behavior = part.behaviorKey?.uppercase() ?: BEHAVIOR_RAYCAST_RAIL
@@ -429,6 +445,7 @@ object SuitWeaponController {
                 chest = chest,
                 carrier = carrier,
                 part = part,
+                hotbarSlot = resolvedSlot,
                 nowMs = nowMs,
                 cooldownNowMs = cooldownNowMs
             )
@@ -446,7 +463,7 @@ object SuitWeaponController {
             fuelCost = part.weaponFuelCost,
             heatGain = part.weaponHeatGain,
             cooldownMs = part.weaponCooldownMs,
-            lastUsedMs = getLastMuzzleFireMs(player.uuid),
+            lastUsedMs = getLastMuzzleFireMs(player.uuid, resolvedSlot),
             nowMs = nowMs,
             cooldownNowMs = cooldownNowMs
         )
@@ -455,7 +472,7 @@ object SuitWeaponController {
             return false
         }
 
-        playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastMuzzleFireMs = cooldownNowMs
+        playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastMuzzleFireMsBySlot[resolvedSlot] = cooldownNowMs
         pruneExpiredCooldowns(cooldownNowMs)
         if (SuitBehaviorRegistry.isOffensivePart(part)) {
             SuitFlightController.recordCombatActivity(player.uuid, cooldownNowMs)
@@ -541,6 +558,7 @@ object SuitWeaponController {
         chest: net.minecraft.world.item.ItemStack,
         carrier: SuitCarrierData,
         part: SuitPartDefinition,
+        hotbarSlot: Int,
         nowMs: Long,
         cooldownNowMs: Long
     ): Boolean {
@@ -568,7 +586,7 @@ object SuitWeaponController {
                 fuelCost = part.weaponFuelCost,
                 heatGain = part.weaponHeatGain,
                 cooldownMs = part.weaponCooldownMs,
-                lastUsedMs = getLastMuzzleFireMs(player.uuid),
+                lastUsedMs = getLastMuzzleFireMs(player.uuid, hotbarSlot),
                 nowMs = nowMs,
                 cooldownNowMs = cooldownNowMs
             )
@@ -576,7 +594,7 @@ object SuitWeaponController {
                 sendRejection(player, part.displayName, eval.rejectionReason)
                 return false
             }
-            playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastMuzzleFireMs = cooldownNowMs
+            playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastMuzzleFireMsBySlot[hotbarSlot] = cooldownNowMs
             pruneExpiredCooldowns(cooldownNowMs)
             SuitFlightController.recordCombatActivity(player.uuid, cooldownNowMs)
             SuitCarrierCodec.updateRuntimeState(chest, eval.nextState)
@@ -628,7 +646,7 @@ object SuitWeaponController {
                 fuelCost = part.weaponFuelCost,
                 heatGain = part.weaponHeatGain,
                 cooldownMs = part.weaponCooldownMs,
-                lastUsedMs = getLastMuzzleFireMs(player.uuid),
+                lastUsedMs = getLastMuzzleFireMs(player.uuid, hotbarSlot),
                 nowMs = nowMs,
                 cooldownNowMs = cooldownNowMs
             )
@@ -636,7 +654,7 @@ object SuitWeaponController {
                 sendRejection(player, part.displayName, eval.rejectionReason)
                 return false
             }
-            playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastMuzzleFireMs = cooldownNowMs
+            playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastMuzzleFireMsBySlot[hotbarSlot] = cooldownNowMs
             pruneExpiredCooldowns(cooldownNowMs)
             SuitFlightController.recordCombatActivity(player.uuid, cooldownNowMs)
             SuitCarrierCodec.updateRuntimeState(chest, eval.nextState)
@@ -659,7 +677,7 @@ object SuitWeaponController {
             targetDistance = dist,
             canBreakInZone = breakDecision.allowed,
             blockBreakable = blockBreakable,
-            lastUsedMs = getLastMuzzleFireMs(player.uuid),
+            lastUsedMs = getLastMuzzleFireMs(player.uuid, hotbarSlot),
             nowMs = nowMs,
             cooldownNowMs = cooldownNowMs
         )
@@ -673,7 +691,7 @@ object SuitWeaponController {
             player.sendOverlayMessage(Component.literal("[${part.displayName}] $reasonMsg").withStyle(ChatFormatting.YELLOW))
             return false
         }
-        playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastMuzzleFireMs = cooldownNowMs
+        playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastMuzzleFireMsBySlot[hotbarSlot] = cooldownNowMs
         pruneExpiredCooldowns(cooldownNowMs)
         SuitCarrierCodec.updateRuntimeState(chest, miningResult.nextState)
         SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, miningResult.nextState)
@@ -682,11 +700,49 @@ object SuitWeaponController {
         return true
     }
 
+    /** Activates the tactical module assigned directly to virtual hotbar slot [hotbarIndex] (`0..7`). */
+    fun tryActivateHotbarTactical(
+        player: ServerPlayer,
+        hotbarIndex: Int,
+        nowMs: Long = System.currentTimeMillis(),
+        cooldownNowMs: Long = prd.minecraft.suit.core.combat.CombatTagTracker.monotonicMillis()
+    ): Boolean = tryActivateTacticalInternal(
+        player = player,
+        resolvePart = { loadout ->
+            loadout.resolveHotbarPart(hotbarIndex)?.takeIf { it.slot == SuitPartSlot.TACTICAL }
+        },
+        missingMessage = "[Suit] 핫바 [${hotbarIndex + 1}]에 장착된 전술 모듈이 없습니다.",
+        nowMs = nowMs,
+        cooldownNowMs = cooldownNowMs
+    )
+
+    /** CLI compatibility entry point (`/suit tactical <1..N>`): activates the N-th mounted tactical module. */
     fun tryActivateTactical(
         player: ServerPlayer,
         slotIndex1Based: Int,
         nowMs: Long = System.currentTimeMillis(),
         cooldownNowMs: Long = prd.minecraft.suit.core.combat.CombatTagTracker.monotonicMillis()
+    ): Boolean = tryActivateTacticalInternal(
+        player = player,
+        resolvePart = { loadout ->
+            if (slotIndex1Based !in 1..loadout.tacticalSlotCapacity) null
+            else loadout.resolvedHotbarEntries()
+                .map { it.second }
+                .filter { it.slot == SuitPartSlot.TACTICAL }
+                .getOrNull(slotIndex1Based - 1)
+                ?: loadout.tacticalPartIds.getOrNull(slotIndex1Based - 1)?.let { loadout.resolvePart(it) }
+        },
+        missingMessage = "[Suit] 전술 슬롯 #${slotIndex1Based}에 장착된 모듈이 없습니다.",
+        nowMs = nowMs,
+        cooldownNowMs = cooldownNowMs
+    )
+
+    private fun tryActivateTacticalInternal(
+        player: ServerPlayer,
+        resolvePart: (SuitPartLoadout) -> SuitPartDefinition?,
+        missingMessage: String,
+        nowMs: Long,
+        cooldownNowMs: Long
     ): Boolean {
         if (!SuitFlightController.canOperateAsPlayer(player.isSpectator, player.isAlive, player.isDeadOrDying)) {
             return false
@@ -698,17 +754,16 @@ object SuitWeaponController {
             return false
         }
         val loadout = carrier.loadout
-        if (loadout == null || slotIndex1Based !in 1..loadout.tacticalSlotCapacity) {
-            player.sendOverlayMessage(
-                Component.literal("[Suit] 유효하지 않은 전술 슬롯입니다: #$slotIndex1Based").withStyle(ChatFormatting.RED)
-            )
+        if (loadout == null) {
+            player.sendOverlayMessage(Component.literal("[Suit] 무기고에서 조립된 슈트만 전술 모듈을 발동할 수 있습니다.").withStyle(ChatFormatting.RED))
             return false
         }
-        val partId = loadout.tacticalPartIds.getOrNull(slotIndex1Based - 1)
-        if (partId == null) {
-            player.sendOverlayMessage(Component.literal("[Suit] 전술 슬롯 #${slotIndex1Based}에 장착된 모듈이 없습니다.").withStyle(ChatFormatting.YELLOW))
+        val part = resolvePart(loadout)
+        if (part == null) {
+            player.sendOverlayMessage(Component.literal(missingMessage).withStyle(ChatFormatting.YELLOW))
             return false
         }
+        val partId = part.partId
         if (!SuitFlightController.isActiveAuthorizedWearer(player, carrier.identity.suitUuid)) {
             player.sendOverlayMessage(Component.literal("[Suit] 중복 식별자 슈트는 전술 모듈을 발동할 수 없습니다.").withStyle(ChatFormatting.RED))
             return false
@@ -727,7 +782,6 @@ object SuitWeaponController {
             return false
         }
 
-        val part = loadout.resolvePart(partId) ?: return false
         val level = player.level()
         val dimId = level.dimension().identifier().toString()
         if (SuitBehaviorRegistry.isOffensivePart(part)) {
@@ -1058,10 +1112,10 @@ object SuitWeaponController {
         pruneExpiredCooldowns(nowMs)
     }
 
-    internal fun recordCooldownForTest(playerUuid: UUID, partId: String?, nowMs: Long) {
+    internal fun recordCooldownForTest(playerUuid: UUID, partId: String?, nowMs: Long, hotbarSlot: Int = 0) {
         val state = playerCooldowns.computeIfAbsent(playerUuid) { PlayerWeaponCooldowns() }
         if (partId == null) {
-            state.lastMuzzleFireMs = nowMs
+            state.lastMuzzleFireMsBySlot[hotbarSlot] = nowMs
         } else {
             state.lastTacticalUseMs[partId] = nowMs
         }
@@ -1070,8 +1124,8 @@ object SuitWeaponController {
     internal fun getLastTacticalUseMs(playerUuid: UUID, partId: String): Long? =
         playerCooldowns[playerUuid]?.lastTacticalUseMs?.get(partId)
 
-    internal fun getLastMuzzleFireMs(playerUuid: UUID): Long? =
-        playerCooldowns[playerUuid]?.lastMuzzleFireMs?.takeIf { it != Long.MIN_VALUE }
+    internal fun getLastMuzzleFireMs(playerUuid: UUID, hotbarSlot: Int = 0): Long? =
+        playerCooldowns[playerUuid]?.lastMuzzleFireMsBySlot?.get(hotbarSlot)
 
     private fun pruneExpiredCooldowns(nowMs: Long) {
         if (playerCooldowns.size <= 256) return
@@ -1082,8 +1136,8 @@ object SuitWeaponController {
         while (iter.hasNext()) {
             val state = iter.next().value
             state.lastTacticalUseMs.entries.removeIf { (_, ts) -> (nowMs - ts) > COOLDOWN_TTL_MS }
-            val muzzleExpired = state.lastMuzzleFireMs == Long.MIN_VALUE || (nowMs - state.lastMuzzleFireMs) > COOLDOWN_TTL_MS
-            if (muzzleExpired && state.lastTacticalUseMs.isEmpty()) {
+            state.lastMuzzleFireMsBySlot.entries.removeIf { (_, ts) -> (nowMs - ts) > COOLDOWN_TTL_MS }
+            if (state.lastMuzzleFireMsBySlot.isEmpty() && state.lastTacticalUseMs.isEmpty()) {
                 iter.remove()
             }
         }

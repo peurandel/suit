@@ -123,18 +123,23 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
             ).withStyle(ChatFormatting.DARK_AQUA)
         )
         carrier.loadout?.let { loadout ->
-            val muzzleName = loadout.resolvePart(loadout.muzzlePartId)?.displayName ?: loadout.muzzlePartId
             val armorName = loadout.resolvePart(loadout.armorPartId)?.displayName ?: loadout.armorPartId
             tooltip.add(
                 Component.literal("장갑: $armorName (Scale x${String.format("%.2f", loadout.scaleModifier)})")
                     .withStyle(ChatFormatting.AQUA)
             )
-            tooltip.add(Component.literal("주무장: $muzzleName (전투모드 1번 우클릭)").withStyle(ChatFormatting.RED))
-            if (loadout.tacticalPartIds.isNotEmpty()) {
-                val tacNames = loadout.tacticalPartIds.mapIndexed { idx, id ->
-                    "${idx + 1}:${loadout.resolvePart(id)?.displayName ?: id}"
-                }.joinToString(", ")
-                tooltip.add(Component.literal("전술 슬롯(${loadout.tacticalPartIds.size}/${loadout.tacticalSlotCapacity}): $tacNames").withStyle(ChatFormatting.LIGHT_PURPLE))
+            val hotbarEntries = loadout.resolvedHotbarEntries()
+            val muzzleEntries = hotbarEntries.filter { it.second.slot == SuitPartSlot.MUZZLE }
+            val tacticalEntries = hotbarEntries.filter { it.second.slot == SuitPartSlot.TACTICAL }
+            val muzzleText = if (muzzleEntries.isEmpty()) {
+                "없음 (비무장)"
+            } else {
+                muzzleEntries.joinToString(", ") { (idx, def) -> "[${idx + 1}]${def.displayName}" }
+            }
+            tooltip.add(Component.literal("포구(${muzzleEntries.size}/${loadout.muzzleSlotCapacity}): $muzzleText").withStyle(ChatFormatting.RED))
+            if (tacticalEntries.isNotEmpty()) {
+                val tacNames = tacticalEntries.joinToString(", ") { (idx, def) -> "[${idx + 1}]${def.displayName}" }
+                tooltip.add(Component.literal("전술(${tacticalEntries.size}/${loadout.tacticalSlotCapacity}): $tacNames").withStyle(ChatFormatting.LIGHT_PURPLE))
             }
             if (loadout.softwarePartIds.isNotEmpty()) {
                 val swNames = loadout.softwarePartIds.map { loadout.resolvePart(it)?.displayName ?: it }.joinToString(", ")

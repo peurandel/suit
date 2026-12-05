@@ -59,6 +59,8 @@ data class SuitPartDefinition(
     val effectRadius: Double = 0.0,
     val effectDurationTicks: Int = 0,
     val effectAmplifier: Int = 0,
+    // Frame-only variable MUZZLE hardpoint limit (0..8, optional)
+    val muzzleSlotCount: Int = SuitSlotLimits.DEFAULT_MUZZLE_SLOTS,
     // Core-only data-driven policy & variable slot fields
     val deploymentMode: SuitDeploymentMode = SuitDeploymentMode.DIRECT_CHEST,
     val mutabilityPolicy: SuitMutabilityPolicy = SuitMutabilityPolicy.MUTABLE_AT_ARMORY,
@@ -94,6 +96,9 @@ data class SuitPartDefinition(
         require(effectRadius in 0.0..32.0 && effectRadius.isFinite()) { "effectRadius must be in 0.0..32.0" }
         require(effectDurationTicks >= 0)
         require(effectAmplifier >= 0)
+        require(muzzleSlotCount in 0..MAX_VARIABLE_MUZZLE_SLOTS) {
+            "muzzleSlotCount must be in 0..$MAX_VARIABLE_MUZZLE_SLOTS"
+        }
         require(tacticalSlotCount in 0..MAX_VARIABLE_TACTICAL_SLOTS) {
             "tacticalSlotCount must be in 0..$MAX_VARIABLE_TACTICAL_SLOTS"
         }
@@ -132,6 +137,9 @@ data class SuitPartDefinition(
         if (effectRadius > 0.0) addProperty("effect_radius", effectRadius)
         if (effectDurationTicks > 0) addProperty("effect_duration_ticks", effectDurationTicks)
         if (effectAmplifier > 0) addProperty("effect_amplifier", effectAmplifier)
+        if (slot == SuitPartSlot.FRAME) {
+            addProperty("muzzle_slot_count", muzzleSlotCount)
+        }
         if (slot == SuitPartSlot.CORE) {
             addProperty("deployment_mode", deploymentMode.name)
             addProperty("mutability_policy", mutabilityPolicy.name)
@@ -159,6 +167,7 @@ data class SuitPartDefinition(
     }
 
     companion object {
+        const val MAX_VARIABLE_MUZZLE_SLOTS: Int = SuitSlotLimits.MAX_MUZZLE_SLOTS
         const val MAX_VARIABLE_TACTICAL_SLOTS: Int = SuitSlotLimits.MAX_TACTICAL_SLOTS
         const val MAX_VARIABLE_SOFTWARE_SLOTS: Int = SuitSlotLimits.MAX_SOFTWARE_SLOTS
         private val GSON = GsonBuilder().disableHtmlEscaping().create()
@@ -277,6 +286,7 @@ data class SuitPartDefinition(
                 effectRadius = doubleOr("effect_radius", 0.0),
                 effectDurationTicks = intOr("effect_duration_ticks", 0),
                 effectAmplifier = intOr("effect_amplifier", 0),
+                muzzleSlotCount = intOr("muzzle_slot_count", SuitSlotLimits.DEFAULT_MUZZLE_SLOTS),
                 deploymentMode = deploymentMode,
                 mutabilityPolicy = mutability,
                 armorConstraint = constraint,

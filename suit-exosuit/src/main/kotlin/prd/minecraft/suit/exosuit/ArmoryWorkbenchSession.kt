@@ -8,12 +8,6 @@ import java.util.UUID
 
 /**
  * Slim per-player transactional Armory Workbench facade (`INV-PART-CONSERVATION`, `REQ-3A1-005`, `REQ-3A1-006`).
- *
- * Delegates responsibilities cleanly to:
- * - [WorkbenchEscrow]: explicit `EDITING -> COMMITTING -> COMMITTED/ABORTED` state machine & slot escrow
- * - [WorkbenchInventory]: item validation, auto-routing, existing-suit unpacking, preset auto-placement
- * - [WorkbenchAssembler]: assembly validation & [WorkbenchCommitPlan] construction
- * - [WorkbenchDetachAccounting]: pure deterministic detach accounting
  */
 class ArmoryWorkbenchSession(
     lookup: HolderLookup.Provider? = null
@@ -38,19 +32,33 @@ class ArmoryWorkbenchSession(
 
     fun activeCoreDefinition(): SuitPartDefinition? = escrow.activeCoreDefinition()
 
+    fun activeFrameDefinition(): SuitPartDefinition? = escrow.activeFrameDefinition()
+
     fun primaryItemStack(): ItemStack = escrow.primaryItemStack()
 
     fun armorStack(slot: EquipmentSlot): ItemStack = escrow.armorStack(slot)
 
     fun partStack(slot: SuitPartSlot): ItemStack = escrow.partStack(slot)
 
-    fun tacticalStack(index: Int): ItemStack = escrow.tacticalStack(index)
+    fun hotbarStack(index: Int): ItemStack = escrow.hotbarStack(index)
+
+    fun hotbarPartDef(index: Int): SuitPartDefinition? = escrow.hotbarPartDef(index)
 
     fun softwareStack(index: Int): ItemStack = escrow.softwareStack(index)
 
+    fun softwarePartDef(index: Int): SuitPartDefinition? = escrow.softwarePartDef(index)
+
+    fun muzzleCapacity(): Int = escrow.muzzleCapacity()
+
+    fun mountedMuzzleCount(): Int = escrow.mountedMuzzleCount()
+
     fun tacticalCapacity(): Int = escrow.tacticalCapacity()
 
+    fun mountedTacticalCount(): Int = escrow.mountedTacticalCount()
+
     fun softwareCapacity(): Int = escrow.softwareCapacity()
+
+    fun mountedSoftwareCount(): Int = escrow.softwareSlots.size
 
     fun insertPrimary(rawStack: ItemStack, heldKeyUuids: Set<UUID> = emptySet()): WorkbenchInsertResult =
         inventory.insertPrimary(rawStack, heldKeyUuids)
@@ -61,8 +69,8 @@ class ArmoryWorkbenchSession(
     fun insertExistingCarrierData(carrier: SuitCarrierData, heldKeyUuids: Set<UUID> = emptySet()): WorkbenchInsertResult =
         inventory.insertExistingCarrierData(carrier, heldKeyUuids)
 
-    fun insertPartDefinition(def: SuitPartDefinition): WorkbenchInsertResult =
-        inventory.insertPartDefinition(def)
+    fun insertPartDefinition(def: SuitPartDefinition, preferredHotbarIndex: Int? = null): WorkbenchInsertResult =
+        inventory.insertPartDefinition(def, preferredHotbarIndex)
 
     fun removePrimary(): List<ItemStack> = inventory.removePrimary()
 
@@ -74,18 +82,21 @@ class ArmoryWorkbenchSession(
 
     fun removeArmorPiece(slot: EquipmentSlot): ItemStack = inventory.removeArmorPiece(slot)
 
-    fun insertFunctionalPart(rawStack: ItemStack): WorkbenchInsertResult =
-        inventory.insertFunctionalPart(rawStack)
+    fun insertFunctionalPart(rawStack: ItemStack, preferredHotbarIndex: Int? = null): WorkbenchInsertResult =
+        inventory.insertFunctionalPart(rawStack, preferredHotbarIndex)
 
     fun peekPlayerRemovableFunctionalPart(slot: SuitPartSlot): ItemStack? =
         inventory.peekPlayerRemovableFunctionalPart(slot)
 
     fun removeFunctionalPart(slot: SuitPartSlot): ItemStack = inventory.removeFunctionalPart(slot)
 
-    fun peekPlayerRemovableTactical(index: Int): ItemStack? =
-        inventory.peekPlayerRemovableTactical(index)
+    fun peekPlayerRemovableHotbar(index: Int): ItemStack? =
+        inventory.peekPlayerRemovableHotbar(index)
 
-    fun removeTactical(index: Int): ItemStack = inventory.removeTactical(index)
+    fun removeHotbar(index: Int): ItemStack = inventory.removeHotbar(index)
+
+    fun moveOrSwapHotbarSlot(fromIndex: Int, toIndex: Int): Boolean =
+        inventory.moveOrSwapHotbarSlot(fromIndex, toIndex)
 
     fun peekPlayerRemovableSoftware(index: Int): ItemStack? =
         inventory.peekPlayerRemovableSoftware(index)
@@ -94,6 +105,11 @@ class ArmoryWorkbenchSession(
 
     fun autoInsertFromPlayerItem(stack: ItemStack, heldKeyUuids: Set<UUID> = emptySet()): WorkbenchInsertResult =
         inventory.autoInsertFromPlayerItem(stack, heldKeyUuids)
+
+    fun snapshotRecipe(): Result<SuitLoadoutRecipe> = inventory.snapshotRecipe()
+
+    fun applyRecipeFromInventory(recipe: SuitLoadoutRecipe, playerInventory: Inventory): PresetAutoPlaceReport =
+        inventory.applyRecipeFromInventory(recipe, playerInventory)
 
     fun applyPresetFromInventory(preset: SuitArmoryPreset, playerInventory: Inventory): PresetAutoPlaceReport =
         inventory.applyPresetFromInventory(preset, playerInventory)
@@ -120,9 +136,6 @@ class ArmoryWorkbenchSession(
     fun drainAllEscrowedItems(): List<ItemStack> = escrow.drainAllEscrowedItems()
 
     companion object {
-        /**
-         * Compatibility delegate to [WorkbenchDetachAccounting.compute].
-         */
         fun computeDetachAccounting(
             originalParts: List<SuitPartDefinition>,
             retainedOriginalParts: List<SuitPartDefinition>,

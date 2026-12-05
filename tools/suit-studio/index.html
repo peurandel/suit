@@ -170,11 +170,13 @@
   <!-- TAB 1: GUI PREVIEWER -->
   <section id="tab-gui" class="view active">
     <div class="sub-controls">
-      <button class="btn active" data-gui="armory_empty">SuitArmoryGui (빈 슬롯)</button>
-      <button class="btn" data-gui="armory_ready">SuitArmoryGui (조립 완료)</button>
-      <button class="btn" data-gui="bazaar_catalog">BazaarMarketGui (카탈로그)</button>
-      <button class="btn" data-gui="bazaar_detail">BazaarMarketGui (즉시거래)</button>
-      <button class="btn" data-gui="bazaar_settlement">BazaarSettlementGui (정산함)</button>
+      <button class="btn active" data-gui="armory_empty">Armory 메인 (빈 슬롯)</button>
+      <button class="btn" data-gui="armory_ready">Armory 메인 (쌍포·조립)</button>
+      <button class="btn" data-gui="armory_software">Armory 소프트웨어</button>
+      <button class="btn" data-gui="armory_blueprints">Armory 설계 청사진</button>
+      <button class="btn" data-gui="bazaar_catalog">Bazaar 카탈로그 (카테고리)</button>
+      <button class="btn" data-gui="bazaar_detail">Bazaar 즉시거래</button>
+      <button class="btn" data-gui="bazaar_settlement">Bazaar 정산함</button>
     </div>
 
     <div class="grid-2">
@@ -296,85 +298,137 @@
 const GUI_PRESETS = {
   armory_empty: {
     title: 'Suit 무기고 워크벤치 (Armory Station)',
-    source: 'suit-exosuit/.../SuitArmoryGui.kt',
+    source: 'suit-exosuit/.../SuitArmoryGui.kt (MAIN)',
     slots: {
       0: { icon: '🪖', item: 'IRON_HELMET', name: '실물 갑옷: 투구 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷(염색/트림/인챈트 유지)을 클릭 투입', 'c-gray']] },
       1: { icon: '🦺', item: 'IRON_CHESTPLATE', name: '실물 갑옷: 흉갑 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷을 클릭 투입', 'c-gray']] },
       2: { icon: '👖', item: 'IRON_LEGGINGS', name: '실물 갑옷: 각반 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷을 클릭 투입', 'c-gray']] },
       3: { icon: '🥾', item: 'IRON_BOOTS', name: '실물 갑옷: 부츠 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷을 클릭 투입', 'c-gray']] },
       4: { icon: '🟨', item: 'GOLD_BLOCK', name: '중앙 슬롯: 물리 코어 또는 기존 슈트', color: 'c-gold', lore: [['인벤토리에서 물리 코어(신규) 또는 비봉인 슈트(재튜닝)를 클릭 투입', 'c-gray']] },
-      8: { icon: '📖', item: 'WRITTEN_BOOK', name: '무기고 사용 가이드', color: 'c-aqua', lore: [['필수 4부품 + 코어를 넣고 49번 모루로 확정', 'c-gray']] },
-      10: { icon: '🛡️', item: 'IRON_CHESTPLATE', name: '방어구 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 방어구 부품을 클릭 투입', 'c-gray']] },
-      12: { icon: '🚀', item: 'FIREWORK_ROCKET', name: '추진체 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 추진체 부품을 클릭 투입', 'c-gray']] },
-      14: { icon: '⚙️', item: 'PISTON', name: '프레임 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 프레임 부품을 클릭 투입', 'c-gray']] },
-      16: { icon: '🏹', item: 'CROSSBOW', name: '총구 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 총구 부품을 클릭 투입', 'c-gray']] },
-      19: { icon: '🟦', item: 'LIGHT_BLUE_STAINED_GLASS_PANE', name: '전술 액티브 슬롯 #1 (비어 있음)', color: 'c-aqua', lore: [['전술 부품 투입 가능', 'c-gray']] },
-      20: { icon: '🟦', item: 'LIGHT_BLUE_STAINED_GLASS_PANE', name: '전술 액티브 슬롯 #2 (비어 있음)', color: 'c-aqua', lore: [['전술 부품 투입 가능', 'c-gray']] },
-      21: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '전술 슬롯 #3 (잠김)', color: 'c-dgray', lore: [['프레임/코어 등급이 부족합니다.', 'c-gray']] },
-      22: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '전술 슬롯 #4 (잠김)', color: 'c-dgray', lore: [['프레임/코어 등급이 부족합니다.', 'c-gray']] },
-      23: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '전술 슬롯 #5 (잠김)', color: 'c-dgray', lore: [['프레임/코어 등급이 부족합니다.', 'c-gray']] },
-      24: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '전술 슬롯 #6 (잠김)', color: 'c-dgray', lore: [['프레임/코어 등급이 부족합니다.', 'c-gray']] },
-      28: { icon: '🟪', item: 'PURPLE_STAINED_GLASS_PANE', name: '소프트웨어 칩 #1 (비어 있음)', color: 'c-aqua', lore: [['소프트웨어 칩 투입 가능', 'c-gray']] },
-      29: { icon: '🟪', item: 'PURPLE_STAINED_GLASS_PANE', name: '소프트웨어 칩 #2 (비어 있음)', color: 'c-aqua', lore: [['소프트웨어 칩 투입 가능', 'c-gray']] },
-      30: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '소프트웨어 칩 #3 (잠김)', color: 'c-dgray', lore: [['코어 등급 부족', 'c-gray']] },
-      31: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '소프트웨어 칩 #4 (잠김)', color: 'c-dgray', lore: [['코어 등급 부족', 'c-gray']] },
-      33: { icon: '🪶', item: 'FEATHER', name: '프리셋: 기동형 (Mobility)', color: 'c-aqua', lore: [['고추력 경량 프레임 권장 조합', 'c-gray']] },
-      34: { icon: '⬛', item: 'NETHERITE_CHESTPLATE', name: '프리셋: 중장갑형 (Heavy)', color: 'c-gold', lore: [['실탄/폭발 방호 특화 권장 조합', 'c-gray']] },
-      35: { icon: '🛡️', item: 'SHIELD', name: '프리셋: 지원형 (Support)', color: 'c-green', lore: [['나노입자/전자전 보조 권장 조합', 'c-gray']] },
-      40: { icon: '⬜', item: 'GLASS_PANE', name: '조립 조건 미충족', color: 'c-yellow', lore: [['필수 부품을 모두 투입하세요.', 'c-gray']] },
+      6: { icon: '💾', item: 'COMPARATOR', name: '소프트웨어 관리 (0/4)', color: 'c-aqua', lore: [['코어 용량만큼 소프트웨어 칩을 페이지별로 장착합니다.', 'c-gray'], ['클릭하여 소프트웨어 창 열기 (투입 아이템 유지)', 'c-yellow']] },
+      7: { icon: '📘', item: 'WRITABLE_BOOK', name: '설계 청사진 라이브러리', color: 'c-gold', lore: [['개인·공개·공식 청사진 조회/적용 및 SBP2 공유 코드 내보내기', 'c-gray'], ['가져오기: /suit bp import <SBP2:...> [이름]', 'c-dgray']] },
+      8: { icon: '📖', item: 'BOOK', name: '무기고 사용 안내', color: 'c-aqua', lore: [['1. 필수 4종: 코어(중앙), 장갑·추진체·프레임(2행)', 'c-gray'], ['2. 3행(1~8번): 포구(비필수·쌍포 가능)·전술을 핫바 칸에 직접 배치', 'c-gray']] },
+      11: { icon: '🛡️', item: 'IRON_CHESTPLATE', name: '장갑 모듈 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 장갑 모듈 부품을 클릭 투입', 'c-gray']] },
+      13: { icon: '🚀', item: 'FIREWORK_ROCKET', name: '추진계 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 추진계 부품을 클릭 투입', 'c-gray']] },
+      15: { icon: '⚙️', item: 'PISTON', name: '골격/안정화 슬롯 (필수)', color: 'c-aqua', lore: [['프레임이 장착 가능한 포구(MUZZLE) 최대 문수를 결정합니다.', 'c-gray']] },
+      18: { icon: '⬜', item: 'GLASS_PANE', name: '전투 핫바 [1] (비어 있음)', color: 'c-gray', lore: [['포구(MUZZLE) 또는 전술(TACTICAL) 클릭 투입', 'c-gray'], ['현재 용량 — 포구 0/1 (비필수·쌍포 가능) | 전술 0/2', 'c-dgray']] },
+      19: { icon: '⬜', item: 'GLASS_PANE', name: '전투 핫바 [2] (비어 있음)', color: 'c-gray', lore: [['포구 또는 전술 클릭 투입', 'c-gray']] },
+      20: { icon: '⬜', item: 'GLASS_PANE', name: '전투 핫바 [3] (비어 있음)', color: 'c-gray', lore: [['포구 또는 전술 클릭 투입', 'c-gray']] },
+      21: { icon: '⬜', item: 'GLASS_PANE', name: '전투 핫바 [4] (비어 있음)', color: 'c-gray', lore: [['포구 또는 전술 클릭 투입', 'c-gray']] },
+      22: { icon: '⬜', item: 'GLASS_PANE', name: '전투 핫바 [5] (비어 있음)', color: 'c-gray', lore: [['포구 또는 전술 클릭 투입', 'c-gray']] },
+      23: { icon: '⬜', item: 'GLASS_PANE', name: '전투 핫바 [6] (비어 있음)', color: 'c-gray', lore: [['포구 또는 전술 클릭 투입', 'c-gray']] },
+      24: { icon: '⬜', item: 'GLASS_PANE', name: '전투 핫바 [7] (비어 있음)', color: 'c-gray', lore: [['포구 또는 전술 클릭 투입', 'c-gray']] },
+      25: { icon: '⬜', item: 'GLASS_PANE', name: '전투 핫바 [8] (비어 있음)', color: 'c-gray', lore: [['포구 또는 전술 클릭 투입', 'c-gray']] },
+      26: { icon: '🛒', item: 'CHEST_MINECART', name: '전투 핫바 [9] — 슈트 해제 / 도킹 (고정)', color: 'c-yellow', lore: [['9번 슬롯은 항상 슈트 해제/도킹 전용으로 고정됩니다.', 'c-gray']] },
+      31: { icon: '⬜', item: 'GLASS_PANE', name: '조립 조건 미충족', color: 'c-yellow', lore: [['필수 4부품(코어/장갑/추진/프레임)을 투입하세요.', 'c-gray'], ['포구는 비필수(0~N문)입니다.', 'c-dgray']] },
       45: { icon: '🟥', item: 'REDSTONE_BLOCK', name: '취소 및 투입 아이템 전체 반환', color: 'c-red', lore: [['클릭 시 에스크로 아이템 반환 후 닫기', 'c-gray']] },
-      49: { icon: '⛔', item: 'BARRIER', name: '슈트 조립 출하 확정', color: 'c-dgray', lore: [['필수 슬롯을 채워주세요.', 'c-gray']] }
+      49: { icon: '⛔', item: 'BARRIER', name: '슈트 조립 출하 확정', color: 'c-dgray', lore: [['필수 4슬롯을 채워주세요.', 'c-gray']] }
     }
   },
   armory_ready: {
-    title: 'Suit 무기고 워크벤치 (Armory Station) — 조립 가능',
-    source: 'suit-exosuit/.../SuitArmoryGui.kt',
+    title: 'Suit 무기고 워크벤치 (Armory Station) — 쌍포 조립 가능',
+    source: 'suit-exosuit/.../SuitArmoryGui.kt (MAIN)',
     slots: {
-      0: { icon: '🪖', item: 'NETHERITE_HELMET', name: '네더라이트 투구 [보호 IV]', color: 'c-aqua', lore: [['클릭하여 인벤토리로 회수', 'c-gray']] },
-      1: { icon: '🦺', item: 'NETHERITE_CHESTPLATE', name: '네더라이트 흉갑 [보호 IV]', color: 'c-aqua', lore: [['클릭하여 인벤토리로 회수', 'c-gray']] },
-      4: { icon: '💠', item: 'NETHER_STAR', name: 'MK-II 물리 코어', color: 'c-gold', lore: [['신규 조립 코어 장착됨', 'c-gray']] },
-      8: { icon: '📖', item: 'WRITTEN_BOOK', name: '무기고 사용 가이드', color: 'c-aqua', lore: [['필수 4부품 + 코어 장착 완료', 'c-gray']] },
-      10: { icon: '🛡️', item: 'IRON_CHESTPLATE', name: '반응형 세라믹 장갑판', color: 'c-aqua', lore: [['방어구 부품 장착됨', 'c-gray']] },
-      12: { icon: '🚀', item: 'FIREWORK_ROCKET', name: '플라즈마 벡터 추진기', color: 'c-aqua', lore: [['추진체 부품 장착됨', 'c-gray']] },
-      14: { icon: '⚙️', item: 'PISTON', name: '티타늄 외골격 프레임', color: 'c-aqua', lore: [['프레임 부품 장착됨', 'c-gray']] },
-      16: { icon: '🏹', item: 'CROSSBOW', name: '레일건 가속 총구', color: 'c-aqua', lore: [['총구 부품 장착됨', 'c-gray']] },
-      19: { icon: '⚡', item: 'BLAZE_POWDER', name: '오버드라이브 부스터', color: 'c-yellow', lore: [['전술 액티브 #1 장착됨', 'c-gray']] },
-      28: { icon: '💾', item: 'COMPARATOR', name: '자동 냉각 제어 칩 v2', color: 'c-green', lore: [['소프트웨어 칩 #1 장착됨', 'c-gray']] },
-      40: { icon: '🌟', item: 'NETHER_STAR', name: '조립/튜닝 예상 스펙', color: 'c-aqua', lore: [
-        ['연료: 1200 (도약 80)', 'c-gray'],
-        ['발열: 100°C | 냉각: 14.5°C/s', 'c-gray'],
-        ['추력: 1.45 | 스택: 3', 'c-gray'],
-        ['체적(Scale): x1.05 | 실탄 -32% / 폭발 -25%', 'c-yellow'],
-        ['전개 모드: 표준 전투형 | 재튜닝 가능', 'c-gold'],
+      0: { icon: '🪖', item: 'NETHERITE_HELMET', name: '네더라이트 투구 [보호 IV]', color: 'c-aqua', lore: [['클릭하여 회수', 'c-gray']] },
+      1: { icon: '🦺', item: 'NETHERITE_CHESTPLATE', name: '네더라이트 흉갑 [보호 IV]', color: 'c-aqua', lore: [['클릭하여 회수', 'c-gray']] },
+      4: { icon: '💠', item: 'AMETHYST_CLUSTER', name: '나노 매트릭스 Mk.61 코어', color: 'c-gold', lore: [['전술 2 / 소프트웨어 12', 'c-gray']] },
+      6: { icon: '💾', item: 'COMPARATOR', name: '소프트웨어 관리 (2/12)', color: 'c-aqua', lore: [['클릭하여 소프트웨어 창 열기', 'c-yellow']] },
+      7: { icon: '📘', item: 'WRITABLE_BOOK', name: '설계 청사진 라이브러리', color: 'c-gold', lore: [['현재 설계 저장 및 SBP2 공유', 'c-yellow']] },
+      8: { icon: '📖', item: 'BOOK', name: '무기고 사용 안내', color: 'c-aqua', lore: [['좌클릭: 핫바 이동/스왑 | 우클릭: 회수', 'c-gray']] },
+      11: { icon: '🛡️', item: 'NETHERITE_CHESTPLATE', name: '중공형 다층 복합 공간 장갑', color: 'c-aqua', lore: [['실탄 -45% / 폭발 -60%', 'c-gray']] },
+      13: { icon: '🚀', item: 'FIREWORK_ROCKET', name: 'TVC 가변 추력 노즐', color: 'c-aqua', lore: [['추진계 장착됨', 'c-gray']] },
+      15: { icon: '⚙️', item: 'STICKY_PISTON', name: '카운터-토크 자이로 댐퍼 암', color: 'c-aqua', lore: [['포구 최대 2문 (쌍포 대응)', 'c-green']] },
+      18: { icon: '🔫', item: 'DISPENSER', name: '벤투리 다총열 로터리 포구', color: 'c-red', lore: [['할당 슬롯: 전투 핫바 [1] (포구)', 'c-red'], ['좌클릭: 이동/스왑 | 우클릭·Shift클릭: 회수', 'c-yellow']] },
+      19: { icon: '🔫', item: 'DISPENSER', name: '벤투리 다총열 로터리 포구 (쌍포 #2)', color: 'c-red', lore: [['할당 슬롯: 전투 핫바 [2] (포구 · 중복 허용)', 'c-red'], ['좌클릭: 이동/스왑 | 우클릭·Shift클릭: 회수', 'c-yellow']] },
+      20: { icon: '⬜', item: 'GLASS_PANE', name: '전투 핫바 [3] (비어 있음)', color: 'c-gray', lore: [['빈칸 유지 가능', 'c-dgray']] },
+      21: { icon: '⬜', item: 'GLASS_PANE', name: '전투 핫바 [4] (비어 있음)', color: 'c-gray', lore: [['빈칸 유지 가능', 'c-dgray']] },
+      22: { icon: '✨', item: 'ENDER_PEARL', name: '위상 점멸기 (Phase Blink)', color: 'c-aqua', lore: [['할당 슬롯: 전투 핫바 [5] (전술)', 'c-aqua'], ['좌클릭: 이동/스왑 | 우클릭·Shift클릭: 회수', 'c-yellow']] },
+      23: { icon: '⬜', item: 'GLASS_PANE', name: '전투 핫바 [6] (비어 있음)', color: 'c-gray', lore: [] },
+      24: { icon: '🍎', item: 'GOLDEN_APPLE', name: '나노 응급 장갑 코팅', color: 'c-aqua', lore: [['할당 슬롯: 전투 핫바 [7] (전술)', 'c-aqua']] },
+      25: { icon: '⬜', item: 'GLASS_PANE', name: '전투 핫바 [8] (비어 있음)', color: 'c-gray', lore: [] },
+      26: { icon: '🛒', item: 'CHEST_MINECART', name: '전투 핫바 [9] — 슈트 해제 / 도킹 (고정)', color: 'c-yellow', lore: [] },
+      31: { icon: '🌟', item: 'NETHER_STAR', name: '조립/튜닝 예상 스펙', color: 'c-aqua', lore: [
+        ['연료: 1200 | 발열: 100°C | 냉각: 14.5°C/s', 'c-gray'],
+        ['하드포인트 — 포구 2/2 | 전술 2/2 | SW 2/12', 'c-aqua'],
         ['신규 조립 출하 (수수료 0 코인)', 'c-green']
       ] },
-      45: { icon: '🟥', item: 'REDSTONE_BLOCK', name: '취소 및 투입 아이템 전체 반환', color: 'c-red', lore: [['클릭 시 반환', 'c-gray']] },
-      49: { icon: '🔨', item: 'ANVIL', name: '슈트 조립 출하 확정', color: 'c-green', lore: [['클릭 시 PostgreSQL 단일 트랜잭션으로 확정 및 출하합니다.', 'c-gray']] }
+      45: { icon: '🟥', item: 'REDSTONE_BLOCK', name: '취소 및 투입 아이템 전체 반환', color: 'c-red', lore: [] },
+      49: { icon: '🔨', item: 'ANVIL', name: '슈트 조립 출하 확정', color: 'c-green', lore: [['PostgreSQL 단일 트랜잭션으로 확정 및 출하', 'c-gray']] }
+    }
+  },
+  armory_software: {
+    title: '소프트웨어 칩 슬롯 (2/12 | 1/1)',
+    source: 'suit-exosuit/.../SuitArmoryGui.kt (SOFTWARE sub-view)',
+    slots: {
+      0: { icon: '💾', item: 'COMPARATOR', name: '열역학 제어 펌웨어 v1', color: 'c-aqua', lore: [['패시브 냉각 +15%, 발열 -10%', 'c-gray'], ['클릭하여 회수', 'c-yellow']] },
+      1: { icon: '💾', item: 'REPEATER', name: '탄도 보정 코파일럿 칩', color: 'c-aqua', lore: [['반동 -15%, 연료 효율 +5%', 'c-gray'], ['클릭하여 회수', 'c-yellow']] },
+      2: { icon: '⬜', item: 'GLASS_PANE', name: '소프트웨어 슬롯 #3 (비어 있음)', color: 'c-aqua', lore: [['하단 인벤토리에서 칩 클릭 투입', 'c-gray']] },
+      3: { icon: '⬜', item: 'GLASS_PANE', name: '소프트웨어 슬롯 #4 (비어 있음)', color: 'c-aqua', lore: [] },
+      11: { icon: '⬜', item: 'GLASS_PANE', name: '소프트웨어 슬롯 #12 (비어 있음)', color: 'c-aqua', lore: [['코어 허용 마지막 슬롯 (12/12)', 'c-gray']] },
+      12: { icon: '⛓️', item: 'IRON_BARS', name: '소프트웨어 #13 (코어 미지원)', color: 'c-dgray', lore: [['현재 코어 허용 용량: 12칸', 'c-gray']] },
+      13: { icon: '⛓️', item: 'IRON_BARS', name: '소프트웨어 #14 (코어 미지원)', color: 'c-dgray', lore: [] },
+      35: { icon: '⛓️', item: 'IRON_BARS', name: '소프트웨어 #36 (코어 미지원)', color: 'c-dgray', lore: [] },
+      45: { icon: '⬅️', item: 'ARROW', name: '무기고 워크벤치로 돌아가기', color: 'c-yellow', lore: [['투입된 에스크로 아이템 유지', 'c-green']] },
+      49: { icon: '💾', item: 'COMPARATOR', name: '소프트웨어 장착 현황: 2 / 12', color: 'c-aqua', lore: [['코어: 나노 매트릭스 Mk.61 코어', 'c-gray']] }
+    }
+  },
+  armory_blueprints: {
+    title: '설계 청사진 - 공개·공식 청사진 (1/1)',
+    source: 'suit-exosuit/.../SuitArmoryGui.kt (BLUEPRINTS sub-view)',
+    slots: {
+      0: { icon: '🌟', item: 'NETHER_STAR', name: '[공식] 기동형 인터셉터 슈트', color: 'c-gold', lore: [['STF 나노메쉬 + TVC + ETC 레일 + 위상 점멸', 'c-gray'], ['좌클릭: 보유 실물 부품 자동 배치 + 핫바 복원', 'c-green'], ['우클릭: SBP2 공유 코드 채팅 출력(클릭 복사)', 'c-yellow']] },
+      1: { icon: '🌟', item: 'NETHER_STAR', name: '[공식] 중장갑 돌격 슈트', color: 'c-gold', lore: [['공간 장갑 + MHD 코어 + 자이로 댐퍼 + 로터리', 'c-gray'], ['좌클릭: 자동 배치 | 우클릭: SBP2 복사', 'c-yellow']] },
+      2: { icon: '🌟', item: 'NETHER_STAR', name: '[공식] 공병·지원형 슈트', color: 'c-gold', lore: [['크라이오 코어 + ERA + 나노 용해 스트림', 'c-gray']] },
+      3: { icon: '📘', item: 'ENCHANTED_BOOK', name: '[공개] 쌍포 로터리 커스텀', color: 'c-gold', lore: [['유저 공유 청사진 (DB suit_loadout_blueprints)', 'c-gray'], ['Shift+우클릭: 공개/비공개 전환 (본인 소유)', 'c-dgray']] },
+      45: { icon: '⬅️', item: 'ARROW', name: '무기고 워크벤치로 돌아가기', color: 'c-yellow', lore: [] },
+      46: { icon: '📘', item: 'ENCHANTED_BOOK', name: '탭 전환: 현재 [공개·공식 청사진]', color: 'c-aqua', lore: [['클릭하여 내 청사진 ↔ 공개·공식 전환', 'c-gray']] },
+      47: { icon: '🪧', item: 'OAK_SIGN', name: '현재 워크벤치 설계 저장 (표지판 입력)', color: 'c-green', lore: [['표지판에 청사진 이름을 입력해 DB 저장', 'c-gray']] },
+      49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-green', lore: [] },
+      52: { icon: '📄', item: 'PAPER', name: 'SBP2 공유 코드 가져오기 안내', color: 'c-yellow', lore: [['채팅 명령: /suit bp import <SBP2:...> [이름]', 'c-aqua']] }
     }
   },
   bazaar_catalog: {
-    title: 'Suit Bazaar - 마켓 (페이지 1/1)',
-    source: 'suit-economy/.../BazaarMarketGui.kt',
+    title: 'Bazaar - 전체 (ALL) (1/2)',
+    source: 'suit-economy/.../BazaarMarketGui.kt (Catalog)',
     slots: {
-      0: { icon: '💎', item: 'DIAMOND', name: '정제 티타늄 코어', color: 'c-aqua', lore: [['ID: suit:titanium_core', 'c-dgray'], ['카테고리: EXOSUIT_PARTS', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
-      1: { icon: '🔋', item: 'REDSTONE', name: '고밀도 플라즈마 셀', color: 'c-aqua', lore: [['ID: suit:plasma_cell', 'c-dgray'], ['카테고리: AMMO_FUEL', 'c-gray'], ['최저 매도가 (즉시구매): 85 코인 (120개)', 'c-green'], ['최고 매수가 (즉시판매): 78 코인 (64개)', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
-      2: { icon: '🔩', item: 'IRON_INGOT', name: '나노복합 장갑판', color: 'c-aqua', lore: [['ID: suit:nano_plate', 'c-dgray'], ['카테고리: MATERIALS', 'c-gray'], ['최저 매도가 (즉시구매): 120 코인 (40개)', 'c-green'], ['최고 매수가 (즉시판매): 주문 없음', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
+      0: { icon: '🌟', item: 'NETHER_STAR', name: '전체 (ALL)', color: 'c-aqua', lore: [['등록 품목: 42종', 'c-gray'], ['현재 선택됨', 'c-green']] },
+      9: { icon: '⛏️', item: 'DIAMOND_PICKAXE', name: '광물·채굴', color: 'c-white', lore: [['동적 DB category 자동 탭', 'c-gray']] },
+      18: { icon: '🏹', item: 'CROSSBOW', name: '전투·무장', color: 'c-white', lore: [['클릭하여 필터 적용', 'c-yellow']] },
+      27: { icon: '🛡️', item: 'NETHERITE_CHESTPLATE', name: '슈트·부품', color: 'c-white', lore: [['클릭하여 필터 적용', 'c-yellow']] },
+      36: { icon: '🔥', item: 'BLAZE_POWDER', name: '연료·산업', color: 'c-white', lore: [['클릭하여 필터 적용', 'c-yellow']] },
+      1: { icon: '│', item: 'GLASS_PANE', name: '구분선', color: 'c-dgray', lore: [] },
+      10: { icon: '│', item: 'GLASS_PANE', name: '구분선', color: 'c-dgray', lore: [] },
+      19: { icon: '│', item: 'GLASS_PANE', name: '구분선', color: 'c-dgray', lore: [] },
+      28: { icon: '│', item: 'GLASS_PANE', name: '구분선', color: 'c-dgray', lore: [] },
+      37: { icon: '│', item: 'GLASS_PANE', name: '구분선', color: 'c-dgray', lore: [] },
+      2: { icon: '💎', item: 'DIAMOND', name: '정제 티타늄 코어', color: 'c-aqua', lore: [['카테고리: 슈트·부품', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold']] },
+      3: { icon: '🔋', item: 'REDSTONE', name: '고밀도 플라즈마 셀', color: 'c-aqua', lore: [['카테고리: 연료·산업', 'c-gray'], ['최저 매도가: 85 코인 (120개)', 'c-green']] },
+      4: { icon: '🔩', item: 'IRON_INGOT', name: '철 주괴', color: 'c-aqua', lore: [['카테고리: 광물·채굴', 'c-gray'], ['최저 매도가: 12 코인 (1,024개)', 'c-green']] },
+      45: { icon: '↕️', item: 'SPECTRAL_ARROW', name: '카테고리 페이지 (1/2)', color: 'c-aqua', lore: [['좌클릭: 다음 카테고리 목록 | 우클릭: 이전 목록', 'c-gray']] },
+      46: { icon: '🪧', item: 'OAK_SIGN', name: '아이템 검색 (표지판 입력)', color: 'c-yellow', lore: [['좌클릭: 이름/ID 검색어 입력', 'c-gray'], ['우클릭: 검색어 초기화', 'c-dgray']] },
+      47: { icon: '⬅️', item: 'ARROW', name: '품목 이전 페이지', color: 'c-yellow', lore: [] },
       48: { icon: '🧰', item: 'CHEST', name: '정산함 / 거래 내역 열기', color: 'c-aqua', lore: [['/bazaar history', 'c-gray']] },
-      49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-green', lore: [['최신 오더북 스냅샷 조회', 'c-gray']] },
-      50: { icon: '⛔', item: 'BARRIER', name: '닫기', color: 'c-red', lore: [] }
+      49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-green', lore: [] },
+      50: { icon: '⛔', item: 'BARRIER', name: '닫기', color: 'c-red', lore: [] },
+      51: { icon: '➡️', item: 'ARROW', name: '품목 다음 페이지 (2/2)', color: 'c-yellow', lore: [['우측 7×5 (35칸) 페이지 스크롤', 'c-gray']] }
     }
   },
   bazaar_detail: {
-    title: 'Suit Bazaar - 정제 티타늄 코어',
-    source: 'suit-economy/.../BazaarMarketGui.kt',
+    title: 'Bazaar - 정제 티타늄 코어',
+    source: 'suit-economy/.../BazaarMarketGui.kt (Instant Trade)',
     slots: {
-      13: { icon: '💎', item: 'DIAMOND', name: '정제 티타늄 코어', color: 'c-aqua', lore: [['ID: suit:titanium_core', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold'], ['지정가 주문: /bazaar order buy|sell ...', 'c-dgray']] },
-      20: { icon: '💚', qty: 1, item: 'EMERALD', name: '즉시 구매 x1', color: 'c-green', lore: [['최저 매도가: 450 코인', 'c-gray'], ['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow'], ['36칸 인벤토리 수용량 사전 검사 적용', 'c-dgray']] },
-      21: { icon: '💚', qty: 16, item: 'EMERALD', name: '즉시 구매 x16', color: 'c-green', lore: [['최저 매도가: 450 코인', 'c-gray'], ['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow']] },
-      22: { icon: '💚', qty: 64, item: 'EMERALD', name: '즉시 구매 x64', color: 'c-green', lore: [['최저 매도가: 450 코인', 'c-gray'], ['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow']] },
-      29: { icon: '🪙', qty: 1, item: 'GOLD_INGOT', name: '즉시 판매 x1', color: 'c-gold', lore: [['최고 매수가: 410 코인', 'c-gray'], ['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
-      30: { icon: '🪙', qty: 16, item: 'GOLD_INGOT', name: '즉시 판매 x16', color: 'c-gold', lore: [['최고 매수가: 410 코인', 'c-gray'], ['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
-      31: { icon: '🪙', qty: 64, item: 'GOLD_INGOT', name: '즉시 판매 x64', color: 'c-gold', lore: [['최고 매수가: 410 코인', 'c-gray'], ['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
+      13: { icon: '💎', item: 'DIAMOND', name: '정제 티타늄 코어', color: 'c-aqua', lore: [['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold'], ['내 보유량: 96개 | 구매 수용 가능: 1,920개', 'c-aqua'], ['지정가 주문: /bazaar order buy|sell ...', 'c-dgray']] },
+      19: { icon: '💚', qty: 1, item: 'EMERALD', name: '즉시 구매 x1', color: 'c-green', lore: [['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow']] },
+      20: { icon: '💚', qty: 64, item: 'EMERALD', name: '즉시 구매 x64', color: 'c-green', lore: [['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow']] },
+      21: { icon: '💚', qty: 64, item: 'EMERALD', name: '즉시 구매 x128', color: 'c-green', lore: [['36칸 수용량 사전 검사 (INV-INST-001)', 'c-dgray']] },
+      22: { icon: '💚', qty: 64, item: 'EMERALD', name: '즉시 구매 x256', color: 'c-green', lore: [['36칸 수용량 사전 검사 (INV-INST-001)', 'c-dgray']] },
+      23: { icon: '🪧', item: 'OAK_SIGN', name: '즉시 구매 — 직접 수량 입력', color: 'c-green', lore: [['공용 SuitSignInputGui로 원하는 수량 입력', 'c-aqua']] },
+      28: { icon: '🪙', qty: 1, item: 'GOLD_INGOT', name: '즉시 판매 x1', color: 'c-gold', lore: [['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
+      29: { icon: '🪙', qty: 64, item: 'GOLD_INGOT', name: '즉시 판매 x64', color: 'c-gold', lore: [] },
+      30: { icon: '🪙', qty: 64, item: 'GOLD_INGOT', name: '즉시 판매 x128', color: 'c-gold', lore: [] },
+      31: { icon: '🪙', qty: 64, item: 'GOLD_INGOT', name: '즉시 판매 x256', color: 'c-gold', lore: [] },
+      32: { icon: '🪧', item: 'OAK_SIGN', name: '즉시 판매 — 직접 수량 입력', color: 'c-gold', lore: [['공용 SuitSignInputGui로 원하는 수량 입력', 'c-aqua']] },
+      33: { icon: '🟨', item: 'GOLD_BLOCK', name: '보유 전량 즉시 판매 (96개)', color: 'c-gold', lore: [['인벤토리 보유 전량을 즉시 판매 (미체결 안전 반환)', 'c-gray']] },
       45: { icon: '⬅️', item: 'ARROW', name: '목록으로 돌아가기', color: 'c-yellow', lore: [] },
       48: { icon: '🧰', item: 'CHEST', name: '정산함 / 거래 내역 열기', color: 'c-aqua', lore: [['/bazaar history', 'c-gray']] },
       49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-green', lore: [] },
