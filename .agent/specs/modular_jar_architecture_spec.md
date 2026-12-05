@@ -56,7 +56,7 @@
 | **Core (1)** | `suit-core` | 7대 Core API, DB 풀/모듈별 Flyway, `users` 원장, `system_parameters`, 스레드/세션 가드, 디자인 토큰 | Fabric API, Kotlin, Polymer, sgui | — |
 | **Service (1)** | `suit-social` | 친구·차단·파티·길드 8비트 RBAC·2단계 초대·외교·용병·O(1) IFF | `suit-core` | — |
 | **Service (2)** | `suit-zone` | 계층형 3D 보호구역·프로토스 플라즈마 방어막·실드 배터리·`WITHDRAW_ONLY` 임대·경계 Mixin | `suit-core`, `suit-social` | `suit-storage` (만료 임대 퇴거 이관) |
-| **Service (3)** | `suit-combat` | TaCZ 서버사이드 가상 탄도체·히트박스·`armor_ignore`·엄폐 관통·탄약/장전/ADS/5부착물·i-frame/핑보정 | `suit-core`, `suit-social`, `suit-zone` | `suit-economy` (탄약 바자 상장) |
+| **Service (3)** | `suit-combat` | EULA 준수 서버사이드 SF 가상 탄도체·히트박스·`armor_ignore`·엄폐 관통·SF 탄약/장전/5부착물·i-frame/핑보정(`ADR-020` 체감 어댑터 분리) | `suit-core`, `suit-social`, `suit-zone` | `suit-economy` (SF 탄약 바자 상장) |
 | **Service (4)** | `suit-storage` | 2계층 저장소: DB 가상 Cargo/선반(3단계 `DELIVERING`·모선 작위/범죄 제재·길드 `BREACHED` 약탈) + Item 내부 컴포넌트 저장소(중첩 깊이 1) | `suit-core` | `suit-social`, `suit-zone` (함선/거점 접근·`BREACHED` 약탈 판정) |
 | **Service (5)** | `suit-economy` | 바자(지정가/즉시·에스크로·정산함·지연 보관료), 중앙은행(부분지급준비), 비정형 경매장, 공장 AI 2-Tier | `suit-core` | `suit-storage` (몰수 자산 공공 경매 연동), `suit-research` |
 | **Service (6)** | `suit-vessel-core` | 공통 함선 기반: 함선 코어·함교·차원추진기(워프/잔류 파동)·방어막 브릿지·가상 격납고 포트 | `suit-core`, `suit-zone` | `suit-storage` (함선 Cargo), `suit-combat` (함선 무장) |

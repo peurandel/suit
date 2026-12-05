@@ -1,9 +1,12 @@
 # Feature Spec: 확장 핵심 시스템 통합 명세 (Storage · Mothership/Research · News/Quest · Construction · Robotics)
 
-- **상태**: Approved (Design Baseline — `/grill-me` 3라운드 합의, `ADR-018 ~ ADR-019`)
-- **작성일**: `2026-12-03`
-- **관련 로드맵 Phase**: `Phase 3M` 이후 (`Phase 3A-2` / `Phase 3B` / `Phase 4`)
-- **선행 문서**: [modular_jar_architecture_spec.md](modular_jar_architecture_spec.md) (`ADR-017`), [decisions.md](../memory/decisions.md) (`ADR-011 ~ ADR-019`), [invariants.md](../invariants.md)
+- **상태**: Approved (Design Baseline — `/grill-me` 3라운드 합의, `ADR-018 ~ ADR-020`)
+- **작성일**: `2026-12-03` (실행 순서 개정 `2026-12-05` — `ADR-020`)
+- **관련 로드맵 마일스톤 (`ADR-020` 재배치)**:
+  - **`M3` (앞당겨 완결)**: `suit-storage` · `suit-research`(`ResearchGate` SPI 포함)
+  - **`M4` (도메인·DB 선구축)**: `suit-vessel-core` / `suit-mothership` / `suit-guild-ships`(3D 건축 제외) · `suit-news-quest`(계약 퀘스트 선에스크로/자동 검증 원장 한정, 언론·AI 제외)
+  - **전역 전 동결 → 전역 후 3단계 확장**: `suit-news-quest`(언론/광고) · `suit-construction` · `suit-robotics`
+- **선행 문서**: [modular_jar_architecture_spec.md](modular_jar_architecture_spec.md) (`ADR-017`), [decisions.md](../memory/decisions.md) (`ADR-011 ~ ADR-020`), [roadmap.md](../plans/roadmap.md), [invariants.md](../invariants.md)
 
 ---
 
