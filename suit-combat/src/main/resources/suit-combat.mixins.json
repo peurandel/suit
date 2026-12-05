@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "prd.minecraft.suit.combat.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "server": [
+    "CombatBallisticIframeMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

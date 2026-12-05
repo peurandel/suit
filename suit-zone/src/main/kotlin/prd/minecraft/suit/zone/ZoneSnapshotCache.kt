@@ -541,7 +541,9 @@ class ZoneSnapshotCache {
                 val jdbc = connection.connection as Connection
                 loadSnapshotFromConnection(jdbc)
             }
-            publishLoaded(loaded, versionAtStart)
+            val published = publishLoaded(loaded, versionAtStart)
+            prd.minecraft.suit.core.persistence.SuitMetricsRegistry.recordSnapshotRefresh("zone")
+            published
         }
     }
 

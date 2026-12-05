@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-research",
+  "version": "${version}",
+  "name": "Suit Mothership Research & Pacing",
+  "description": "Standalone Mothership global tech tree, Pacing-Capped donation acceleration, permanent account cosmetics, and lock-free ResearchGate SPI (ADR-018, ADR-020 M3).",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": {
+    "suit:module": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.research.ResearchModuleBootstrap"
+      }
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}",
+    "suit-core": "*",
+    "suit-mothership": "*"
+  }
+}

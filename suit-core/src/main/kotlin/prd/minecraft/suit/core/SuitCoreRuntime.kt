@@ -116,6 +116,8 @@ object SuitCoreRuntime {
 
     private fun newIoScope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    fun activeIoJobCount(): Int = ioScope.coroutineContext[Job]?.children?.count { it.isActive } ?: 0
+
     @Volatile
     var isShuttingDown: Boolean = false
         private set

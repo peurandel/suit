@@ -20,12 +20,13 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-011 | 물리 무기고 워크벤치, 4부위 갑옷, 4대 전개 모드, 나노입자, 전투 핫바, 사망 드롭 | Accepted | 본 문서 하단 |
 | ADR-012 | 마스터 비전 정렬 (대격변 소프트 시즌·3계층 함선·Polymer 산업·정치 분리·언론) | Accepted (결정 2 일부 `ADR-015`·`ADR-018`로 개정) | 본 문서 하단 |
 | ADR-013 | 무기고 단일 TX 커밋·`armory_deliveries`·`V6` 양방향 복합 FK·워크벤치 책임 분리 & 기획 정합화 | Accepted | 본 문서 하단 |
-| ADR-014 | Gradle 멀티모듈 기반 통합 사회(`social`)·계층형 3D 보호구역(`zone-protection`)·TaCZ 서버사이드 전투(`combat-ballistics`) 플랫폼 전환 | Accepted (`Phase 3M` `ADR-017`로 3계층 16모듈 확장 예정) | 본 문서 하단 |
+| ADR-014 | Gradle 멀티모듈 기반 통합 사회(`social`)·계층형 3D 보호구역(`zone-protection`)·서버사이드 탄도 전투(`combat-ballistics`) 플랫폼 전환 | Accepted (`ADR-017` 8모듈 확장 · `ADR-020` SF 무장/어댑터 분리 개정) | 본 문서 하단 |
 | ADR-015 | 행성 길드 거점 보호구역 허용(`ADR-012` 결정 2 개정)·길드 RBAC/외교 `Phase 3P` 이관·전투 핫바 표기 통일 | Accepted | 본 문서 하단 |
 | ADR-016 | Suit 특화 동적 보호구역 엔진(`:zone-protection`): 프로토스 플라즈마 방어막(`SHIELD_ENGAGED`)·실드 배터리·선체 보존형 약탈·검문소·정밀 `WITHDRAW_ONLY` 임대 | Accepted | 본 문서 하단 |
 | ADR-017 | 3계층 독립 JAR 모듈 아키텍처(표준 16모듈: Core 1 + Service 10 + Feature 5)·Fabric Capability Registry·모듈별 독립 Flyway 히스토리 (`Phase 3M`) | Accepted & Implemented (기존 코드 8모듈 전환 완료) | 본 문서 하단 |
 | ADR-018 | 2계층 Storage(DB Cargo·Item 내부 저장소)·모선 Cargo 범죄 제재(`ADR-012` 개정)·`vessel-core`←`mothership`/`guild-ships`·모선 연구 EULA 준수 후원 가속 | Accepted (Design Baseline) | 본 문서 하단 |
 | ADR-019 | 계약형 퀘스트 선에스크로 & 뉴스 광고(`suit-news-quest`)·청사진/이설 Cargo Unbind(`suit-construction`)·통합 터렛/스파이더 로봇/하우스 파티 프로토콜(`suit-robotics`) | Accepted (Design Baseline) | 본 문서 하단 |
+| ADR-020 | 전역 전 결정적 백엔드·CI 완결 전략(`M1~M5`) · MC `26.3` 버전 동결 · EULA SF 무장 일원화 · 전역 후 3단계 런칭 | Accepted | 본 문서 하단 |
 
 ---
 
@@ -86,7 +87,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
   1. **단일 저장소 Gradle 멀티모듈 DAG**: `core-design` ← `social` ← `zone-protection` ← `combat-ballistics` ← `suit-game` 단방향 의존성으로 경계를 강제 분리한다. (`core-design` 디자인 언어 상세는 후속 단계 보류)
   2. **`social` (4계층 + IFF 우선순위)**: 친구(1:1 소셜 편의 전용, IFF/구역 자동 우회 없음) · 파티/소대(임시 4~8인, 1순위 IFF) · 길드(커스텀 RBAC, 2순위 IFF) · 길드 외교(`ALLY`/`NEUTRAL`/`HOSTILE`/`WAR`/`MERCENARY`, 3순위 IFF)를 통합 제공한다.
   3. **`zone-protection` (계층형 3D 구역 + 함선 상태 + 만료형 임대)**: 차원/3D AABB/다각형 부모-자식 상속·우선순위·청크 해시 O(1) 공간 인덱스를 구축하고, 함선 동적 상태(`SAFE_HARBOR`/`RESTRICTED`/`SHIELD_ENGAGED`/`DUEL_COMBAT`/`BREACHED`), 경계 교차 방어(쌍방향 PvP·전투 태그 진입 차단·피스톤/디스펜서/폭발/유체/용암/화재/NPC 보호), 만료형 임대/승선권(`zone_leases`)을 1급 모델로 내장해 `C-2`/`H-10`을 완전 종결한다.
-  4. **`combat-ballistics` (바닐라+Polymer TaCZ 서버사이드 엔진)**: 엔티티 미스폰 가상 탄도체(탄속·낙차·항력·거리 감쇠·헤드/몸통/사지 히트박스·`armor_ignore`·엄폐물 관통·히트스캔 공존), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물 슬롯, 탄환 전용 i-frame 우회 및 최대 150ms 핑 보정(현재 월드 벽 차폐 강제)으로 슈트 포구·보병 총기·포탑·함선 무장을 단일 파이프라인에 통합한다.
+  4. **`combat-ballistics` (바닐라+Polymer TaCZ 서버사이드 엔진)**: 엔티티 미스폰 가상 탄도체(탄속·낙차·항력·거리 감쇠·헤드/몸통/사지 히트박스·`armor_ignore`·엄폐물 관통·히트스캔 공존), 실물 탄약·약실(+1)·전술/완전 재장전(`F`)·ADS(좌클릭)·패킷 반동·5부착물 슬롯, 탄환 전용 i-frame 우회 및 최대 150ms 핑 보정(현재 월드 벽 차폐 강제)으로 슈트 포구·보병 총기·포탑·함선 무장을 단일 파이프라인에 통합한다. **→ `ADR-020`로 개정: EULA 준수를 위해 모든 무장·탄약 컨셉을 비현실적 SF 에너지·레일·플라즈마·음향·나노 무장으로 일원화하고, ADS·패킷 반동·150ms 손맛 튜닝은 전역 후 어댑터 층으로 분리한다.**
   5. **구현 순서**: ① 멀티모듈 전환 + `social` → ② `zone-protection` → ③ `combat-ballistics` → 이후 `Phase 3A-2` 및 `core-design` 순으로 진행한다.
 
 ---
@@ -166,3 +167,26 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
      - 함선 내 수백 대 스파이더는 **가상 DB 격납고(0 엔티티)**로 보관하며, 궤도 투하 시 동시 활성 상한·격파 시 예비대 자동 순차 증원·거리별 **3단계 IK LOD**로 20 TPS를 보호한다(`INV-ROB-002`).
      - **`[opt: suit-exosuit]` 하우스 파티 프로토콜**: 두 모듈이 함께 로드될 때만 활성화되며, 실물 슈트 캐리어 투입(`INV-CORE-ONCE`, `INV-CIPHER-KEY`)·플레이어당 동시 출격 상한(기본 2~4기)·격파 시 착용 사망과 동일한 **코어 영구 파괴 + 갑옷/`RECOVERABLE` 부품 1회 드롭(`INV-DEATH-LOOT-ONCE`)**을 적용한다(`INV-ROB-003`).
      - 모든 로봇·터렛·자율 슈트의 공격과 자폭은 `suit-combat` `CombatResolutionPipeline`, `suit-social` `SocialIffResolver`, `suit-zone` `ZonePolicyEvaluator`/`ZoneShieldCombatEngine`을 예외 없이 경유한다(`INV-ROB-001`).
+
+---
+
+## ADR-020: 전역 전 결정적 백엔드·CI 완결 개발 전략(`M1 ~ M5`) · Minecraft `26.3` 버전 동결 · EULA SF 무장 일원화 · 전역 후 3단계 점진적 런칭
+
+- **상태**: 채택 (Accepted — `/grill-me` 6라운드 합의 `2026-12-05`, 상세 실행 순서: [roadmap.md](../plans/roadmap.md), 전투 개정: [platform_foundation_plan.md](../plans/platform_foundation_plan.md) §5)
+- **배경**: 군 복무 기간 동안 실서버 라이브 오픈·실클라이언트 플레이테스트가 불가하며, Minecraft 분기별 Game Drop(`26.4` → `27.x`)에 맞춰 25종 이상 Mixin과 팩 포맷을 매 분기 추격하는 비용이 크다. 또한 프로젝트 종합 평가 결과 ① 상업적 후원(`suit-research`) 환경에서 현실 총기·구경 표현에 따른 Mojang EULA 제재 리스크, ② 바닐라 클라이언트 프로토콜의 좌클릭 ADS·반동 한계, ③ 단일 노드 무결성 대비 SRE 관측성·이중 저장소 백업·GameTest 공백, ④ 16모듈 일괄 빅뱅 출시 시 리스크가 확인되었다.
+- **결정**:
+  1. **핵심 대원칙 & Minecraft `26.3` 버전 동결(Freeze)**:
+     - 전역 전에는 실유저·클라이언트 없이 JUnit·PostgreSQL·GameTest CI로 100% 완결 검증되는 **결정적(Deterministic) 도메인 엔진·DB 스키마·동시성·SPI 계약**만 구축하고, 체감·아트·밸런스·버전 종속 영역은 얇은 어댑터·데이터 계약 뒤로 유예한다.
+     - 개발 기준 버전을 전역 직전(`M5`)까지 Minecraft `26.3`에 동결하고, `M2`에서 구축한 Headless Server GameTest(`fabric-loader-junit`, 기존 25종+ Mixin 회귀 스위트)를 안전망으로 삼아 `M5`에서 당시 최신 안정 버전(`27.x`)으로 단 1회 일괄 포팅한다.
+  2. **전역 전 5단계 마일스톤 (`M1 ~ M5`) & 우선순위 재배치**:
+     - **`M1` (안정화·부채 청산)**: PR #15(`BUG-01~10`, `OPT-01~06`, `verifyModuleJars` 3계층 DAG, `readOnlyJdbc`, `reWriteBatchedInserts`, `SUIT_DB_MAX_POOL_SIZE`) 완료 반영 + 잔여 대형 서비스 4종(`ZoneService`, `BazaarService`, `SocialService`, `ZoneEnforcementController`) 도메인별 분리 및 반복 JDBC 헬퍼 경량 정리.
+     - **`M2` (테스트 안전망 & 최소 SRE 훅 2종)**: Headless Server GameTest CI(25종 Mixin 회귀 + 순수 엔진 마이크로 벤치마크) + `:suit-core` **최소 SRE 훅 2종**(메트릭 수집 SPI, `StaleDeliveryMonitor` 외부 알림 웹훅 SPI). 실제 소비자가 없는 멀티서버 `CacheInvalidationBus`와 Factory AI 마켓메이커 포트는 불필요한 선제 추상화를 피하기 위해 소비 시점(`M5`/전역 후)으로 유예한다.
+     - **`M3` (CBT 필수 백엔드 — `Phase 3B` 앞당김)**: `:suit-storage`(`flyway_history_storage`, `INV-STR-001~003`) · `:suit-research`(`:suit-core` `ResearchGate` SPI 조기 확정, `flyway_history_research`, `INV-RES-001`) · `:suit-combat` 순수 탄도·상태 머신·`CombatResolutionPipeline`·`combat V1`·SF 무장 데이터(`INV-CMB-001~005`) 완결.
+     - **`M4` (확장 토대 & 온보딩)**: `Phase 3A-2` 로직(Display 연출 제외) · `:suit-vessel-core`/`:suit-mothership`/`:suit-guild-ships` 도메인/DB 및 `ZoneDuelVerifier` 실구현(3D 건축 제외) · `:suit-news-quest` 선에스크로/자동 검증 퀘스트 원장 한정 선구축(언론·AI 제외).
+     - **`M5` (전역 직전 런칭 브릿지)**: 프로덕션 Docker Compose·PostgreSQL WAL/PITR·월드+DB 이중 저장소 백업 런북 작성, CBT 콜드스타트용 단순 룰 기반 Factory AI 마켓메이커 준비, 최신 안정 MC(`27.x`) 1회 일괄 포팅.
+  3. **EULA 무장 컴플라이언스 & `:suit-combat` 체감층 분리 (`ADR-014` §4 개정)**:
+     - 상업적 후원이 결합된 서버에서 Mojang EULA/Usage Guidelines의 현실 총기·화기 제재 위험을 원천 차단하기 위해, **모든 원거리 무장·탄약·역할군·명칭·모델은 비현실적 SF 에너지·레일·플라즈마·음향·나노 컨셉으로 고정**한다(기존 `9mm`/`5.56mm`/`7.62mm`/`.50 BMG`·`FMJ`/`AP`/`HP`·현실 총기군 표현 폐기; 탄도 수학·장전 상태 머신 구조는 유지).
+     - 바닐라 클라이언트 프로토콜 제약상 좌클릭 ADS·패킷 반동·150ms 핑 보정 미세 손맛 튜닝은 `M3` 순수 엔진과 얇은 어댑터로 분리하여 전역 후 실클라이언트 CBT에서 확정한다.
+  4. **전역 전 동결 영역 & 전역 후 3단계 점진적 런칭 (Vertical Slice)**:
+     - **동결 4종**: ① MC `26.4+` 분기 포팅 추격, ② Stage 4 3D 리소스팩·폰트 HUD·3D 맵 건축(전역 전 데이터 계약만 유지; Polymer 구조상 Java 전용·Bedrock 크로스플레이 비호환 명시), ③ 바닐라 전투 손맛 미세 튜닝, ④ `Phase 4` 고위험·실측 의존 모듈(`suit-robotics` IK, `suit-planets` 대격변, `suit-construction`, Hermes LLM).
+     - **전역 후 3단계 런칭**: **1단계 CBT**(30~50명, 최소 3D 리소스팩·간이 모선/행성 1종·전투 손맛·안티치트 오탐·`SHIELD_ENGAGED` 전투 중 방어막 충전 쿨다운/체증 단가 밸런싱·10~15분 온보딩 검증) → **2단계 시즌 1**(길드 전쟁·`:suit-industry`·EULA 후원·SRE 표준화) → **3단계 Phase 4 확장팩 & 멀티서버 스케일아웃**(Velocity/FabricProxy-Lite + `CacheInvalidationBus`·인벤토리 동기화).

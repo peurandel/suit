@@ -1,6 +1,6 @@
-# [설계 명세] 우주 SF 판타지 서버 통합 시스템 기획서 (v2.3 — `ADR-011 ~ ADR-019` 반영)
+# [설계 명세] 우주 SF 판타지 서버 통합 시스템 기획서 (v2.4 — `ADR-011 ~ ADR-020` 반영)
 
-> **기준 정체성 (`ADR-012`, `ADR-017`)**: 기술 개척과 경제 순환을 중심으로 생존·약탈, 산업·경제, 건축·언론·정치가 공존하는 **살아있는 SF 가상 사회**. 초기 1인 개발(AI 보조) + 무인 자동화 중심 구축 후, 커뮤니티 빌더·운영진·기여자가 점진 합류할 수 있도록 현재 5모듈 플랫폼(`:core-design ← :social ← :zone-protection ← :combat-ballistics ← :suit-game`, `ADR-014`) 위에서 `Stage 3`를 완결한 뒤, `Phase 3M`에서 **Core 1 + Service 10 + Feature 5 = 표준 16개 독립 Fabric JAR** (`ADR-017`, [modular_jar_architecture_spec.md](modular_jar_architecture_spec.md))으로 확장한다.
+> **기준 정체성 (`ADR-012`, `ADR-017`, `ADR-020`)**: 기술 개척과 경제 순환을 중심으로 생존·약탈, 산업·경제, 건축·언론·정치가 공존하는 **살아있는 SF 가상 사회**. 3계층 독립 Fabric JAR 8모듈(`Phase 3M` 완료) 기반 위에서 **Core 1 + Service 10 + Feature 5 = 표준 16개 독립 Fabric JAR** ([modular_jar_architecture_spec.md](modular_jar_architecture_spec.md))으로 확장하며, 실행 순서·MC `26.3` 동결·EULA SF 무장 기준은 `ADR-020` 및 [roadmap.md](../plans/roadmap.md)를 따른다.
 
 ## 1. 슈트(Suit) 및 다목적 외골격 메커니즘
 
@@ -20,7 +20,7 @@
 
 - 무기고(Armory) 설비, 4대 전개 모드 및 나노입자 (`ADR-011` 개정): 일반 유저는 모선 또는 길드 함선 내 Polymer 무기고 설비 블록(`Armory Station`)에서 거래 가능한 실물 코어·기능 부품·4부위 실물 갑옷(코어별 갑옷 제약 적용)을 투입해 조립·튜닝(기본 탈부착 회수+수수료, 코어/부품별 영구 봉인·파괴 예외 지원)한다. 코어 속성으로 4대 전개 모드(`ARMORY_GANTRY`, `ARMOR_STAND_DOCK`, `REMOTE_PARTS_SUMMON`, `NANO_DEPLOY`) 및 나노 코어 전용 제3 자원 나노입자를 지원하며, 안전구역 밖에서 타인이 파괴한 암호화 거치 아머스탠드(`ARMOR_STAND_DOCK`)는 잠긴 캐리어 아이템으로 드롭되어 길드 복호화 대상 자산으로 연결된다.
 
-- 통합 탄도 전투 (`ADR-014` `Phase 3P Stage 3`): 외골격 슈트 포구 무장·독립 보병 총기·포탑·함선 무장은 `:combat-ballistics`(`suit-combat`)의 TaCZ 기반 서버사이드 단일 탄도 파이프라인(가상 탄도체·부위 히트박스·`armor_ignore`·엄폐물 관통·실물 탄약/재장전/ADS/5부착물·i-frame 우회·150ms 핑 보정)으로 통합하며, `:social` O(1) IFF 및 `:zone-protection` 플라즈마 방어막 배율 흡수를 일관 경유한다.
+- 통합 SF 탄도 전투 (`ADR-014`, `ADR-020` `M3`): 외골격 슈트 포구 무장·독립 보병 SF 무장·포탑·함선 무장은 `:suit-combat`의 EULA 준수 서버사이드 단일 SF 탄도 파이프라인(비현실적 SF 에너지·레일·플라즈마·음향·나노 무장 전용, 가상 탄도체·부위 히트박스·`armor_ignore`·엄폐물 관통·SF 탄약/재장전/5부착물·i-frame 우회·핑 보정, ADS/반동 손맛은 전역 후 어댑터 튜닝)으로 통합하며, `:suit-social` O(1) IFF 및 `:suit-zone` 플라즈마 방어막 배율 흡수를 일관 경유한다.
 
 ## 2. 모선(Mothership), Storage(Cargo), 연구(Research), 금융·경제 및 거버넌스 시스템
 

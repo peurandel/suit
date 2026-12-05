@@ -43,6 +43,18 @@ interface StaleDeliveryAuditor {
 }
 
 /**
+ * External alert webhook SPI implemented by SRE/operations integrations (`ADR-020` M2 minimal SRE hook #2).
+ * Invoked only when [StaleDeliveryMonitor.runCheckOnce] observes stuck `DELIVERING` rows (`INV-CNC-005`).
+ */
+interface StaleDeliveryAlertSink {
+    suspend fun onStaleDeliveriesDetected(
+        domain: String,
+        thresholdMinutes: Long,
+        entries: List<StaleDeliveryEntry>
+    )
+}
+
+/**
  * Periodically inspects PostgreSQL for stale `DELIVERING` records across all loaded modules (`Audit A-01`).
  *
  * Strictly read-only: NEVER auto-reissues or modifies stuck `DELIVERING` rows (`INV-CNC-005`).
@@ -88,10 +100,12 @@ object StaleDeliveryMonitor {
     suspend fun runCheckOnce(staleThresholdMinutes: Long = DEFAULT_STALE_THRESHOLD_MINUTES): List<StaleDeliveryEntry> {
         val handle = DatabaseManager.handleOrNull() ?: return emptyList()
         val auditors = SuitCoreRuntime.capabilities.getCapabilities<StaleDeliveryAuditor>()
+        val alertSinks = SuitCoreRuntime.capabilities.getCapabilities<StaleDeliveryAlertSink>()
         val results = mutableListOf<StaleDeliveryEntry>()
         for (auditor in auditors) {
             try {
                 val stale = auditor.findStaleDeliveries(handle, staleThresholdMinutes)
+                SuitMetricsRegistry.recordStaleAudit(auditor.domainName, stale.size)
                 if (stale.isNotEmpty()) {
                     logger.warn(
                         "Detected {} stale DELIVERING {} record(s) older than {} minutes (INV-CNC-005: manual audit required; auto-reissue disabled):",
@@ -103,6 +117,20 @@ object StaleDeliveryMonitor {
                         logger.warn("  -> {}", entry.summary)
                     }
                     results.addAll(stale)
+                    for (sink in alertSinks) {
+                        try {
+                            sink.onStaleDeliveriesDetected(auditor.domainName, staleThresholdMinutes, stale)
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (ex: Exception) {
+                            logger.error(
+                                "StaleDeliveryAlertSink {} failed for domain '{}'",
+                                sink.javaClass.name,
+                                auditor.domainName,
+                                ex
+                            )
+                        }
+                    }
                 }
             } catch (ex: CancellationException) {
                 throw ex

@@ -1,7 +1,7 @@
 # Suit
 
 우주 SF 컨셉의 **Minecraft 26.3 Fabric 서버 사이드 모듈형 플랫폼**입니다.
-PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JAR 아키텍처(`suit-core` + 6 Service + `suit-exosuit`)** 위에서 **바자(Bazaar) 거래소**, **다목적 외골격 슈트(Exosuit)·물리 무기고·암호화 키**, **통합 사회 관계 및 IFF**, **계층형 3D 보호구역 및 프로토스 플라즈마 방어막** 시스템을 제공합니다.
+PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JAR 아키텍처(`suit-core` + 8 Service + `suit-exosuit`)** 위에서 **바자(Bazaar) 거래소**, **2계층 저장소(Storage)**, **모선 글로벌 연구(Research)**, **EULA 준수 SF 탄도 전투(Combat)**, **다목적 외골격 슈트(Exosuit)·물리 무기고·암호화 키**, **통합 사회 관계 및 IFF**, **계층형 3D 보호구역 및 프로토스 플라즈마 방어막** 시스템을 제공합니다.
 
 ---
 
@@ -40,34 +40,37 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JA
 |---|---|
 | **Platform** | Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar`), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Fabric Loom `1.19.4` |
 | **Language / Runtime** | Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`), Java `25`, Gradle `9.8.2` |
-| **Database** | PostgreSQL `16`, Exposed ORM `1.6.1`, Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` 5종 + 롤백 SQL + 레거시 `V8.4` 브릿지), HikariCP `6.2.1` (`:suit-core` JiJ 12개 공유 런타임 JAR 번들 & `verifyCoreJarInJar` 검증) |
+| **Database** | PostgreSQL `16`, Exposed ORM `1.6.1`, Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` 8종 + 롤백 SQL + 레거시 `V8.4` 브릿지), HikariCP `6.2.1` (`:suit-core` JiJ 12개 공유 런타임 JAR 번들 & `verifyCoreJarInJar` 검증) |
 | **Server UI & Items** | `polymer-core` `0.18.7+26.3`, `sgui` `2.2.1+26.3` |
-| **Testing & Packaging** | JUnit `6.1.3` (49개 스위트 `218/218` 통과, `39/39 INV-* VERIFIED`) · `assembleModules` & `verifyModuleJars` (8개 독립 JAR, 0 split packages) |
+| **Testing & Packaging** | JUnit `6.1.3` (56개 스위트 `241/241` 통과, `48/48 INV-* VERIFIED`) · Headless Server GameTest (`11/11`, 26종 Mixin 전수 감사) · `assembleModules` & `verifyModuleJars` (10개 독립 JAR, 800클래스, 0 split packages) |
 
 ---
 
-## 프로젝트 구조 (3계층 독립 Fabric JAR 8모듈 + 통합 테스트 — `ADR-017`)
+## 프로젝트 구조 (3계층 독립 Fabric JAR 10모듈 + 통합 테스트 — `ADR-017`, `ADR-018`, `ADR-020`)
 
 ```text
                        ┌─► :suit-economy
+                       ├─► :suit-storage
 :suit-core ────────────┼─► :suit-social ──► :suit-zone ──► :suit-combat ──► :suit-exosuit
-  (7대 API, JiJ 12 JAR)│                               └──► :suit-vessel-core ──► :suit-mothership
+  (7대 API+ResearchGate│                               └──► :suit-vessel-core ──► :suit-mothership ──► :suit-research
 ```
 
 ```text
 suit/
-├── suit-core/              # [Core] 7대 공식 API, DB/독립 Flyway/레거시 브릿지(core V1), 동적 파라미터,
-│                           #        ServerSessionGuard, CombatTagTracker, CoreCombatTagMixin, /balance, JiJ 12 JAR
-├── suit-social/            # [Service] 친구·차단·파티·길드 RBAC·2단계 초대·외교·용병(social V1~V3), O(1) IFF
+├── suit-core/              # [Core] 7대 공식 API + ResearchGate SPI + 최소 SRE 훅 2종, DB/독립 Flyway(core V1),
+│                           #        동적 파라미터, ServerSessionGuard, CoreCombatTagMixin, /balance, JiJ 12 JAR
+├── suit-social/            # [Service] 친구·차단·파티·길드 RBAC·외교·용병(social V1~V3), O(1) IFF
 ├── suit-zone/              # [Service] 계층형 3D 구역(zone V1~V2), 프로토스 실드, ZoneEnforcementController, /zone, 19 Mixin
-├── suit-combat/            # [Service] (Stage 3 착수 예정) TaCZ 기반 서버사이드 통합 탄도·총기·부착물 파이프라인
+├── suit-combat/            # [Service] EULA SF 가상 탄도·상태 머신·150ms 핑 보정·CombatResolutionPipeline(combat V1), 1 Mixin
 ├── suit-economy/           # [Service] 바자 거래소·에스크로·정산함·지연 보관료(economy V1~V2), /bazaar, sgui
+├── suit-storage/           # [Service] 2계층 DB Cargo·3단계 인출·모선 제재 감사·Item 중첩 깊이 1 가드(storage V1)
 ├── suit-vessel-core/       # [Service] 공통 함선 코어·가상 안전구역 브릿지 기반
 ├── suit-mothership/        # [Service] 모선 안전구역·모선 허브 기반
+├── suit-research/          # [Service] 모선 글로벌 연구 트리·Pacing Cap·영구 코스메틱·ResearchGate 구현(research V1)
 ├── suit-exosuit/           # [Feature] 외골격 슈트·물리 무기고·암호키·전투 핫바·사망 드롭(exosuit V1~V3), /suit, 5 Mixin
-├── suit-integration-tests/ # [Test-Only] 크로스모듈 통합·동시성·보안 회귀·INV-MOD-001~003 검증 (JAR 미배포)
+├── suit-integration-tests/ # [Test-Only] 크로스모듈 통합·동시성·벤치마크·Headless GameTest 26-Mixin 감사 (JAR 미배포)
 ├── scripts/                # code_map.py (심볼/아웃라인/불변조건 탐색), setup-cloud-env.sh (클라우드 테스트 DB 부트스트랩)
-├── STRUCTURE.md            # 8모듈 독립 JAR DAG·핵심 파일·명령어 1장 구조 지도
+├── STRUCTURE.md            # 10모듈 독립 JAR DAG·핵심 파일·명령어 1장 구조 지도
 └── AGENTS.md               # AI 에이전트 규칙 단일 진실 원천 (SSOT)
 ```
 
@@ -109,20 +112,16 @@ git diff --check
 
 ---
 
-## 로드맵 현황 (`ADR-011 ~ ADR-019` 반영)
+## 로드맵 현황 (`ADR-011 ~ ADR-020` 반영 · Minecraft `26.3` 전역 전 버전 동결)
 
-- [x] **Phase 0**: Fabric + Kotlin + PostgreSQL/Flyway 기반 및 스레드/세션 경계 구축
-- [x] **Phase 1**: 바자 코어(지정가/즉시 거래, 에스크로, 정산함, 지연 보관료, P0 동시성)
-- [x] **Phase 2 & Pre-Phase 3 Hardening**: 표준 슈트 Mk.1 MVP, Impulse 비행, 모선 안전구역, Permadeath 루프, `PROD` DB 가드(`A-05`), `ServerSessionGuard`
-- [x] **Phase 2.5**: 데이터 주도 설계도(`SBP1:`)·동적 설정·캐리어 모델·물리 암호화 키/Rekey 명령어
-- [x] **Phase 3A-1 & 3A-1.5**: 데이터 주도 부품 레지스트리, 물리 코어/부품·4부위 갑옷, Polymer 무기고 워크벤치 단일 TX 원자성(`armory_deliveries`), `웅크리기+F` 가상 핫바 전투 모드, 확정 사망 코어 영구 파괴 + 1회 드롭, 글리치 감사 하드닝
-- [x] **Phase 3P Stage 0 ~ 2 (`ADR-014 ~ ADR-016`)**: 멀티모듈 DAG 전환(`Stage 0`) · `:suit-social` 4계층 소셜/길드 RBAC/외교/용병/O(1) IFF(`Stage 1`) · `:suit-zone` 계층형 3D 보호구역·프로토스 플라즈마 방어막·실드 배터리·정밀 `WITHDRAW_ONLY` 임대·19종 경계 방어 Mixin(`Stage 2`)
-- [x] **2026-12-03 전수 감사 하드닝·최적화 (57/57 전 항목 완료)**: 전역 락 DAG(`users FOR NO KEY UPDATE`)·`PROD` fail-closed 부트스트랩/종료 드레인·바자 매도 멱등키·구역 방어 Mixin 19종 확장·핫패스 배치/무할당 최적화
-- [x] **Phase 3M (`ADR-017` 기존 코드 3계층 독립 JAR 8모듈 전환 완료)**: `suit-core`(7대 공식 API · JiJ 12 JAR · 모듈별 독립 Flyway `flyway_history_<domain>` · 레거시 `V8.4` 무손실 브릿지) + Service 6(`suit-social`, `suit-zone`, `suit-combat`, `suit-economy`, `suit-vessel-core`, `suit-mothership`) + Feature 1(`suit-exosuit`) + `:suit-integration-tests` 완결 (**47개 스위트 `198/198` 통과, `39/39 INV-* VERIFIED`, 8 JAR / 0 split packages**)
-- [ ] **Phase 3P Stage 3 (최우선 다음 예정 — `:suit-combat`)**: TaCZ 총기 이론 기반 서버사이드 가상 탄도체·히트박스·`armor_ignore`·엄폐물 관통·실물 탄약/재장전(`F`)/ADS/5부착물·탄환 전용 i-frame 우회·150ms 핑 보정(`combat V1`) 및 `SuitWeaponController`/실드 배율 흡수 통합
-- [ ] **Phase 3A-2 (예정)**: 나노입자 제3 자원, 4대 전개 모드(`NANO_DEPLOY`, `ARMOR_STAND_DOCK`, `ARMORY_GANTRY`, `REMOTE_PARTS_SUMMON`), 다목적 비전투 유틸리티 슈트 모듈 기초
-- [ ] **Phase 3B (예정 — `ADR-018`)**: `suit-storage`(DB 가상 Cargo·모선 개인 Cargo 작위 확장/범죄 제재·길드 `BREACHED` 약탈 + Item 내부 저장소), `suit-vessel-core`/`suit-mothership`(은행·바자·의회·조선소 허브), `suit-research`(모선 시즌 전역 기술 해금 & EULA 준수 현금 후원 가속), 길드 함선·소형 개인정·비정형 경매장, `suit-industry`(노-레드스톤 Polymer 산업 설비)
-- [ ] **Phase 4 (예정 — `ADR-019`)**: `suit-news-quest`(선-에스크로 계약형 퀘스트 + 3축 뉴스/스폰서 광고), `suit-construction`(틱 분할 청사진·제한적 구조물 이설 및 DB Cargo 단말기 `Unbind`), `suit-robotics`(고정 터렛·Cymaera 프로시저럴 스파이더 로봇·가상 궤도 격납고 순차 투하·3단계 LOD·`[opt: suit-storage]` 보급 포드·`[opt: suit-exosuit]` 하우스 파티 프로토콜 자율 슈트), `suit-planets`(등급별 행성·공장 AI 2-Tier·의회·대격변 소프트 시즌)
+- [x] **Phase 0 ~ Phase 3A-1.5**: MC `26.3`/Kotlin/PostgreSQL·Flyway 기반, 바자 코어, 데이터 주도 슈트·물리 무기고 워크벤치(`armory_deliveries`)·`웅크리기+F` 전투 핫바·암호키·확정 사망 드롭, 글리치 감사 하드닝
+- [x] **Phase 3P Stage 0 ~ 2 (`ADR-014 ~ ADR-016`)**: 멀티모듈 DAG(`Stage 0`) · `:suit-social` 소셜/길드 RBAC/외교/용병/O(1) IFF(`Stage 1`) · `:suit-zone` 계층형 3D 보호구역/프로토스 플라즈마 방어막/임대/19종 경계 방어 Mixin(`Stage 2`)
+- [x] **2026-12-03 전수 감사 하드닝(57/57) & Phase 3M (`ADR-017` 8모듈 독립 JAR 전환)**: `suit-core`(7대 API · JiJ 12 JAR · 독립 Flyway `flyway_history_<domain>` · 레거시 `V8.4` 브릿지) + Service 6 + Feature 1(`suit-exosuit`) 완결 (0 split packages)
+- [x] **M1 완료 — 2026-12-04 심층 감사 하드닝(`BUG-01~10`)·최적화(`OPT-01~06`) & 대형 서비스 4종 분리**: PR #15 `f93c201` + `ZoneService`/`BazaarService`/`SocialService`/`ZoneEnforcementController` 도메인별 분리·공통 JDBC 헬퍼(`SuitJdbcSupport`)·`verifyModuleJars` 3계층 DAG 검증
+- [x] **M2 완료 — 테스트 안전망 & 최소 SRE 훅 2종**: Headless Server GameTest CI(`:suit-integration-tests:runGameTest`, 25종 Mixin 전수 감사 + 9/9 통과, `ZoneHopperMixin.java` 기동 크래시 수정) · 순수 엔진 마이크로 벤치마크(`EngineMicroBenchmarkTest`) · `:suit-core` `SuitMetricsRegistry`/`SuitMetricsSink` & `StaleDeliveryAlertSink` (**JUnit 51개 스위트 `221/221` + GameTest `9/9`, `39/39 INV-* VERIFIED`, 8 JAR / 692클래스 / 0 split packages**)
+- [ ] **M3 (최우선 다음 예정 — CBT 필수 백엔드)**: `:suit-storage`(2계층 Cargo·범죄 제재·`BREACHED` 약탈), `:suit-research`(`ResearchGate` SPI·EULA 준수 후원 가속), `:suit-combat`(순수 서버사이드 SF 탄도·상태 머신·`combat V1`·EULA 준수 비현실적 SF 무장 데이터, ADS/반동/핑 보정 손맛 튜닝은 전역 후 어댑터 분리)
+- [ ] **M4 (확장 토대 & 온보딩)**: `Phase 3A-2`(나노입자·4대 전개·비전투 유틸 로직), `:suit-vessel-core`/`:suit-mothership`/`:suit-guild-ships` 도메인·DB·`ZoneDuelVerifier`, `:suit-news-quest` 선에스크로/자동 검증 퀘스트 원장
+- [ ] **M5 → 전역 후 3단계 점진적 런칭 (`ADR-020`)**: 프로덕션 Docker/WAL·PITR 이중 저장소 런북 · 콜드스타트 마켓메이커 · 최신 안정 MC(`27.x`) 1회 일괄 포팅 → **1단계 CBT**(최소 3D 리소스팩·전투 손맛·안티치트·방어막 전투 중 충전 밸런싱) → **2단계 시즌 1**(`:suit-industry`·길드 전쟁·EULA 후원·SRE 표준화) → **3단계 Phase 4 확장팩**(`:suit-robotics`·`:suit-planets`·`:suit-construction`·언론/광고·Hermes LLM·멀티서버 스케일아웃)
 
 ---
 
