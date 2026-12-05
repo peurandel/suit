@@ -4,6 +4,7 @@
 
 - 도구별 설정 파일(`.agents/skills/`, `.clinerules` 등)은 이 문서의 프로젝트 규칙을 복제하지 않습니다.
 - `.agent/` 디렉토리는 이 규칙을 뒷받침하는 상세 아키텍처, 불변조건, 스펙, 계획, 감사 증거를 담습니다.
+- `.agents/` 디렉토리는 클라우드 환경 부트스트랩(`environment.json`)과 절차형 스킬(`skills/`)만 담으며, 프로젝트 상태·수치·규칙을 기록하지 않습니다. 스킬은 수치를 하드코딩하지 않고 이 문서와 `.agent/`를 참조합니다.
 
 ---
 
@@ -13,7 +14,7 @@
 - **언어 / 런타임**: Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`) + Coroutines (`SupervisorJob + Dispatchers.IO`)
 - **데이터베이스**: PostgreSQL 16 + Exposed ORM `1.6.1` + Flyway `11.20.3` + HikariCP `6.2.1` (`SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD`)
 - **서버 UI**: Polymer & sgui
-- **멀티모듈 DAG & 패키지 루트**: 3계층 독립 Fabric JAR 8모듈 (`:suit-core` ← `:suit-social` / `:suit-zone` / `:suit-combat` / `:suit-economy` / `:suit-vessel-core` / `:suit-mothership` ← `:suit-exosuit` + 테스트 전용 `:suit-integration-tests`, 루트 패키지 `prd.minecraft.suit` — 상세 모듈 지도는 [STRUCTURE.md](STRUCTURE.md) 참조)
+- **멀티모듈 DAG & 패키지 루트**: 3계층 독립 Fabric JAR 10모듈 (`:suit-core` ← `:suit-social` / `:suit-zone` / `:suit-combat` / `:suit-economy` / `:suit-storage` / `:suit-vessel-core` / `:suit-mothership` / `:suit-research` ← `:suit-exosuit` + 테스트 전용 `:suit-integration-tests`, 루트 패키지 `prd.minecraft.suit` — 상세 모듈 지도는 [STRUCTURE.md](STRUCTURE.md) 참조)
 
 ---
 
@@ -22,12 +23,12 @@
 코드를 수정하거나 설계를 제안하기 전에 아래 순서대로 문서를 읽고 현재 상태를 파악합니다.
 
 1. **모든 작업 공통**:
-   - `STRUCTURE.md` (8모듈 독립 JAR DAG·핵심 파일·빌드/테스트 명령 1장 요약)
+   - `STRUCTURE.md` (10모듈 독립 JAR DAG·핵심 파일·빌드/테스트 명령 1장 요약)
    - `.agent/memory/context.md` (현재 구현 및 검증 상태)
    - `.agent/plans/roadmap.md` (단계별 로드맵 및 남은 태스크)
    - `.agent/architecture.md` (인증·스레드·트랜잭션·스키마·모듈 경계)
 2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 / 보호구역 / 전투 / 모듈 작업**:
-   - `.agent/invariants.md` (39개 `INV-*` 불변조건 및 추적표)
+   - `.agent/invariants.md` (48개 `INV-*` 불변조건 및 추적표)
    - `.agent/testing.md` (DoD 및 필수 동시성 테스트 트리거)
    - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 감사 기준선 및 전 항목 해결 이력)
    - `.agent/audit/2026-12-03-full-codebase-audit.md` (5모듈 전수 감사 57건 — 5인 검증 게이트 + Victory Audit 기준선 및 전 항목 57/57 해결 이력)

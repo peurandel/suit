@@ -33,14 +33,17 @@
   - `suit-zone`: `flyway_history_zone` (`V1~V2`: zones, flags, ACLs, leases, shield schedules + `shield_epoch` + `zone.shield.coin_per_hp`)
   - `suit-economy`: `flyway_history_economy` (`V1~V2`: bazaar items, orders, escrow ledger, trades, settlements, idempotency keys, partial indexes)
   - `suit-exosuit`: `flyway_history_exosuit` (`V1~V3`: suits, events, blueprints, part definitions, cores, armory deliveries)
+  - `suit-combat`: `flyway_history_combat` (`V1`: SF weapon/ammo/attachment definitions)
+  - `suit-storage`: `flyway_history_storage` (`V1`: storage containers, entries, deliveries, sanction audits)
+  - `suit-research`: `flyway_history_research` (`V1`: research nodes, contributions, cosmetic entitlements)
 - `SchemaUtils.create` is never used for runtime or test schema evolution.
 - Existing pre-`Phase 3M` databases with a legacy single `flyway_schema_history` (`V1..V8_4`) are transparently upgraded by `LegacyFlywayMigrationBridge` (idempotent per-module baseline preserving 100% of live data; fails closed if legacy `8.4` is not applied).
 - Cross-module DB FKs are restricted to hard `depends` targets; soft `suggests` links use logical references without DB FKs.
 
 ## 3-tier independent Fabric JAR boundaries (`Phase 3M` — `ADR-017`, `INV-MOD-001 ~ 003`)
-- Production distribution consists of 8 standalone Fabric Mod JARs assembled into `build/distributions/modules/` (verified by root `verifyModuleJars` and `:suit-core:verifyCoreJarInJar`):
-  - **Core (1 JAR)**: `:suit-core` (JiJ bundles 12 shared runtime JARs: Exposed, PostgreSQL JDBC, Flyway, Jackson, HikariCP, Polymer, sgui; provides 7 Core APIs: Module Loader/Dependency Manager, Event Bus, Content Registry, Persistent Data & Stale Monitor API, Permission/Ownership SPI, Economy API, GUI/Telemetry API; owns `CoreCombatTagMixin`).
-  - **Service (6 JARs)**: `:suit-social`, `:suit-zone` (19 `Zone*Mixin` + enforcement + `/zone`), `:suit-combat` (Stage 3 scaffold), `:suit-economy` (Bazaar + `/bazaar` + `sgui`), `:suit-vessel-core`, `:suit-mothership`.
+- Production distribution consists of 10 standalone Fabric Mod JARs assembled into `build/distributions/modules/` (verified by root `verifyModuleJars` and `:suit-core:verifyCoreJarInJar`):
+  - **Core (1 JAR)**: `:suit-core` (JiJ bundles 12 shared runtime JARs: Exposed, PostgreSQL JDBC, Flyway, Jackson, HikariCP, Polymer, sgui; provides 7 Core APIs: Module Loader/Dependency Manager, Event Bus, Content Registry, Persistent Data & Stale Monitor API, Permission/Ownership SPI, Economy API, GUI/Telemetry API, plus `ResearchGate` SPI; owns `CoreCombatTagMixin`).
+  - **Service (8 JARs)**: `:suit-social`, `:suit-zone` (19 `Zone*Mixin` + enforcement + `/zone`), `:suit-combat` (`combat V1` + `CombatBallisticIframeMixin`), `:suit-economy` (Bazaar + `/bazaar` + `sgui`), `:suit-storage` (`storage V1`), `:suit-vessel-core`, `:suit-mothership`, `:suit-research` (`research V1`).
   - **Feature (1 JAR)**: `:suit-exosuit` (5 Exosuit Mixins + Armory + `/suit` mounting `/suit config` from `:suit-core`).
   - **Test-Only (non-distributed)**: `:suit-integration-tests`.
 - **Zero split packages & optional isolation (`INV-MOD-001`)**: Every JAR owns disjoint Java/Kotlin packages and its own Mixin JSON. Modules discover via Fabric `suit:module` entrypoint (and `ServiceLoader` fallback for JUnit), sort deterministically via Kahn topological sort (`SuitModuleRegistry`), and communicate across optional boundaries via `CapabilityRegistry` (`ZoneSuitEnforcementHook`, `StaleDeliveryAuditor`, `SuitPermissionApi`, `SuitOwnershipApi`) and `SuitEventBus` (`GuiBeforeOpenEvent`, `PlayerJoinedEvent`, `PlayerDisconnectedEvent`, `CombatActivityEvent`).
