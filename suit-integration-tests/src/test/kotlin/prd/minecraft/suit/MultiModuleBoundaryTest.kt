@@ -11,6 +11,7 @@ import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleRegistry
 import prd.minecraft.suit.exosuit.ExosuitModule
 import prd.minecraft.suit.mothership.MothershipModule
+import prd.minecraft.suit.research.ResearchModule
 import prd.minecraft.suit.social.SocialModule
 import prd.minecraft.suit.storage.StorageModule
 import prd.minecraft.suit.vessel.VesselCoreModule
@@ -36,6 +37,7 @@ class MultiModuleBoundaryTest {
                 StorageModule.MODULE_ID,
                 VesselCoreModule.MODULE_ID,
                 MothershipModule.MODULE_ID,
+                ResearchModule.MODULE_ID,
                 ExosuitModule.MODULE_ID
             ),
             ids.toSet(),
@@ -66,6 +68,7 @@ class MultiModuleBoundaryTest {
         assertEquals(ModuleTier.SERVICE, byId.getValue(StorageModule.MODULE_ID).tier)
         assertEquals(ModuleTier.SERVICE, byId.getValue(VesselCoreModule.MODULE_ID).tier)
         assertEquals(ModuleTier.SERVICE, byId.getValue(MothershipModule.MODULE_ID).tier)
+        assertEquals(ModuleTier.SERVICE, byId.getValue(ResearchModule.MODULE_ID).tier)
         assertEquals(ModuleTier.FEATURE, byId.getValue(ExosuitModule.MODULE_ID).tier)
 
         // Verify zero mutual/unintended coupling between Economy/Storage and Exosuit/Social/Zone.

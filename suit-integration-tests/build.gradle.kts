@@ -30,5 +30,6 @@ dependencies {
     implementation(project(":suit-storage"))
     implementation(project(":suit-vessel-core"))
     implementation(project(":suit-mothership"))
+    implementation(project(":suit-research"))
     implementation(project(":suit-exosuit"))
 }

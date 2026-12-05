@@ -21,7 +21,7 @@ rootProject.name = "suit"
 include(
     // Core Tier (1 JAR)
     "suit-core",
-    // Service Tier (7 JARs)
+    // Service Tier (8 JARs)
     "suit-social",
     "suit-zone",
     "suit-combat",
@@ -29,6 +29,7 @@ include(
     "suit-storage",
     "suit-vessel-core",
     "suit-mothership",
+    "suit-research",
     // Feature Tier (1 JAR)
     "suit-exosuit",
     // Test-only Cross-Module Integration Harness (not distributed)

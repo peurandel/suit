@@ -128,6 +128,7 @@ class SuitMixinRegressionGameTest {
             "suit-storage",
             "suit-vessel-core",
             "suit-mothership",
+            "suit-research",
             "suit-exosuit"
         )
         val loader = FabricLoader.getInstance()

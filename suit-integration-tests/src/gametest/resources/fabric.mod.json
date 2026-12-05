@@ -31,6 +31,7 @@
     "suit-storage": "*",
     "suit-vessel-core": "*",
     "suit-mothership": "*",
+    "suit-research": "*",
     "suit-exosuit": "*"
   }
 }

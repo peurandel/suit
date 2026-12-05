@@ -28,6 +28,7 @@ val productionModuleNames = listOf(
     "suit-storage",
     "suit-vessel-core",
     "suit-mothership",
+    "suit-research",
     "suit-exosuit"
 )
 
@@ -214,6 +215,7 @@ val verifyModuleJars = tasks.register("verifyModuleJars") {
                     "suit-storage" to setOf("suit-core"),
                     "suit-vessel-core" to setOf("suit-core", "suit-social", "suit-zone"),
                     "suit-mothership" to setOf("suit-core", "suit-social", "suit-zone", "suit-vessel-core"),
+                    "suit-research" to setOf("suit-core", "suit-mothership"),
                     "suit-exosuit" to setOf("suit-core", "suit-social", "suit-zone", "suit-combat")
                 )
                 @Suppress("UNCHECKED_CAST")
