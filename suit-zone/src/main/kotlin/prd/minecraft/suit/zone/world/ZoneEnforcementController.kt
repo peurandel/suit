@@ -10,6 +10,7 @@ import net.fabricmc.fabric.api.event.player.UseEntityCallback
 import net.fabricmc.fabric.api.event.player.UseItemCallback
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.ChatFormatting
+import net.minecraft.core.BlockPos
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerBossEvent
@@ -22,6 +23,7 @@ import net.minecraft.tags.BlockTags
 import net.minecraft.tags.DamageTypeTags
 import net.minecraft.tags.ItemTags
 import net.minecraft.world.Container
+import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResult
 import net.minecraft.world.MenuProvider
 import net.minecraft.world.entity.Entity
@@ -95,6 +97,17 @@ object ZoneEnforcementController {
         val graceEndsAt: Instant
     )
 
+    data class OpenContainerSession(
+        val dimId: String,
+        val positions: List<BlockPos>
+    )
+
+    enum class OpenContainerVerdict {
+        ALLOW_FULL,
+        ALLOW_WITHDRAW_ONLY,
+        DENY_CLOSED
+    }
+
     internal data class SafePos(val dimId: String, val x: Double, val y: Double, val z: Double)
     internal data class TrespassTracker(val zoneId: UUID, val deadlineMs: Long)
 
@@ -105,6 +118,7 @@ object ZoneEnforcementController {
     internal val trespassTrackers = ConcurrentHashMap<UUID, TrespassTracker>()
     internal val markedTrespassers = ConcurrentHashMap<UUID, UUID>() // playerUuid -> zoneId
     internal val withdrawOnlySessions = ConcurrentHashMap<UUID, WithdrawOnlySession>()
+    internal val openContainerSessions = ConcurrentHashMap<UUID, OpenContainerSession>()
     internal val flightDisarmFallGraceUntilMs = ConcurrentHashMap<UUID, Long>()
     internal val activeVisualizersUntilMs = ConcurrentHashMap<UUID, Long>()
     private val lastWarnMs = ConcurrentHashMap<UUID, Long>()
@@ -150,12 +164,76 @@ object ZoneEnforcementController {
 
     fun activeWithdrawOnlySession(playerUuid: UUID): WithdrawOnlySession? = withdrawOnlySessions[playerUuid]
 
+    fun activeOpenContainerSession(playerUuid: UUID): OpenContainerSession? = openContainerSessions[playerUuid]
+
+    fun trackOpenContainerSession(playerUuid: UUID, dimId: String, positions: List<BlockPos>) {
+        if (positions.isNotEmpty()) {
+            openContainerSessions[playerUuid] = OpenContainerSession(dimId, positions)
+        }
+    }
+
     fun clearWithdrawOnlySession(playerUuid: UUID) {
         withdrawOnlySessions.remove(playerUuid)
     }
 
+    fun clearOpenContainerSessions(playerUuid: UUID) {
+        withdrawOnlySessions.remove(playerUuid)
+        openContainerSessions.remove(playerUuid)
+    }
+
     fun activateWithdrawOnlySession(playerUuid: UUID, session: WithdrawOnlySession) {
         withdrawOnlySessions[playerUuid] = session
+    }
+
+    /**
+     * Re-evaluates a player's currently open container against the live `ZoneSnapshotCache` (`AUD-14`, `INV-ZONE-002`).
+     * Immediately upgrades to `WITHDRAW_ONLY` on `ACTIVE -> EVICTION_GRACE` or closes the container on `Deny`.
+     */
+    fun reevaluateOpenContainerSession(
+        player: ServerPlayer,
+        tracked: OpenContainerSession,
+        now: Instant = Instant.now()
+    ): OpenContainerVerdict {
+        val isAdmin = isZoneAdmin(player)
+        var strictestWithdrawOnly: ContainerAccessDecision.AllowWithdrawOnly? = null
+        for (cPos in tracked.positions) {
+            when (val decision = ZoneRuntime.policyEvaluator.evaluateContainerAccess(
+                actorUuid = player.uuid,
+                dimensionId = tracked.dimId,
+                bx = cPos.x,
+                by = cPos.y,
+                bz = cPos.z,
+                isAdminBypass = isAdmin,
+                now = now
+            )) {
+                is ContainerAccessDecision.Deny -> {
+                    clearOpenContainerSessions(player.uuid)
+                    player.closeContainer()
+                    player.sendOverlayMessage(
+                        Component.literal("[Zone] 컨테이너 접근 권한이 만료 또는 회수되어 닫혔습니다.")
+                            .withStyle(ChatFormatting.RED)
+                    )
+                    return OpenContainerVerdict.DENY_CLOSED
+                }
+                is ContainerAccessDecision.AllowWithdrawOnly -> {
+                    if (strictestWithdrawOnly == null || decision.graceEndsAt.isBefore(strictestWithdrawOnly.graceEndsAt)) {
+                        strictestWithdrawOnly = decision
+                    }
+                }
+                is ContainerAccessDecision.AllowFull -> Unit
+            }
+        }
+        return if (strictestWithdrawOnly != null) {
+            withdrawOnlySessions[player.uuid] = WithdrawOnlySession(
+                zoneId = strictestWithdrawOnly.zone.zoneId,
+                leaseId = strictestWithdrawOnly.leaseId,
+                graceEndsAt = strictestWithdrawOnly.graceEndsAt
+            )
+            OpenContainerVerdict.ALLOW_WITHDRAW_ONLY
+        } else {
+            withdrawOnlySessions.remove(player.uuid)
+            OpenContainerVerdict.ALLOW_FULL
+        }
     }
 
     fun enableBoundaryView(playerUuid: UUID, durationSeconds: Int = 30) {
@@ -181,6 +259,7 @@ object ZoneEnforcementController {
         trespassTrackers.clear()
         markedTrespassers.clear()
         withdrawOnlySessions.clear()
+        openContainerSessions.clear()
         flightDisarmFallGraceUntilMs.clear()
         activeVisualizersUntilMs.clear()
         lastWarnMs.clear()
@@ -339,13 +418,47 @@ object ZoneEnforcementController {
                         is ContainerAccessDecision.AllowFull -> Unit
                     }
                 }
+                val heldStackForContainer = player.getItemInHand(hand)
+                // Audit AUD-08 / INV-ZONE-001/002/005: Jukebox/ChiseledBookShelf (!MenuProvider) and OFF_HAND clicks on
+                // ANY Container/MenuProvider fall through to ItemStack.useOn(placePos) in MC 26.3 ServerPlayerGameMode.useItemOn.
+                // Enforce evaluateBlockPlace before returning PASS so blocks/TNT/fire/crystals cannot be placed across or inside zones.
+                if ((hand == InteractionHand.OFF_HAND || blockEntity !is MenuProvider) &&
+                    isWorldModifyingItem(heldStackForContainer)
+                ) {
+                    val placePos = pos.relative(hitResult.direction)
+                    val targetDecision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
+                        actorUuid = player.uuid,
+                        dimensionId = dimId,
+                        bx = pos.x,
+                        by = pos.y,
+                        bz = pos.z,
+                        isAdminBypass = isAdmin
+                    )
+                    if (!targetDecision.allowed) {
+                        warnPlayer(player, targetDecision.reason)
+                        return@register InteractionResult.FAIL
+                    }
+                    val placeDecision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
+                        actorUuid = player.uuid,
+                        dimensionId = dimId,
+                        bx = placePos.x,
+                        by = placePos.y,
+                        bz = placePos.z,
+                        isAdminBypass = isAdmin
+                    )
+                    if (!placeDecision.allowed) {
+                        warnPlayer(player, placeDecision.reason)
+                        return@register InteractionResult.FAIL
+                    }
+                }
                 if (strictestWithdrawOnly != null) {
                     // Audit H-13: Non-MenuProvider containers (DecoratedPot, ChiseledBookShelf, Jukebox, etc.) accept
                     // direct right-click item insertion without opening a menu; block insertion during WITHDRAW_ONLY!
-                    if (blockEntity !is MenuProvider && !player.getItemInHand(hand).isEmpty) {
+                    if (blockEntity !is MenuProvider && !heldStackForContainer.isEmpty) {
                         warnPlayer(player, "[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 물품을 넣을 수 없습니다.")
                         return@register InteractionResult.FAIL
                     }
+                    trackOpenContainerSession(player.uuid, dimId, checkPositions)
                     withdrawOnlySessions[player.uuid] = WithdrawOnlySession(
                         zoneId = strictestWithdrawOnly.zone.zoneId,
                         leaseId = strictestWithdrawOnly.leaseId,
@@ -358,6 +471,9 @@ object ZoneEnforcementController {
                     return@register InteractionResult.PASS
                 } else {
                     withdrawOnlySessions.remove(player.uuid)
+                    if (blockEntity is MenuProvider) {
+                        trackOpenContainerSession(player.uuid, dimId, checkPositions)
+                    }
                     return@register InteractionResult.PASS
                 }
             }
@@ -582,7 +698,7 @@ object ZoneEnforcementController {
             InteractionResult.PASS
         }
 
-        UseEntityCallback.EVENT.register { player, level, _, entity, _ ->
+        UseEntityCallback.EVENT.register { player, level, hand, entity, _ ->
             if (level.isClientSide || player !is ServerPlayer) return@register InteractionResult.PASS
             val dimId = level.dimension().identifier().toString()
             val isAdmin = isZoneAdmin(player)
@@ -602,18 +718,21 @@ object ZoneEnforcementController {
                 }
             } else if (entity is Container || entity is MenuProvider || entity is ContainerEntity || entity is AbstractChestedHorse) {
                 // Chest minecarts, hopper minecarts, chest boats, donkeys/mules/llamas require CONTAINER access!
+                val pos = entity.blockPosition()
                 when (val decision = ZoneRuntime.policyEvaluator.evaluateContainerAccess(
                     actorUuid = player.uuid,
                     dimensionId = dimId,
-                    bx = entity.blockX,
-                    by = entity.blockY,
-                    bz = entity.blockZ,
+                    bx = pos.x,
+                    by = pos.y,
+                    bz = pos.z,
                     isAdminBypass = isAdmin
                 )) {
                     is ContainerAccessDecision.AllowFull -> {
                         withdrawOnlySessions.remove(player.uuid)
+                        trackOpenContainerSession(player.uuid, dimId, listOf(pos))
                     }
                     is ContainerAccessDecision.AllowWithdrawOnly -> {
+                        trackOpenContainerSession(player.uuid, dimId, listOf(pos))
                         withdrawOnlySessions[player.uuid] = WithdrawOnlySession(
                             zoneId = decision.zone.zoneId,
                             leaseId = decision.leaseId,
@@ -628,6 +747,33 @@ object ZoneEnforcementController {
                         warnPlayer(player, decision.reason)
                         return@register InteractionResult.FAIL
                     }
+                }
+            } else if (isNonHostileProtectedEntity(entity)) {
+                // Audit AUD-13 / INV-ZONE-001/005: Protect horses, villagers, pets, sheep, Allays, boats, and minecarts
+                // against unauthorized mounting, leashing, shearing, milking, trading, or item-giving.
+                val held = player.getItemInHand(hand)
+                val decision = if (isWorldModifyingItem(held)) {
+                    ZoneRuntime.policyEvaluator.evaluateBlockPlace(
+                        actorUuid = player.uuid,
+                        dimensionId = dimId,
+                        bx = entity.blockX,
+                        by = entity.blockY,
+                        bz = entity.blockZ,
+                        isAdminBypass = isAdmin
+                    )
+                } else {
+                    ZoneRuntime.policyEvaluator.evaluateInteract(
+                        actorUuid = player.uuid,
+                        dimensionId = dimId,
+                        bx = entity.blockX,
+                        by = entity.blockY,
+                        bz = entity.blockZ,
+                        isAdminBypass = isAdmin
+                    )
+                }
+                if (!decision.allowed) {
+                    warnPlayer(player, decision.reason)
+                    return@register InteractionResult.FAIL
                 }
             }
             InteractionResult.PASS
@@ -661,6 +807,7 @@ object ZoneEnforcementController {
             trespassTrackers.remove(uuid)
             markedTrespassers.remove(uuid)
             withdrawOnlySessions.remove(uuid)
+            openContainerSessions.remove(uuid)
             flightDisarmFallGraceUntilMs.remove(uuid)
             activeVisualizersUntilMs.remove(uuid)
             lastWarnMs.remove(uuid)

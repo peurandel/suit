@@ -39,11 +39,14 @@ abstract class ZoneExplosionMixin {
         val self = this as Any as ServerExplosion
         val center = self.center()
         val radius = self.radius().toDouble().coerceAtLeast(1.0)
+        val maxDistSq = (radius * 2.0) * (radius * 2.0)
+        val causer = self.indirectSourceEntity as? net.minecraft.server.level.ServerPlayer
         val raw = level.getEntities(source, aabb)
         if (raw.isEmpty()) return raw
         val filtered = ArrayList<Entity>(raw.size)
         for (entity in raw) {
-            if (ZoneBoundaryGuard.allowExplosionEntity(level, center, entity, radius, suitShieldedZonesHit)) {
+            val inBlastRange = !entity.ignoreExplosion(self) && entity.distanceToSqr(center) <= maxDistSq
+            if (ZoneBoundaryGuard.allowExplosionEntity(level, center, entity, radius, suitShieldedZonesHit, inBlastRange, causer)) {
                 filtered.add(entity)
             }
         }
@@ -56,8 +59,9 @@ abstract class ZoneExplosionMixin {
         val level = self.level()
         val center = self.center()
         val radius = self.radius().toDouble().coerceAtLeast(1.0)
+        val causer = self.indirectSourceEntity as? net.minecraft.server.level.ServerPlayer
         blocks.removeIf { pos ->
-            !ZoneBoundaryGuard.allowExplosionBlock(level, center, pos, radius, suitShieldedZonesHit)
+            !ZoneBoundaryGuard.allowExplosionBlock(level, center, pos, radius, suitShieldedZonesHit, causer)
         }
     }
 

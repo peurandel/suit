@@ -456,12 +456,21 @@ internal class ZoneCrudService(
                 return@dbQuery ZoneActionResult.fail("구역 플래그를 변경할 권한이 없습니다.")
             }
 
-            // Audit C-11 / INV-ZONE-005: Prevent landlord rugpull by enabling destructive/PvP flags on zones
+            // Audit C-11 / AUD-18 / INV-ZONE-005: Prevent landlord rugpull by enabling destructive/PvP flags,
+            // disabling NON_HOSTILE_ENTITY_PROTECT, or inheriting a permissive parent flag on zones
             // with active or EVICTION_GRACE exclusive leases (CABIN_LEASE / DOCK_LEASE).
-            if (!isAdmin && value == FlagValue.ALLOW && flag in ZoneService.LEASE_PROTECTED_DESTRUCTIVE_FLAGS) {
-                if (ZoneSqlSupport.hasActiveOrGraceExclusiveLeaseInSubtree(jdbc, zoneId)) {
+            if (!isAdmin && ZoneSqlSupport.hasActiveOrGraceExclusiveLeaseInSubtree(jdbc, zoneId)) {
+                val resolvesPermissiveDestructive = flag in ZoneService.LEASE_PROTECTED_DESTRUCTIVE_FLAGS && (
+                    value == FlagValue.ALLOW ||
+                        (value == FlagValue.INHERIT && resolveInheritedFlagForZoneTx(jdbc, zone, flag))
+                    )
+                val weakensNonHostileProtect = flag == ZoneFlag.NON_HOSTILE_ENTITY_PROTECT && (
+                    value == FlagValue.DENY ||
+                        (value == FlagValue.INHERIT && !resolveInheritedFlagForZoneTx(jdbc, zone, flag))
+                    )
+                if (resolvesPermissiveDestructive || weakensNonHostileProtect) {
                     return@dbQuery ZoneActionResult.fail(
-                        "활성 또는 반출 유예 중인 단독 임대 구획이 있는 구역에서는 ${flag.name} 플래그를 ALLOW로 변경할 수 없습니다 (INV-ZONE-005)."
+                        "활성 또는 반출 유예 중인 단독 임대 구획이 있는 구역에서는 ${flag.name} 보호 플래그를 완화할 수 없습니다 (INV-ZONE-005)."
                     )
                 }
             }
@@ -763,6 +772,38 @@ internal class ZoneCrudService(
             snapshotCache.refreshBestEffort(db)
         }
         return result
+    }
+
+    private fun resolveInheritedFlagForZoneTx(
+        jdbc: java.sql.Connection,
+        zone: ZoneRecord,
+        flag: ZoneFlag
+    ): Boolean {
+        var parentId = zone.parentZoneId
+        val visited = HashSet<UUID>(4)
+        visited.add(zone.zoneId)
+        while (parentId != null && visited.add(parentId)) {
+            val flagVal = jdbc.prepareStatement(
+                "SELECT flag_value FROM zone_flags WHERE zone_id = ? AND flag_name = ?"
+            ).use { stmt ->
+                stmt.setObject(1, parentId)
+                stmt.setString(2, flag.name)
+                stmt.executeQuery().use { rs ->
+                    if (rs.next()) FlagValue.valueOf(rs.getString("flag_value")) else null
+                }
+            }
+            if (flagVal == FlagValue.ALLOW) return true
+            if (flagVal == FlagValue.DENY) return false
+            parentId = jdbc.prepareStatement(
+                "SELECT parent_zone_id FROM zones WHERE zone_id = ?"
+            ).use { stmt ->
+                stmt.setObject(1, parentId)
+                stmt.executeQuery().use { rs ->
+                    if (rs.next()) rs.getObject("parent_zone_id") as UUID? else null
+                }
+            }
+        }
+        return ZonePolicyEvaluator.defaultFlagForZoneType(zone.zoneType, flag)
     }
 
 }

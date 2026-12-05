@@ -10,4 +10,5 @@ interface SuitProjectileOriginDuck {
     fun suitOriginX(): Double
     fun suitOriginY(): Double
     fun suitOriginZ(): Double
+    fun suitOriginDimension(): String?
 }

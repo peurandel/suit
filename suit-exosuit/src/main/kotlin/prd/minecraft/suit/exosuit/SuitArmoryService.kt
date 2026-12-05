@@ -566,6 +566,9 @@ class SuitArmoryService(
         val conn = jdbc()
         // Ensure owner exists in users so armory_deliveries.owner_uuid FK never fails on early disconnect/death (C-5/C-6).
         ensureUserRow(conn, ownerUuid)
+        if (idempotencyKey != null) {
+            findArmoryDeliveryByIdempotencyKey(conn, ownerUuid, idempotencyKey)?.let { return@dbQuery it }
+        }
         insertArmoryDeliveryRow(
             conn = conn,
             ownerUuid = ownerUuid,
@@ -1006,6 +1009,21 @@ class SuitArmoryService(
         }
     }
 
+    private fun findArmoryDeliveryByIdempotencyKey(
+        conn: Connection,
+        ownerUuid: UUID,
+        idempotencyKey: UUID
+    ): ArmoryDeliveryRecord? =
+        conn.prepareStatement(
+            "SELECT * FROM armory_deliveries WHERE idempotency_key = ? AND owner_uuid = ?"
+        ).use { stmt ->
+            stmt.setObject(1, idempotencyKey)
+            stmt.setObject(2, ownerUuid)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) rs.toArmoryDeliveryRecord() else null
+            }
+        }
+
     private fun insertArmoryDeliveryRow(
         conn: Connection,
         ownerUuid: UUID,
@@ -1020,7 +1038,19 @@ class SuitArmoryService(
         val now = Timestamp.from(clock.instant())
         val token = if (initialStatus == SuitDeliveryStatus.DELIVERING) UUID.randomUUID() else null
         val reservedAt = if (initialStatus == SuitDeliveryStatus.DELIVERING) now else null
-        val sql = """
+        val sql = if (idempotencyKey != null) {
+            """
+            INSERT INTO armory_deliveries (
+                delivery_id, idempotency_key, owner_uuid, suit_uuid, package_type,
+                payload_json, delivery_status, delivery_token, delivery_reserved_at,
+                parent_delivery_id, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)
+            ON CONFLICT (idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+            RETURNING *
+            """.trimIndent()
+        } else {
+            """
             INSERT INTO armory_deliveries (
                 delivery_id, idempotency_key, owner_uuid, suit_uuid, package_type,
                 payload_json, delivery_status, delivery_token, delivery_reserved_at,
@@ -1028,8 +1058,9 @@ class SuitArmoryService(
             )
             VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)
             RETURNING *
-        """.trimIndent()
-        return conn.prepareStatement(sql).use { stmt ->
+            """.trimIndent()
+        }
+        val inserted = conn.prepareStatement(sql).use { stmt ->
             stmt.setObject(1, deliveryId)
             stmt.setObject(2, idempotencyKey)
             stmt.setObject(3, ownerUuid)
@@ -1042,10 +1073,15 @@ class SuitArmoryService(
             stmt.setObject(10, parentDeliveryId)
             stmt.setTimestamp(11, now)
             stmt.executeQuery().use { rs ->
-                check(rs.next()) { "Expected RETURNING row from armory_deliveries insert" }
-                rs.toArmoryDeliveryRecord()
+                if (rs.next()) rs.toArmoryDeliveryRecord() else null
             }
         }
+        if (inserted != null) return inserted
+        if (idempotencyKey != null) {
+            return findArmoryDeliveryByIdempotencyKey(conn, ownerUuid, idempotencyKey)
+                ?: error("Idempotency conflict on armory_deliveries for key=$idempotencyKey owned by another user")
+        }
+        error("Expected RETURNING row from armory_deliveries insert")
     }
 
     private fun ensureUserRow(conn: Connection, userUuid: UUID) {

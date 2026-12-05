@@ -19,10 +19,7 @@ import prd.minecraft.suit.zone.ZoneProtectionModule
  */
 object MothershipSafezone {
     @Volatile
-    private var cachedSnapshot: SystemParameterSnapshot? = null
-
-    @Volatile
-    private var cachedFallback: VirtualMothershipFallback? = null
+    private var cachedEntry: Pair<SystemParameterSnapshot, VirtualMothershipFallback>? = null
 
     fun currentConfig(): MothershipSafezoneConfig = DynamicParameterRegistry.snapshot().safezone
 
@@ -42,9 +39,9 @@ object MothershipSafezone {
     fun register() {
         VesselCoreModule.bindVirtualSafezoneFallback {
             val params = DynamicParameterRegistry.snapshot()
-            val cached = cachedFallback
-            if (cachedSnapshot === params && cached != null) {
-                return@bindVirtualSafezoneFallback cached
+            val entry = cachedEntry
+            if (entry != null && entry.first === params) {
+                return@bindVirtualSafezoneFallback entry.second
             }
             val cfg = params.safezone
             val built = VirtualMothershipFallback(
@@ -55,8 +52,7 @@ object MothershipSafezone {
                 radius = cfg.radius,
                 protectBlocks = params.safezoneProtectBlocks
             )
-            cachedFallback = built
-            cachedSnapshot = params
+            cachedEntry = params to built
             built
         }
     }

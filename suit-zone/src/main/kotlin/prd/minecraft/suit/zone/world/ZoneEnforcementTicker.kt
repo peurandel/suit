@@ -54,13 +54,21 @@ internal object ZoneEnforcementTicker {
             val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
             val pvpCombatTagged = CombatTagTracker.isPvpCombatTagged(uuid, monoNowMs)
 
-            // Clean up or force-close expired WITHDRAW_ONLY container sessions (INV-ZONE-002)
+            // Clean up, upgrade, or force-close open zone containers & expired WITHDRAW_ONLY sessions (INV-ZONE-002, AUD-14)
+            val openContainer = ZoneEnforcementController.openContainerSessions[uuid]
+            if (openContainer != null) {
+                if (player.containerMenu === player.inventoryMenu) {
+                    ZoneEnforcementController.clearOpenContainerSessions(uuid)
+                } else {
+                    ZoneEnforcementController.reevaluateOpenContainerSession(player, openContainer, now)
+                }
+            }
             val withdrawSession = ZoneEnforcementController.withdrawOnlySessions[uuid]
             if (withdrawSession != null) {
                 if (player.containerMenu === player.inventoryMenu) {
-                    ZoneEnforcementController.withdrawOnlySessions.remove(uuid)
+                    ZoneEnforcementController.clearOpenContainerSessions(uuid)
                 } else if (!ZoneWithdrawOnlyGuard.isSessionActive(withdrawSession.graceEndsAt, now)) {
-                    ZoneEnforcementController.withdrawOnlySessions.remove(uuid)
+                    ZoneEnforcementController.clearOpenContainerSessions(uuid)
                     player.closeContainer()
                     player.sendOverlayMessage(
                         Component.literal("[Zone] 반출 유예 기간이 만료되어 컨테이너가 닫혔습니다.")
@@ -255,7 +263,7 @@ internal object ZoneEnforcementTicker {
     fun tickBoundaryVisualizers(server: MinecraftServer) {
         if (ZoneEnforcementController.activeVisualizersUntilMs.isEmpty()) return
         val now = Instant.now()
-        val nowMs = now.toEpochMilli()
+        val nowMs = CombatTagTracker.monotonicMillis()
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
         val virtualFallback = ZoneRuntime.snapshotCache.currentVirtualMothership()
         val evaluator = ZoneRuntime.policyEvaluator

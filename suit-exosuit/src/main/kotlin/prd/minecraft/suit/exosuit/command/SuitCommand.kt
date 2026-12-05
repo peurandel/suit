@@ -486,18 +486,28 @@ object SuitCommand {
             onInvalidSession = { false }
         ) { stillSameSession, delivered ->
             SuitCoreRuntime.ioScope.launch {
-                try {
-                    SuitService(handle).finishSuitDelivery(
-                        suitUuid = reservation.suitUuid,
-                        deliveryToken = reservation.deliveryToken,
-                        delivered = delivered
-                    )
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
+                var dbAcked = false
+                var lastErr: Exception? = null
+                for (attempt in 1..3) {
+                    try {
+                        dbAcked = SuitService(handle).finishSuitDelivery(
+                            suitUuid = reservation.suitUuid,
+                            deliveryToken = reservation.deliveryToken,
+                            delivered = delivered
+                        )
+                        lastErr = null
+                        break
+                    } catch (ex: CancellationException) {
+                        throw ex
+                    } catch (ex: Exception) {
+                        lastErr = ex
+                        if (attempt < 3) kotlinx.coroutines.delay(attempt * 150L)
+                    }
+                }
+                if (lastErr != null || !dbAcked) {
                     SuitCoreRuntime.logger.error(
-                        "CRITICAL: finishSuitDelivery failed after insert={} (suitUuid={}, token={})",
-                        delivered, reservation.suitUuid, reservation.deliveryToken, ex
+                        "CRITICAL: finishSuitDelivery failed or returned false after insert={} (suitUuid={}, token={}, acked={})",
+                        delivered, reservation.suitUuid, reservation.deliveryToken, dbAcked, lastErr
                     )
                 }
 
@@ -507,7 +517,15 @@ object SuitCommand {
                         playerUuid = playerUuid,
                         expectedSession = player,
                         onValidSession = {
-                            onValidatedResult(delivered)
+                            if (dbAcked) {
+                                onValidatedResult(delivered)
+                            } else {
+                                player.sendSystemMessage(
+                                    Component.literal(
+                                        "[Suit] DB 지급 상태 확정이 지연되었습니다(보존됨). 중복 지급 방지를 위해 관리자에게 suitUuid=${reservation.suitUuid} 감사를 요청하세요."
+                                    ).withStyle(ChatFormatting.RED)
+                                )
+                            }
                             true
                         },
                         onInvalidSession = {

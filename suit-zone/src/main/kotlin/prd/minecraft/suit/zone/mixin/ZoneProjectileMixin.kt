@@ -33,6 +33,9 @@ abstract class ZoneProjectileMixin : SuitProjectileOriginDuck {
     @Unique
     private var suitRecordedOriginZ: Double = 0.0
 
+    @Unique
+    private var suitRecordedOriginDim: String? = null
+
     override fun suitHasOrigin(): Boolean = suitOriginRecorded
 
     override fun suitOriginX(): Double = suitRecordedOriginX
@@ -41,6 +44,8 @@ abstract class ZoneProjectileMixin : SuitProjectileOriginDuck {
 
     override fun suitOriginZ(): Double = suitRecordedOriginZ
 
+    override fun suitOriginDimension(): String? = suitRecordedOriginDim
+
     @Unique
     private fun suitCaptureOriginIfNeeded() {
         if (!suitOriginRecorded) {
@@ -48,6 +53,7 @@ abstract class ZoneProjectileMixin : SuitProjectileOriginDuck {
             suitRecordedOriginX = self.x
             suitRecordedOriginY = self.y
             suitRecordedOriginZ = self.z
+            suitRecordedOriginDim = self.level().dimension().identifier().toString()
             suitOriginRecorded = true
         }
     }

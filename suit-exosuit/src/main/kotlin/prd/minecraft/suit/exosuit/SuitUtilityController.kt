@@ -52,6 +52,12 @@ object SuitUtilityController {
     const val BEHAVIOR_UTILITY_PRECISION_HOVER: String = "UTILITY_PRECISION_HOVER"
     const val BEHAVIOR_UTILITY_REPAIR_BEAM: String = "UTILITY_REPAIR_BEAM"
 
+    /** Low thermal cutting damage vs entities (6 DPS at 250ms cooldown); triggers combat lock & safezone guards. */
+    const val MINING_LASER_THERMAL_ENTITY_DAMAGE: Float = 1.5f
+
+    /** Thermal cutting buffer bonus multiplier against active Protoss Plasma Shields (`SHIELD_ENGAGED`). */
+    const val MINING_LASER_SHIELD_BONUS_MULTIPLIER: Double = 1.5
+
     val ALL_UTILITY_BEHAVIORS: Set<String> = setOf(
         BEHAVIOR_UTILITY_MINING_LASER,
         BEHAVIOR_UTILITY_ORE_SCANNER,
@@ -70,7 +76,8 @@ object SuitUtilityController {
         canBreakInZone: Boolean,
         blockBreakable: Boolean,
         lastUsedMs: Long?,
-        nowMs: Long
+        nowMs: Long,
+        cooldownNowMs: Long = nowMs
     ): MiningLaserResult {
         if (part.behaviorKey != BEHAVIOR_UTILITY_MINING_LASER || part.weaponOffensive) {
             return MiningLaserResult(false, currentState, rejectionReason = "INVALID_UTILITY_PART")
@@ -91,7 +98,8 @@ object SuitUtilityController {
             heatGain = part.weaponHeatGain,
             cooldownMs = part.weaponCooldownMs,
             lastUsedMs = lastUsedMs,
-            nowMs = nowMs
+            nowMs = nowMs,
+            cooldownNowMs = cooldownNowMs
         )
         if (!act.allowed) {
             return MiningLaserResult(false, act.nextState, rejectionReason = act.rejectionReason?.name)
@@ -108,7 +116,8 @@ object SuitUtilityController {
         originZ: Int,
         candidates: List<OreScanSample>,
         lastUsedMs: Long?,
-        nowMs: Long
+        nowMs: Long,
+        cooldownNowMs: Long = nowMs
     ): OreScanResult {
         if (part.behaviorKey != BEHAVIOR_UTILITY_ORE_SCANNER || part.weaponOffensive) {
             return OreScanResult(false, currentState, rejectionReason = "INVALID_UTILITY_PART")
@@ -120,7 +129,8 @@ object SuitUtilityController {
             heatGain = part.weaponHeatGain,
             cooldownMs = part.weaponCooldownMs,
             lastUsedMs = lastUsedMs,
-            nowMs = nowMs
+            nowMs = nowMs,
+            cooldownNowMs = cooldownNowMs
         )
         if (!act.allowed) {
             return OreScanResult(false, act.nextState, rejectionReason = act.rejectionReason?.name)
@@ -148,7 +158,8 @@ object SuitUtilityController {
         bakedSpec: SuitBakedSpec,
         flightAllowedInZone: Boolean,
         lastUsedMs: Long?,
-        nowMs: Long
+        nowMs: Long,
+        cooldownNowMs: Long = nowMs
     ): PrecisionHoverResult {
         if (part.behaviorKey != BEHAVIOR_UTILITY_PRECISION_HOVER || part.weaponOffensive) {
             return PrecisionHoverResult(false, currentState, rejectionReason = "INVALID_UTILITY_PART")
@@ -163,7 +174,8 @@ object SuitUtilityController {
             heatGain = part.weaponHeatGain,
             cooldownMs = part.weaponCooldownMs,
             lastUsedMs = lastUsedMs,
-            nowMs = nowMs
+            nowMs = nowMs,
+            cooldownNowMs = cooldownNowMs
         )
         if (!act.allowed) {
             return PrecisionHoverResult(false, act.nextState, rejectionReason = act.rejectionReason?.name)
@@ -184,7 +196,8 @@ object SuitUtilityController {
         isFriendlyOrSelf: Boolean,
         currentTargetDamage: Int,
         lastUsedMs: Long?,
-        nowMs: Long
+        nowMs: Long,
+        cooldownNowMs: Long = nowMs
     ): RepairBeamResult {
         if (part.behaviorKey != BEHAVIOR_UTILITY_REPAIR_BEAM || part.weaponOffensive) {
             return RepairBeamResult(false, currentState, rejectionReason = "INVALID_UTILITY_PART")
@@ -205,7 +218,8 @@ object SuitUtilityController {
             heatGain = part.weaponHeatGain,
             cooldownMs = part.weaponCooldownMs,
             lastUsedMs = lastUsedMs,
-            nowMs = nowMs
+            nowMs = nowMs,
+            cooldownNowMs = cooldownNowMs
         )
         if (!act.allowed) {
             return RepairBeamResult(false, act.nextState, rejectionReason = act.rejectionReason?.name)
