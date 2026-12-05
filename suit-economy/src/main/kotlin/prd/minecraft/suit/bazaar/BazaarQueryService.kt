@@ -364,4 +364,53 @@ internal class BazaarQueryService(
         }
     }
 
+    /**
+     * Sums net BUY coins committed by [ownerUuid] per item in `[sinceInclusive, untilExclusive)` (`AUD-04`).
+     * For cancelled BUY orders, only the actually filled quantity `(initial_amount - remaining_amount)` counts,
+     * so order consolidation cancels never double-count refunded escrow while restart budget enforcement stays exact.
+     */
+    suspend fun sumCommittedBuyCoinsByItem(
+        ownerUuid: UUID,
+        sinceInclusive: java.time.Instant,
+        untilExclusive: java.time.Instant
+    ): Map<String, Long> = db.readOnlyJdbc { conn ->
+        conn.prepareStatement(
+            """
+            SELECT item_id,
+                   COALESCE(
+                       SUM(
+                           unit_price::NUMERIC * (
+                               CASE WHEN status = 'CANCELLED'
+                                   THEN filled_amount
+                                   ELSE initial_amount
+                               END
+                           )::NUMERIC
+                       ),
+                       0
+                   ) AS committed_coins
+            FROM bazaar_orders
+            WHERE owner_uuid = ?
+              AND side = 'BUY'
+              AND created_at >= ?
+              AND created_at < ?
+            GROUP BY item_id
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, ownerUuid)
+            stmt.setTimestamp(2, java.sql.Timestamp.from(sinceInclusive))
+            stmt.setTimestamp(3, java.sql.Timestamp.from(untilExclusive))
+            stmt.executeQuery().use { rs ->
+                buildMap {
+                    while (rs.next()) {
+                        val raw = rs.getBigDecimal("committed_coins")
+                        val capped = if (raw == null) 0L
+                        else if (raw > java.math.BigDecimal.valueOf(Long.MAX_VALUE)) Long.MAX_VALUE
+                        else raw.toLong().coerceAtLeast(0L)
+                        put(rs.getString("item_id"), capped)
+                    }
+                }
+            }
+        }
+    }
+
 }

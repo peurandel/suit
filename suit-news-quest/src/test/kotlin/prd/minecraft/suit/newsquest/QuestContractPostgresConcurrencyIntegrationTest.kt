@@ -215,5 +215,75 @@ class QuestContractPostgresConcurrencyIntegrationTest {
         assertEquals(500L, requireNotNull(users.findByUuid(rookie)).balance)
         // Re-accepting after reaching per_account_limit = 1 is strictly blocked
         assertFalse(service.acceptContract(quest.contractId, rookie).success)
+
+        // AUD-06: Fixed NPC onboarding quest MUST NEVER be expired via asExpiration = true!
+        assertFalse(
+            service.cancelOrExpireContract(quest.contractId, rookie, asExpiration = true).success,
+            "FIXED_NPC quest must never expire (AUD-06)"
+        )
+    }
+
+    @Test
+    fun `AUD-06 AUD-41 AUD-42 concurrent publishEscrowedContract conserves balance, blocks premature expiration, and isolates idempotency keys`() = runBlocking {
+        val issuerA = UUID.randomUUID()
+        val issuerB = UUID.randomUUID()
+        users.upsertOnJoin(issuerA, "PublishIssuerA")
+        users.upsertOnJoin(issuerB, "PublishIssuerB")
+        db!!.dbQuery {
+            val conn = connection.connection as Connection
+            SuitEconomyApi.creditLocked(conn, issuerA, 25_000L)
+            SuitEconomyApi.creditLocked(conn, issuerB, 25_000L)
+        }
+
+        // 10 concurrent publishes @ 10,000 each against 25,000 balance -> exactly 2 succeed, 5,000 remaining
+        val gate = CompletableDeferred<Unit>()
+        val pubResults = coroutineScope {
+            (1..10).map { idx ->
+                async(Dispatchers.IO) {
+                    gate.await()
+                    service.publishEscrowedContract(
+                        issuerType = QuestIssuerType.PLAYER,
+                        issuerUuid = issuerA,
+                        title = "Race Contract #$idx",
+                        objectiveType = QuestObjectiveType.MINING,
+                        objectiveTarget = "minecraft:iron_ore",
+                        targetAmount = 5L,
+                        rewardCoins = 10_000L,
+                        maxCompletions = 1,
+                        expiresAt = Instant.now().plusSeconds(3600),
+                        idempotencyKey = UUID.randomUUID()
+                    )
+                }
+            }.also { gate.complete(Unit) }.awaitAll()
+        }
+        assertEquals(2, pubResults.count { it.success })
+        assertEquals(5_000L, requireNotNull(users.findByUuid(issuerA)).balance)
+
+        // AUD-06: Premature expiration before expiresAt must fail; expiration after expiresAt succeeds & refunds
+        val firstContract = pubResults.first { it.success }.data!!
+        assertFalse(service.cancelOrExpireContract(firstContract.contractId, issuerB, asExpiration = true).success)
+        val expired = service.cancelOrExpireContract(
+            firstContract.contractId,
+            issuerB,
+            asExpiration = true,
+            nowOverride = firstContract.expiresAt!!.plusSeconds(1)
+        )
+        assertTrue(expired.success, expired.message)
+        assertEquals(10_000L, expired.data!!.refundedCoins)
+        assertEquals(15_000L, requireNotNull(users.findByUuid(issuerA)).balance)
+
+        // AUD-42: Cross-issuer idempotency key reuse must fail cleanly (not replay issuerA's contract!)
+        val crossIssuer = service.publishEscrowedContract(
+            issuerType = QuestIssuerType.PLAYER,
+            issuerUuid = issuerB,
+            title = "Cross Issuer Key Reuse",
+            objectiveType = QuestObjectiveType.MINING,
+            objectiveTarget = "minecraft:iron_ore",
+            targetAmount = 5L,
+            rewardCoins = 1_000L,
+            maxCompletions = 1,
+            idempotencyKey = firstContract.idempotencyKey
+        )
+        assertFalse(crossIssuer.success)
     }
 }

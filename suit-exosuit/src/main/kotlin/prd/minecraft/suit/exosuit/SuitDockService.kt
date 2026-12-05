@@ -2,6 +2,7 @@ package prd.minecraft.suit.exosuit
 
 import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Types
@@ -61,20 +62,36 @@ class SuitDockService(private val db: DatabaseHandle) {
         carrierNbtJson: String
     ): DockActionResult<SuitDockedStandRecord> {
         if (dimensionId.isBlank() || dimensionId.length > 128) return DockActionResult.fail("유효하지 않은 차원 ID입니다.")
+        if (!posX.isFinite() || !posY.isFinite() || !posZ.isFinite()) return DockActionResult.fail("유효하지 않은 도킹 좌표입니다.")
         if (carrierNbtJson.isBlank()) return DockActionResult.fail("캐리어 스냅샷이 비어 있습니다.")
 
         return db.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = jdbcConnection()
             SuitEconomyApi.ensureUserRow(conn, ownerUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, ownerUuid)
 
-            val suitStatus = conn.prepareStatement("SELECT status FROM suits WHERE suit_uuid = ? FOR UPDATE").use { stmt ->
+            val suitMeta = conn.prepareStatement(
+                "SELECT status, owner_uuid, delivery_status FROM suits WHERE suit_uuid = ? FOR UPDATE"
+            ).use { stmt ->
                 stmt.setObject(1, suitUuid)
-                stmt.executeQuery().use { rs -> if (rs.next()) rs.getString("status") else null }
+                stmt.executeQuery().use { rs ->
+                    if (!rs.next()) null
+                    else Triple(
+                        rs.getString("status"),
+                        rs.getObject("owner_uuid", UUID::class.java),
+                        rs.getString("delivery_status")
+                    )
+                }
             } ?: return@dbQuery DockActionResult.fail("존재하지 않는 슈트입니다: $suitUuid")
 
-            if (suitStatus != SuitStatus.ACTIVE.name) {
+            if (suitMeta.first != SuitStatus.ACTIVE.name) {
                 return@dbQuery DockActionResult.fail("파괴된 슈트는 도킹할 수 없습니다.")
+            }
+            if (suitMeta.second != ownerUuid) {
+                return@dbQuery DockActionResult.fail("슈트 소유자 본인만 거치대에 도킹할 수 있습니다 (INV-IDN-001).")
+            }
+            if (suitMeta.third != SuitDeliveryStatus.DELIVERED.name) {
+                return@dbQuery DockActionResult.fail("지급 완료(DELIVERED)된 슈트만 월드에 도킹할 수 있습니다 (INV-PART-CONSERVATION).")
             }
 
             // Reject if already actively docked
@@ -117,18 +134,27 @@ class SuitDockService(private val db: DatabaseHandle) {
     }
 
     /**
-     * Atomically reclaims a `DOCKED` stand (`DOCKED -> RECLAIMED` exactly once under `FOR UPDATE`),
-     * enforcing cipher key authorization (`INV-CIPHER-KEY`, `INV-PART-CONSERVATION`).
+     * Atomically reclaims a `DOCKED` stand (`DOCKED -> RECLAIMED` exactly once under `users -> suits -> suit_docked_stands`),
+     * rejecting destroyed suits (`INV-DEATH-LOOT-ONCE`) and enforcing cipher key / safezone owner rules (`INV-CIPHER-KEY`, `AUD-32`).
      */
     suspend fun reclaimDockedSuit(
         actorUuid: UUID,
         dockId: UUID,
         heldCipherKeyUuids: Set<UUID>,
-        isDecrypted: Boolean = false
+        isDecrypted: Boolean = false,
+        inSafezone: Boolean = false
     ): DockActionResult<SuitDockedStandRecord> = db.dbQuery {
-        val conn = connection.connection as Connection
+        val conn = jdbcConnection()
         SuitEconomyApi.ensureUserRow(conn, actorUuid)
         SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
+
+        val preSuitUuid = findDockSuitUuidTx(conn, dockId)
+            ?: return@dbQuery DockActionResult.fail("존재하지 않는 도킹 거치대입니다: $dockId")
+        val suitStatus = lockSuitStatusTx(conn, preSuitUuid)
+            ?: return@dbQuery DockActionResult.fail("존재하지 않는 슈트입니다: $preSuitUuid")
+        if (suitStatus != SuitStatus.ACTIVE.name) {
+            return@dbQuery DockActionResult.fail("파괴된 슈트는 도킹 거치대에서 부활·회수할 수 없습니다 (INV-DEATH-LOOT-ONCE).")
+        }
 
         val current = lockDockForUpdate(conn, dockId)
             ?: return@dbQuery DockActionResult.fail("존재하지 않는 도킹 거치대입니다: $dockId")
@@ -139,7 +165,10 @@ class SuitDockService(private val db: DatabaseHandle) {
         val decision = SuitDeploymentController.evaluateDockReclaim(
             encryptionUuid = current.encryptionUuid,
             isDecrypted = isDecrypted,
-            heldCipherKeyUuids = heldCipherKeyUuids
+            heldCipherKeyUuids = heldCipherKeyUuids,
+            ownerUuid = current.ownerUuid,
+            actorUuid = actorUuid,
+            inSafezone = inSafezone
         )
         if (!decision.allowed) {
             return@dbQuery DockActionResult.fail(decision.message)
@@ -165,7 +194,7 @@ class SuitDockService(private val db: DatabaseHandle) {
 
     /**
      * Atomically captures/destroys a `DOCKED` stand outside a safezone (`DOCKED -> CAPTURED` exactly once),
-     * returning the cipher-locked carrier snapshot for world drop & guild decryption (`REQ-3A2-003`).
+     * locking `users -> suits -> suit_docked_stands` and rejecting already-destroyed suits (`REQ-3A2-003`, `AUD-32`).
      */
     suspend fun captureDockedSuit(
         attackerUuid: UUID,
@@ -178,9 +207,17 @@ class SuitDockService(private val db: DatabaseHandle) {
         }
 
         return db.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = jdbcConnection()
             SuitEconomyApi.ensureUserRow(conn, attackerUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, attackerUuid)
+
+            val preSuitUuid = findDockSuitUuidTx(conn, dockId)
+                ?: return@dbQuery DockActionResult.fail("존재하지 않는 도킹 거치대입니다: $dockId")
+            val suitStatus = lockSuitStatusTx(conn, preSuitUuid)
+                ?: return@dbQuery DockActionResult.fail("존재하지 않는 슈트입니다: $preSuitUuid")
+            if (suitStatus != SuitStatus.ACTIVE.name) {
+                return@dbQuery DockActionResult.fail("파괴된 슈트는 노획할 수 없습니다 (INV-DEATH-LOOT-ONCE).")
+            }
 
             val current = lockDockForUpdate(conn, dockId)
                 ?: return@dbQuery DockActionResult.fail("존재하지 않는 도킹 거치대입니다: $dockId")
@@ -219,6 +256,18 @@ class SuitDockService(private val db: DatabaseHandle) {
             }
         }
     }
+
+    private fun findDockSuitUuidTx(conn: Connection, dockId: UUID): UUID? =
+        conn.prepareStatement("SELECT suit_uuid FROM suit_docked_stands WHERE dock_id = ?").use { stmt ->
+            stmt.setObject(1, dockId)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.getObject("suit_uuid", UUID::class.java) else null }
+        }
+
+    private fun lockSuitStatusTx(conn: Connection, suitUuid: UUID): String? =
+        conn.prepareStatement("SELECT status FROM suits WHERE suit_uuid = ? FOR UPDATE").use { stmt ->
+            stmt.setObject(1, suitUuid)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.getString("status") else null }
+        }
 
     private fun lockDockForUpdate(conn: Connection, dockId: UUID): SuitDockedStandRecord? =
         conn.prepareStatement("SELECT * FROM suit_docked_stands WHERE dock_id = ? FOR UPDATE").use { stmt ->

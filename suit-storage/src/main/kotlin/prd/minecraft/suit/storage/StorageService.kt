@@ -93,6 +93,7 @@ class StorageService(
 
     /**
      * Idempotent deposit into a DB Cargo container (`INV-STR-001`, `INV-STR-002`, `INV-STR-003`).
+     * Caller MUST explicitly pass [isAuthorized] (`AUD-25` fail-closed).
      */
     suspend fun depositEntry(
         containerUuid: UUID,
@@ -102,9 +103,9 @@ class StorageService(
         resourceKey: String,
         payloadBytes: ByteArray,
         quantity: Int,
+        isAuthorized: Boolean,
         idempotencyKey: UUID? = null,
         nestingDepth: Int = 0,
-        isAuthorized: Boolean = true,
         nowOverride: Instant? = null
     ): StorageActionResult<StorageEntryRecord> {
         if (!isAuthorized) return StorageActionResult.fail("해당 Cargo 컨테이너에 입고할 권한이 없습니다.")
@@ -120,8 +121,15 @@ class StorageService(
 
             val container = lockContainerForUpdate(conn, containerUuid)
                 ?: return@dbQuery StorageActionResult.fail("존재하지 않는 Cargo 컨테이너입니다.")
+            if (container.containerType == StorageContainerType.MOTHERSHIP_PERSONAL && container.ownerId != actorUuid) {
+                return@dbQuery StorageActionResult.fail("모선 개인 Cargo에는 소유자 본인만 입고할 수 있습니다 (INV-STR-002).")
+            }
             val now = nowOverride ?: conn.fetchDbNow()
-            val effectiveState = container.effectiveAccessState(now)
+            val hasOverflow = hasOverflowSlotsTx(conn, containerUuid, container.maxSlots)
+            val effectiveState = container.effectiveAccessState(now, hasOverflow)
+            if (container.accessState == StorageAccessState.FROZEN && effectiveState != StorageAccessState.FROZEN) {
+                normalizeContainerAccessStateTx(conn, containerUuid, effectiveState)
+            }
             if (effectiveState == StorageAccessState.FROZEN) {
                 return@dbQuery StorageActionResult.fail("압류/동결(FROZEN) 상태의 Cargo에는 입고할 수 없습니다.")
             }
@@ -133,9 +141,12 @@ class StorageService(
             }
 
             if (idempotencyKey != null) {
-                val priorEntryId = findDepositIdempotencyTx(conn, idempotencyKey)
-                if (priorEntryId != null) {
-                    val existing = findEntryByIdTx(conn, priorEntryId)
+                val prior = findDepositIdempotencyTx(conn, idempotencyKey)
+                if (prior != null) {
+                    if (prior.first != containerUuid) {
+                        return@dbQuery StorageActionResult.fail("다른 Cargo 컨테이너에서 이미 사용된 멱등키입니다 (idempotencyKey=$idempotencyKey).")
+                    }
+                    val existing = findEntryByIdTx(conn, prior.second)
                     return@dbQuery if (existing != null) {
                         StorageActionResult.ok(existing, "idempotent replay")
                     } else {
@@ -160,7 +171,11 @@ class StorageService(
                 ) {
                     return@dbQuery StorageActionResult.fail("해당 슬롯($slotIndex)에 이미 다른 품목이 적재되어 있습니다.")
                 }
-                val nextQty = Math.addExact(existingSlot.quantity, quantity)
+                val sumLong = existingSlot.quantity.toLong() + quantity.toLong()
+                if (sumLong > Int.MAX_VALUE.toLong()) {
+                    return@dbQuery StorageActionResult.fail("슬롯 수량이 허용 상한(${Int.MAX_VALUE})을 초과합니다.")
+                }
+                val nextQty = sumLong.toInt()
                 conn.prepareStatement(
                     """
                     UPDATE storage_entries
@@ -201,10 +216,11 @@ class StorageService(
             }
 
             if (idempotencyKey != null) {
-                conn.prepareStatement(
+                val inserted = conn.prepareStatement(
                     """
                     INSERT INTO storage_deposit_idempotency (idempotency_key, container_uuid, entry_id, quantity, created_at)
                     VALUES (?, ?, ?, ?, NOW())
+                    ON CONFLICT (idempotency_key) DO NOTHING
                     """.trimIndent()
                 ).use { stmt ->
                     stmt.setObject(1, idempotencyKey)
@@ -212,6 +228,10 @@ class StorageService(
                     stmt.setObject(3, saved.entryId)
                     stmt.setInt(4, quantity)
                     stmt.executeUpdate()
+                }
+                if (inserted == 0) {
+                    rollback()
+                    return@dbQuery StorageActionResult.fail("동시 요청에서 이미 사용된 멱등키입니다 (idempotencyKey=$idempotencyKey).")
                 }
             }
             StorageActionResult.ok(saved)
@@ -243,7 +263,8 @@ class StorageService(
             val container = lockContainerForUpdate(conn, containerUuid)
                 ?: return@dbQuery StorageActionResult.fail("존재하지 않는 Cargo 컨테이너입니다.")
             val now = nowOverride ?: conn.fetchDbNow()
-            val effectiveState = container.effectiveAccessState(now)
+            val hadOverflow = hasOverflowSlotsTx(conn, containerUuid, container.maxSlots)
+            val effectiveState = container.effectiveAccessState(now, hadOverflow)
 
             if (effectiveState == StorageAccessState.FROZEN) {
                 return@dbQuery StorageActionResult.fail("동결/압류(FROZEN) 상태의 Cargo에서는 인출할 수 없습니다 (INV-STR-002).")
@@ -274,6 +295,14 @@ class StorageService(
                 conn.prepareStatement("DELETE FROM storage_entries WHERE entry_id = ?").use { stmt ->
                     stmt.setObject(1, entryId)
                     stmt.executeUpdate()
+                }
+                // AUD-24: Automatically restore ACTIVE once the last overflow slot is emptied
+                if (effectiveState == StorageAccessState.WITHDRAW_ONLY || container.accessState == StorageAccessState.FROZEN) {
+                    val stillOverflow = hasOverflowSlotsTx(conn, containerUuid, container.maxSlots)
+                    val targetState = if (stillOverflow) StorageAccessState.WITHDRAW_ONLY else StorageAccessState.ACTIVE
+                    if (container.accessState != targetState || container.freezeUntil != null) {
+                        normalizeContainerAccessStateTx(conn, containerUuid, targetState)
+                    }
                 }
                 null
             } else {
@@ -545,7 +574,8 @@ class StorageService(
         containerUuid: UUID,
         actorUuid: UUID,
         newMaxSlots: Int,
-        reason: String
+        reason: String,
+        nowOverride: Instant? = null
     ): StorageActionResult<StorageContainerRecord> {
         if (newMaxSlots !in 0..MAX_SLOTS) return StorageActionResult.fail("슬롯 용량은 0..$MAX_SLOTS 범위여야 합니다.")
         if (reason.isBlank() || reason.length > 256) return StorageActionResult.fail("사유는 1~256자여야 합니다.")
@@ -558,16 +588,11 @@ class StorageService(
                 ?: return@dbQuery StorageActionResult.fail("존재하지 않는 Cargo 컨테이너입니다.")
             val targetUuid = preContainer.ownerId
 
-            val hasOverflow = conn.prepareStatement(
-                "SELECT 1 FROM storage_entries WHERE container_uuid = ? AND slot_index >= ? LIMIT 1"
-            ).use { stmt ->
-                stmt.setObject(1, containerUuid)
-                stmt.setInt(2, newMaxSlots)
-                stmt.executeQuery().use { it.next() }
-            }
-
+            val hasOverflow = hasOverflowSlotsTx(conn, containerUuid, newMaxSlots)
+            val now = nowOverride ?: conn.fetchDbNow()
+            val effectivePre = preContainer.effectiveAccessState(now, hasOverflow)
             val nextState = when {
-                preContainer.accessState == StorageAccessState.FROZEN -> StorageAccessState.FROZEN
+                effectivePre == StorageAccessState.FROZEN -> StorageAccessState.FROZEN
                 hasOverflow -> StorageAccessState.WITHDRAW_ONLY
                 else -> StorageAccessState.ACTIVE
             }
@@ -575,14 +600,18 @@ class StorageService(
             val updated = conn.prepareStatement(
                 """
                 UPDATE storage_containers
-                SET max_slots = ?, access_state = ?, updated_at = NOW()
+                SET max_slots = ?,
+                    access_state = ?,
+                    freeze_until = CASE WHEN ? = 'FROZEN' THEN freeze_until ELSE NULL END,
+                    updated_at = NOW()
                 WHERE container_uuid = ?
                 RETURNING *
                 """.trimIndent()
             ).use { stmt ->
                 stmt.setInt(1, newMaxSlots)
                 stmt.setString(2, nextState.name)
-                stmt.setObject(3, containerUuid)
+                stmt.setString(3, nextState.name)
+                stmt.setObject(4, containerUuid)
                 stmt.executeQuery().use { rs ->
                     check(rs.next())
                     rs.toContainerRecord()
@@ -647,6 +676,54 @@ class StorageService(
     }
 
     /**
+     * Explicitly lifts a civic `FROZEN` sanction (`AUD-24`), transitioning to `WITHDRAW_ONLY` if overflow slots
+     * remain or `ACTIVE` otherwise, and recording an `UNFREEZE` sanction audit entry.
+     */
+    suspend fun unfreezeContainer(
+        containerUuid: UUID,
+        actorUuid: UUID,
+        reason: String
+    ): StorageActionResult<StorageContainerRecord> {
+        if (reason.isBlank() || reason.length > 256) return StorageActionResult.fail("사유는 1~256자여야 합니다.")
+        return db.dbQuery {
+            val conn = jdbcConnection()
+            SuitEconomyApi.ensureUserRow(conn, actorUuid)
+            SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
+            val pre = lockContainerForUpdate(conn, containerUuid)
+                ?: return@dbQuery StorageActionResult.fail("존재하지 않는 Cargo 컨테이너입니다.")
+
+            val hasOverflow = hasOverflowSlotsTx(conn, containerUuid, pre.maxSlots)
+            val nextState = if (hasOverflow) StorageAccessState.WITHDRAW_ONLY else StorageAccessState.ACTIVE
+            val updated = conn.prepareStatement(
+                """
+                UPDATE storage_containers
+                SET access_state = ?, freeze_until = NULL, updated_at = NOW()
+                WHERE container_uuid = ?
+                RETURNING *
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setString(1, nextState.name)
+                stmt.setObject(2, containerUuid)
+                stmt.executeQuery().use { rs ->
+                    check(rs.next())
+                    rs.toContainerRecord()
+                }
+            }
+            insertSanctionAuditTx(
+                conn = conn,
+                containerUuid = containerUuid,
+                targetUuid = pre.ownerId,
+                actorUuid = actorUuid,
+                actionType = StorageSanctionAction.UNFREEZE,
+                reason = reason.trim(),
+                destinationRef = null,
+                detailsJson = """{"prevState":"${pre.accessState.name}","nextState":"${nextState.name}"}"""
+            )
+            StorageActionResult.ok(updated)
+        }
+    }
+
+    /**
      * Confiscates an entry into Mothership treasury or public auction with mandatory audit log (`INV-STR-002`).
      */
     suspend fun confiscateEntry(
@@ -684,6 +761,12 @@ class StorageService(
                 stmt.executeUpdate()
             }
 
+            if (container.accessState == StorageAccessState.WITHDRAW_ONLY &&
+                !hasOverflowSlotsTx(conn, containerUuid, container.maxSlots)
+            ) {
+                normalizeContainerAccessStateTx(conn, containerUuid, StorageAccessState.ACTIVE)
+            }
+
             val audit = insertSanctionAuditTx(
                 conn = conn,
                 containerUuid = containerUuid,
@@ -692,7 +775,7 @@ class StorageService(
                 actionType = StorageSanctionAction.CONFISCATE,
                 reason = reason.trim(),
                 destinationRef = cleanDest,
-                detailsJson = """{"entryId":"$entryId","slotIndex":${entry.slotIndex},"resourceKey":"${entry.resourceKey}","quantity":${entry.quantity}}"""
+                detailsJson = """{"entryId":"$entryId","slotIndex":${entry.slotIndex},"resourceKey":"${escapeJson(entry.resourceKey)}","quantity":${entry.quantity}}"""
             )
             StorageActionResult.ok(audit)
         }
@@ -743,21 +826,57 @@ class StorageService(
             stmt.executeQuery().use { rs -> if (rs.next()) rs.toContainerRecord() else null }
         }
 
+    // AUD-05: FOR NO KEY UPDATE serializes container mutations without blocking child FK FOR KEY SHARE locks.
     private fun lockContainerForUpdate(conn: Connection, containerUuid: UUID): StorageContainerRecord? =
         conn.prepareStatement(
-            "SELECT * FROM storage_containers WHERE container_uuid = ? FOR UPDATE"
+            "SELECT * FROM storage_containers WHERE container_uuid = ? FOR NO KEY UPDATE"
         ).use { stmt ->
             stmt.setObject(1, containerUuid)
             stmt.executeQuery().use { rs -> if (rs.next()) rs.toContainerRecord() else null }
         }
 
-    private fun findDepositIdempotencyTx(conn: Connection, key: UUID): UUID? =
+    private fun hasOverflowSlotsTx(conn: Connection, containerUuid: UUID, maxSlots: Int): Boolean =
         conn.prepareStatement(
-            "SELECT entry_id FROM storage_deposit_idempotency WHERE idempotency_key = ?"
+            "SELECT 1 FROM storage_entries WHERE container_uuid = ? AND slot_index >= ? LIMIT 1"
+        ).use { stmt ->
+            stmt.setObject(1, containerUuid)
+            stmt.setInt(2, maxSlots)
+            stmt.executeQuery().use { it.next() }
+        }
+
+    private fun normalizeContainerAccessStateTx(conn: Connection, containerUuid: UUID, state: StorageAccessState) {
+        conn.prepareStatement(
+            "UPDATE storage_containers SET access_state = ?, freeze_until = NULL, updated_at = NOW() WHERE container_uuid = ?"
+        ).use { stmt ->
+            stmt.setString(1, state.name)
+            stmt.setObject(2, containerUuid)
+            stmt.executeUpdate()
+        }
+    }
+
+    private fun findDepositIdempotencyTx(conn: Connection, key: UUID): Pair<UUID, UUID>? =
+        conn.prepareStatement(
+            "SELECT container_uuid, entry_id FROM storage_deposit_idempotency WHERE idempotency_key = ?"
         ).use { stmt ->
             stmt.setObject(1, key)
-            stmt.executeQuery().use { rs -> if (rs.next()) rs.getObject("entry_id", UUID::class.java) else null }
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) rs.getObject("container_uuid", UUID::class.java) to rs.getObject("entry_id", UUID::class.java)
+                else null
+            }
         }
+
+    private fun escapeJson(raw: String): String = buildString(raw.length) {
+        for (ch in raw) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (ch.code < 0x20) append("\\u%04x".format(ch.code)) else append(ch)
+            }
+        }
+    }
 
     private fun findEntryByIdTx(conn: Connection, entryId: UUID): StorageEntryRecord? =
         conn.prepareStatement("SELECT * FROM storage_entries WHERE entry_id = ?").use { stmt ->

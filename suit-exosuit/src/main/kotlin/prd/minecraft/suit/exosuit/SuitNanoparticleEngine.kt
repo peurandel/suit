@@ -67,7 +67,8 @@ data class SuitNanoparticleState(
     val nano: Int = DEFAULT_MAX_NANO,
     val maxNano: Int = DEFAULT_MAX_NANO,
     val dial: ArmorDurabilityDial = ArmorDurabilityDial(),
-    val deployed: Boolean = false
+    val deployed: Boolean = false,
+    val deployedDial: ArmorDurabilityDial? = null
 ) {
     init {
         require(maxNano in 1..MAX_ALLOWED_NANO) { "maxNano must be in 1..$MAX_ALLOWED_NANO" }
@@ -122,17 +123,22 @@ data class NanoFieldRepairResult(
 
 /**
  * Pure deterministic engine for the third resource (Nanoparticles) on nano-capable exosuit cores
- * (`REQ-3A2-001`, `REQ-3A2-002`). Enforces strict conservation: retract refunds never exceed deployed cost.
+ * (`REQ-3A2-001`, `REQ-3A2-002`, `INV-NANO-001`). Enforces strict conservation: retract refunds
+ * are computed strictly against the `deployedDial` snapshot paid at deployment time.
  */
 object SuitNanoparticleEngine {
 
     fun adjustDial(dial: ArmorDurabilityDial, piece: NanoArmorPiece, delta: Int): ArmorDurabilityDial {
-        val clamp = { v: Int -> v.coerceIn(ArmorDurabilityDial.MIN_PIECE_COST, ArmorDurabilityDial.MAX_PIECE_COST) }
+        val clamp = { current: Int ->
+            (current.toLong() + delta.toLong())
+                .coerceIn(ArmorDurabilityDial.MIN_PIECE_COST.toLong(), ArmorDurabilityDial.MAX_PIECE_COST.toLong())
+                .toInt()
+        }
         return when (piece) {
-            NanoArmorPiece.HEAD -> dial.copy(headCost = clamp(dial.headCost + delta))
-            NanoArmorPiece.CHEST -> dial.copy(chestCost = clamp(dial.chestCost + delta))
-            NanoArmorPiece.LEGS -> dial.copy(legsCost = clamp(dial.legsCost + delta))
-            NanoArmorPiece.FEET -> dial.copy(feetCost = clamp(dial.feetCost + delta))
+            NanoArmorPiece.HEAD -> dial.copy(headCost = clamp(dial.headCost))
+            NanoArmorPiece.CHEST -> dial.copy(chestCost = clamp(dial.chestCost))
+            NanoArmorPiece.LEGS -> dial.copy(legsCost = clamp(dial.legsCost))
+            NanoArmorPiece.FEET -> dial.copy(feetCost = clamp(dial.feetCost))
         }
     }
 
@@ -176,7 +182,7 @@ object SuitNanoparticleEngine {
         val durabilities = NanoArmorPiece.entries.associateWith { state.dial.durabilityFor(it) }
         return NanoDeployResult(
             success = true,
-            nextState = state.copy(nano = state.nano - cost, deployed = true),
+            nextState = state.copy(nano = state.nano - cost, deployed = true, deployedDial = state.dial),
             spentNano = cost,
             deployDelayTicks = state.dial.deployDelayTicks,
             pieceDurabilities = durabilities
@@ -185,8 +191,8 @@ object SuitNanoparticleEngine {
 
     /**
      * Retracts deployed 4-piece nano armor back into the single core carrier, refunding
-     * `floor(pieceCost * remainingDurabilityRatio)` per piece (strictly capped at `dial.totalDeployCost`
-     * and `state.maxNano` to prevent any nanoparticle duplication).
+     * `floor(deployedPieceCost * remainingDurabilityRatio)` per piece (strictly bounded by
+     * `deployedDial.totalDeployCost` and `state.maxNano` to prevent any nanoparticle duplication).
      */
     fun retractNanoArmor(
         state: SuitNanoparticleState,
@@ -199,28 +205,30 @@ object SuitNanoparticleEngine {
         if (!state.deployed) {
             return NanoRetractResult(false, state, failure = NanoOpFailure.NOT_DEPLOYED)
         }
+        val effectiveDial = state.deployedDial ?: state.dial
         var rawRefund = 0
         for (piece in NanoArmorPiece.entries) {
             val ratio = (remainingDurabilityRatios[piece] ?: 0.0)
                 .takeIf { it.isFinite() }
                 ?.coerceIn(0.0, 1.0)
                 ?: 0.0
-            rawRefund += floor(state.dial.costFor(piece) * ratio).toInt()
+            rawRefund += floor(effectiveDial.costFor(piece) * ratio).toInt()
         }
-        val boundedRefund = rawRefund.coerceIn(0, state.dial.totalDeployCost)
+        val boundedRefund = rawRefund.coerceIn(0, effectiveDial.totalDeployCost)
         val nextNano = (state.nano.toLong() + boundedRefund.toLong())
             .coerceAtMost(state.maxNano.toLong())
             .toInt()
         val actualRefund = nextNano - state.nano
         return NanoRetractResult(
             success = true,
-            nextState = state.copy(nano = nextNano, deployed = false),
+            nextState = state.copy(nano = nextNano, deployed = false, deployedDial = null),
             refundedNano = actualRefund
         )
     }
 
     /**
-     * Field-repairs a damaged deployed armor piece by spending nano proportional to missing durability.
+     * Field-repairs a damaged deployed armor piece by spending nano proportional to missing durability
+     * against the active `deployedDial`.
      */
     fun fieldRepairPiece(
         state: SuitNanoparticleState,
@@ -239,7 +247,8 @@ object SuitNanoparticleEngine {
         if (missingRatio <= 1e-6) {
             return NanoFieldRepairResult(false, state, failure = NanoOpFailure.ALREADY_FULL)
         }
-        val pieceCost = state.dial.costFor(piece)
+        val effectiveDial = state.deployedDial ?: state.dial
+        val pieceCost = effectiveDial.costFor(piece)
         val fullRepairCost = ceil(pieceCost * missingRatio).toInt().coerceAtLeast(1)
         if (state.nano <= 0) {
             return NanoFieldRepairResult(false, state, failure = NanoOpFailure.INSUFFICIENT_NANO)

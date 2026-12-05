@@ -39,15 +39,22 @@ object ItemComponentStorageCodec {
         }
     }
 
+    const val ENTRY_OVERHEAD_BYTES: Long = 32L
+
+    private fun entrySerializedBytes(resourceKey: String, payloadByteLength: Int): Long =
+        payloadByteLength.toLong() + resourceKey.toByteArray(Charsets.UTF_8).size.toLong() + ENTRY_OVERHEAD_BYTES
+
     /**
      * Returns `true` if [stack] itself carries an internal storage component (Suit backpack/suit storage,
-     * vanilla Shulker container, or Bundle).
+     * vanilla Shulker container, Bundle, BlockEntity container NBT, or container loot table).
      */
     fun isNestedStorageItem(stack: ItemStack): Boolean {
         if (stack.isEmpty) return false
         if (SuitDataCodec.readSubCompound(stack, ROOT_KEY) != null) return true
         if (stack.has(DataComponents.CONTAINER)) return true
         if (stack.has(DataComponents.BUNDLE_CONTENTS)) return true
+        if (stack.has(DataComponents.BLOCK_ENTITY_DATA)) return true
+        if (stack.has(DataComponents.CONTAINER_LOOT)) return true
         return false
     }
 
@@ -70,6 +77,14 @@ object ItemComponentStorageCodec {
         if (serializedCandidateBytes < 0 || serializedCandidateBytes > MAX_PAYLOAD_BYTES) {
             return ValidationResult.reject("아이템 페이로드 크기가 허용 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다 (INV-STR-003).")
         }
+        val existingBytes = readEntries(containerStack)?.second
+            ?.filter { it.slotIndex != targetSlot }
+            ?.fold(0L) { acc, e -> acc + entrySerializedBytes(e.resourceKey, e.payloadBytes.size) }
+            ?: 0L
+        val candidateTotal = existingBytes + serializedCandidateBytes.toLong() + ENTRY_OVERHEAD_BYTES
+        if (candidateTotal > MAX_PAYLOAD_BYTES.toLong()) {
+            return ValidationResult.reject("내부 저장소 총 페이로드가 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다 (INV-STR-003).")
+        }
         return ValidationResult.OK
     }
 
@@ -83,25 +98,32 @@ object ItemComponentStorageCodec {
         if (payloadBytes.size > MAX_PAYLOAD_BYTES) {
             return ValidationResult.reject("Cargo 페이로드 크기가 허용 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다 (INV-STR-003).")
         }
-        if (nestingDepth > MAX_NESTING_DEPTH) {
-            return ValidationResult.reject("중첩 깊이(${nestingDepth})가 허용 상한(${MAX_NESTING_DEPTH})을 초과합니다 (INV-STR-003).")
+        if (nestingDepth !in 0..MAX_NESTING_DEPTH) {
+            return ValidationResult.reject("중첩 깊이(${nestingDepth})가 허용 범위(0..${MAX_NESTING_DEPTH})를 벗어났습니다 (INV-STR-003).")
         }
         return ValidationResult.OK
     }
 
     fun encodeRootTag(maxSlots: Int, entries: List<StoredItemEntry>): Pair<ValidationResult, CompoundTag?> {
         require(maxSlots in 1..256) { "maxSlots must be in 1..256" }
-        var totalBytes = 0
+        var totalBytes = 0L
+        val seenSlots = HashSet<Int>(entries.size)
         val list = ListTag()
         for (entry in entries) {
             if (entry.slotIndex !in 0 until maxSlots) {
                 return ValidationResult.reject("슬롯 인덱스(${entry.slotIndex})가 용량($maxSlots)을 초과합니다.") to null
             }
+            if (!seenSlots.add(entry.slotIndex)) {
+                return ValidationResult.reject("중복된 슬롯 인덱스(${entry.slotIndex})는 허용되지 않습니다.") to null
+            }
             if (entry.quantity <= 0) {
                 return ValidationResult.reject("수량은 1 이상이어야 합니다.") to null
             }
-            totalBytes += entry.payloadBytes.size
-            if (totalBytes > MAX_PAYLOAD_BYTES) {
+            if (entry.resourceKey.isBlank() || entry.resourceKey.length > 128) {
+                return ValidationResult.reject("유효하지 않은 리소스 키입니다.") to null
+            }
+            totalBytes += entrySerializedBytes(entry.resourceKey, entry.payloadBytes.size)
+            if (totalBytes > MAX_PAYLOAD_BYTES.toLong()) {
                 return ValidationResult.reject("내부 저장소 총 페이로드가 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다 (INV-STR-003).") to null
             }
             val tag = CompoundTag()

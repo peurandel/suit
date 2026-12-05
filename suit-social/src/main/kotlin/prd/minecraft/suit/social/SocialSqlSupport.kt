@@ -222,7 +222,10 @@ internal object SocialSqlSupport {
             ON CONFLICT (guild_a, guild_b) DO UPDATE
                 SET status = EXCLUDED.status,
                     updated_by = EXCLUDED.updated_by,
-                    updated_at = NOW()
+                    updated_at = CASE
+                        WHEN guild_diplomacy.status = EXCLUDED.status THEN guild_diplomacy.updated_at
+                        ELSE NOW()
+                    END
             """.trimIndent()
         ).use { stmt ->
             stmt.setObject(1, pair.first)

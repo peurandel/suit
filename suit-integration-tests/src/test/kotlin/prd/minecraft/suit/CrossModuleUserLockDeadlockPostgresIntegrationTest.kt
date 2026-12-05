@@ -162,7 +162,8 @@ class CrossModuleUserLockDeadlockPostgresIntegrationTest {
                                 resourceKind = StorageResourceKind.ITEM_STACK,
                                 resourceKey = "minecraft:iron_ingot",
                                 payloadBytes = "{}".toByteArray(),
-                                quantity = 1
+                                quantity = 1,
+                                isAuthorized = true
                             )
                             assertTrue(res.success, "Storage deposit failed: ${res.message}")
                             0L

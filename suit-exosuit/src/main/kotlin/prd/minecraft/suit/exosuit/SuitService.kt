@@ -472,9 +472,17 @@ class SuitService(
                 stmt.executeUpdate()
             }
         }
-
-        // Ensure actor exists in users so suit_events.actor_uuid FK never rolls back permadeath (C-4).
+        // Ensure actor exists in users so suit_events.actor_uuid and suit_docked_stands.claimed_by_uuid FKs never fail (C-4, AUD-32).
         ensureUserRow(conn, actorUuid)
+        // AUD-32: Invalidate any active docked stand for this destroyed suit so it can never be resurrected
+        conn.prepareStatement(
+            "UPDATE suit_docked_stands SET status = 'CAPTURED', claimed_by_uuid = ?, resolved_at = ? WHERE suit_uuid = ? AND status = 'DOCKED'"
+        ).use { stmt ->
+            stmt.setObject(1, actorUuid)
+            stmt.setTimestamp(2, now)
+            stmt.setObject(3, suitUuid)
+            stmt.executeUpdate()
+        }
         insertSuitEvent(conn, suitUuid, actorUuid, SuitEventType.DESTROYED, "Pilot death: $normalizedCause")
         true
     }

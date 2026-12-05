@@ -202,4 +202,10 @@ class BazaarService(
 
     suspend fun listTradesForOrder(orderId: Long): List<BazaarTradeRecord> =
         queries.listTradesForOrder(orderId)
+
+    suspend fun sumCommittedBuyCoinsByItem(
+        ownerUuid: UUID,
+        sinceInclusive: java.time.Instant,
+        untilExclusive: java.time.Instant
+    ): Map<String, Long> = queries.sumCommittedBuyCoinsByItem(ownerUuid, sinceInclusive, untilExclusive)
 }

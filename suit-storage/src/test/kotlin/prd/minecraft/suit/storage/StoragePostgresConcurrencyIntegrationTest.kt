@@ -80,7 +80,8 @@ class StoragePostgresConcurrencyIntegrationTest {
                 resourceKind = StorageResourceKind.ITEM_STACK,
                 resourceKey = "suit:refined_titanium",
                 payloadBytes = byteArrayOf(10, 20, 30),
-                quantity = initialQty
+                quantity = initialQty,
+                isAuthorized = true
             )
             assertTrue(deposit.success, deposit.message)
             val entryId = deposit.data!!.entryId
@@ -152,6 +153,7 @@ class StoragePostgresConcurrencyIntegrationTest {
                             resourceKey = "suit:deuterium_cell",
                             payloadBytes = byteArrayOf(7, 7),
                             quantity = 25,
+                            isAuthorized = true,
                             idempotencyKey = idemKey
                         )
                     }
@@ -190,7 +192,8 @@ class StoragePostgresConcurrencyIntegrationTest {
                 resourceKind = StorageResourceKind.ITEM_STACK,
                 resourceKey = "suit:alloy_plate",
                 payloadBytes = byteArrayOf(1, 2),
-                quantity = 20
+                quantity = 20,
+                isAuthorized = true
             ).data!!
 
             val res1 = service.reserveWithdrawal(
@@ -250,7 +253,8 @@ class StoragePostgresConcurrencyIntegrationTest {
                 resourceKind = StorageResourceKind.ITEM_STACK,
                 resourceKey = "suit:rare_core",
                 payloadBytes = byteArrayOf(42),
-                quantity = 5
+                quantity = 5,
+                isAuthorized = true
             ).data!!
 
             // 1. Mothership personal Cargo is ALWAYS immune to raids, even if isZoneBreached = true
@@ -282,7 +286,8 @@ class StoragePostgresConcurrencyIntegrationTest {
                 resourceKind = StorageResourceKind.ITEM_STACK,
                 resourceKey = "minecraft:iron_ingot",
                 payloadBytes = byteArrayOf(1),
-                quantity = 1
+                quantity = 1,
+                isAuthorized = true
             )
             assertFalse(blockedDeposit.success)
 
@@ -318,6 +323,20 @@ class StoragePostgresConcurrencyIntegrationTest {
             )
             assertFalse(blockedDuringFreeze.success)
 
+            // AUD-24: After freezeUntil expires while overflow slot 8 still exists, deposit MUST stay blocked (WITHDRAW_ONLY)!
+            val stillBlockedAfterFreezeExpiry = service.depositEntry(
+                containerUuid = container.containerUuid,
+                actorUuid = owner,
+                slotIndex = 0,
+                resourceKind = StorageResourceKind.ITEM_STACK,
+                resourceKey = "minecraft:iron_ingot",
+                payloadBytes = byteArrayOf(1),
+                quantity = 1,
+                isAuthorized = true,
+                nowOverride = freezeEnd.plusSeconds(60)
+            )
+            assertFalse(stillBlockedAfterFreezeExpiry.success, "Expired FROZEN with overflow slots must remain WITHDRAW_ONLY")
+
             // 4. Confiscation requires destinationRef and writes audit log
             val missingDest = service.confiscateEntry(
                 containerUuid = container.containerUuid,
@@ -339,12 +358,88 @@ class StoragePostgresConcurrencyIntegrationTest {
             assertEquals("mothership:treasury:public_auction", confiscated.data!!.destinationRef)
             assertTrue(service.listEntries(container.containerUuid).isEmpty())
 
+            // AUD-24: After last overflow slot was removed by confiscation, container automatically returns to ACTIVE!
+            val activeAgain = service.depositEntry(
+                containerUuid = container.containerUuid,
+                actorUuid = owner,
+                slotIndex = 0,
+                resourceKind = StorageResourceKind.ITEM_STACK,
+                resourceKey = "minecraft:iron_ingot",
+                payloadBytes = byteArrayOf(1),
+                quantity = 2,
+                isAuthorized = true
+            )
+            assertTrue(activeAgain.success, "Emptying overflow slots must restore ACTIVE: ${activeAgain.message}")
+
+            // AUD-24: unfreezeContainer transitions to ACTIVE and logs UNFREEZE audit
+            assertTrue(service.applyFreeze(container.containerUuid, judge, null, "Indefinite freeze").success)
+            val unfrozen = service.unfreezeContainer(container.containerUuid, judge, "Appeal granted")
+            assertTrue(unfrozen.success)
+            assertEquals(StorageAccessState.ACTIVE, unfrozen.data!!.accessState)
+
             val audits = service.listSanctionAudits(container.containerUuid)
-            assertEquals(3, audits.size)
+            assertEquals(5, audits.size)
             assertEquals(
-                setOf(StorageSanctionAction.QUOTA_CHANGE, StorageSanctionAction.FREEZE, StorageSanctionAction.CONFISCATE),
+                setOf(StorageSanctionAction.QUOTA_CHANGE, StorageSanctionAction.FREEZE, StorageSanctionAction.UNFREEZE, StorageSanctionAction.CONFISCATE),
                 audits.map { it.actionType }.toSet()
             )
+        }
+    }
+
+    @Test
+    fun `AUD-05 16-way concurrent partial finishDelivery vs full reserveWithdrawal never deadlocks`() = runBlocking {
+        val cfg = testDbConfig()
+        assumeTrue(cfg != null, "SUIT_TEST_DB_* must be set for PostgreSQL concurrency verification")
+
+        openHandle(cfg!!).use { handle ->
+            val service = StorageService(handle)
+            val owner = UUID.randomUUID()
+            val container = service.ensureMothershipPersonalContainer(owner, defaultSlots = 32)
+
+            val pairs = (0 until 16).map { slot ->
+                val entry = service.depositEntry(
+                    containerUuid = container.containerUuid,
+                    actorUuid = owner,
+                    slotIndex = slot,
+                    resourceKind = StorageResourceKind.ITEM_STACK,
+                    resourceKey = "suit:alloy_$slot",
+                    payloadBytes = byteArrayOf(slot.toByte()),
+                    quantity = 10,
+                    isAuthorized = true
+                ).data!!
+                val partialRes = service.reserveWithdrawal(
+                    containerUuid = container.containerUuid,
+                    entryId = entry.entryId,
+                    actorUuid = owner,
+                    requestedQuantity = 4,
+                    isAuthorized = true
+                ).data!!
+                entry to partialRes
+            }
+
+            val outcomes = coroutineScope {
+                val finishes = pairs.map { (_, res) ->
+                    async(Dispatchers.IO) {
+                        service.finishDelivery(res.deliveryId, res.deliveryToken, deliveredQuantity = 2)
+                    }
+                }
+                val withdrawals = pairs.map { (entry, _) ->
+                    async(Dispatchers.IO) {
+                        service.reserveWithdrawal(
+                            containerUuid = container.containerUuid,
+                            entryId = entry.entryId,
+                            actorUuid = owner,
+                            requestedQuantity = 6,
+                            isAuthorized = true
+                        )
+                    }
+                }
+                finishes.awaitAll() to withdrawals.awaitAll()
+            }
+
+            assertTrue(outcomes.first.all { it != null && it.remainderQuantity == 2 })
+            assertTrue(outcomes.second.all { it.success && it.data!!.quantity == 6 })
+            assertTrue(service.listEntries(container.containerUuid).isEmpty())
         }
     }
 }

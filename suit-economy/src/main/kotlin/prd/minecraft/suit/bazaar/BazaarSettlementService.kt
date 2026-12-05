@@ -267,6 +267,9 @@ internal class BazaarSettlementService(
         completions: List<Triple<Long, UUID, Int>>
     ): List<DeliveryCompletionResult> {
         if (completions.isEmpty()) return emptyList()
+        require(completions.distinctBy { it.first }.size == completions.size) {
+            "completions must not contain duplicate settlementId entries"
+        }
         val ordered = completions.sortedBy { it.first }
         return db.dbQuery {
             val conn = jdbcConnection()
@@ -355,8 +358,18 @@ internal class BazaarSettlementService(
                                 results.add(DeliveryCompletionResult(settlementId, deliveredQuantity, remainderId, releasedToAvailable = false))
                             }
                         }
-                        if (releaseBatched > 0) releaseStmt.executeBatch()
-                        if (deliverBatched > 0) deliverStmt.executeBatch()
+                        if (releaseBatched > 0) {
+                            val counts = releaseStmt.executeBatch()
+                            check(counts.size == releaseBatched && counts.all { it == 1 }) {
+                                "Unexpected batch update count while releasing item settlements: ${counts.contentToString()}"
+                            }
+                        }
+                        if (deliverBatched > 0) {
+                            val counts = deliverStmt.executeBatch()
+                            check(counts.size == deliverBatched && counts.all { it == 1 }) {
+                                "Unexpected batch update count while finalizing item settlements: ${counts.contentToString()}"
+                            }
+                        }
                     }
                 }
             }

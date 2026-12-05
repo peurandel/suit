@@ -95,6 +95,12 @@ object SuitCarrierCodec {
                 putInt("dial_chest", ns.dial.chestCost)
                 putInt("dial_legs", ns.dial.legsCost)
                 putInt("dial_feet", ns.dial.feetCost)
+                ns.deployedDial?.let { dd ->
+                    putInt("deployed_dial_head", dd.headCost)
+                    putInt("deployed_dial_chest", dd.chestCost)
+                    putInt("deployed_dial_legs", dd.legsCost)
+                    putInt("deployed_dial_feet", dd.feetCost)
+                }
             })
         }
         return suitTag
@@ -173,16 +179,31 @@ object SuitCarrierCodec {
                     .coerceIn(1, SuitNanoparticleState.MAX_ALLOWED_NANO)
                 val nano = nt.getIntOr("nano", maxNano).coerceIn(0, maxNano)
                 val clampDial = { v: Int -> v.coerceIn(ArmorDurabilityDial.MIN_PIECE_COST, ArmorDurabilityDial.MAX_PIECE_COST) }
+                val deployed = nt.getBooleanOr("deployed", false)
+                val dial = ArmorDurabilityDial(
+                    headCost = clampDial(nt.getIntOr("dial_head", ArmorDurabilityDial.DEFAULT_PIECE_COST)),
+                    chestCost = clampDial(nt.getIntOr("dial_chest", ArmorDurabilityDial.DEFAULT_PIECE_COST)),
+                    legsCost = clampDial(nt.getIntOr("dial_legs", ArmorDurabilityDial.DEFAULT_PIECE_COST)),
+                    feetCost = clampDial(nt.getIntOr("dial_feet", ArmorDurabilityDial.DEFAULT_PIECE_COST))
+                )
+                val deployedDial = if (deployed && nt.contains("deployed_dial_head")) {
+                    ArmorDurabilityDial(
+                        headCost = clampDial(nt.getIntOr("deployed_dial_head", dial.headCost)),
+                        chestCost = clampDial(nt.getIntOr("deployed_dial_chest", dial.chestCost)),
+                        legsCost = clampDial(nt.getIntOr("deployed_dial_legs", dial.legsCost)),
+                        feetCost = clampDial(nt.getIntOr("deployed_dial_feet", dial.feetCost))
+                    )
+                } else if (deployed) {
+                    dial
+                } else {
+                    null
+                }
                 SuitNanoparticleState(
                     nano = nano,
                     maxNano = maxNano,
-                    dial = ArmorDurabilityDial(
-                        headCost = clampDial(nt.getIntOr("dial_head", ArmorDurabilityDial.DEFAULT_PIECE_COST)),
-                        chestCost = clampDial(nt.getIntOr("dial_chest", ArmorDurabilityDial.DEFAULT_PIECE_COST)),
-                        legsCost = clampDial(nt.getIntOr("dial_legs", ArmorDurabilityDial.DEFAULT_PIECE_COST)),
-                        feetCost = clampDial(nt.getIntOr("dial_feet", ArmorDurabilityDial.DEFAULT_PIECE_COST))
-                    ),
-                    deployed = nt.getBooleanOr("deployed", false)
+                    dial = dial,
+                    deployed = deployed,
+                    deployedDial = deployedDial
                 )
             }.getOrNull()
         }

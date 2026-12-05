@@ -196,5 +196,57 @@ class GuildShipDuelPostgresConcurrencyIntegrationTest {
 
         assertTrue(guildShips.completeDuel(defenderLeader, duelId).success)
         assertFalse(duelVerifier.isMutualDuelAuthorized(shipZone.zoneId, defenderLeader, now.plusSeconds(25)))
+
+        // AUD-07: Outsider cannot complete duel, and rogue guild cannot target victim guild's shipZone!
+        val rogueLeaderA = UUID.randomUUID()
+        val rogueLeaderB = UUID.randomUUID()
+        users.upsertOnJoin(rogueLeaderA, "RogueA")
+        users.upsertOnJoin(rogueLeaderB, "RogueB")
+        val rogueA = requireNotNull(social.createGuild(rogueLeaderA, "RogueA", "RGA").data)
+        val rogueB = requireNotNull(social.createGuild(rogueLeaderB, "RogueB", "RGB").data)
+        assertFalse(
+            guildShips.proposeDuel(
+                proposerUuid = rogueLeaderA,
+                challengerGuildId = rogueA.guildId,
+                defenderGuildId = rogueB.guildId,
+                targetZoneId = shipZone.zoneId,
+                duration = Duration.ofMinutes(30),
+                nowOverride = now
+            ).success,
+            "Rogue guilds must be blocked from targeting a third-party victim guild's zone (AUD-07)"
+        )
+
+        // AUD-07: Two distinct challengers racing acceptDuel on the same targetZoneId serialize via zones FOR UPDATE -> exactly 1 wins, 0 23505
+        val duel1 = requireNotNull(guildShips.proposeDuel(challengerLeader, challengerGuild.guildId, defenderGuild.guildId, shipZone.zoneId, Duration.ofMinutes(30), now).data)
+        val duel2 = requireNotNull(guildShips.proposeDuel(rogueLeaderA, rogueA.guildId, defenderGuild.guildId, shipZone.zoneId, Duration.ofMinutes(30), now).data)
+        val raceGate = CompletableDeferred<Unit>()
+        val race = coroutineScope {
+            listOf(duel1.duelId, duel2.duelId).map { id ->
+                async(Dispatchers.IO) {
+                    raceGate.await()
+                    guildShips.acceptDuel(defenderLeader, id, nowOverride = now.plusSeconds(10))
+                }
+            }.also { raceGate.complete(Unit) }.awaitAll()
+        }
+        assertEquals(1, race.count { it.success })
+        val winningDuelId = race.first { it.success }.data!!.duelId
+        assertFalse(guildShips.completeDuel(outsider, winningDuelId).success, "Outsider must not be able to complete duel")
+        assertTrue(guildShips.completeDuel(defenderLeader, winningDuelId).success)
+
+        // AUD-19: Disbanding challengerGuild after completed duels succeeds cleanly via V2 ON DELETE CASCADE + GuildDisbandGuard
+        val guardedSocial = SocialService(
+            db = db!!,
+            snapshotCache = SocialSnapshotCache(),
+            disbandGuards = {
+                listOf(prd.minecraft.suit.social.GuildDisbandGuard { jdbc, gId ->
+                    GuildShipsModule.validateAndPrepareGuildDisband(jdbc, gId)
+                })
+            }
+        )
+        // Defender still has an ACTIVE guild_ship_registry row -> guard blocks disband cleanly
+        assertFalse(guardedSocial.disbandGuild(defenderLeader, defenderGuild.guildId).success)
+        // Challenger has only completed duels and no active ship -> disband succeeds without 23503!
+        val disbanded = guardedSocial.disbandGuild(challengerLeader, challengerGuild.guildId)
+        assertTrue(disbanded.success, "Disbanding guild with historical duel contracts must succeed (AUD-19): ${disbanded.message}")
     }
 }

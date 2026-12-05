@@ -94,6 +94,22 @@ class SuitDockPostgresConcurrencyIntegrationTest {
         }
         val suit = requireNotNull(suitService.purchaseSuit(owner))
 
+        // AUD-32: Undelivered (AVAILABLE) suit cannot be docked before delivery
+        assertFalse(
+            dockService.dockSuit(
+                ownerUuid = owner,
+                suitUuid = suit.suitUuid,
+                dimensionId = "minecraft:overworld",
+                posX = 100.5, posY = 64.0, posZ = -20.5,
+                encryptionUuid = keyUuid,
+                carrierNbtJson = """{"suit_uuid":"${suit.suitUuid}"}"""
+            ).success
+        )
+
+        // Deliver suit so delivery_status = DELIVERED
+        val deliveryRes = requireNotNull(suitService.reserveSuitDelivery(owner, suit.suitUuid))
+        assertTrue(suitService.finishSuitDelivery(suit.suitUuid, deliveryRes.deliveryToken, delivered = true))
+
         // Dock suit
         val docked = dockService.dockSuit(
             ownerUuid = owner,
@@ -120,8 +136,9 @@ class SuitDockPostgresConcurrencyIntegrationTest {
         // Safezone capture must fail and preserve DOCKED
         assertFalse(dockService.captureDockedSuit(attacker, dockId, inSafezone = true).success)
 
-        // Reclaim without cipher key must fail (INV-CIPHER-KEY)
+        // Reclaim without cipher key must fail EVEN IF isDecrypted=true (AUD-32, INV-CIPHER-KEY)
         assertFalse(dockService.reclaimDockedSuit(owner, dockId, heldCipherKeyUuids = emptySet()).success)
+        assertFalse(dockService.reclaimDockedSuit(owner, dockId, heldCipherKeyUuids = emptySet(), isDecrypted = true).success)
 
         // 16-way concurrent race: 8 authorized reclaims vs 8 outside-safezone captures -> EXACTLY 1 winner!
         val gate = CompletableDeferred<Unit>()
@@ -152,9 +169,44 @@ class SuitDockPostgresConcurrencyIntegrationTest {
             suitUuid = suit.suitUuid,
             dimensionId = "minecraft:overworld",
             posX = 200.0, posY = 70.0, posZ = 0.0,
-            encryptionUuid = keyUuid,
+            encryptionUuid = null,
             carrierNbtJson = """{"suit_uuid":"${suit.suitUuid}"}"""
         )
         assertTrue(redocked.success, "Re-docking after prior dock resolution must succeed: ${redocked.message}")
+        val unencryptedDockId = redocked.data!!.dockId
+
+        // AUD-32: Unencrypted dock inside safezone rejects non-owner reclaim
+        assertFalse(dockService.reclaimDockedSuit(attacker, unencryptedDockId, emptySet(), inSafezone = true).success)
+
+        // AUD-32: Destroying suit on death invalidates active dock so it can never be resurrected!
+        assertTrue(suitService.destroySuitOnDeath(suit.suitUuid, owner, "combat"))
+        assertFalse(dockService.reclaimDockedSuit(owner, unencryptedDockId, emptySet(), inSafezone = true).success)
+    }
+
+    @Test
+    fun `AUD-31 nanoparticle deploy-adjust-retract never duplicates nano beyond deployedDial`() {
+        val minDial = ArmorDurabilityDial(10, 10, 10, 10)
+        val initial = SuitNanoparticleState(nano = 500, maxNano = 1_000, dial = minDial, deployed = false)
+        val deployed = SuitNanoparticleEngine.deployNanoArmor(initial, usesNanoparticles = true)
+        assertTrue(deployed.success)
+        assertEquals(40, deployed.spentNano)
+        assertEquals(460, deployed.nextState.nano)
+
+        // Attempt dial inflation exploit while deployed (10 -> 100 per piece = 400 total)
+        var inflated = deployed.nextState.dial
+        for (piece in NanoArmorPiece.entries) {
+            inflated = SuitNanoparticleEngine.adjustDial(inflated, piece, Int.MAX_VALUE)
+        }
+        assertEquals(400, inflated.totalDeployCost)
+        val tamperedState = deployed.nextState.copy(dial = inflated)
+
+        val retracted = SuitNanoparticleEngine.retractNanoArmor(
+            state = tamperedState,
+            usesNanoparticles = true,
+            remainingDurabilityRatios = NanoArmorPiece.entries.associateWith { 1.0 }
+        )
+        assertTrue(retracted.success)
+        assertEquals(40, retracted.refundedNano, "Retract refund must strictly cap at deployedDial (40), not tampered dial (400)")
+        assertEquals(500, retracted.nextState.nano)
     }
 }

@@ -2,6 +2,10 @@ package prd.minecraft.suit.guildships
 
 import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.fetchDbNow
+import prd.minecraft.suit.database.isPostgresUniqueViolation
+import prd.minecraft.suit.database.jdbcConnection
+import prd.minecraft.suit.social.GuildPermission
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Timestamp
@@ -10,7 +14,7 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * PostgreSQL SSOT ledger for Guild Ships and mutual-consent ship duel contracts (`ADR-018`, `M4-2`).
+ * PostgreSQL SSOT ledger for Guild Ships and mutual-consent ship duel contracts (`ADR-018`, `M4-2`, `AUD-07`).
  *
  * Global lock DAG strictly obeyed (`INV-MOD-003`):
  * `users (FOR NO KEY UPDATE)` -> `guilds (ORDER BY guild_id FOR UPDATE)` -> `zones (FOR UPDATE)` -> `guild_ship_* (FOR UPDATE)`.
@@ -31,38 +35,70 @@ class GuildShipService(
         boardingFeeCoins: Long = 0L
     ): GuildShipActionResult<GuildShipRecord> {
         val cleanName = shipName.trim()
+        val cleanHull = hullClass.trim().uppercase()
         if (cleanName.isBlank() || cleanName.length > 128) return GuildShipActionResult.fail("유효하지 않은 길드 함선 이름입니다.")
+        if (cleanHull.isBlank() || cleanHull.length > 32) return GuildShipActionResult.fail("유효하지 않은 선체 등급(hullClass)입니다.")
         if (maxPassengers < 1) return GuildShipActionResult.fail("최대 탑승 인원은 1 이상이어야 합니다.")
         if (boardingFeeCoins < 0L) return GuildShipActionResult.fail("승선권 비용은 0 이상이어야 합니다.")
 
-        return db.dbQuery {
-            val conn = connection.connection as Connection
-            SuitEconomyApi.ensureUserRow(conn, actorUuid)
-            SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
-            lockGuildsCanonical(conn, listOf(guildId))
-
-            val record = conn.prepareStatement(
-                """
-                INSERT INTO guild_ship_registry (
-                    ship_uuid, guild_id, zone_id, ship_name, hull_class,
-                    max_passengers, boarding_fee_coins, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', NOW(), NOW())
-                RETURNING *
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setObject(1, shipUuid)
-                stmt.setObject(2, guildId)
-                stmt.setObject(3, zoneId)
-                stmt.setString(4, cleanName)
-                stmt.setString(5, hullClass.trim().uppercase())
-                stmt.setInt(6, maxPassengers)
-                stmt.setLong(7, boardingFeeCoins)
-                stmt.executeQuery().use { rs ->
-                    check(rs.next())
-                    rs.toGuildShipRecord()
+        return try {
+            db.dbQuery {
+                val conn = jdbcConnection()
+                SuitEconomyApi.ensureUserRow(conn, actorUuid)
+                SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
+                val guildLeaders = lockGuildsCanonical(conn, listOf(guildId))
+                val leaderUuid = guildLeaders[guildId]
+                    ?: return@dbQuery GuildShipActionResult.fail("존재하지 않는 길드입니다: $guildId")
+                if (!hasGuildPermissionTx(conn, guildId, leaderUuid, actorUuid, GuildPermission.ZONE_MANAGE)) {
+                    return@dbQuery GuildShipActionResult.fail("길드 함선 등록 권한(ZONE_MANAGE)이 없습니다.")
                 }
+
+                val zoneInfo = lockZoneForUpdate(conn, zoneId)
+                    ?: return@dbQuery GuildShipActionResult.fail("존재하지 않는 구역입니다: $zoneId")
+                if (zoneInfo.second != guildId || zoneInfo.first != "GUILD_SHIP") {
+                    return@dbQuery GuildShipActionResult.fail("해당 길드 소유의 GUILD_SHIP 구역만 함선으로 등록할 수 있습니다.")
+                }
+
+                val vesselOwned = conn.prepareStatement(
+                    "SELECT 1 FROM vessels WHERE vessel_uuid = ? AND owner_type = 'GUILD' AND owner_id = ? FOR UPDATE"
+                ).use { stmt ->
+                    stmt.setObject(1, shipUuid)
+                    stmt.setObject(2, guildId)
+                    stmt.executeQuery().use { it.next() }
+                }
+                if (!vesselOwned) {
+                    return@dbQuery GuildShipActionResult.fail("해당 길드 소유의 함선(vessels)을 찾을 수 없습니다.")
+                }
+
+                val record = conn.prepareStatement(
+                    """
+                    INSERT INTO guild_ship_registry (
+                        ship_uuid, guild_id, zone_id, ship_name, hull_class,
+                        max_passengers, boarding_fee_coins, status, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', NOW(), NOW())
+                    RETURNING *
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setObject(1, shipUuid)
+                    stmt.setObject(2, guildId)
+                    stmt.setObject(3, zoneId)
+                    stmt.setString(4, cleanName)
+                    stmt.setString(5, cleanHull)
+                    stmt.setInt(6, maxPassengers)
+                    stmt.setLong(7, boardingFeeCoins)
+                    stmt.executeQuery().use { rs ->
+                        check(rs.next())
+                        rs.toGuildShipRecord()
+                    }
+                }
+                GuildShipActionResult.ok(record)
             }
-            GuildShipActionResult.ok(record)
+        } catch (ex: Exception) {
+            if (isPostgresUniqueViolation(ex)) {
+                GuildShipActionResult.fail("이미 등록된 함선 또는 구역입니다.")
+            } else {
+                throw ex
+            }
         }
     }
 
@@ -83,16 +119,28 @@ class GuildShipService(
         if (duration <= Duration.ZERO || duration > Duration.ofHours(2)) {
             return GuildShipActionResult.fail("결투 기간은 1초~2시간 사이여야 합니다.")
         }
-        val now = nowOverride ?: Instant.now()
 
         return db.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = jdbcConnection()
+            val now = nowOverride ?: conn.fetchDbNow()
             SuitEconomyApi.ensureUserRow(conn, proposerUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, proposerUuid)
-            lockGuildsCanonical(conn, listOf(challengerGuildId, defenderGuildId))
+            val leaders = lockGuildsCanonical(conn, listOf(challengerGuildId, defenderGuildId))
+            val challengerLeader = leaders[challengerGuildId]
+                ?: return@dbQuery GuildShipActionResult.fail("도전 길드가 존재하지 않습니다.")
+            if (!leaders.containsKey(defenderGuildId)) {
+                return@dbQuery GuildShipActionResult.fail("방어 길드가 존재하지 않습니다.")
+            }
 
-            if (!isGuildMemberTx(conn, challengerGuildId, proposerUuid)) {
-                return@dbQuery GuildShipActionResult.fail("도전 길드 구성원만 결투를 신청할 수 있습니다.")
+            if (!hasGuildPermissionTx(conn, challengerGuildId, challengerLeader, proposerUuid, GuildPermission.DIPLOMACY)) {
+                return@dbQuery GuildShipActionResult.fail("도전 길드의 외교(DIPLOMACY) 권한 보유자만 결투를 신청할 수 있습니다.")
+            }
+
+            // AUD-07: Lock target zone in DAG order and verify defender ownership + siegeable guild zone type
+            val zoneInfo = lockZoneForUpdate(conn, targetZoneId)
+                ?: return@dbQuery GuildShipActionResult.fail("대상 구역이 존재하지 않습니다: $targetZoneId")
+            if (zoneInfo.second != defenderGuildId || (zoneInfo.first != "GUILD_SHIP" && zoneInfo.first != "GUILD_OUTPOST")) {
+                return@dbQuery GuildShipActionResult.fail("방어 길드 소유의 GUILD_SHIP 또는 GUILD_OUTPOST 구역만 결투 대상으로 지정할 수 있습니다 (INV-ZONE-004).")
             }
 
             val contract = conn.prepareStatement(
@@ -121,63 +169,94 @@ class GuildShipService(
 
     /**
      * Atomically accepts a `PROPOSED` duel contract (`PROPOSED -> ACTIVE` exactly once),
-     * verifying defender guild membership and updating [GuildShipDuelVerifier] immediately after commit.
+     * locking `users -> guilds -> zones -> guild_ship_duel_contracts`, verifying defender ownership & DIPLOMACY RBAC,
+     * retiring stale expired `ACTIVE` rows, and updating [GuildShipDuelVerifier] immediately after commit.
      */
     suspend fun acceptDuel(
         defenderActorUuid: UUID,
         duelId: UUID,
         nowOverride: Instant? = null
     ): GuildShipActionResult<GuildShipDuelContract> {
-        val now = nowOverride ?: Instant.now()
-        val result = db.dbQuery {
-            val conn = connection.connection as Connection
-            SuitEconomyApi.ensureUserRow(conn, defenderActorUuid)
-            SuitEconomyApi.lockUserForNoKeyUpdate(conn, defenderActorUuid)
+        val result = try {
+            db.dbQuery {
+                val conn = jdbcConnection()
+                val now = nowOverride ?: conn.fetchDbNow()
+                SuitEconomyApi.ensureUserRow(conn, defenderActorUuid)
+                SuitEconomyApi.lockUserForNoKeyUpdate(conn, defenderActorUuid)
 
-            val pre = findDuelTx(conn, duelId)
-                ?: return@dbQuery GuildShipActionResult.fail("존재하지 않는 결투 계약입니다: $duelId")
-            lockGuildsCanonical(conn, listOf(pre.challengerGuildId, pre.defenderGuildId))
+                val pre = findDuelTx(conn, duelId)
+                    ?: return@dbQuery GuildShipActionResult.fail("존재하지 않는 결투 계약입니다: $duelId")
+                val leaders = lockGuildsCanonical(conn, listOf(pre.challengerGuildId, pre.defenderGuildId))
+                val defenderLeader = leaders[pre.defenderGuildId]
+                    ?: return@dbQuery GuildShipActionResult.fail("방어 길드가 존재하지 않습니다.")
 
-            val contract = lockDuelForUpdate(conn, duelId)
-                ?: return@dbQuery GuildShipActionResult.fail("존재하지 않는 결투 계약입니다: $duelId")
-            if (contract.status != GuildShipDuelStatus.PROPOSED) {
-                return@dbQuery GuildShipActionResult.fail("이미 수락되었거나 종료된 결투 계약입니다 (${contract.status}).")
-            }
-            if (!now.isBefore(contract.expiresAt)) {
-                return@dbQuery GuildShipActionResult.fail("만료된 결투 계약은 수락할 수 없습니다.")
-            }
-            if (!isGuildMemberTx(conn, contract.defenderGuildId, defenderActorUuid)) {
-                return@dbQuery GuildShipActionResult.fail("방어 길드 구성원만 결투를 수락할 수 있습니다.")
-            }
+                // AUD-07: Acquire zones FOR UPDATE before duel contract rows so disjoint guild pairs serialize cleanly
+                val zoneInfo = lockZoneForUpdate(conn, pre.targetZoneId)
+                    ?: return@dbQuery GuildShipActionResult.fail("대상 구역이 존재하지 않습니다: ${pre.targetZoneId}")
 
-            // Ensure no other ACTIVE duel exists for this target zone
-            val existingActive = conn.prepareStatement(
-                "SELECT duel_id FROM guild_ship_duel_contracts WHERE target_zone_id = ? AND status = 'ACTIVE' FOR UPDATE"
-            ).use { stmt ->
-                stmt.setObject(1, contract.targetZoneId)
-                stmt.executeQuery().use { it.next() }
-            }
-            if (existingActive) {
-                return@dbQuery GuildShipActionResult.fail("해당 구역에는 이미 진행 중인 결투가 있습니다.")
-            }
-
-            val updated = conn.prepareStatement(
-                """
-                UPDATE guild_ship_duel_contracts
-                SET status = 'ACTIVE', accepted_by_uuid = ?, starts_at = ?, updated_at = NOW()
-                WHERE duel_id = ? AND status = 'PROPOSED'
-                RETURNING *
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setObject(1, defenderActorUuid)
-                stmt.setTimestamp(2, Timestamp.from(now))
-                stmt.setObject(3, duelId)
-                stmt.executeQuery().use { rs ->
-                    if (rs.next()) rs.toDuelContract() else null
+                val contract = lockDuelForUpdate(conn, duelId)
+                    ?: return@dbQuery GuildShipActionResult.fail("존재하지 않는 결투 계약입니다: $duelId")
+                if (contract.status != GuildShipDuelStatus.PROPOSED) {
+                    return@dbQuery GuildShipActionResult.fail("이미 수락되었거나 종료된 결투 계약입니다 (${contract.status}).")
                 }
-            } ?: return@dbQuery GuildShipActionResult.fail("동시 수락 경합으로 결투 수락에 실패했습니다.")
+                if (!now.isBefore(contract.expiresAt)) {
+                    return@dbQuery GuildShipActionResult.fail("만료된 결투 계약은 수락할 수 없습니다.")
+                }
+                if (zoneInfo.second != contract.defenderGuildId || (zoneInfo.first != "GUILD_SHIP" && zoneInfo.first != "GUILD_OUTPOST")) {
+                    return@dbQuery GuildShipActionResult.fail("방어 길드 소유의 함선/거점 구역이 아니므로 결투를 수락할 수 없습니다.")
+                }
+                if (!hasGuildPermissionTx(conn, contract.defenderGuildId, defenderLeader, defenderActorUuid, GuildPermission.DIPLOMACY)) {
+                    return@dbQuery GuildShipActionResult.fail("방어 길드의 외교(DIPLOMACY) 권한 보유자만 결투를 수락할 수 있습니다.")
+                }
 
-            GuildShipActionResult.ok(updated)
+                // Auto-retire stale expired ACTIVE contracts on this zone so uq_guild_ship_duel_active_zone never wedges permanently
+                conn.prepareStatement(
+                    """
+                    UPDATE guild_ship_duel_contracts
+                    SET status = 'COMPLETED', updated_at = NOW()
+                    WHERE target_zone_id = ? AND status = 'ACTIVE' AND expires_at <= ?
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setObject(1, contract.targetZoneId)
+                    stmt.setTimestamp(2, Timestamp.from(now))
+                    stmt.executeUpdate()
+                }
+
+                // Ensure no other live ACTIVE duel exists for this target zone
+                val existingActive = conn.prepareStatement(
+                    "SELECT duel_id FROM guild_ship_duel_contracts WHERE target_zone_id = ? AND status = 'ACTIVE' FOR UPDATE"
+                ).use { stmt ->
+                    stmt.setObject(1, contract.targetZoneId)
+                    stmt.executeQuery().use { it.next() }
+                }
+                if (existingActive) {
+                    return@dbQuery GuildShipActionResult.fail("해당 구역에는 이미 진행 중인 결투가 있습니다.")
+                }
+
+                val updated = conn.prepareStatement(
+                    """
+                    UPDATE guild_ship_duel_contracts
+                    SET status = 'ACTIVE', accepted_by_uuid = ?, starts_at = ?, updated_at = NOW()
+                    WHERE duel_id = ? AND status = 'PROPOSED'
+                    RETURNING *
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setObject(1, defenderActorUuid)
+                    stmt.setTimestamp(2, Timestamp.from(now))
+                    stmt.setObject(3, duelId)
+                    stmt.executeQuery().use { rs ->
+                        if (rs.next()) rs.toDuelContract() else null
+                    }
+                } ?: return@dbQuery GuildShipActionResult.fail("동시 수락 경합으로 결투 수락에 실패했습니다.")
+
+                GuildShipActionResult.ok(updated)
+            }
+        } catch (ex: Exception) {
+            if (isPostgresUniqueViolation(ex)) {
+                GuildShipActionResult.fail("동시 수락 경합으로 해당 구역에 이미 활성 결투가 존재합니다.")
+            } else {
+                throw ex
+            }
         }
 
         if (result.success && result.data != null) {
@@ -191,14 +270,29 @@ class GuildShipService(
         duelId: UUID
     ): GuildShipActionResult<GuildShipDuelContract> {
         val result = db.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = jdbcConnection()
             SuitEconomyApi.ensureUserRow(conn, actorUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
+
+            val pre = findDuelTx(conn, duelId)
+                ?: return@dbQuery GuildShipActionResult.fail("존재하지 않는 결투 계약입니다: $duelId")
+            val leaders = lockGuildsCanonical(conn, listOf(pre.challengerGuildId, pre.defenderGuildId))
+            lockZoneForUpdate(conn, pre.targetZoneId)
 
             val contract = lockDuelForUpdate(conn, duelId)
                 ?: return@dbQuery GuildShipActionResult.fail("존재하지 않는 결투 계약입니다: $duelId")
             if (contract.status != GuildShipDuelStatus.ACTIVE) {
                 return@dbQuery GuildShipActionResult.fail("활성(ACTIVE) 결투만 완료할 수 있습니다.")
+            }
+
+            val authorizedChallenger = leaders[contract.challengerGuildId]?.let {
+                hasGuildPermissionTx(conn, contract.challengerGuildId, it, actorUuid, GuildPermission.DIPLOMACY)
+            } ?: false
+            val authorizedDefender = leaders[contract.defenderGuildId]?.let {
+                hasGuildPermissionTx(conn, contract.defenderGuildId, it, actorUuid, GuildPermission.DIPLOMACY)
+            } ?: false
+            if (!authorizedChallenger && !authorizedDefender) {
+                return@dbQuery GuildShipActionResult.fail("결투 당사 길드의 외교(DIPLOMACY) 권한 보유자만 결투를 종료할 수 있습니다.")
             }
 
             val updated = conn.prepareStatement(
@@ -218,33 +312,63 @@ class GuildShipService(
             GuildShipActionResult.ok(updated)
         }
         if (result.success && result.data != null) {
-            duelVerifier?.removeByZone(result.data.targetZoneId)
+            duelVerifier?.removeIfDuel(result.data.targetZoneId, result.data.duelId)
         }
         return result
     }
 
-    private fun lockGuildsCanonical(conn: Connection, guildIds: Collection<UUID>) {
+    private fun lockGuildsCanonical(conn: Connection, guildIds: Collection<UUID>): Map<UUID, UUID> {
         val sorted = guildIds.distinct().sorted()
-        if (sorted.isEmpty()) return
+        if (sorted.isEmpty()) return emptyMap()
         val arr = conn.createArrayOf("uuid", sorted.toTypedArray())
-        try {
-            conn.prepareStatement("SELECT guild_id FROM guilds WHERE guild_id = ANY(?) ORDER BY guild_id FOR UPDATE").use { stmt ->
+        return try {
+            conn.prepareStatement("SELECT guild_id, leader_uuid FROM guilds WHERE guild_id = ANY(?) ORDER BY guild_id FOR UPDATE").use { stmt ->
                 stmt.setArray(1, arr)
-                stmt.executeQuery().use { while (it.next()) Unit }
+                stmt.executeQuery().use { rs ->
+                    buildMap {
+                        while (rs.next()) {
+                            put(rs.getObject("guild_id", UUID::class.java), rs.getObject("leader_uuid", UUID::class.java))
+                        }
+                    }
+                }
             }
         } finally {
             runCatching { arr.free() }
         }
     }
 
-    private fun isGuildMemberTx(conn: Connection, guildId: UUID, userUuid: UUID): Boolean =
-        conn.prepareStatement(
-            "SELECT 1 FROM guild_members WHERE guild_id = ? AND user_uuid = ? LIMIT 1"
+    private fun lockZoneForUpdate(conn: Connection, zoneId: UUID): Pair<String, UUID?>? =
+        conn.prepareStatement("SELECT zone_type, owner_guild_id FROM zones WHERE zone_id = ? FOR UPDATE").use { stmt ->
+            stmt.setObject(1, zoneId)
+            stmt.executeQuery().use { rs ->
+                if (!rs.next()) null
+                else rs.getString("zone_type") to rs.getObject("owner_guild_id", UUID::class.java)
+            }
+        }
+
+    private fun hasGuildPermissionTx(
+        conn: Connection,
+        guildId: UUID,
+        leaderUuid: UUID,
+        userUuid: UUID,
+        permission: GuildPermission
+    ): Boolean {
+        if (userUuid == leaderUuid) return true
+        val mask = conn.prepareStatement(
+            """
+            SELECT r.permissions_mask
+            FROM guild_members m
+            JOIN guild_roles r ON r.role_id = m.role_id
+            WHERE m.guild_id = ? AND m.user_uuid = ?
+            LIMIT 1
+            """.trimIndent()
         ).use { stmt ->
             stmt.setObject(1, guildId)
             stmt.setObject(2, userUuid)
-            stmt.executeQuery().use { it.next() }
-        }
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong("permissions_mask") else null }
+        } ?: return false
+        return GuildPermission.hasPermission(mask, permission)
+    }
 
     private fun findDuelTx(conn: Connection, duelId: UUID): GuildShipDuelContract? =
         conn.prepareStatement("SELECT * FROM guild_ship_duel_contracts WHERE duel_id = ?").use { stmt ->
