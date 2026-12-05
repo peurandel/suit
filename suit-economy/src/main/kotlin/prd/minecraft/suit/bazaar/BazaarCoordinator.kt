@@ -168,5 +168,44 @@ object BazaarCoordinator {
             block()
         }
     }
+
+    /**
+     * Structured suspend bridge to the Minecraft server thread (`BUG-05`, `INV-THR-002 ~ 003`).
+     * Propagates exceptions from [onValidSession]/[onInvalidSession] into the caller's coroutine so
+     * a single top-level `try { ... } finally { releaseInFlight(playerUuid) }` never leaks player locks.
+     */
+    internal suspend fun <R> awaitOnValidatedSession(
+        server: MinecraftServer,
+        playerUuid: UUID,
+        expectedPlayer: ServerPlayer,
+        onValidSession: (ServerPlayer) -> R,
+        onInvalidSession: () -> R
+    ): Pair<Boolean, R> {
+        val deferred = kotlinx.coroutines.CompletableDeferred<Pair<Boolean, R>>()
+        ServerSessionGuard.runWithSessionCheck(
+            runtime = ServerSessionGuard.minecraftRuntime(server),
+            playerUuid = playerUuid,
+            expectedSession = expectedPlayer,
+            onValidSession = { activePlayer ->
+                try {
+                    onValidSession(activePlayer)
+                } catch (ex: Throwable) {
+                    deferred.completeExceptionally(ex)
+                    throw ex
+                }
+            },
+            onInvalidSession = {
+                try {
+                    onInvalidSession()
+                } catch (ex: Throwable) {
+                    deferred.completeExceptionally(ex)
+                    throw ex
+                }
+            }
+        ) { valid, result ->
+            deferred.complete(valid to result)
+        }
+        return deferred.await()
+    }
 }
 

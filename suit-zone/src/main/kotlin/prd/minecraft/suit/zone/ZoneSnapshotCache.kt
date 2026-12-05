@@ -1,5 +1,8 @@
 package prd.minecraft.suit.zone
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap
+import it.unimi.dsi.fastutil.longs.Long2ObjectMaps
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -26,7 +29,7 @@ data class VirtualMothershipFallback(
 )
 
 /**
- * Immutable O(1) spatial & policy snapshot of all zones (`INV-ZONE-003`, `INV-THR-001`, `O-08`, `O-09`, `O-10`).
+ * Immutable O(1) spatial & policy snapshot of all zones (`INV-ZONE-003`, `INV-THR-001`, `O-08`, `O-09`, `O-10`, `OPT-02`).
  */
 data class ZoneSnapshot(
     val zonesById: Map<UUID, ZoneRecord> = emptyMap(),
@@ -34,7 +37,7 @@ data class ZoneSnapshot(
     val childZoneIdsByParent: Map<UUID, List<UUID>> = emptyMap(),
     val depthByZoneId: Map<UUID, Int> = emptyMap(),
     val dimensionZonesByDim: Map<String, List<ZoneRecord>> = emptyMap(),
-    val chunkIndexByDim: Map<String, Map<Long, List<ZoneRecord>>> = emptyMap(),
+    val chunkIndexByDim: Map<String, Long2ObjectMap<Array<ZoneRecord>>> = emptyMap(),
     val hasExplicitMothershipByDim: Set<String> = emptySet(),
     val flagsByZone: Map<UUID, Map<ZoneFlag, FlagValue>> = emptyMap(),
     val aclsByZone: Map<UUID, List<ZoneAclRecord>> = emptyMap(),
@@ -59,7 +62,7 @@ data class ZoneSnapshot(
 
     /**
      * Fast-path O(1) check whether a chunk could possibly intersect ANY zone (including dimension-wide
-     * or virtual Mothership fallback), letting wilderness hoppers skip `getBlockState()` (`O-08`).
+     * or virtual Mothership fallback), letting wilderness hoppers skip `getBlockState()` (`O-08`, `OPT-02`).
      */
     fun hasPotentialZoneAt(
         dimensionId: String,
@@ -85,7 +88,7 @@ data class ZoneSnapshot(
     }
 
     /**
-     * Zero-allocation O(1) lookup for the single highest-priority zone containing `(x, y, z)` (`O-08`).
+     * Zero-allocation O(1) lookup for the single highest-priority zone containing `(x, y, z)` (`O-08`, `OPT-02`).
      * Identical tie-breaking order to `zonesAt(...).firstOrNull()` (`priority DESC, depth DESC, zoneId ASC`).
      */
     fun primaryZoneAt(
@@ -335,33 +338,60 @@ data class ZoneSnapshot(
 
             val comp = zoneComparator(depthById)
             val dimZones = HashMap<String, MutableList<ZoneRecord>>()
-            val chunkIndex = HashMap<String, HashMap<Long, MutableList<ZoneRecord>>>()
+            val chunkIndex = HashMap<String, Long2ObjectOpenHashMap<Any>>()
+            val singleZoneArrays = HashMap<UUID, Array<ZoneRecord>>(zones.size)
 
             for (z in zones) {
                 if (z.bounds is ZoneBounds.Dimension) {
                     dimZones.computeIfAbsent(z.dimensionId) { ArrayList() }.add(z)
                 } else {
-                    val dimChunks = chunkIndex.computeIfAbsent(z.dimensionId) { HashMap() }
-                    for (chunkKey in z.bounds.chunkKeys()) {
-                        dimChunks.computeIfAbsent(chunkKey) { ArrayList(1) }.add(z)
+                    val dimChunks = chunkIndex.computeIfAbsent(z.dimensionId) { Long2ObjectOpenHashMap() }
+                    val singleArr = singleZoneArrays.computeIfAbsent(z.zoneId) { arrayOf(z) }
+                    z.bounds.forEachChunkKey { chunkKey ->
+                        val existing = dimChunks.get(chunkKey)
+                        when (existing) {
+                            null -> dimChunks.put(chunkKey, singleArr)
+                            is Array<*> -> {
+                                @Suppress("UNCHECKED_CAST")
+                                val first = (existing as Array<ZoneRecord>)[0]
+                                val list = ArrayList<ZoneRecord>(2)
+                                list.add(first)
+                                list.add(z)
+                                dimChunks.put(chunkKey, list)
+                            }
+                            else -> {
+                                @Suppress("UNCHECKED_CAST")
+                                (existing as ArrayList<ZoneRecord>).add(z)
+                            }
+                        }
                     }
                 }
             }
 
-            // O-10: Sort in place ONLY when list.size > 1 and wrap with unmodifiableList (zero second-copy per chunk).
+            // O-10 / OPT-02: Sort in place ONLY when list.size > 1; intern single-zone arrays in Fastutil map.
             val sortedDimZones = HashMap<String, List<ZoneRecord>>(dimZones.size)
             for ((dim, list) in dimZones) {
                 if (list.size > 1) list.sortWith(comp)
                 sortedDimZones[dim] = Collections.unmodifiableList(list)
             }
-            val sortedChunkIndex = HashMap<String, Map<Long, List<ZoneRecord>>>(chunkIndex.size)
+            val sortedChunkIndex = HashMap<String, Long2ObjectMap<Array<ZoneRecord>>>(chunkIndex.size)
             for ((dim, byChunk) in chunkIndex) {
-                val immutableByChunk = HashMap<Long, List<ZoneRecord>>(byChunk.size)
-                for ((chunkKey, list) in byChunk) {
-                    if (list.size > 1) list.sortWith(comp)
-                    immutableByChunk[chunkKey] = Collections.unmodifiableList(list)
+                val finalMap = Long2ObjectOpenHashMap<Array<ZoneRecord>>(byChunk.size)
+                val iter = Long2ObjectMaps.fastIterator(byChunk)
+                while (iter.hasNext()) {
+                    val entry = iter.next()
+                    val v = entry.value
+                    @Suppress("UNCHECKED_CAST")
+                    val arr: Array<ZoneRecord> = if (v is Array<*>) {
+                        v as Array<ZoneRecord>
+                    } else {
+                        val list = v as ArrayList<ZoneRecord>
+                        if (list.size > 1) list.sortWith(comp)
+                        list.toTypedArray()
+                    }
+                    finalMap.put(entry.longKey, arr)
                 }
-                sortedChunkIndex[dim] = Collections.unmodifiableMap(immutableByChunk)
+                sortedChunkIndex[dim] = Long2ObjectMaps.unmodifiable(finalMap)
             }
 
             val immutableChildren = HashMap<UUID, List<UUID>>(childrenByParent.size)
@@ -502,7 +532,7 @@ class ZoneSnapshotCache {
     suspend fun refreshFromDatabase(db: DatabaseHandle): ZoneSnapshot {
         val targetVersion = requestedVersion.incrementAndGet()
         return refreshMutex.withLock {
-            if (loadedVersion.get() >= targetVersion && !isDirty()) {
+            if (loadedVersion.get() >= targetVersion) {
                 return@withLock current.get()
             }
             val versionAtStart = requestedVersion.get()

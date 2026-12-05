@@ -3,7 +3,6 @@ package prd.minecraft.suit.zone
 import java.time.DayOfWeek
 import java.time.Duration
 import java.time.Instant
-import java.time.ZoneOffset
 
 /**
  * Pure deterministic Shield Timer & siege window evaluator (`ADR-015`, `ADR-016`, `INV-ZONE-004`).
@@ -69,13 +68,16 @@ object ZoneShieldEvaluator {
 
     /**
      * Returns true if [now] falls inside the guild's active Shield Timer vulnerability window,
-     * properly handling windows that cross UTC midnight (e.g. 23:00..01:00).
+     * properly handling windows that cross UTC midnight (e.g. 23:00..01:00) with zero allocation (`OPT-02`).
      */
     fun isInsideVulnerabilityWindow(schedule: ZoneShieldScheduleRecord, now: Instant): Boolean {
         val win = effectiveWindowAt(schedule, now)
-        val zdt = now.atZone(ZoneOffset.UTC)
-        val todayBit = dayOfWeekBit(zdt.dayOfWeek)
-        val minuteOfDay = zdt.hour * 60 + zdt.minute
+        val epochSec = now.epochSecond
+        val epochDay = Math.floorDiv(epochSec, 86_400L)
+        val minuteOfDay = (Math.floorMod(epochSec, 86_400L) / 60L).toInt()
+        // 1970-01-01 was Thursday (index 3 when MON=0..SUN=6).
+        val todayIndex = Math.floorMod(epochDay + 3L, 7L).toInt()
+        val todayBit = 1 shl todayIndex
 
         val endMinute = win.startMinuteUtc + win.durationMinutes
         if ((win.dayMask and todayBit) != 0) {
@@ -89,7 +91,7 @@ object ZoneShieldEvaluator {
 
         // Check spillover from yesterday's window past UTC midnight
         if (endMinute > 1440) {
-            val yesterdayBit = dayOfWeekBit(zdt.dayOfWeek.minus(1))
+            val yesterdayBit = 1 shl ((todayIndex + 6) % 7)
             val spilloverEnd = endMinute - 1440
             if ((win.dayMask and yesterdayBit) != 0 && minuteOfDay < spilloverEnd) {
                 return true
@@ -101,13 +103,15 @@ object ZoneShieldEvaluator {
 
     /**
      * Returns the remaining [Duration] until the currently active Shield Timer vulnerability window closes,
-     * or `null` if [now] is outside the window. Guarantees finite `BREACHED` durations (`INV-ZONE-004`).
+     * or `null` if [now] is outside the window. Guarantees finite `BREACHED` durations (`INV-ZONE-004`, `OPT-02`).
      */
     fun remainingVulnerabilityDuration(schedule: ZoneShieldScheduleRecord, now: Instant): Duration? {
         val win = effectiveWindowAt(schedule, now)
-        val zdt = now.atZone(ZoneOffset.UTC)
-        val todayBit = dayOfWeekBit(zdt.dayOfWeek)
-        val secondsOfDay = zdt.hour * 3600L + zdt.minute * 60L + zdt.second.toLong()
+        val epochSec = now.epochSecond
+        val epochDay = Math.floorDiv(epochSec, 86_400L)
+        val secondsOfDay = Math.floorMod(epochSec, 86_400L)
+        val todayIndex = Math.floorMod(epochDay + 3L, 7L).toInt()
+        val todayBit = 1 shl todayIndex
         val startSec = win.startMinuteUtc * 60L
         val durationSec = win.durationMinutes * 60L
         val endSec = startSec + durationSec
@@ -125,7 +129,7 @@ object ZoneShieldEvaluator {
         }
 
         if (endSec > 86400L) {
-            val yesterdayBit = dayOfWeekBit(zdt.dayOfWeek.minus(1))
+            val yesterdayBit = 1 shl ((todayIndex + 6) % 7)
             val spilloverEndSec = endSec - 86400L
             if ((win.dayMask and yesterdayBit) != 0 && secondsOfDay < spilloverEndSec) {
                 maxRemainingSec = maxOf(maxRemainingSec, spilloverEndSec - secondsOfDay)

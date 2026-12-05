@@ -17,6 +17,7 @@ import prd.minecraft.suit.bazaar.BazaarReadGuard
 import prd.minecraft.suit.bazaar.BazaarSettlementRecord
 import prd.minecraft.suit.bazaar.SettlementKind
 import prd.minecraft.suit.bazaar.SettlementStatus
+import prd.minecraft.suit.thread.ServerSessionGuard
 
 /**
  * Server-side sgui Settlement Inbox / Trade Log UI (`/bazaar history`).
@@ -67,7 +68,12 @@ class BazaarSettlementGui private constructor(
             return
         }
         val playerUuid = viewer.uuid
-        if (!BazaarReadGuard.tryAcquireRead(playerUuid, bypassCooldown = bypassCooldown)) {
+        if (!BazaarReadGuard.tryAcquireRead(
+                playerUuid = playerUuid,
+                bypassCooldown = bypassCooldown,
+                bucket = BazaarReadGuard.ReadBucket.SETTLEMENT
+            )
+        ) {
             if (settlements.isEmpty()) {
                 viewer.sendSystemMessage(Component.literal("[Bazaar] 잠시 후 다시 시도하세요 (조회 쿨다운)."))
                 if (isOpen) close()
@@ -97,7 +103,7 @@ class BazaarSettlementGui private constructor(
                     close()
                 }
             } finally {
-                BazaarReadGuard.releaseRead(playerUuid)
+                BazaarReadGuard.releaseRead(playerUuid, BazaarReadGuard.ReadBucket.SETTLEMENT)
             }
         }
     }
@@ -111,7 +117,9 @@ class BazaarSettlementGui private constructor(
         val availableCount = totalAvailableCount
         title = Component.literal("정산함 (미수령 ${availableCount}건 | ${page + 1}/$totalPages)")
 
-        val slice = settlements.drop(page * pageSize).take(pageSize)
+        val start = page * pageSize
+        val end = minOf(start + pageSize, settlements.size)
+        val slice = if (start < end) settlements.subList(start, end) else emptyList()
         if (slice.isEmpty()) {
             setSlot(
                 22,
@@ -242,7 +250,7 @@ class BazaarSettlementGui private constructor(
                 player.sendSystemMessage(Component.literal("[Bazaar] 서버 종료 중에는 정산함을 열 수 없습니다."))
                 return
             }
-            if (!player.isAlive || player.hasDisconnected()) return
+            if (!ServerSessionGuard.isLivePlayer(player)) return
             if (BazaarCoordinator.serviceOrNull() == null) {
                 player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
                 return

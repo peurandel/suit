@@ -137,8 +137,18 @@ object ServerSessionGuard {
         isRemoved = player.isRemoved
     )
 
-    fun minecraftRuntime(server: MinecraftServer): ServerSessionRuntime<ServerPlayer> =
-        object : ServerSessionRuntime<ServerPlayer> {
+    @Volatile
+    private var cachedRuntimeServer: MinecraftServer? = null
+
+    @Volatile
+    private var cachedRuntime: ServerSessionRuntime<ServerPlayer>? = null
+
+    fun minecraftRuntime(server: MinecraftServer): ServerSessionRuntime<ServerPlayer> {
+        val current = cachedRuntime
+        if (cachedRuntimeServer === server && current != null) {
+            return current
+        }
+        val created = object : ServerSessionRuntime<ServerPlayer> {
             override fun isOnServerThread(): Boolean = server.isSameThread
 
             override fun executeOnServer(task: () -> Unit) {
@@ -151,4 +161,8 @@ object ServerSessionGuard {
             override fun activeSession(playerUuid: UUID): ServerPlayer? =
                 server.playerList.getPlayer(playerUuid)?.takeIf(::isLivePlayer)
         }
+        cachedRuntime = created
+        cachedRuntimeServer = server
+        return created
+    }
 }

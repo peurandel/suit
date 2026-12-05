@@ -11,7 +11,11 @@ data class ZoneDecision(
     val allowed: Boolean,
     val reason: String = "",
     val zone: ZoneRecord? = null
-)
+) {
+    companion object {
+        val ALLOWED = ZoneDecision(true)
+    }
+}
 
 sealed class ContainerAccessDecision {
     data class AllowFull(val zone: ZoneRecord?) : ContainerAccessDecision()
@@ -72,47 +76,98 @@ class ZonePolicyEvaluator(
         snapshotCache.snapshot()
             .zonesAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
 
+    private fun statePrecedence(state: ZoneOperationalState): Int = when (state) {
+        ZoneOperationalState.BREACHED -> 4
+        ZoneOperationalState.SHIELD_ENGAGED -> 3
+        ZoneOperationalState.DUEL_COMBAT -> 2
+        ZoneOperationalState.RESTRICTED -> 1
+        ZoneOperationalState.SAFE_HARBOR -> 0
+    }
+
+    /**
+     * Cycle-safe iterative resolution of highest-precedence operational state (`BREACHED > SHIELD_ENGAGED > DUEL_COMBAT > RESTRICTED > SAFE_HARBOR`) (`BUG-08`).
+     */
     fun effectiveOperationalState(zone: ZoneRecord, snapshot: ZoneSnapshot, now: Instant): ZoneOperationalState {
-        // Check zone's own operational state (expiring states revert to SAFE_HARBOR immediately at query time)
-        val ownState = if (zone.stateExpiresAt != null && !now.isBefore(zone.stateExpiresAt)) {
+        var best = if (zone.stateExpiresAt != null && !now.isBefore(zone.stateExpiresAt)) {
             ZoneOperationalState.SAFE_HARBOR
         } else {
             zone.operationalState
         }
+        var bestRank = statePrecedence(best)
+        var parentId = zone.parentZoneId ?: return best
+        if (bestRank == 4) return best
 
-        // Subzones inherit parent's active combat/siege state (BREACHED > SHIELD_ENGAGED > DUEL_COMBAT > RESTRICTED)
-        val parentId = zone.parentZoneId ?: return ownState
-        val parent = snapshot.zonesById[parentId] ?: return ownState
-        val parentState = effectiveOperationalState(parent, snapshot, now)
-        return when {
-            ownState == ZoneOperationalState.BREACHED || parentState == ZoneOperationalState.BREACHED -> ZoneOperationalState.BREACHED
-            ownState == ZoneOperationalState.SHIELD_ENGAGED || parentState == ZoneOperationalState.SHIELD_ENGAGED -> ZoneOperationalState.SHIELD_ENGAGED
-            ownState == ZoneOperationalState.DUEL_COMBAT || parentState == ZoneOperationalState.DUEL_COMBAT -> ZoneOperationalState.DUEL_COMBAT
-            ownState == ZoneOperationalState.RESTRICTED || parentState == ZoneOperationalState.RESTRICTED -> ZoneOperationalState.RESTRICTED
-            else -> ZoneOperationalState.SAFE_HARBOR
+        var visited: HashSet<UUID>? = null
+        var steps = 0
+        while (true) {
+            val parent = snapshot.zonesById[parentId] ?: break
+            if (steps == 0) {
+                if (parent.zoneId == zone.zoneId) break
+            } else {
+                val set = visited ?: HashSet<UUID>(4).also {
+                    it.add(zone.zoneId)
+                    it.add(zone.parentZoneId)
+                    visited = it
+                }
+                if (!set.add(parent.zoneId)) break
+            }
+            val curState = if (parent.stateExpiresAt != null && !now.isBefore(parent.stateExpiresAt)) {
+                ZoneOperationalState.SAFE_HARBOR
+            } else {
+                parent.operationalState
+            }
+            val curRank = statePrecedence(curState)
+            if (curRank > bestRank) {
+                best = curState
+                bestRank = curRank
+                if (bestRank == 4) break
+            }
+            parentId = parent.parentZoneId ?: break
+            steps++
         }
+        return best
     }
 
     /**
-     * Resolves the [ZoneStateReason] responsible for the highest-precedence active operational state across
-     * [zone] and its parent hierarchy (`C-05`).
+     * Single-pass cycle-safe resolution of [ZoneStateReason] responsible for the highest-precedence active
+     * operational state across [zone] and its parent hierarchy (`C-05`, `BUG-08`).
      */
     fun effectiveStateReason(zone: ZoneRecord, snapshot: ZoneSnapshot, now: Instant): ZoneStateReason? {
         val ownExpired = zone.stateExpiresAt != null && !now.isBefore(zone.stateExpiresAt)
-        val ownState = if (ownExpired) ZoneOperationalState.SAFE_HARBOR else zone.operationalState
-        val ownReason = if (ownExpired) null else zone.stateReason
+        var bestState = if (ownExpired) ZoneOperationalState.SAFE_HARBOR else zone.operationalState
+        var bestRank = statePrecedence(bestState)
+        var bestReason: ZoneStateReason? = if (ownExpired) null else zone.stateReason
+        var parentId = zone.parentZoneId ?: return bestReason
 
-        val parentId = zone.parentZoneId ?: return ownReason
-        val parent = snapshot.zonesById[parentId] ?: return ownReason
-        val parentState = effectiveOperationalState(parent, snapshot, now)
-        val parentReason = effectiveStateReason(parent, snapshot, now)
-
-        val effective = effectiveOperationalState(zone, snapshot, now)
-        return when {
-            parentState == effective && parentReason != null -> parentReason
-            ownState == effective -> ownReason
-            else -> parentReason ?: ownReason
+        var visited: HashSet<UUID>? = null
+        var steps = 0
+        while (true) {
+            val parent = snapshot.zonesById[parentId] ?: break
+            if (steps == 0) {
+                if (parent.zoneId == zone.zoneId) break
+            } else {
+                val set = visited ?: HashSet<UUID>(4).also {
+                    it.add(zone.zoneId)
+                    it.add(zone.parentZoneId)
+                    visited = it
+                }
+                if (!set.add(parent.zoneId)) break
+            }
+            val pExpired = parent.stateExpiresAt != null && !now.isBefore(parent.stateExpiresAt)
+            val pState = if (pExpired) ZoneOperationalState.SAFE_HARBOR else parent.operationalState
+            val pReason = if (pExpired) null else parent.stateReason
+            val pRank = statePrecedence(pState)
+            if (pRank > bestRank) {
+                bestState = pState
+                bestRank = pRank
+                bestReason = pReason
+            } else if (pRank == bestRank && pReason != null) {
+                bestReason = pReason
+            }
+            parentId = parent.parentZoneId ?: break
+            steps++
         }
+        return bestReason
     }
 
     fun resolveFlag(zone: ZoneRecord, flag: ZoneFlag, snapshot: ZoneSnapshot): Boolean {
@@ -152,12 +207,16 @@ class ZonePolicyEvaluator(
         bz: Int,
         isBreachableBlock: Boolean = false,
         isAdminBypass: Boolean = false,
-        now: Instant = Instant.now()
+        now: Instant = Instant.now(),
+        actorX: Double? = null,
+        actorY: Double? = null,
+        actorZ: Double? = null
     ): ZoneDecision {
-        if (isAdminBypass) return ZoneDecision(true)
+        if (isAdminBypass) return ZoneDecision.ALLOWED
         val snapshot = snapshotCache.snapshot()
-        val primary = snapshot.primaryZoneAt(dimensionId, bx + 0.5, by + 0.5, bz + 0.5, snapshotCache.currentVirtualMothership())
-            ?: return ZoneDecision(true)
+        val virtualFallback = snapshotCache.currentVirtualMothership()
+        val primary = snapshot.primaryZoneAt(dimensionId, bx + 0.5, by + 0.5, bz + 0.5, virtualFallback)
+            ?: return ZoneDecision.ALLOWED
 
         if (isBannedInHierarchy(actorUuid, primary, snapshot, now) != null) {
             return ZoneDecision(false, "이 구역에서 추방된 상태입니다.", primary)
@@ -205,7 +264,24 @@ class ZonePolicyEvaluator(
         return if (flagAllowed) {
             ZoneDecision(true, "flag_allow", primary)
         } else {
-            val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED) {
+            // BUG-08: Only exterior, non-friendly block strikes may emit "shield_absorbed" and drain the dome shield.
+            val canDrainShield = if (state == ZoneOperationalState.SHIELD_ENGAGED) {
+                val primaryRootId = rootZoneIdOf(primary, snapshot)
+                val primaryRoot = snapshot.zonesById[primaryRootId] ?: primary
+                val ownerGuildId = primaryRoot.ownerGuildId ?: primary.ownerGuildId
+                val friendlyToShield = (ownerGuildId != null && iffResolver.isFriendlyToGuild(actorUuid, ownerGuildId, now)) ||
+                    primaryRoot.ownerUserUuid == actorUuid
+                val insideSameDome = if (actorX != null && actorY != null && actorZ != null) {
+                    val actorPrimary = snapshot.primaryZoneAt(dimensionId, actorX, actorY, actorZ, virtualFallback)
+                    actorPrimary != null && rootZoneIdOf(actorPrimary, snapshot) == primaryRootId
+                } else {
+                    false
+                }
+                !friendlyToShield && !insideSameDome
+            } else {
+                false
+            }
+            val reason = if (canDrainShield) {
                 "shield_absorbed"
             } else {
                 "[${primary.displayName}] 구역에서는 블록을 파괴할 수 없습니다."
@@ -223,10 +299,10 @@ class ZonePolicyEvaluator(
         isAdminBypass: Boolean = false,
         now: Instant = Instant.now()
     ): ZoneDecision {
-        if (isAdminBypass) return ZoneDecision(true)
+        if (isAdminBypass) return ZoneDecision.ALLOWED
         val snapshot = snapshotCache.snapshot()
-        val zones = snapshot.zonesAt(dimensionId, bx + 0.5, by + 0.5, bz + 0.5, snapshotCache.currentVirtualMothership())
-        val primary = zones.firstOrNull() ?: return ZoneDecision(true)
+        val primary = snapshot.primaryZoneAt(dimensionId, bx + 0.5, by + 0.5, bz + 0.5, snapshotCache.currentVirtualMothership())
+            ?: return ZoneDecision.ALLOWED
 
         if (isBannedInHierarchy(actorUuid, primary, snapshot, now) != null) {
             return ZoneDecision(false, "이 구역에서 추방된 상태입니다.", primary)
@@ -272,8 +348,8 @@ class ZonePolicyEvaluator(
     ): ContainerAccessDecision {
         if (isAdminBypass) return ContainerAccessDecision.AllowFull(null)
         val snapshot = snapshotCache.snapshot()
-        val zones = snapshot.zonesAt(dimensionId, bx + 0.5, by + 0.5, bz + 0.5, snapshotCache.currentVirtualMothership())
-        val primary = zones.firstOrNull() ?: return ContainerAccessDecision.AllowFull(null)
+        val primary = snapshot.primaryZoneAt(dimensionId, bx + 0.5, by + 0.5, bz + 0.5, snapshotCache.currentVirtualMothership())
+            ?: return ContainerAccessDecision.AllowFull(null)
 
         if (isBannedInHierarchy(actorUuid, primary, snapshot, now) != null) {
             return ContainerAccessDecision.Deny("이 구역에서 추방되어 컨테이너에 접근할 수 없습니다.", primary)
@@ -351,10 +427,10 @@ class ZonePolicyEvaluator(
         isAdminBypass: Boolean = false,
         now: Instant = Instant.now()
     ): ZoneDecision {
-        if (isAdminBypass) return ZoneDecision(true)
+        if (isAdminBypass) return ZoneDecision.ALLOWED
         val snapshot = snapshotCache.snapshot()
-        val primary = snapshot.zonesAt(dimensionId, bx + 0.5, by + 0.5, bz + 0.5, snapshotCache.currentVirtualMothership())
-            .firstOrNull() ?: return ZoneDecision(true)
+        val primary = snapshot.primaryZoneAt(dimensionId, bx + 0.5, by + 0.5, bz + 0.5, snapshotCache.currentVirtualMothership())
+            ?: return ZoneDecision.ALLOWED
 
         if (isBannedInHierarchy(actorUuid, primary, snapshot, now) != null) {
             return ZoneDecision(false, "이 구역에서 추방된 상태입니다.", primary)
@@ -412,7 +488,7 @@ class ZonePolicyEvaluator(
         isAdminBypass: Boolean = false,
         now: Instant = Instant.now()
     ): ZoneDecision {
-        if (isAdminBypass) return ZoneDecision(true)
+        if (isAdminBypass) return ZoneDecision.ALLOWED
         if (attackerUuid != null && victimUuid != null && attackerUuid == victimUuid) {
             return ZoneDecision(true, "self_damage")
         }
@@ -497,7 +573,7 @@ class ZonePolicyEvaluator(
             }
         }
 
-        return ZoneDecision(true)
+        return ZoneDecision.ALLOWED
     }
 
     /**
@@ -520,8 +596,8 @@ class ZonePolicyEvaluator(
         wasAlreadyInsideZoneId: UUID? = null
     ): EntryDecision {
         val snapshot = snapshotCache.snapshot()
-        val primary = snapshot.zonesAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
-            .firstOrNull() ?: return EntryDecision.Allow(null)
+        val primary = snapshot.primaryZoneAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
+            ?: return EntryDecision.Allow(null)
 
         if (isAdminBypass) return EntryDecision.Allow(primary)
 

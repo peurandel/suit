@@ -62,6 +62,7 @@ class SuitEventBus(
 
     private data class SyncSubscription(
         val priority: Int,
+        val ignoreCancelled: Boolean,
         val handler: (ServerSyncEvent) -> Unit
     )
 
@@ -72,25 +73,35 @@ class SuitEventBus(
     fun <T : ServerSyncEvent> subscribeSync(
         eventType: Class<T>,
         priority: Int = 0,
+        ignoreCancelled: Boolean = false,
         handler: (T) -> Unit
     ) {
         val list = syncListeners.computeIfAbsent(eventType) { CopyOnWriteArrayList() }
         synchronized(list) {
-            list.add(SyncSubscription(priority) { event -> handler(event as T) })
+            list.add(SyncSubscription(priority, ignoreCancelled) { event -> handler(event as T) })
             list.sortWith(compareBy { it.priority })
         }
     }
 
     inline fun <reified T : ServerSyncEvent> subscribeSync(
         priority: Int = 0,
+        ignoreCancelled: Boolean = false,
         noinline handler: (T) -> Unit
-    ) = subscribeSync(T::class.java, priority, handler)
+    ) = subscribeSync(T::class.java, priority, ignoreCancelled, handler)
 
+    /**
+     * Dispatches [event] in ascending priority order; listeners subscribed with `ignoreCancelled = true`
+     * are skipped once a [CancellableServerEvent] is cancelled (default `false` preserves audit/monitoring observers).
+     */
     fun <T : ServerSyncEvent> postSync(event: T): T {
         val listeners = syncListeners[event.javaClass] ?: return event
+        val cancellable = event as? CancellableServerEvent
         for (sub in listeners) {
+            if (sub.ignoreCancelled && cancellable?.isCancelled == true) continue
             try {
                 sub.handler(event)
+            } catch (ex: Error) {
+                throw ex
             } catch (ex: Throwable) {
                 logger.error("Uncaught exception in SuitEventBus sync listener for {}", event.javaClass.simpleName, ex)
             }
@@ -120,6 +131,8 @@ class SuitEventBus(
                 try {
                     handler(event)
                 } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Error) {
                     throw ex
                 } catch (ex: Throwable) {
                     logger.error("Uncaught exception in SuitEventBus async listener for {}", event.javaClass.simpleName, ex)

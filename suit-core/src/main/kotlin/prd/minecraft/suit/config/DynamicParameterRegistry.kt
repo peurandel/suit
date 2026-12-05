@@ -3,6 +3,7 @@ package prd.minecraft.suit.config
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import prd.minecraft.suit.database.DatabaseHandle
+import java.math.BigDecimal
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Timestamp
@@ -30,6 +31,9 @@ data class BazaarPricingConfig(
     val storageFeeRatePerHour: Double = 0.0,
     val tradeTaxRate: Double = 0.0
 ) {
+    val storageFeeRatePerHourBd: BigDecimal = BigDecimal.valueOf(storageFeeRatePerHour)
+    val tradeTaxRateBd: BigDecimal = BigDecimal.valueOf(tradeTaxRate)
+
     init {
         require(storageFeeRatePerHour >= 0.0 && storageFeeRatePerHour.isFinite()) {
             "storageFeeRatePerHour must be finite and non-negative"
@@ -188,29 +192,32 @@ data class SystemParameterSnapshot(
  * PostgreSQL-backed dynamic system & governance parameter registry (`ADR-010`, `ADR-017`).
  */
 object DynamicParameterRegistry {
-    private val currentSnapshot = AtomicReference(SystemParameterSnapshot.DEFAULT)
-    private val cachedParametersRef = AtomicReference<List<SystemParameterRecord>>(emptyList())
+    private data class RegistryState(
+        val snapshot: SystemParameterSnapshot,
+        val parameters: List<SystemParameterRecord>
+    )
+
+    private val defaultState = RegistryState(SystemParameterSnapshot.DEFAULT, emptyList())
+    private val stateRef = AtomicReference(defaultState)
     private val snapshotRefreshMutex = Mutex()
 
-    fun snapshot(): SystemParameterSnapshot = currentSnapshot.get()
+    fun snapshot(): SystemParameterSnapshot = stateRef.get().snapshot
 
-    fun listCachedParameters(): List<SystemParameterRecord> = cachedParametersRef.get()
+    fun listCachedParameters(): List<SystemParameterRecord> = stateRef.get().parameters
 
     fun resetToDefaults() {
-        currentSnapshot.set(SystemParameterSnapshot.DEFAULT)
-        cachedParametersRef.set(emptyList())
+        stateRef.set(defaultState)
     }
 
     suspend fun loadFromDatabase(db: DatabaseHandle): SystemParameterSnapshot = snapshotRefreshMutex.withLock {
-        val rows = db.dbQuery { loadAllRows(jdbc()) }
+        val rows = db.readOnlyJdbc { conn -> loadAllRows(conn) }
         val built = buildSnapshot(rows)
-        currentSnapshot.set(built)
-        cachedParametersRef.set(rows)
+        stateRef.set(RegistryState(built, rows))
         built
     }
 
-    suspend fun listParameters(db: DatabaseHandle): List<SystemParameterRecord> = db.dbQuery {
-        loadAllRows(jdbc())
+    suspend fun listParameters(db: DatabaseHandle): List<SystemParameterRecord> = db.readOnlyJdbc { conn ->
+        loadAllRows(conn)
     }
 
     suspend fun listAuditLogs(
@@ -218,9 +225,8 @@ object DynamicParameterRegistry {
         paramKey: String? = null,
         limit: Int = 100,
         includeDevDebug: Boolean = true
-    ): List<ParameterAuditRecord> = db.dbQuery {
+    ): List<ParameterAuditRecord> = db.readOnlyJdbc { conn ->
         val boundedLimit = limit.coerceIn(1, 500)
-        val conn = jdbc()
         val sql = when {
             includeDevDebug && paramKey == null ->
                 "SELECT * FROM parameter_audit_log ORDER BY changed_at DESC, id DESC LIMIT ?"
@@ -270,6 +276,10 @@ object DynamicParameterRegistry {
     ): SystemParameterRecord = snapshotRefreshMutex.withLock {
         val (updatedRecord, allRows, nextSnapshot) = db.dbQuery {
             val conn = jdbc()
+            // Preserve global lock DAG: touch users before locking child table rows (BUG-10-D).
+            if (actorUuid != null) {
+                ensureUserRow(conn, actorUuid)
+            }
             val existing = lockParameterRow(conn, paramKey)
                 ?: throw IllegalArgumentException("Unknown system parameter: $paramKey")
 
@@ -286,10 +296,6 @@ object DynamicParameterRegistry {
                 minValue = existing.minValue,
                 maxValue = existing.maxValue
             )
-
-            if (actorUuid != null) {
-                ensureUserRow(conn, actorUuid)
-            }
 
             val updated = conn.prepareStatement(
                 """
@@ -323,8 +329,7 @@ object DynamicParameterRegistry {
             Triple(updated, latestRows, candidateSnapshot)
         }
 
-        currentSnapshot.set(nextSnapshot)
-        cachedParametersRef.set(allRows)
+        stateRef.set(RegistryState(nextSnapshot, allRows))
         updatedRecord
     }
 
@@ -346,10 +351,11 @@ object DynamicParameterRegistry {
 
         val (saved, allRows, nextSnapshot) = db.dbQuery {
             val conn = jdbc()
-            val existing = lockParameterRow(conn, paramKey)
+            // Preserve global lock DAG: touch users before locking child table rows (BUG-10-D).
             if (actorUuid != null) {
                 ensureUserRow(conn, actorUuid)
             }
+            val existing = lockParameterRow(conn, paramKey)
 
             val savedRecord = conn.prepareStatement(
                 """
@@ -401,8 +407,7 @@ object DynamicParameterRegistry {
             Triple(savedRecord, latestRows, candidateSnapshot)
         }
 
-        currentSnapshot.set(nextSnapshot)
-        cachedParametersRef.set(allRows)
+        stateRef.set(RegistryState(nextSnapshot, allRows))
         saved
     }
 

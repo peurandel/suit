@@ -200,6 +200,29 @@ class DatabaseHandle private constructor(
         }
     }
 
+    /**
+     * Executes a single read-only JDBC query on Dispatchers.IO without Exposed BEGIN/COMMIT round-trips (`OPT-04`, `INV-THR-001`).
+     */
+    suspend fun <T> readOnlyJdbc(block: (Connection) -> T): T {
+        ServerSessionGuard.checkNotOnBoundServerThread("DatabaseHandle.readOnlyJdbc")
+        return withContext(Dispatchers.IO) {
+            check(isOpen) { "DatabaseHandle is closed" }
+            dataSource.connection.use { conn ->
+                val prevAutoCommit = conn.autoCommit
+                if (!prevAutoCommit) {
+                    conn.autoCommit = true
+                }
+                try {
+                    block(conn)
+                } finally {
+                    if (!prevAutoCommit && !conn.isClosed) {
+                        conn.autoCommit = false
+                    }
+                }
+            }
+        }
+    }
+
     override fun close() {
         if (open.compareAndSet(true, false)) {
             dataSource.close()
@@ -222,6 +245,10 @@ class DatabaseHandle private constructor(
                 poolName = "suit-pg-pool"
                 isAutoCommit = false
                 connectionTimeout = 10_000L
+                keepaliveTime = 300_000L
+                leakDetectionThreshold = 60_000L
+                addDataSourceProperty("reWriteBatchedInserts", "true")
+                addDataSourceProperty("tcpKeepAlive", "true")
                 addDataSourceProperty("connectTimeout", "10")
                 addDataSourceProperty("socketTimeout", "30")
                 addDataSourceProperty("options", "-c statement_timeout=25000")

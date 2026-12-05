@@ -27,8 +27,22 @@ object LazyStorageFeeCalculator {
     ): StorageFeeResult {
         require(grossProceeds >= 0L) { "grossProceeds must be non-negative" }
         require(feeRatePerHour >= 0.0 && feeRatePerHour.isFinite()) { "feeRatePerHour must be finite and non-negative" }
-
         if (grossProceeds == 0L || feeRatePerHour == 0.0) {
+            return StorageFeeResult(grossProceeds, 0L, grossProceeds)
+        }
+        return calculate(grossProceeds, createdAt, filledAt, BigDecimal.valueOf(feeRatePerHour))
+    }
+
+    fun calculate(
+        grossProceeds: Long,
+        createdAt: Instant,
+        filledAt: Instant,
+        feeRatePerHourBd: BigDecimal
+    ): StorageFeeResult {
+        require(grossProceeds >= 0L) { "grossProceeds must be non-negative" }
+        require(feeRatePerHourBd >= BigDecimal.ZERO) { "feeRatePerHour must be non-negative" }
+
+        if (grossProceeds == 0L || feeRatePerHourBd.signum() == 0) {
             return StorageFeeResult(grossProceeds, 0L, grossProceeds)
         }
 
@@ -39,7 +53,7 @@ object LazyStorageFeeCalculator {
 
         val grossBd = BigDecimal.valueOf(grossProceeds)
         val exactFee = grossBd
-            .multiply(BigDecimal.valueOf(feeRatePerHour))
+            .multiply(feeRatePerHourBd)
             .multiply(BigDecimal.valueOf(elapsedMillis))
             .divide(MILLIS_PER_HOUR_BD, 0, RoundingMode.CEILING)
 

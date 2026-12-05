@@ -76,6 +76,10 @@ data class DatabaseConfig(
             val user = env["SUIT_DB_USER"]?.takeIf { it.isNotBlank() }
             val password = env["SUIT_DB_PASSWORD"]?.takeIf { it.isNotBlank() }
             val schema = env["SUIT_DB_SCHEMA"]?.trim()?.takeIf { it.isNotEmpty() }
+            val maxPoolSize = env["SUIT_DB_MAX_POOL_SIZE"]?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                raw.toIntOrNull()?.takeIf { it > 0 }
+                    ?: throw IllegalArgumentException("Invalid SUIT_DB_MAX_POOL_SIZE '$raw'; expected a positive integer")
+            } ?: 10
 
             if (mode == SuitEnvironmentMode.PROD) {
                 val missing = buildList {
@@ -93,6 +97,7 @@ data class DatabaseConfig(
                     username = user!!,
                     password = password!!,
                     schema = schema,
+                    maxPoolSize = maxPoolSize,
                     mode = SuitEnvironmentMode.PROD
                 )
             }
@@ -105,6 +110,7 @@ data class DatabaseConfig(
                 username = user ?: DEFAULT_DEV_USER,
                 password = password,
                 schema = schema,
+                maxPoolSize = maxPoolSize,
                 mode = SuitEnvironmentMode.DEV
             )
         }

@@ -42,7 +42,7 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JA
 | **Language / Runtime** | Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`), Java `25`, Gradle `9.8.2` |
 | **Database** | PostgreSQL `16`, Exposed ORM `1.6.1`, Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` 5종 + 롤백 SQL + 레거시 `V8.4` 브릿지), HikariCP `6.2.1` (`:suit-core` JiJ 12개 공유 런타임 JAR 번들 & `verifyCoreJarInJar` 검증) |
 | **Server UI & Items** | `polymer-core` `0.18.7+26.3`, `sgui` `2.2.1+26.3` |
-| **Testing & Packaging** | JUnit `6.1.3` (47개 스위트 `198/198` 통과, `39/39 INV-* VERIFIED`) · `assembleModules` & `verifyModuleJars` (8개 독립 JAR, 0 split packages) |
+| **Testing & Packaging** | JUnit `6.1.3` (49개 스위트 `218/218` 통과, `39/39 INV-* VERIFIED`) · `assembleModules` & `verifyModuleJars` (8개 독립 JAR, 0 split packages) |
 
 ---
 

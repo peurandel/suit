@@ -689,7 +689,7 @@ class SuitArmoryService(
         val confirmed = conn.prepareStatement(
             """
             UPDATE armory_deliveries
-            SET delivery_status = 'DELIVERED', delivered_at = ?
+            SET delivery_status = 'DELIVERED', delivery_token = NULL, delivered_at = ?
             WHERE delivery_id = ? AND delivery_status = 'DELIVERING' AND delivery_token = ?
             """.trimIndent()
         ).use { stmt ->
@@ -815,14 +815,14 @@ class SuitArmoryService(
                 val sql = if (cutoff != null) {
                     """
                     UPDATE armory_deliveries
-                    SET delivery_status = 'DELIVERED', delivered_at = ?
+                    SET delivery_status = 'DELIVERED', delivery_token = NULL, delivered_at = ?
                     WHERE delivery_id = ? AND delivery_status = 'DELIVERING'
                       AND delivery_reserved_at IS NOT NULL AND delivery_reserved_at < ?
                     """.trimIndent()
                 } else {
                     """
                     UPDATE armory_deliveries
-                    SET delivery_status = 'DELIVERED', delivered_at = ?
+                    SET delivery_status = 'DELIVERED', delivery_token = NULL, delivered_at = ?
                     WHERE delivery_id = ? AND delivery_status = 'DELIVERING'
                     """.trimIndent()
                 }
@@ -928,7 +928,7 @@ class SuitArmoryService(
         val updated = conn.prepareStatement(
             """
             UPDATE armory_deliveries
-            SET delivery_status = 'DELIVERED', delivered_at = ?
+            SET delivery_status = 'DELIVERED', delivery_token = NULL, delivered_at = ?
             WHERE delivery_id = ? AND delivery_status = 'DELIVERING'
             """.trimIndent()
         ).use { stmt ->

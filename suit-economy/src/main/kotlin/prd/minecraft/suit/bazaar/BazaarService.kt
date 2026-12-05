@@ -35,16 +35,21 @@ class BazaarService(
         const val MAX_STALE_MINUTES: Long = 525_600L
 
         /**
-         * Computes trade tax using [BigDecimal] + [RoundingMode.CEILING] (`M-8`) so any positive
-         * trade under a positive tax rate pays at least 1 coin, closing 0%-tax penny-trade evasion
-         * while keeping exact multiples (e.g., 15,000 * 0.02 = 300) unchanged.
+         * Computes trade tax using [BigDecimal] + [RoundingMode.CEILING] (`M-8`, `BUG-07`) with overflow-safe
+         * saturation to [grossProceeds] so misconfigured rates `>= 1.0` can never wrap `toLong()` into 0% tax.
          */
         fun computeTradeTax(grossProceeds: Long, tradeTaxRate: Double): Long {
             if (grossProceeds <= 0L || tradeTaxRate <= 0.0 || !tradeTaxRate.isFinite()) return 0L
-            val exact = BigDecimal.valueOf(grossProceeds)
-                .multiply(BigDecimal.valueOf(tradeTaxRate))
-            return exact.setScale(0, RoundingMode.CEILING).toLong()
-                .coerceIn(0L, grossProceeds)
+            if (tradeTaxRate >= 1.0) return grossProceeds
+            return computeTradeTax(grossProceeds, BigDecimal.valueOf(tradeTaxRate))
+        }
+
+        fun computeTradeTax(grossProceeds: Long, tradeTaxRateBd: BigDecimal): Long {
+            if (grossProceeds <= 0L || tradeTaxRateBd.signum() <= 0) return 0L
+            if (tradeTaxRateBd >= BigDecimal.ONE) return grossProceeds
+            val grossBd = BigDecimal.valueOf(grossProceeds)
+            val rounded = grossBd.multiply(tradeTaxRateBd).setScale(0, RoundingMode.CEILING)
+            return if (rounded >= grossBd) grossProceeds else rounded.toLong().coerceIn(0L, grossProceeds)
         }
     }
 
@@ -53,26 +58,30 @@ class BazaarService(
         displayName: String,
         category: String = "GENERAL",
         active: Boolean = true
-    ) = db.dbQuery {
-        require(itemId.isNotBlank() && itemId.length <= 128) { "itemId must be 1..128 characters" }
-        require(displayName.isNotBlank() && displayName.length <= 128) { "displayName must be 1..128 characters" }
-        require(category.isNotBlank() && category.length <= 64) { "category must be 1..64 characters" }
-        val conn = jdbc()
-        val sql = """
-            INSERT INTO bazaar_items (item_id, display_name, category, active)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT (item_id) DO UPDATE
-                SET display_name = EXCLUDED.display_name,
-                    category = EXCLUDED.category,
-                    active = EXCLUDED.active
-        """.trimIndent()
-        conn.prepareStatement(sql).use { stmt ->
-            stmt.setString(1, itemId)
-            stmt.setString(2, displayName)
-            stmt.setString(3, category)
-            stmt.setBoolean(4, active)
-            stmt.executeUpdate()
+    ) {
+        db.dbQuery {
+            require(itemId.isNotBlank() && itemId.length <= 128) { "itemId must be 1..128 characters" }
+            require(displayName.isNotBlank() && displayName.length <= 128) { "displayName must be 1..128 characters" }
+            require(category.isNotBlank() && category.length <= 64) { "category must be 1..64 characters" }
+            val conn = jdbc()
+            val sql = """
+                INSERT INTO bazaar_items (item_id, display_name, category, active)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (item_id) DO UPDATE
+                    SET display_name = EXCLUDED.display_name,
+                        category = EXCLUDED.category,
+                        active = EXCLUDED.active
+            """.trimIndent()
+            conn.prepareStatement(sql).use { stmt ->
+                stmt.setString(1, itemId)
+                stmt.setString(2, displayName)
+                stmt.setString(3, category)
+                stmt.setBoolean(4, active)
+                stmt.executeUpdate()
+            }
         }
+        BazaarReadGuard.invalidateActiveItemCache(itemId)
+        BazaarReadGuard.invalidateMarketCache()
     }
 
     suspend fun creditBalance(userUuid: UUID, amount: Long): Long = db.dbQuery {
@@ -84,8 +93,7 @@ class BazaarService(
         updated
     }
 
-    suspend fun getBalance(userUuid: UUID): Long = db.dbQuery {
-        val conn = jdbc()
+    suspend fun getBalance(userUuid: UUID): Long = db.readOnlyJdbc { conn ->
         conn.prepareStatement("SELECT balance FROM users WHERE uuid = ?").use { stmt ->
             stmt.setObject(1, userUuid)
             stmt.executeQuery().use { rs ->
@@ -250,9 +258,9 @@ class BazaarService(
                     grossProceeds = grossProceeds,
                     createdAt = order.createdAt,
                     filledAt = fillTime,
-                    feeRatePerHour = activePricing.storageFeeRatePerHour
+                    feeRatePerHourBd = activePricing.storageFeeRatePerHourBd
                 )
-                val rawTradeTax = computeTradeTax(grossProceeds, activePricing.tradeTaxRate)
+                val rawTradeTax = computeTradeTax(grossProceeds, activePricing.tradeTaxRateBd)
                 val effectiveTax = rawTradeTax.coerceAtMost(grossProceeds - feeResult.storageFee)
                 val netProceeds = grossProceeds - feeResult.storageFee - effectiveTax
 
@@ -403,7 +411,7 @@ class BazaarService(
 
                 val fillQty = minOf(remainingToSell, orderRemaining)
                 val totalPrice = Math.multiplyExact(fillQty.toLong(), order.unitPrice)
-                val tradeTax = computeTradeTax(totalPrice, activePricing.tradeTaxRate)
+                val tradeTax = computeTradeTax(totalPrice, activePricing.tradeTaxRateBd)
                 val netEarned = totalPrice - tradeTax
 
                 val newFilled = order.filledAmount + fillQty
@@ -769,6 +777,167 @@ class BazaarService(
     }
 
     /**
+     * Atomically reserves a batch of AVAILABLE ITEM settlements for [ownerUuid] in one transaction (`OPT-04`, `INV-CNC-003 ~ 004`).
+     */
+    suspend fun reserveItemSettlementsBatch(
+        ownerUuid: UUID,
+        settlementIds: List<Long>
+    ): List<ItemReservation> {
+        val uniqueIds = settlementIds.distinct()
+        if (uniqueIds.isEmpty()) return emptyList()
+        return db.dbQuery {
+            val conn = jdbc()
+            val idArray = conn.createArrayOf("bigint", uniqueIds.toTypedArray())
+            val rows = conn.prepareStatement(
+                """
+                SELECT id, item_id, item_amount
+                FROM bazaar_settlements
+                WHERE id = ANY(?) AND owner_uuid = ? AND kind = 'ITEM' AND status = 'AVAILABLE'
+                ORDER BY id ASC
+                FOR UPDATE
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setArray(1, idArray)
+                stmt.setObject(2, ownerUuid)
+                stmt.executeQuery().use { rs ->
+                    buildList {
+                        while (rs.next()) {
+                            add(Triple(rs.getLong("id"), rs.getString("item_id"), rs.getInt("item_amount")))
+                        }
+                    }
+                }
+            }
+            if (rows.isEmpty()) return@dbQuery emptyList()
+
+            val now = Timestamp.from(clock.instant())
+            val reservations = ArrayList<ItemReservation>(rows.size)
+            conn.prepareStatement(
+                """
+                UPDATE bazaar_settlements
+                SET status = 'DELIVERING', delivery_token = ?, reserved_at = ?
+                WHERE id = ? AND status = 'AVAILABLE'
+                """.trimIndent()
+            ).use { stmt ->
+                for ((id, itemId, itemAmount) in rows) {
+                    val token = UUID.randomUUID()
+                    stmt.setObject(1, token)
+                    stmt.setTimestamp(2, now)
+                    stmt.setLong(3, id)
+                    stmt.addBatch()
+                    reservations.add(ItemReservation(id, ownerUuid, itemId, itemAmount, token))
+                }
+                stmt.executeBatch()
+            }
+            reservations
+        }
+    }
+
+    /**
+     * Atomically finalizes a batch of DELIVERING item settlements (`settlementId, deliveryToken, deliveredQuantity`)
+     * in canonical `id ASC` lock order (`OPT-04`, `INV-CNC-003`, `INV-CONS-006`).
+     */
+    suspend fun finishItemDeliveriesBatch(
+        completions: List<Triple<Long, UUID, Int>>
+    ): List<DeliveryCompletionResult> {
+        if (completions.isEmpty()) return emptyList()
+        val ordered = completions.sortedBy { it.first }
+        return db.dbQuery {
+            val conn = jdbc()
+            val now = Timestamp.from(clock.instant())
+            val results = ArrayList<DeliveryCompletionResult>(ordered.size)
+
+            val selectSql = """
+                SELECT owner_uuid, item_id, item_amount, reason, order_id, trade_id
+                FROM bazaar_settlements
+                WHERE id = ? AND kind = 'ITEM' AND status = 'DELIVERING' AND delivery_token = ?
+                FOR UPDATE
+            """.trimIndent()
+            val releaseSql = """
+                UPDATE bazaar_settlements
+                SET status = 'AVAILABLE', delivery_token = NULL, reserved_at = NULL
+                WHERE id = ? AND status = 'DELIVERING' AND delivery_token = ?
+            """.trimIndent()
+            val deliverSql = """
+                UPDATE bazaar_settlements
+                SET item_amount = ?, status = 'DELIVERED', delivered_at = ?
+                WHERE id = ? AND status = 'DELIVERING' AND delivery_token = ?
+            """.trimIndent()
+
+            conn.prepareStatement(selectSql).use { selectStmt ->
+                conn.prepareStatement(releaseSql).use { releaseStmt ->
+                    conn.prepareStatement(deliverSql).use { deliverStmt ->
+                        var releaseBatched = 0
+                        var deliverBatched = 0
+                        for ((settlementId, deliveryToken, deliveredQuantity) in ordered) {
+                            require(deliveredQuantity >= 0) { "deliveredQuantity must be non-negative" }
+                            selectStmt.setLong(1, settlementId)
+                            selectStmt.setObject(2, deliveryToken)
+                            val row = selectStmt.executeQuery().use { rs ->
+                                if (!rs.next()) {
+                                    null
+                                } else {
+                                    listOf(
+                                        rs.getObject("owner_uuid", UUID::class.java),
+                                        rs.getString("item_id"),
+                                        rs.getInt("item_amount"),
+                                        SettlementReason.valueOf(rs.getString("reason")),
+                                        rs.getObject("order_id")?.let { (it as Number).toLong() },
+                                        rs.getObject("trade_id")?.let { (it as Number).toLong() }
+                                    )
+                                }
+                            } ?: continue
+
+                            val ownerUuid = row[0] as UUID
+                            val itemId = row[1] as String
+                            val itemAmount = row[2] as Int
+                            val reason = row[3] as SettlementReason
+                            val orderId = row[4] as Long?
+                            val tradeId = row[5] as Long?
+
+                            require(deliveredQuantity <= itemAmount) {
+                                "deliveredQuantity ($deliveredQuantity) exceeds reserved itemAmount ($itemAmount)"
+                            }
+                            if (deliveredQuantity == 0) {
+                                releaseStmt.setLong(1, settlementId)
+                                releaseStmt.setObject(2, deliveryToken)
+                                releaseStmt.addBatch()
+                                releaseBatched++
+                                results.add(DeliveryCompletionResult(settlementId, 0, null, releasedToAvailable = true))
+                            } else {
+                                deliverStmt.setInt(1, deliveredQuantity)
+                                deliverStmt.setTimestamp(2, now)
+                                deliverStmt.setLong(3, settlementId)
+                                deliverStmt.setObject(4, deliveryToken)
+                                deliverStmt.addBatch()
+                                deliverBatched++
+                                val remainder = itemAmount - deliveredQuantity
+                                val remainderId = if (remainder > 0) {
+                                    insertItemSettlement(
+                                        conn = conn,
+                                        ownerUuid = ownerUuid,
+                                        reason = reason,
+                                        itemId = itemId,
+                                        quantity = remainder,
+                                        orderId = orderId,
+                                        tradeId = tradeId,
+                                        parentSettlementId = settlementId
+                                    )
+                                } else {
+                                    null
+                                }
+                                results.add(DeliveryCompletionResult(settlementId, deliveredQuantity, remainderId, releasedToAvailable = false))
+                            }
+                        }
+                        if (releaseBatched > 0) releaseStmt.executeBatch()
+                        if (deliverBatched > 0) deliverStmt.executeBatch()
+                    }
+                }
+            }
+            results
+        }
+    }
+
+    /**
      * Preserves undelivered items from an instant buy/sell capacity race as an AVAILABLE settlement (INV-INST-004).
      * Auto-ensures the `users` row exists (`H-8`) so fallback storage never fails on a missing user FK.
      */
@@ -798,8 +967,8 @@ class BazaarService(
     /**
      * Read-only pre-flight check verifying [itemId] is currently registered and active in `bazaar_items` (`H-8`).
      */
-    suspend fun isActiveItem(itemId: String): Boolean = db.dbQuery {
-        jdbc().prepareStatement("SELECT active FROM bazaar_items WHERE item_id = ?").use { stmt ->
+    suspend fun isActiveItem(itemId: String): Boolean = db.readOnlyJdbc { conn ->
+        conn.prepareStatement("SELECT active FROM bazaar_items WHERE item_id = ?").use { stmt ->
             stmt.setString(1, itemId)
             stmt.executeQuery().use { rs ->
                 rs.next() && rs.getBoolean("active")
@@ -814,7 +983,7 @@ class BazaarService(
     suspend fun findStaleDeliveries(
         olderThanMinutes: Long = 5L,
         limit: Int = 200
-    ): List<BazaarSettlementRecord> = db.dbQuery {
+    ): List<BazaarSettlementRecord> = db.readOnlyJdbc { conn ->
         require(olderThanMinutes in 0L..MAX_STALE_MINUTES) {
             "olderThanMinutes must be in 0..$MAX_STALE_MINUTES"
         }
@@ -827,7 +996,7 @@ class BazaarService(
             ORDER BY reserved_at ASC, id ASC
             LIMIT ?
         """.trimIndent()
-        jdbc().prepareStatement(sql).use { stmt ->
+        conn.prepareStatement(sql).use { stmt ->
             stmt.setTimestamp(1, cutoff)
             stmt.setInt(2, safeLimit)
             stmt.executeQuery().use { rs ->
@@ -885,8 +1054,8 @@ class BazaarService(
         }
     }
 
-    suspend fun getOrder(orderId: Long): BazaarOrderRecord? = db.dbQuery {
-        jdbc().prepareStatement("SELECT * FROM bazaar_orders WHERE id = ?").use { stmt ->
+    suspend fun getOrder(orderId: Long): BazaarOrderRecord? = db.readOnlyJdbc { conn ->
+        conn.prepareStatement("SELECT * FROM bazaar_orders WHERE id = ?").use { stmt ->
             stmt.setLong(1, orderId)
             stmt.executeQuery().use { rs ->
                 if (rs.next()) rs.toOrderRecord() else null
@@ -894,8 +1063,8 @@ class BazaarService(
         }
     }
 
-    suspend fun getEscrowForOrder(orderId: Long): BazaarEscrowRecord? = db.dbQuery {
-        jdbc().prepareStatement("SELECT * FROM bazaar_escrow_ledger WHERE order_id = ?").use { stmt ->
+    suspend fun getEscrowForOrder(orderId: Long): BazaarEscrowRecord? = db.readOnlyJdbc { conn ->
+        conn.prepareStatement("SELECT * FROM bazaar_escrow_ledger WHERE order_id = ?").use { stmt ->
             stmt.setLong(1, orderId)
             stmt.executeQuery().use { rs ->
                 if (!rs.next()) null else BazaarEscrowRecord(
@@ -911,8 +1080,8 @@ class BazaarService(
         }
     }
 
-    suspend fun listActiveItems(): List<BazaarItemRecord> = db.dbQuery {
-        jdbc().prepareStatement(
+    suspend fun listActiveItems(): List<BazaarItemRecord> = db.readOnlyJdbc { conn ->
+        conn.prepareStatement(
             "SELECT item_id, display_name, category, active FROM bazaar_items WHERE active = TRUE ORDER BY category ASC, display_name ASC, item_id ASC"
         ).use { stmt ->
             stmt.executeQuery().use { rs ->
@@ -932,7 +1101,54 @@ class BazaarService(
         }
     }
 
-    suspend fun getOrderBookSummary(itemId: String): OrderBookSummary = db.dbQuery {
+    /**
+     * Single read-only `LEFT JOIN + GROUP BY` market catalog query (`OPT-04`), replacing the
+     * two separate `listActiveItems()` + `getAllOrderBookSummaries()` transactions.
+     */
+    suspend fun listActiveItemsWithOrderBookSummaries(): List<Pair<BazaarItemRecord, OrderBookSummary>> =
+        db.readOnlyJdbc { conn ->
+            val sql = """
+                SELECT
+                    bi.item_id,
+                    bi.display_name,
+                    bi.category,
+                    bi.active,
+                    MAX(CASE WHEN bo.side = 'BUY' THEN bo.unit_price END) AS best_buy_price,
+                    MIN(CASE WHEN bo.side = 'SELL' THEN bo.unit_price END) AS best_sell_price,
+                    COALESCE(SUM(CASE WHEN bo.side = 'BUY' THEN (bo.initial_amount - bo.filled_amount) ELSE 0 END), 0) AS total_buy_volume,
+                    COALESCE(SUM(CASE WHEN bo.side = 'SELL' THEN (bo.initial_amount - bo.filled_amount) ELSE 0 END), 0) AS total_sell_volume
+                FROM bazaar_items bi
+                LEFT JOIN bazaar_orders bo ON bo.item_id = bi.item_id AND bo.status = 'ACTIVE'
+                WHERE bi.active = TRUE
+                GROUP BY bi.item_id, bi.display_name, bi.category, bi.active
+                ORDER BY bi.category ASC, bi.display_name ASC, bi.item_id ASC
+            """.trimIndent()
+            conn.prepareStatement(sql).use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    buildList {
+                        while (rs.next()) {
+                            val itemId = rs.getString("item_id")
+                            val item = BazaarItemRecord(
+                                itemId = itemId,
+                                displayName = rs.getString("display_name"),
+                                category = rs.getString("category"),
+                                active = rs.getBoolean("active")
+                            )
+                            val summary = OrderBookSummary(
+                                itemId = itemId,
+                                bestBuyPrice = rs.getObject("best_buy_price")?.let { (it as Number).toLong() },
+                                bestSellPrice = rs.getObject("best_sell_price")?.let { (it as Number).toLong() },
+                                totalBuyVolume = rs.getLong("total_buy_volume"),
+                                totalSellVolume = rs.getLong("total_sell_volume")
+                            )
+                            add(item to summary)
+                        }
+                    }
+                }
+            }
+        }
+
+    suspend fun getOrderBookSummary(itemId: String): OrderBookSummary = db.readOnlyJdbc { conn ->
         val sql = """
             SELECT
                 MAX(CASE WHEN side = 'BUY' THEN unit_price END) AS best_buy_price,
@@ -942,7 +1158,7 @@ class BazaarService(
             FROM bazaar_orders
             WHERE item_id = ? AND status = 'ACTIVE'
         """.trimIndent()
-        jdbc().prepareStatement(sql).use { stmt ->
+        conn.prepareStatement(sql).use { stmt ->
             stmt.setString(1, itemId)
             stmt.executeQuery().use { rs ->
                 if (!rs.next()) {
@@ -966,7 +1182,7 @@ class BazaarService(
     /**
      * Batched single-query order book summary for all active items (`M-8`, eliminates N+1 GUI queries).
      */
-    suspend fun getAllOrderBookSummaries(): Map<String, OrderBookSummary> = db.dbQuery {
+    suspend fun getAllOrderBookSummaries(): Map<String, OrderBookSummary> = db.readOnlyJdbc { conn ->
         val sql = """
             SELECT
                 item_id,
@@ -978,7 +1194,7 @@ class BazaarService(
             WHERE status = 'ACTIVE'
             GROUP BY item_id
         """.trimIndent()
-        jdbc().prepareStatement(sql).use { stmt ->
+        conn.prepareStatement(sql).use { stmt ->
             stmt.executeQuery().use { rs ->
                 buildMap {
                     while (rs.next()) {
@@ -1001,8 +1217,8 @@ class BazaarService(
         }
     }
 
-    suspend fun getSettlementById(ownerUuid: UUID, settlementId: Long): BazaarSettlementRecord? = db.dbQuery {
-        jdbc().prepareStatement(
+    suspend fun getSettlementById(ownerUuid: UUID, settlementId: Long): BazaarSettlementRecord? = db.readOnlyJdbc { conn ->
+        conn.prepareStatement(
             "SELECT * FROM bazaar_settlements WHERE id = ? AND owner_uuid = ?"
         ).use { stmt ->
             stmt.setLong(1, settlementId)

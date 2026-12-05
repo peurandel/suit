@@ -203,14 +203,27 @@ val verifyModuleJars = tasks.register("verifyModuleJars") {
                     }
                 }
 
-                // 5. Enforce forbidden cross-module dependency rules in fabric.mod.json
+                // 5. Enforce 3-tier DAG module dependency rules across all 8 standalone modules in fabric.mod.json
+                val allowedInternalDeps: Map<String, Set<String>> = mapOf(
+                    "suit-core" to emptySet(),
+                    "suit-social" to setOf("suit-core"),
+                    "suit-zone" to setOf("suit-core", "suit-social"),
+                    "suit-combat" to setOf("suit-core", "suit-social", "suit-zone"),
+                    "suit-economy" to setOf("suit-core"),
+                    "suit-vessel-core" to setOf("suit-core", "suit-social", "suit-zone"),
+                    "suit-mothership" to setOf("suit-core", "suit-social", "suit-zone", "suit-vessel-core"),
+                    "suit-exosuit" to setOf("suit-core", "suit-social", "suit-zone", "suit-combat")
+                )
                 @Suppress("UNCHECKED_CAST")
                 val depends = (modJson["depends"] as? Map<String, Any?>)?.keys ?: emptySet()
-                if (modName == "suit-economy" && ("suit-exosuit" in depends || "suit-social" in depends || "suit-zone" in depends)) {
-                    throw GradleException("${jarFile.name}: suit-economy must not depend on exosuit/social/zone (depends=$depends)")
-                }
-                if (modName == "suit-exosuit" && "suit-economy" in depends) {
-                    throw GradleException("${jarFile.name}: suit-exosuit must not depend on suit-economy (depends=$depends)")
+                val internalDepends = depends.filter { it in expectedModules }.toSet()
+                val allowed = allowedInternalDeps[modName]
+                    ?: throw GradleException("${jarFile.name}: no DAG dependency rule registered for '$modName'")
+                val forbidden = internalDepends - allowed
+                if (forbidden.isNotEmpty()) {
+                    throw GradleException(
+                        "${jarFile.name}: forbidden internal dependency(ies) $forbidden (allowed=$allowed, actual=$internalDepends)"
+                    )
                 }
 
                 // 6. Track all .class files and packages to guarantee ZERO duplicate classes and ZERO split packages
