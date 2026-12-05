@@ -50,7 +50,14 @@ data class ResearchNodeRecord(
     val createdAt: Instant,
     val updatedAt: Instant
 ) {
-    fun maxDonationPoints(): Long = floor(requiredPoints.toDouble() * maxDonationRatio).toLong().coerceAtLeast(0L)
+    fun maxDonationPoints(): Long {
+        if (requiredPoints <= 0L || !maxDonationRatio.isFinite() || maxDonationRatio <= 0.0) return 0L
+        val ratio = java.math.BigDecimal.valueOf(maxDonationRatio.coerceAtMost(1.0))
+        val raw = java.math.BigDecimal.valueOf(requiredPoints)
+            .multiply(ratio)
+            .setScale(0, java.math.RoundingMode.FLOOR)
+        return raw.toLong().coerceIn(0L, requiredPoints)
+    }
 
     fun remainingDonationAllowance(): Long = (maxDonationPoints() - donationPointsApplied).coerceAtLeast(0L)
 

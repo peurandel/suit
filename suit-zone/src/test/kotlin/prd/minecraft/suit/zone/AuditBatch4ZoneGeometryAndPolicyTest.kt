@@ -90,6 +90,43 @@ class AuditBatch4ZoneGeometryAndPolicyTest {
             maxY = 100
         )
         assertTrue(lShape.fullyContains(validSubTriangle))
+
+        // AUD-50: Self-intersecting bowtie polygon and zero-area collinear polygon must be rejected
+        assertThrows(IllegalArgumentException::class.java) {
+            ZoneBounds.Polygon2DWithY(
+                listOf(Point2D(0.0, 0.0), Point2D(10.0, 10.0), Point2D(10.0, 0.0), Point2D(0.0, 10.0)),
+                minY = 0,
+                maxY = 100
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ZoneBounds.Polygon2DWithY(
+                listOf(Point2D(0.0, 0.0), Point2D(5.0, 0.0), Point2D(10.0, 0.0)),
+                minY = 0,
+                maxY = 100
+            )
+        }
+
+        // AUD-50: Child sharing parent's notch boundary vertices so parent's edge midpoint falls strictly inside child
+        val narrowSlitParent = ZoneBounds.Polygon2DWithY(
+            listOf(
+                Point2D(0.0, 0.0),
+                Point2D(20.0, 0.0),
+                Point2D(20.0, 20.0),
+                Point2D(10.0, 20.0),
+                Point2D(10.0, 10.0),
+                Point2D(10.0, 20.0).let { Point2D(9.5, 20.0) },
+                Point2D(0.0, 20.0)
+            ),
+            minY = 0,
+            maxY = 100
+        )
+        val slitSpanningChild = ZoneBounds.Polygon2DWithY(
+            listOf(Point2D(5.0, 10.0), Point2D(15.0, 10.0), Point2D(15.0, 20.0), Point2D(5.0, 20.0)),
+            minY = 0,
+            maxY = 100
+        )
+        assertFalse(narrowSlitParent.fullyContains(slitSpanningChild))
     }
 
     @Test

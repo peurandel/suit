@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.time.Instant
 import java.util.Collections
@@ -51,12 +52,15 @@ data class ZoneSnapshot(
     // O-08: Precomputed Comparator reused across all lookups (zero per-lookup Comparator allocation).
     private val cachedComparator: Comparator<ZoneRecord> = zoneComparator(depthByZoneId)
 
+    // AUD-66: Nested Map<zoneId, Map<userUuid, ZoneBanRecord>> avoids allocating a Pair<UUID, UUID> on every activeBan() lookup.
+    private val bansByZone: Map<UUID, Map<UUID, ZoneBanRecord>> = buildBansByZone(bansByZoneAndUser)
+
     fun zoneByKey(key: String): ZoneRecord? = zonesByKey[key.lowercase()]
 
     fun hierarchyDepth(zoneId: UUID): Int = depthByZoneId[zoneId] ?: 0
 
     fun activeBan(zoneId: UUID, userUuid: UUID, now: Instant): ZoneBanRecord? =
-        bansByZoneAndUser[zoneId to userUuid]?.takeIf { it.isActiveAt(now) }
+        bansByZone[zoneId]?.get(userUuid)?.takeIf { it.isActiveAt(now) }
 
     fun leasesForZone(zoneId: UUID): List<ZoneLeaseRecord> = leasesByZone[zoneId].orEmpty()
 
@@ -277,6 +281,21 @@ data class ZoneSnapshot(
             )
             cachedVirtualEntry = cfg to built
             return built
+        }
+
+        private fun buildBansByZone(
+            bansByZoneAndUser: Map<Pair<UUID, UUID>, ZoneBanRecord>
+        ): Map<UUID, Map<UUID, ZoneBanRecord>> {
+            if (bansByZoneAndUser.isEmpty()) return emptyMap()
+            val byZone = HashMap<UUID, HashMap<UUID, ZoneBanRecord>>()
+            for ((key, ban) in bansByZoneAndUser) {
+                byZone.computeIfAbsent(key.first) { HashMap() }[key.second] = ban
+            }
+            val result = HashMap<UUID, Map<UUID, ZoneBanRecord>>(byZone.size)
+            for ((zoneId, users) in byZone) {
+                result[zoneId] = Collections.unmodifiableMap(users)
+            }
+            return Collections.unmodifiableMap(result)
         }
 
         private fun extractShieldRootZones(
@@ -538,8 +557,7 @@ class ZoneSnapshotCache {
             val versionAtStart = requestedVersion.get()
             refreshDbQueryCount.incrementAndGet()
             val loaded = db.dbQuery {
-                val jdbc = connection.connection as Connection
-                loadSnapshotFromConnection(jdbc)
+                loadSnapshotFromConnection(jdbcConnection())
             }
             val published = publishLoaded(loaded, versionAtStart)
             prd.minecraft.suit.core.persistence.SuitMetricsRegistry.recordSnapshotRefresh("zone")

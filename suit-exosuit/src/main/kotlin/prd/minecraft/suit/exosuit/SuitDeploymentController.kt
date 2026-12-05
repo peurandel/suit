@@ -6,6 +6,8 @@ enum class DeploymentRejection {
     REQUIRES_ARMORY_STATION,
     CIPHER_KEY_REQUIRED,
     SAFEZONE_CAPTURE_BLOCKED,
+    SAFEZONE_OWNER_REQUIRED,
+    SUIT_DESTROYED,
     NANO_FAILED,
     INVALID_MODE,
     SUMMON_ALREADY_ACTIVE,
@@ -62,14 +64,15 @@ data class RemoteSummonTransition(
 
 /**
  * Pure deterministic 4-mode deployment state machine & authorization rules (`REQ-3A2-002 ~ 005`,
- * `INV-CIPHER-KEY`, `INV-PART-CONSERVATION`).
+ * `INV-CIPHER-KEY`, `INV-PART-CONSERVATION`, `AUD-32`).
  */
 object SuitDeploymentController {
 
     /**
      * Checks whether a player can equip or unequip a suit in the given context.
+     * - Destroyed carriers are always rejected (`INV-DEATH-LOOT-ONCE`).
      * - `ARMORY_GANTRY` blocks outdoor equip/unequip (`REQ-3A2-004`).
-     * - Encrypted suits require physical cipher key or decrypted state (`INV-CIPHER-KEY`).
+     * - Encrypted suits strictly require a matching physical cipher key (`INV-CIPHER-KEY`).
      */
     fun evaluateEquipOrUnequip(
         carrier: SuitCarrierData,
@@ -77,6 +80,13 @@ object SuitDeploymentController {
         inArmoryStation: Boolean,
         heldCipherKeyUuids: Set<UUID>
     ): DeploymentDecision {
+        if (carrier.destroyed) {
+            return DeploymentDecision(
+                allowed = false,
+                rejection = DeploymentRejection.SUIT_DESTROYED,
+                message = "파괴된 슈트는 착용하거나 배치할 수 없습니다 (INV-DEATH-LOOT-ONCE)."
+            )
+        }
         if (carrier.deploymentMode == SuitDeploymentMode.ARMORY_GANTRY && !inArmoryStation) {
             return DeploymentDecision(
                 allowed = false,
@@ -96,18 +106,30 @@ object SuitDeploymentController {
     }
 
     /**
-     * Evaluates reclaiming a docked armor stand (`ARMOR_STAND_DOCK`, `REQ-3A2-003`, `INV-CIPHER-KEY`).
+     * Evaluates reclaiming a docked armor stand (`ARMOR_STAND_DOCK`, `REQ-3A2-003`, `INV-CIPHER-KEY`, `AUD-32`).
+     * Encrypted docks always require the matching physical cipher key (ignoring transient decryption progress);
+     * unencrypted docks inside a safezone require the original owner.
      */
     fun evaluateDockReclaim(
         encryptionUuid: UUID?,
         isDecrypted: Boolean,
-        heldCipherKeyUuids: Set<UUID>
+        heldCipherKeyUuids: Set<UUID>,
+        ownerUuid: UUID? = null,
+        actorUuid: UUID? = null,
+        inSafezone: Boolean = false
     ): DeploymentDecision {
-        if (encryptionUuid != null && !isDecrypted && encryptionUuid !in heldCipherKeyUuids) {
+        if (encryptionUuid != null && encryptionUuid !in heldCipherKeyUuids) {
             return DeploymentDecision(
                 allowed = false,
                 rejection = DeploymentRejection.CIPHER_KEY_REQUIRED,
-                message = "도킹된 암호화 슈트를 재착용하려면 일치하는 암호화 키가 필요합니다."
+                message = "도킹된 암호화 슈트를 재착용하려면 일치하는 암호화 키가 필요합니다 (INV-CIPHER-KEY)."
+            )
+        }
+        if (encryptionUuid == null && inSafezone && ownerUuid != null && actorUuid != null && ownerUuid != actorUuid) {
+            return DeploymentDecision(
+                allowed = false,
+                rejection = DeploymentRejection.SAFEZONE_OWNER_REQUIRED,
+                message = "안전구역 내 비암호화 도킹 슈트는 소유자 본인만 회수할 수 있습니다."
             )
         }
         return DeploymentDecision(allowed = true)
@@ -129,11 +151,8 @@ object SuitDeploymentController {
         return DeploymentDecision(allowed = true)
     }
 
-    fun isCipherAuthorized(cipher: SuitCipherSlot, heldCipherKeyUuids: Set<UUID>): Boolean {
-        val encUuid = cipher.encryptionUuid ?: return true
-        if (cipher.isDecrypted) return true
-        return encUuid in heldCipherKeyUuids
-    }
+    fun isCipherAuthorized(cipher: SuitCipherSlot, heldCipherKeyUuids: Set<UUID>): Boolean =
+        CipherKeyAuthorization.canOperateSuit(cipher, heldCipherKeyUuids)
 
     // --- REMOTE_PARTS_SUMMON (Mk.42) state machine ---
 
@@ -145,6 +164,9 @@ object SuitDeploymentController {
         timeoutMs: Long = RemoteSummonState.DEFAULT_SUMMON_TIMEOUT_MS
     ): RemoteSummonTransition {
         val initial = RemoteSummonState(carrier.identity.suitUuid, pilotUuid)
+        if (carrier.destroyed) {
+            return RemoteSummonTransition(false, initial, rejection = DeploymentRejection.SUIT_DESTROYED)
+        }
         if (carrier.deploymentMode != SuitDeploymentMode.REMOTE_PARTS_SUMMON) {
             return RemoteSummonTransition(false, initial, rejection = DeploymentRejection.INVALID_MODE)
         }
@@ -188,11 +210,14 @@ object SuitDeploymentController {
 
     /**
      * Safe interruption/rollback on disconnect, death, zone denial, or timeout:
-     * cancels in-flight summon and returns the intact carrier without losing any armor pieces.
+     * cancels an active `SUMMONING` transition and returns the intact carrier strictly once (`AUD-32`).
      */
     fun abortRemoteSummon(state: RemoteSummonState): RemoteSummonTransition {
         if (state.phase == RemoteSummonPhase.EQUIPPED) {
             return RemoteSummonTransition(false, state, rejection = DeploymentRejection.SUMMON_ALREADY_COMPLETED)
+        }
+        if (state.phase != RemoteSummonPhase.SUMMONING) {
+            return RemoteSummonTransition(false, state, returnedCarrierToInventory = false, rejection = DeploymentRejection.SUMMON_NOT_ACTIVE)
         }
         return RemoteSummonTransition(
             allowed = true,

@@ -54,6 +54,9 @@ internal class SocialDiplomacyService(
             }
 
             val currentStatus = SocialSqlSupport.findDiplomacyStatusLocked(jdbc, pair)
+            if (currentStatus == status) {
+                return@dbQuery SocialActionResult.fail("이미 외교 상태가 ${status.name}입니다.")
+            }
             if (currentStatus == DiplomacyStatus.WAR && status != DiplomacyStatus.WAR) {
                 return@dbQuery SocialActionResult.fail("전쟁(WAR) 종료는 양 길드의 상호 평화 제안 및 수락이 필요합니다.")
             }

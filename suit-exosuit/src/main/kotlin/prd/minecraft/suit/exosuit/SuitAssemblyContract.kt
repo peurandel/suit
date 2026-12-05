@@ -67,14 +67,18 @@ object SuitBehaviorRegistry {
         SuitWeaponController.BEHAVIOR_RAYCAST_RAIL,
         SuitWeaponController.BEHAVIOR_RAYCAST_ROTARY,
         SuitWeaponController.BEHAVIOR_ACOUSTIC_PULSE,
-        SuitWeaponController.BEHAVIOR_NANO_CORROSIVE_BEAM
+        SuitWeaponController.BEHAVIOR_NANO_CORROSIVE_BEAM,
+        SuitUtilityController.BEHAVIOR_UTILITY_MINING_LASER
     )
 
     val TACTICAL_BEHAVIORS: Set<String> = setOf(
         SuitWeaponController.BEHAVIOR_CORROSIVE_AOE,
         SuitWeaponController.BEHAVIOR_PHASE_BLINK,
         SuitWeaponController.BEHAVIOR_NANO_COATING,
-        SuitWeaponController.BEHAVIOR_THERMAL_FEEDBACK
+        SuitWeaponController.BEHAVIOR_THERMAL_FEEDBACK,
+        SuitUtilityController.BEHAVIOR_UTILITY_ORE_SCANNER,
+        SuitUtilityController.BEHAVIOR_UTILITY_PRECISION_HOVER,
+        SuitUtilityController.BEHAVIOR_UTILITY_REPAIR_BEAM
     )
 
     val SOFTWARE_BEHAVIORS: Set<String> = setOf(

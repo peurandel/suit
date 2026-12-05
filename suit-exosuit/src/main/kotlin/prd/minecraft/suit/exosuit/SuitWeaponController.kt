@@ -419,6 +419,21 @@ object SuitWeaponController {
         val part = loadout.resolvePart(loadout.muzzlePartId) ?: return false
         val level = player.level()
         val dimId = level.dimension().identifier().toString()
+        val behavior = part.behaviorKey?.uppercase() ?: BEHAVIOR_RAYCAST_RAIL
+
+        if (behavior == SuitUtilityController.BEHAVIOR_UTILITY_MINING_LASER) {
+            return handleMiningLaserMuzzle(
+                player = player,
+                level = level,
+                dimId = dimId,
+                chest = chest,
+                carrier = carrier,
+                part = part,
+                nowMs = nowMs,
+                cooldownNowMs = cooldownNowMs
+            )
+        }
+
         if (SuitBehaviorRegistry.isOffensivePart(part)) {
             shooterSafezoneBlockReason(player, dimId)?.let { reason ->
                 player.sendOverlayMessage(Component.literal(reason).withStyle(ChatFormatting.YELLOW))
@@ -450,7 +465,6 @@ object SuitWeaponController {
 
         val range = if (part.weaponRange > 0.0) part.weaponRange else 24.0
         val baseDamage = if (part.weaponDamage > 0.0f) part.weaponDamage else 4.0f
-        val behavior = part.behaviorKey?.uppercase() ?: BEHAVIOR_RAYCAST_RAIL
 
         val eyePos = player.eyePosition
         val look = player.lookAngle
@@ -517,6 +531,154 @@ object SuitWeaponController {
                 "[${part.displayName}] 발사! 연료 ${eval.nextState.fuel}/${carrier.bakedSpec.maxFuel} | 발열 ${eval.nextState.heat.toInt()}°C"
             ).withStyle(ChatFormatting.GOLD)
         )
+        return true
+    }
+
+    private fun handleMiningLaserMuzzle(
+        player: ServerPlayer,
+        level: ServerLevel,
+        dimId: String,
+        chest: net.minecraft.world.item.ItemStack,
+        carrier: SuitCarrierData,
+        part: SuitPartDefinition,
+        nowMs: Long,
+        cooldownNowMs: Long
+    ): Boolean {
+        val range = if (part.weaponRange > 0.0) part.weaponRange else 16.0
+        val eyePos = player.eyePosition
+        val look = player.lookAngle
+        val ray = traceRay(level, player, eyePos, look, range)
+        val thermalDmg = if (part.weaponDamage > 0.0f) {
+            part.weaponDamage
+        } else {
+            SuitUtilityController.MINING_LASER_THERMAL_ENTITY_DAMAGE
+        }
+        val shieldBufferDamage = thermalDmg.toDouble() * SuitUtilityController.MINING_LASER_SHIELD_BONUS_MULTIPLIER
+
+        val target = ray.hitEntity
+        if (target != null) {
+            // Thermal entity/shield cutting enforces full safezone, IFF, and 10s combat-unequip lock (AUD-09).
+            shooterSafezoneBlockReason(player, dimId)?.let { reason ->
+                player.sendOverlayMessage(Component.literal(reason).withStyle(ChatFormatting.YELLOW))
+                return false
+            }
+            val eval = evaluateActivation(
+                currentState = carrier.runtimeState,
+                bakedSpec = carrier.bakedSpec,
+                fuelCost = part.weaponFuelCost,
+                heatGain = part.weaponHeatGain,
+                cooldownMs = part.weaponCooldownMs,
+                lastUsedMs = getLastMuzzleFireMs(player.uuid),
+                nowMs = nowMs,
+                cooldownNowMs = cooldownNowMs
+            )
+            if (!eval.allowed) {
+                sendRejection(player, part.displayName, eval.rejectionReason)
+                return false
+            }
+            playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastMuzzleFireMs = cooldownNowMs
+            pruneExpiredCooldowns(cooldownNowMs)
+            SuitFlightController.recordCombatActivity(player.uuid, cooldownNowMs)
+            SuitCarrierCodec.updateRuntimeState(chest, eval.nextState)
+            SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, eval.nextState)
+            spawnBeamParticles(level, eyePos, ray.hitPos, SuitUtilityController.BEHAVIOR_UTILITY_MINING_LASER)
+
+            if (!isProtectedInSafezone(level, dimId, player, target, shieldBufferDamage)) {
+                val targetLoadout = (target as? ServerPlayer)
+                    ?.let { SuitDefenseMitigation.resolveAuthorizedLoadout(it) }
+                val dmg = SuitDefenseMitigation.applyBallisticMitigation(thermalDmg, targetLoadout, bypassArmor = false)
+                target.hurtServer(level, level.damageSources().playerAttack(player), dmg)
+            }
+            player.sendOverlayMessage(
+                Component.literal(
+                    "[${part.displayName}] 열절단 조사! 연료 ${eval.nextState.fuel}/${carrier.bakedSpec.maxFuel} | 발열 ${eval.nextState.heat.toInt()}°C"
+                ).withStyle(ChatFormatting.GOLD)
+            )
+            return true
+        }
+
+        // Block mining path: clip block target, check Plasma Shield absorption first, then zone/bedrock/container guards.
+        val blockEnd = eyePos.add(look.scale(range))
+        val blockHit = level.clip(ClipContext(eyePos, blockEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
+        if (blockHit.type != HitResult.Type.BLOCK) {
+            player.sendOverlayMessage(Component.literal("[${part.displayName}] 사거리 내 채굴 대상이 없습니다.").withStyle(ChatFormatting.GRAY))
+            return false
+        }
+        val blockPos = blockHit.blockPos
+        val blockState = level.getBlockState(blockPos)
+        val isAdmin = prd.minecraft.suit.zone.world.ZoneEnforcementController.isZoneAdmin(player)
+        val breakDecision = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateBlockBreak(
+            actorUuid = player.uuid,
+            dimensionId = dimId,
+            bx = blockPos.x,
+            by = blockPos.y,
+            bz = blockPos.z,
+            isAdminBypass = isAdmin,
+            isBreachableBlock = prd.minecraft.suit.zone.world.ZoneEnforcementController.isBreachableBlock(blockState)
+        )
+        // If hitting an active hostile Plasma Shield boundary, apply thermal buffer damage & 10s combat lock.
+        if (!breakDecision.allowed && breakDecision.reason == "shield_absorbed") {
+            shooterSafezoneBlockReason(player, dimId)?.let { reason ->
+                player.sendOverlayMessage(Component.literal(reason).withStyle(ChatFormatting.YELLOW))
+                return false
+            }
+            val eval = evaluateActivation(
+                currentState = carrier.runtimeState,
+                bakedSpec = carrier.bakedSpec,
+                fuelCost = part.weaponFuelCost,
+                heatGain = part.weaponHeatGain,
+                cooldownMs = part.weaponCooldownMs,
+                lastUsedMs = getLastMuzzleFireMs(player.uuid),
+                nowMs = nowMs,
+                cooldownNowMs = cooldownNowMs
+            )
+            if (!eval.allowed) {
+                sendRejection(player, part.displayName, eval.rejectionReason)
+                return false
+            }
+            playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastMuzzleFireMs = cooldownNowMs
+            pruneExpiredCooldowns(cooldownNowMs)
+            SuitFlightController.recordCombatActivity(player.uuid, cooldownNowMs)
+            SuitCarrierCodec.updateRuntimeState(chest, eval.nextState)
+            SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, eval.nextState)
+            spawnBeamParticles(level, eyePos, blockHit.location, SuitUtilityController.BEHAVIOR_UTILITY_MINING_LASER)
+            tryAbsorbShieldBlockHit(level, dimId, player, blockHit.location, look, shieldBufferDamage)
+            return true
+        }
+
+        val blockEntity = level.getBlockEntity(blockPos)
+        val isContainer = blockEntity is net.minecraft.world.Container || blockEntity is net.minecraft.world.MenuProvider
+        val blockBreakable = !blockState.isAir &&
+            blockState.getDestroySpeed(level, blockPos) >= 0.0f &&
+            !isContainer
+        val dist = eyePos.distanceTo(blockHit.location)
+        val miningResult = SuitUtilityController.executeMiningLaser(
+            part = part,
+            currentState = carrier.runtimeState,
+            bakedSpec = carrier.bakedSpec,
+            targetDistance = dist,
+            canBreakInZone = breakDecision.allowed,
+            blockBreakable = blockBreakable,
+            lastUsedMs = getLastMuzzleFireMs(player.uuid),
+            nowMs = nowMs,
+            cooldownNowMs = cooldownNowMs
+        )
+        if (!miningResult.allowed) {
+            val reasonMsg = when (miningResult.rejectionReason) {
+                "ZONE_BREAK_DENIED" -> breakDecision.reason
+                "BLOCK_UNBREAKABLE" -> if (isContainer) "컨테이너 블록은 채굴 레이저로 파괴할 수 없습니다." else "파괴할 수 없는 블록입니다."
+                "OUT_OF_RANGE" -> "사거리 밖 대상입니다."
+                else -> miningResult.rejectionReason ?: "채굴 불가"
+            }
+            player.sendOverlayMessage(Component.literal("[${part.displayName}] $reasonMsg").withStyle(ChatFormatting.YELLOW))
+            return false
+        }
+        playerCooldowns.computeIfAbsent(player.uuid) { PlayerWeaponCooldowns() }.lastMuzzleFireMs = cooldownNowMs
+        pruneExpiredCooldowns(cooldownNowMs)
+        SuitCarrierCodec.updateRuntimeState(chest, miningResult.nextState)
+        SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, miningResult.nextState)
+        spawnBeamParticles(level, eyePos, blockHit.location, SuitUtilityController.BEHAVIOR_UTILITY_MINING_LASER)
+        level.destroyBlock(blockPos, true, player)
         return true
     }
 
@@ -763,6 +925,117 @@ object SuitWeaponController {
                     }
                 } else {
                     player.sendOverlayMessage(Component.literal("[${part.displayName}] 사거리 내 대상이 없습니다.").withStyle(ChatFormatting.GRAY))
+                }
+            }
+
+            SuitUtilityController.BEHAVIOR_UTILITY_ORE_SCANNER -> {
+                val radius = part.effectRadius.toInt().coerceIn(1, 16)
+                val ox = player.blockX
+                val oy = player.blockY
+                val oz = player.blockZ
+                val samples = mutableListOf<OreScanSample>()
+                val mutablePos = net.minecraft.core.BlockPos.MutableBlockPos()
+                for (dx in -radius..radius) {
+                    for (dy in -radius..radius) {
+                        for (dz in -radius..radius) {
+                            if (dx * dx + dy * dy + dz * dz > radius * radius) continue
+                            mutablePos.set(ox + dx, oy + dy, oz + dz)
+                            val block = level.getBlockState(mutablePos).block
+                            val key = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(block)
+                            if (key.path.endsWith("_ore") || key.path == "ancient_debris") {
+                                samples.add(OreScanSample(key.toString(), mutablePos.x, mutablePos.y, mutablePos.z))
+                            }
+                        }
+                    }
+                }
+                val scan = SuitUtilityController.executeOreScanner(
+                    part = part,
+                    currentState = carrier.runtimeState,
+                    bakedSpec = carrier.bakedSpec,
+                    originX = ox,
+                    originY = oy,
+                    originZ = oz,
+                    candidates = samples,
+                    lastUsedMs = null,
+                    nowMs = cooldownNowMs
+                )
+                val summary = if (scan.countsByOre.isEmpty()) {
+                    "반경 ${radius}m 내 광맥 없음"
+                } else {
+                    val top = scan.countsByOre.entries.sortedByDescending { it.value }.take(3)
+                        .joinToString(", ") { "${it.key.substringAfter(':')}:${it.value}" }
+                    val nearest = scan.nearestOre?.let { " | 최근접 (${it.x},${it.y},${it.z})" } ?: ""
+                    "$top$nearest"
+                }
+                player.sendOverlayMessage(Component.literal("[${part.displayName}] $summary").withStyle(ChatFormatting.AQUA))
+            }
+
+            SuitUtilityController.BEHAVIOR_UTILITY_PRECISION_HOVER -> {
+                val isAdmin = prd.minecraft.suit.zone.world.ZoneEnforcementController.isZoneAdmin(player)
+                val primaryZone = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.primaryZoneAt(dimId, player.x, player.y, player.z)
+                val suitPolicy = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateSuitPolicyForZone(
+                    player.uuid, primaryZone, prd.minecraft.suit.zone.ZoneRuntime.snapshotCache.snapshot(), isAdmin
+                )
+                val hover = SuitUtilityController.executePrecisionHover(
+                    part = part,
+                    currentState = carrier.runtimeState,
+                    bakedSpec = carrier.bakedSpec,
+                    flightAllowedInZone = suitPolicy.flightAllowed,
+                    lastUsedMs = null,
+                    nowMs = cooldownNowMs
+                )
+                if (!hover.allowed) {
+                    player.sendOverlayMessage(Component.literal("[${part.displayName}] 비행 제한 구역에서는 정밀 호버를 사용할 수 없습니다.").withStyle(ChatFormatting.YELLOW))
+                } else {
+                    val ticks = hover.hoverDurationTicks.coerceAtLeast(40)
+                    player.addEffect(MobEffectInstance(MobEffects.SLOW_FALLING, ticks, 0))
+                    val vel = player.deltaMovement
+                    player.setDeltaMovement(vel.x * 0.5, 0.0, vel.z * 0.5)
+                    player.needsSync = true
+                    player.sendOverlayMessage(Component.literal("[${part.displayName}] 정밀 자세 유지 활성화 (${ticks / 20}초)").withStyle(ChatFormatting.AQUA))
+                }
+            }
+
+            SuitUtilityController.BEHAVIOR_UTILITY_REPAIR_BEAM -> {
+                val range = if (part.weaponRange > 0.0) part.weaponRange else 10.0
+                val look = player.lookAngle
+                val end = player.eyePosition.add(look.scale(range))
+                val box = player.boundingBox.expandTowards(look.scale(range)).inflate(1.0)
+                val friendCandidates = level.getEntitiesOfClass(ServerPlayer::class.java, box) { other ->
+                    other !== player && other.isAlive
+                }
+                val nowInstant = java.time.Instant.now()
+                val lookedAlly = friendCandidates.firstOrNull { other ->
+                    other.boundingBox.inflate(0.4).clip(player.eyePosition, end).isPresent &&
+                        prd.minecraft.suit.social.SocialRuntime.iffResolver
+                            .resolve(player.uuid, other.uuid, prd.minecraft.suit.social.IffContext.COMBAT_DAMAGE, nowInstant)
+                            .friendlyFireBlocked
+                }
+                val repairTarget = lookedAlly ?: player
+                val targetDist = player.eyePosition.distanceTo(repairTarget.boundingBox.center)
+                val armorSlots = listOf(EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET)
+                val damagedItem = armorSlots.map { repairTarget.getItemBySlot(it) }.firstOrNull { !it.isEmpty && it.isDamaged }
+                if (damagedItem == null) {
+                    player.sendOverlayMessage(Component.literal("[${part.displayName}] 수리할 손상 방어구가 없습니다.").withStyle(ChatFormatting.GRAY))
+                } else {
+                    val repair = SuitUtilityController.executeRepairBeam(
+                        part = part,
+                        currentState = carrier.runtimeState,
+                        bakedSpec = carrier.bakedSpec,
+                        targetDistance = targetDist,
+                        isFriendlyOrSelf = true,
+                        currentTargetDamage = damagedItem.damageValue,
+                        lastUsedMs = null,
+                        nowMs = cooldownNowMs
+                    )
+                    if (repair.allowed && repair.durabilityRestored > 0) {
+                        damagedItem.damageValue = (damagedItem.damageValue - repair.durabilityRestored).coerceAtLeast(0)
+                        level.sendParticles(ParticleTypes.HAPPY_VILLAGER, repairTarget.x, repairTarget.y + 1.0, repairTarget.z, 10, 0.4, 0.6, 0.4, 0.05)
+                        player.sendOverlayMessage(
+                            Component.literal("[${part.displayName}] ${repairTarget.name.string} 방어구 내구도 +${repair.durabilityRestored} 복구")
+                                .withStyle(ChatFormatting.GREEN)
+                        )
+                    }
                 }
             }
 

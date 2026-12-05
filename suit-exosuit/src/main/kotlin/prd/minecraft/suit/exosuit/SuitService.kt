@@ -1,8 +1,12 @@
 package prd.minecraft.suit.exosuit
 
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.persistence.MAX_STALE_AUDIT_MINUTES
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
+import prd.minecraft.suit.core.persistence.staleCutoffTimestamp
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Timestamp
@@ -138,13 +142,11 @@ class SuitService(
     ): SuitRecord? = db.dbQuery {
         require(price > 0L) { "price must be positive" }
         val conn = jdbc()
-        ensureUserRow(conn, buyerUuid)
-        val balance = lockUserBalance(conn, buyerUuid)
-        if (balance < price) {
+        SuitEconomyApi.ensureUserRow(conn, buyerUuid)
+        if (SuitEconomyApi.tryDebitLocked(conn, buyerUuid, price) == null) {
             return@dbQuery null
         }
 
-        updateUserBalance(conn, buyerUuid, balance - price)
         val suit = insertSuitRow(conn, buyerUuid, modelId, blueprintRevision, maxFuel, maxHeat, bakedSpecJson, displayName)
         insertSuitEvent(conn, suit.suitUuid, buyerUuid, SuitEventType.PURCHASED, "Purchased $modelId@rev$blueprintRevision for $price coins")
         suit
@@ -289,8 +291,8 @@ class SuitService(
         true
     }
 
-    suspend fun listClaimableSuitsForOwner(ownerUuid: UUID): List<SuitRecord> = db.dbQuery {
-        jdbc().prepareStatement(
+    suspend fun listClaimableSuitsForOwner(ownerUuid: UUID): List<SuitRecord> = db.readOnlyJdbc { conn ->
+        conn.prepareStatement(
             """
             SELECT * FROM suits
             WHERE owner_uuid = ? AND status = 'ACTIVE' AND delivery_status = 'AVAILABLE'
@@ -310,11 +312,8 @@ class SuitService(
      * Lists ACTIVE DELIVERING suits older than olderThanMinutes for operator audit (INV-CNC-005).
      * Strictly read-only: never modifies or auto-reissues stuck deliveries.
      */
-    suspend fun findStaleSuitDeliveries(olderThanMinutes: Long = 5L): List<SuitRecord> = db.dbQuery {
-        require(olderThanMinutes in 0L..MAX_STALE_MINUTES) {
-            "olderThanMinutes must be in 0..$MAX_STALE_MINUTES"
-        }
-        val cutoff = Timestamp.from(clock.instant().minusSeconds(olderThanMinutes * 60L))
+    suspend fun findStaleSuitDeliveries(olderThanMinutes: Long = 5L): List<SuitRecord> = db.readOnlyJdbc { conn ->
+        val cutoff = staleCutoffTimestamp(clock, olderThanMinutes, MAX_STALE_MINUTES)
         val sql = """
             SELECT * FROM suits
             WHERE status = 'ACTIVE'
@@ -324,7 +323,7 @@ class SuitService(
             ORDER BY delivery_reserved_at ASC, suit_uuid ASC
             LIMIT 200
         """.trimIndent()
-        jdbc().prepareStatement(sql).use { stmt ->
+        conn.prepareStatement(sql).use { stmt ->
             stmt.setTimestamp(1, cutoff)
             stmt.executeQuery().use { rs ->
                 buildList {
@@ -343,10 +342,7 @@ class SuitService(
         minAgeMinutes: Long? = null,
         operatorUuid: UUID? = null
     ): Boolean = db.dbQuery {
-        minAgeMinutes?.let {
-            require(it in 0L..MAX_STALE_MINUTES) { "minAgeMinutes must be in 0..$MAX_STALE_MINUTES" }
-        }
-        val cutoff = minAgeMinutes?.let { Timestamp.from(clock.instant().minusSeconds(it * 60L)) }
+        val cutoff = minAgeMinutes?.let { staleCutoffTimestamp(clock, it, MAX_STALE_MINUTES) }
         val conn = jdbc()
         when (action) {
             StaleResolutionAction.CONFIRM_DELIVERED -> {
@@ -472,15 +468,23 @@ class SuitService(
                 stmt.executeUpdate()
             }
         }
-
-        // Ensure actor exists in users so suit_events.actor_uuid FK never rolls back permadeath (C-4).
+        // Ensure actor exists in users so suit_events.actor_uuid and suit_docked_stands.claimed_by_uuid FKs never fail (C-4, AUD-32).
         ensureUserRow(conn, actorUuid)
+        // AUD-32: Invalidate any active docked stand for this destroyed suit so it can never be resurrected
+        conn.prepareStatement(
+            "UPDATE suit_docked_stands SET status = 'CAPTURED', claimed_by_uuid = ?, resolved_at = ? WHERE suit_uuid = ? AND status = 'DOCKED'"
+        ).use { stmt ->
+            stmt.setObject(1, actorUuid)
+            stmt.setTimestamp(2, now)
+            stmt.setObject(3, suitUuid)
+            stmt.executeUpdate()
+        }
         insertSuitEvent(conn, suitUuid, actorUuid, SuitEventType.DESTROYED, "Pilot death: $normalizedCause")
         true
     }
 
-    suspend fun getSuit(suitUuid: UUID): SuitRecord? = db.dbQuery {
-        jdbc().prepareStatement("SELECT * FROM suits WHERE suit_uuid = ?").use { stmt ->
+    suspend fun getSuit(suitUuid: UUID): SuitRecord? = db.readOnlyJdbc { conn ->
+        conn.prepareStatement("SELECT * FROM suits WHERE suit_uuid = ?").use { stmt ->
             stmt.setObject(1, suitUuid)
             stmt.executeQuery().use { rs ->
                 if (rs.next()) rs.toSuitRecord() else null
@@ -488,9 +492,9 @@ class SuitService(
         }
     }
 
-    suspend fun listSuitsForOwner(ownerUuid: UUID, limit: Int = 50): List<SuitRecord> = db.dbQuery {
+    suspend fun listSuitsForOwner(ownerUuid: UUID, limit: Int = 50): List<SuitRecord> = db.readOnlyJdbc { conn ->
         val boundedLimit = limit.coerceIn(1, 500)
-        jdbc().prepareStatement(
+        conn.prepareStatement(
             "SELECT * FROM suits WHERE owner_uuid = ? ORDER BY created_at DESC LIMIT ?"
         ).use { stmt ->
             stmt.setObject(1, ownerUuid)
@@ -503,8 +507,8 @@ class SuitService(
         }
     }
 
-    suspend fun listEventsForSuit(suitUuid: UUID): List<SuitEventRecord> = db.dbQuery {
-        jdbc().prepareStatement(
+    suspend fun listEventsForSuit(suitUuid: UUID): List<SuitEventRecord> = db.readOnlyJdbc { conn ->
+        conn.prepareStatement(
             "SELECT * FROM suit_events WHERE suit_uuid = ? ORDER BY created_at ASC, id ASC"
         ).use { stmt ->
             stmt.setObject(1, suitUuid)
@@ -529,42 +533,9 @@ class SuitService(
 
     // --- Internal JDBC helpers ---
 
-    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection =
-        connection.connection as Connection
+    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection = jdbcConnection()
 
-    private fun ensureUserRow(conn: Connection, userUuid: UUID) {
-        val fallbackName = "u_${userUuid.toString().replace("-", "").take(16)}"
-        conn.prepareStatement(
-            """
-            INSERT INTO users (uuid, username, balance, first_joined_at, last_seen_at)
-            VALUES (?, ?, 0, NOW(), NOW())
-            ON CONFLICT (uuid) DO NOTHING
-            """.trimIndent()
-        ).use { stmt ->
-            stmt.setObject(1, userUuid)
-            stmt.setString(2, fallbackName)
-            stmt.executeUpdate()
-        }
-    }
-
-    private fun lockUserBalance(conn: Connection, userUuid: UUID): Long {
-        conn.prepareStatement("SELECT balance FROM users WHERE uuid = ? FOR NO KEY UPDATE").use { stmt ->
-            stmt.setObject(1, userUuid)
-            stmt.executeQuery().use { rs ->
-                check(rs.next()) { "User not found: $userUuid" }
-                return rs.getLong("balance")
-            }
-        }
-    }
-
-    private fun updateUserBalance(conn: Connection, userUuid: UUID, newBalance: Long) {
-        require(newBalance >= 0L) { "balance cannot be negative" }
-        conn.prepareStatement("UPDATE users SET balance = ? WHERE uuid = ?").use { stmt ->
-            stmt.setLong(1, newBalance)
-            stmt.setObject(2, userUuid)
-            stmt.executeUpdate()
-        }
-    }
+    private fun ensureUserRow(conn: Connection, userUuid: UUID) = SuitEconomyApi.ensureUserRow(conn, userUuid)
 
     private fun insertSuitRow(
         conn: Connection,

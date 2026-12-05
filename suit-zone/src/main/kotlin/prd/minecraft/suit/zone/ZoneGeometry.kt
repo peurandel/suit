@@ -176,11 +176,11 @@ sealed class ZoneBounds {
                 is Aabb3D -> child.vertices.all { v -> v.x >= minX && v.x <= (maxX + 1.0) && v.z >= minZ && v.z <= (maxZ + 1.0) }
                 is CylinderY -> child.vertices.all { v -> containsHorizontal(v.x, v.z) }
                 is Polygon2DWithY -> {
-                    // M-14: Concave polygon containment requires:
+                    // M-14 + AUD-50: Concave polygon containment requires:
                     // 1) All child vertices inside/on parent
                     // 2) All child edge midpoints inside/on parent (catches chords bridging a concave notch)
                     // 3) No child edge properly crosses any parent edge
-                    // 4) No parent vertex lies strictly inside child (catches concave parent notch poking into child)
+                    // 4) No parent vertex or parent edge midpoint lies strictly inside child (catches concave notch / collinear chord)
                     val allVerticesInside = child.vertices.all { v -> containsHorizontal(v.x, v.z) }
                     val allMidpointsInside = allVerticesInside && child.vertices.indices.all { i ->
                         val a = child.vertices[i]
@@ -189,7 +189,12 @@ sealed class ZoneBounds {
                     }
                     allMidpointsInside &&
                         !polygonsEdgesProperlyCross(vertices, child.vertices) &&
-                        vertices.none { pv -> child.containsHorizontalStrictlyInside(pv.x, pv.z) }
+                        vertices.none { pv -> child.containsHorizontalStrictlyInside(pv.x, pv.z) } &&
+                        vertices.indices.none { i ->
+                            val a = vertices[i]
+                            val b = vertices[(i + 1) % vertices.size]
+                            child.containsHorizontalStrictlyInside((a.x + b.x) * 0.5, (a.z + b.z) * 0.5)
+                        }
                 }
                 is Dimension -> true
             }
@@ -378,6 +383,34 @@ sealed class ZoneBounds {
         init {
             require(vertices.size >= 3) { "Polygon2DWithY requires at least 3 vertices" }
             require(minY <= maxY) { "Polygon2DWithY requires minY <= maxY" }
+            for (v in vertices) {
+                require(v.x.isFinite() && v.z.isFinite()) { "Polygon2DWithY vertices must be finite" }
+                require(kotlin.math.abs(v.x) <= MAX_WORLD_COORD && kotlin.math.abs(v.z) <= MAX_WORLD_COORD) {
+                    "Polygon2DWithY vertices must stay within ±${MAX_WORLD_COORD.toLong()}"
+                }
+            }
+            var signedArea2 = 0.0
+            val n = vertices.size
+            for (i in 0 until n) {
+                val a = vertices[i]
+                val b = vertices[(i + 1) % n]
+                signedArea2 += a.x * b.z - b.x * a.z
+            }
+            require(kotlin.math.abs(signedArea2) > 1e-6) {
+                "Polygon2DWithY must have non-zero area (vertices cannot be collinear or degenerate)"
+            }
+            for (i in 0 until n) {
+                val a1 = vertices[i]
+                val a2 = vertices[(i + 1) % n]
+                for (j in i + 2 until n) {
+                    if (i == 0 && j == n - 1) continue
+                    val b1 = vertices[j]
+                    val b2 = vertices[(j + 1) % n]
+                    require(!segmentsIntersect(a1, a2, b1, b2)) {
+                        "Polygon2DWithY must be a simple polygon without self-intersecting edges"
+                    }
+                }
+            }
         }
 
         override val shapeType: ZoneShapeType = ZoneShapeType.POLYGON_2D_WITH_Y

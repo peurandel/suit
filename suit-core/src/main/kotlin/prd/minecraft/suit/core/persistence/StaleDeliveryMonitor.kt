@@ -15,6 +15,8 @@ import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.module.getCapabilities
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
+import java.sql.Timestamp
+import java.time.Clock
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -23,6 +25,22 @@ import java.util.concurrent.atomic.AtomicReference
 enum class StaleResolutionAction {
     CONFIRM_DELIVERED,
     REOPEN_AVAILABLE
+}
+
+const val MAX_STALE_AUDIT_MINUTES: Long = 525_600L
+
+/**
+ * Computes the UTC cutoff [Timestamp] for stale `DELIVERING` row audits (`AUD-43`, `INV-CNC-005`).
+ */
+fun staleCutoffTimestamp(
+    clock: Clock,
+    olderThanMinutes: Long,
+    maxMinutes: Long = MAX_STALE_AUDIT_MINUTES
+): Timestamp {
+    require(olderThanMinutes in 0L..maxMinutes) {
+        "olderThanMinutes must be in 0..$maxMinutes"
+    }
+    return Timestamp.from(clock.instant().minusSeconds(Math.multiplyExact(olderThanMinutes, 60L)))
 }
 
 /**

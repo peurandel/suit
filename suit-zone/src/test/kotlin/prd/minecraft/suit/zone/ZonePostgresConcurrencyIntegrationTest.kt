@@ -783,4 +783,123 @@ class ZonePostgresConcurrencyIntegrationTest {
             "Starting DUEL_COMBAT while guild has active WAR must be rejected"
         )
     }
+
+    @Test
+    fun `INV-ZONE-004 AUD-01 concurrent shield battery recharges never roll back paid HP or lose coins`() = runBlocking {
+        val leader = UUID.randomUUID()
+        users.upsertOnJoin(leader, "ShieldCaptain")
+        db!!.dbQuery {
+            val jdbc = connection.connection as Connection
+            jdbc.prepareStatement("UPDATE users SET balance = 500000 WHERE uuid = ?").use {
+                it.setObject(1, leader)
+                it.executeUpdate()
+            }
+        }
+        val guild = socialService.createGuild(leader, "Aegis Shield", "SHLD").data!!
+        val ship = zoneService.createRootZone(
+            actorUuid = leader,
+            isAdmin = false,
+            rawZoneKey = "aud01_ship",
+            rawDisplayName = "AUD01 Ship",
+            zoneType = ZoneType.GUILD_SHIP,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 50, 0, 100, 120, 100),
+            ownerGuildId = guild.guildId
+        ).data!!
+        assertTrue(zoneService.configureShieldParams(leader, true, ship.zoneId, maxHp = 10_000L, currentHp = 2_000L, invulnerable = false).success)
+        zoneCache.refreshFromDatabase(db!!)
+
+        // 8 concurrent +1000 HP recharges (max capacity = 10000, missing = 8000) -> all 8 should add exact 8000 HP
+        val results = (1..8).map {
+            async(Dispatchers.IO) {
+                zoneService.rechargeShieldBattery(leader, false, ship.zoneId, requestedHp = 1_000L)
+            }
+        }.awaitAll()
+
+        val succeeded = results.filter { it.success && it.data != null }
+        val totalAdded = succeeded.sumOf { it.data!!.addedHp }
+        val totalCoinsPaid = succeeded.sumOf { it.data!!.costPaid }
+        assertEquals(8_000L, totalAdded, "Concurrent recharges must add exactly 8,000 HP without rollback")
+        assertEquals(totalAdded * 10L, totalCoinsPaid, "Exact coin cost must match added HP")
+        assertEquals(500_000L - totalCoinsPaid, users.findByUuid(leader)!!.balance)
+
+        // Flush any dirty checkpoint and verify PostgreSQL shield_hp is never overwritten backwards!
+        val dirty = shieldEngine.drainDirtyCheckpointsWithEpoch()
+        if (dirty.isNotEmpty()) {
+            zoneService.persistShieldHpCheckpointsBatch(dirty)
+        }
+        zoneCache.refreshFromDatabase(db!!)
+        assertEquals(10_000L, zoneCache.snapshot().shieldSchedulesByZone[ship.zoneId]!!.shieldHp)
+        assertEquals(10_000L, shieldEngine.currentHp(ship.zoneId))
+    }
+
+    @Test
+    fun `INV-ZONE-005 AUD-12 AUD-15 AUD-18 landlord exclusive lease guards and BREACHED hull env protection`() = runBlocking {
+        val landlord = UUID.randomUUID()
+        val tenant = UUID.randomUUID()
+        users.upsertOnJoin(landlord, "Landlord")
+        users.upsertOnJoin(tenant, "Tenant")
+        val guild = socialService.createGuild(landlord, "Lease Guild", "LEAS").data!!
+        val ship = zoneService.createRootZone(
+            actorUuid = landlord,
+            isAdmin = false,
+            rawZoneKey = "aud12_ship",
+            rawDisplayName = "AUD12 Ship",
+            zoneType = ZoneType.GUILD_SHIP,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 50, 0, 100, 120, 100),
+            ownerGuildId = guild.guildId
+        ).data!!
+        val cabin = zoneService.createSubzone(
+            actorUuid = landlord,
+            isAdmin = false,
+            parentZoneId = ship.zoneId,
+            rawZoneKey = "aud12_cabin",
+            rawDisplayName = "AUD12 Cabin",
+            subzoneRole = SubzoneRole.CABIN,
+            bounds = ZoneBounds.Aabb3D(10, 60, 10, 30, 80, 30)
+        ).data!!
+        // Pre-set parent PVP_DAMAGE=ALLOW and cabin PVP_DAMAGE=DENY before lease to test INHERIT rugpull (AUD-18)
+        assertTrue(zoneService.setFlag(landlord, false, ship.zoneId, ZoneFlag.PVP_DAMAGE, FlagValue.ALLOW).success)
+        assertTrue(zoneService.setFlag(landlord, false, cabin.zoneId, ZoneFlag.PVP_DAMAGE, FlagValue.DENY).success)
+
+        val lease = zoneService.grantLease(
+            actorUuid = landlord,
+            isAdmin = false,
+            zoneId = cabin.zoneId,
+            tenantUuid = tenant,
+            leaseType = LeaseType.CABIN_LEASE,
+            duration = Duration.ofHours(24)
+        ).data!!
+        assertNotNull(lease)
+        zoneCache.refreshFromDatabase(db!!)
+
+        // AUD-18: Landlord cannot weaken NON_HOSTILE_ENTITY_PROTECT or INHERIT parent PVP_DAMAGE=ALLOW during active lease
+        assertFalse(zoneService.setFlag(landlord, false, cabin.zoneId, ZoneFlag.NON_HOSTILE_ENTITY_PROTECT, FlagValue.DENY).success)
+        assertFalse(zoneService.setFlag(landlord, false, cabin.zoneId, ZoneFlag.PVP_DAMAGE, FlagValue.INHERIT).success)
+
+        // AUD-12: Landlord blocked from interacting, hurting tenant's non-hostile entities, picking up items, or firing same-zone dispensers/fluids
+        assertFalse(evaluator.evaluateInteract(landlord, "minecraft:overworld", 15, 65, 15).allowed)
+        assertFalse(
+            evaluator.evaluateEntityDamage(
+                attackerUuid = landlord, victimUuid = null,
+                attackerDim = "minecraft:overworld", attackerX = 14.0, attackerY = 65.0, attackerZ = 14.0,
+                victimDim = "minecraft:overworld", victimX = 15.0, victimY = 65.0, victimZ = 15.0,
+                isVictimPlayer = false, isVictimNonHostile = true
+            ).allowed
+        )
+        assertFalse(evaluator.evaluateItemPickupDrop(landlord, "minecraft:overworld", 15.5, 65.5, 15.5).allowed)
+        assertFalse(evaluator.evaluateBoundaryCross("minecraft:overworld", 14.5, 65.5, 14.5, 15.5, 65.5, 15.5, BoundaryActionKind.DISPENSER).allowed)
+        assertFalse(evaluator.evaluateBoundaryCross("minecraft:overworld", 14.5, 65.5, 14.5, 15.5, 65.5, 15.5, BoundaryActionKind.FLUID_FLOW).allowed)
+        // Tenant themselves retains interact/pickup rights
+        assertTrue(evaluator.evaluateInteract(tenant, "minecraft:overworld", 15, 65, 15).allowed)
+        assertTrue(evaluator.evaluateItemPickupDrop(tenant, "minecraft:overworld", 15.5, 65.5, 15.5).allowed)
+
+        // AUD-15: BREACHED hull (non-MODULE_BAY) still blocks environmental/Wither/FallingBlock destruction!
+        assertTrue(zoneService.configureShieldParams(landlord, true, ship.zoneId, maxHp = 1_000L, currentHp = 1_000L, invulnerable = false).success)
+        assertTrue(zoneService.transitionOperationalState(landlord, true, ship.zoneId, ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.ADMIN_OVERRIDE, duration = Duration.ofMinutes(30)).success)
+        assertTrue(zoneService.collapseShieldToBreached(ship.zoneId).success)
+        zoneCache.refreshFromDatabase(db!!)
+        assertFalse(evaluator.evaluateEnvironmentBlockModify("minecraft:overworld", 50.5, 70.5, 50.5).allowed)
+    }
 }

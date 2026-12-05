@@ -571,6 +571,7 @@ internal class SocialGuildService(
             for (guard in disbandGuards()) {
                 val rejection = guard.validateAndPrepareDisband(jdbc, guildId)
                 if (rejection != null) {
+                    rollback()
                     return@dbQuery SocialActionResult.fail(rejection)
                 }
             }

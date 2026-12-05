@@ -100,13 +100,23 @@ class WeaponStateMachine(
         return fireMode
     }
 
+    private var burstFiredInPull: Int = 0
+    private var triggerHeldPreviously: Boolean = false
+
+    fun releaseTrigger() {
+        triggerHeldPreviously = false
+        burstFiredInPull = 0
+    }
+
     fun startReload(nowMs: Long, ammoPort: InventoryAmmoPort): Boolean {
+        if (nowMs < readyAtMs) return false
         if (isReloading()) return false
         val targetCap = if (roundsInMagazine > 0) maxCapacityWithChamber() else stats.magazineCapacity
         if (roundsInMagazine >= targetCap) return false
         if (ammoPort.countAvailable(ammoKey) <= 0) return false
 
         adsActive = false
+        releaseTrigger()
         isTacticalReload = roundsInMagazine > 0
         val duration = if (isTacticalReload) stats.tacticalReloadMs else stats.emptyReloadMs
         reloadingUntilMs = nowMs + duration
@@ -138,13 +148,30 @@ class WeaponStateMachine(
     fun tryFire(
         nowMs: Long,
         isMoving: Boolean = false,
-        isAirborne: Boolean = false
+        isAirborne: Boolean = false,
+        isTriggerHeld: Boolean = false
     ): ShotFireOutcome {
+        if (!isTriggerHeld) {
+            triggerHeldPreviously = false
+            burstFiredInPull = 0
+        }
         if (nowMs < readyAtMs) {
             return ShotFireOutcome(false, "draw_delay_active", remainingInMagazine = roundsInMagazine)
         }
         if (isReloading()) {
             return ShotFireOutcome(false, "reloading", remainingInMagazine = roundsInMagazine)
+        }
+        when (fireMode) {
+            FireMode.SEMI -> if (isTriggerHeld && triggerHeldPreviously) {
+                return ShotFireOutcome(false, "semi_trigger_reset_required", remainingInMagazine = roundsInMagazine)
+            }
+            FireMode.BURST -> {
+                val maxBurst = stats.weapon.burstCount.coerceAtLeast(1)
+                if (isTriggerHeld && burstFiredInPull >= maxBurst) {
+                    return ShotFireOutcome(false, "burst_complete_release_required", remainingInMagazine = roundsInMagazine)
+                }
+            }
+            FireMode.AUTO -> Unit
         }
         if (lastShotAtMs != Long.MIN_VALUE && (nowMs - lastShotAtMs) < stats.shotIntervalMs) {
             return ShotFireOutcome(false, "rpm_cooldown", remainingInMagazine = roundsInMagazine)
@@ -169,6 +196,8 @@ class WeaponStateMachine(
 
         roundsInMagazine -= 1
         lastShotAtMs = nowMs
+        triggerHeldPreviously = true
+        burstFiredInPull += 1
         bloomDeg = (bloomDeg + vRecoil * 0.25).coerceAtMost(4.5)
 
         return ShotFireOutcome(

@@ -11,6 +11,7 @@
     "ZoneFireMixin",
     "ZoneDispenserMixin",
     "ZoneHopperMixin",
+    "ZoneMinecartHopperMixin",
     "ZoneProjectileMixin",
     "ZoneTeleportMixin",
     "ZoneChorusMixin",

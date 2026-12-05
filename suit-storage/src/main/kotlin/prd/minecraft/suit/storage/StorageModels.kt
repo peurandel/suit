@@ -64,9 +64,9 @@ data class StorageContainerRecord(
     val createdAt: Instant,
     val updatedAt: Instant
 ) {
-    fun effectiveAccessState(now: Instant): StorageAccessState =
+    fun effectiveAccessState(now: Instant, hasOverflowSlots: Boolean = false): StorageAccessState =
         if (accessState == StorageAccessState.FROZEN && freezeUntil != null && !now.isBefore(freezeUntil)) {
-            StorageAccessState.ACTIVE
+            if (hasOverflowSlots) StorageAccessState.WITHDRAW_ONLY else StorageAccessState.ACTIVE
         } else {
             accessState
         }

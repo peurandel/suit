@@ -5,6 +5,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.sql.ResultSet
 import java.util.concurrent.atomic.AtomicReference
@@ -230,8 +231,7 @@ object SuitPartRegistry {
     fun exportPartJson(partId: String): String? =
         currentSnapshot.get().find(partId)?.toFullJson()
 
-    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection =
-        connection.connection as Connection
+    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection = jdbcConnection()
 
     private fun loadAllRowsFaultIsolated(conn: Connection): Pair<List<SuitPartDefinition>, Int> {
         val loaded = mutableListOf<SuitPartDefinition>()

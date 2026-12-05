@@ -554,8 +554,14 @@ internal class ZoneShieldService(
                 return@dbQuery ZoneActionResult.fail("영구 과충전(무적) 방어막은 별도 충전이 필요하지 않습니다.")
             }
 
-            // Use the lower of DB HP and live combat HP if combat engine is actively taking hits
-            val effectiveCurrentHp = shieldCombatEngine?.currentHp(zoneId)?.coerceIn(0L, schedule.shieldHp) ?: schedule.shieldHp
+            // Use the lower of DB HP and live combat HP ONLY when live engine is at the same epoch (AUD-01)
+            val liveMatchesEpoch = shieldCombatEngine != null &&
+                shieldCombatEngine.currentEpoch(zoneId) == schedule.shieldEpoch
+            val effectiveCurrentHp = if (liveMatchesEpoch) {
+                shieldCombatEngine.currentHp(zoneId).coerceIn(0L, schedule.shieldHp)
+            } else {
+                schedule.shieldHp
+            }
             val missingHp = (schedule.shieldMaxHp - effectiveCurrentHp).coerceAtLeast(0L)
             if (missingHp <= 0L) {
                 return@dbQuery ZoneActionResult.fail("방어막이 이미 최대치(${schedule.shieldMaxHp} HP)입니다.")
@@ -686,13 +692,14 @@ internal class ZoneShieldService(
 
         if (result.success && result.data != null) {
             val d = result.data
-            // Audit C-08: Use additive recharge delta so combat hits absorbed during the DB TX are never erased.
+            // Audit C-08 / AUD-01: Pass committedDbHp alongside additive delta for out-of-order concurrent recharges.
             shieldCombatEngine?.applyRechargeDelta(
                 zoneId = zoneId,
                 addedHp = d.addedHp,
                 maxHp = d.maxHp,
                 newEpoch = d.shieldEpoch,
-                invulnerable = false
+                invulnerable = false,
+                committedDbHp = d.currentHp
             )
             snapshotCache.refreshBestEffort(db)
         }

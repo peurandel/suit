@@ -68,6 +68,8 @@ class AuditBatch4PostgresIntegrationTest {
         @JvmStatic
         @AfterAll
         fun tearDownDatabase() {
+            DynamicParameterRegistry.resetToDefaults()
+            SuitPartRegistry.resetToDefaults()
             handle?.close()
             val cfg = baseConfig ?: return
             val schemaName = isolatedSchema ?: return

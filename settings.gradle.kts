@@ -21,7 +21,7 @@ rootProject.name = "suit"
 include(
     // Core Tier (1 JAR)
     "suit-core",
-    // Service Tier (8 JARs)
+    // Service Tier (9 JARs)
     "suit-social",
     "suit-zone",
     "suit-combat",

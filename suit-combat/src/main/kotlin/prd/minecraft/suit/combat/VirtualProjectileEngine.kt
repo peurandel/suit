@@ -57,14 +57,16 @@ object VirtualProjectileEngine {
         val hitZone: HitZone,
         val distanceMeters: Double,
         val projectileSpeedBpt: Double,
-        val damageScaleAtImpact: Double
+        val damageScaleAtImpact: Double,
+        val t: Double = 0.0
     )
 
     data class BlockImpact(
         val block: BlockObstacle,
         val hitPos: Vec3d,
         val pierced: Boolean,
-        val blockMutationAllowed: Boolean
+        val blockMutationAllowed: Boolean,
+        val t: Double = 0.0
     )
 
     data class StepTrace(
@@ -84,7 +86,7 @@ object VirtualProjectileEngine {
     /**
      * Advances [projectile] by 1 server tick (or full hitscan ray up to [hitscanMaxRangeMeters]).
      * Evaluates swept segment intersections in strict distance order so walls before targets stop bullets
-     * and piercing shots attenuate damage/penetration deterministically.
+     * and piercing shots attenuate damage/penetration deterministically (`AUD-30`, `AUD-67`).
      */
     fun simulateStep(
         projectile: VirtualProjectile,
@@ -96,60 +98,104 @@ object VirtualProjectileEngine {
         if (!projectile.active || projectile.ticksLived >= projectile.maxTicks) {
             return StepTrace(projectile.position, projectile.position, projectile.copy(active = false), emptyList(), emptyList())
         }
-
         val start = projectile.position
+        val vel = projectile.velocity
+        if (!start.x.isFinite() || !start.y.isFinite() || !start.z.isFinite() ||
+            !vel.x.isFinite() || !vel.y.isFinite() || !vel.z.isFinite() ||
+            !hitscanMaxRangeMeters.isFinite() || hitscanMaxRangeMeters <= 0.0
+        ) {
+            return StepTrace(start, start, projectile.copy(active = false), emptyList(), emptyList())
+        }
+
         val end: Vec3d
         val nextVel: Vec3d
         val speedBpt: Double
 
-        if (projectile.ammo.hitscan || !projectile.velocity.length().isFinite()) {
-            val dir = projectile.velocity.normalized()
+        if (projectile.ammo.hitscan) {
+            val dir = vel.normalized()
+            if (dir.lengthSquared() <= 1e-12) {
+                return StepTrace(start, start, projectile.copy(active = false), emptyList(), emptyList())
+            }
             end = start + dir * hitscanMaxRangeMeters
-            nextVel = projectile.velocity
+            nextVel = vel
             speedBpt = Double.POSITIVE_INFINITY
         } else {
-            end = start + projectile.velocity
+            end = start + vel
             val dragFactor = (1.0 - projectile.ammo.airDrag).coerceIn(0.0, 1.0)
             nextVel = Vec3d(
-                projectile.velocity.x * dragFactor,
-                projectile.velocity.y * dragFactor - projectile.ammo.gravityDropPerTickSq,
-                projectile.velocity.z * dragFactor
+                vel.x * dragFactor,
+                vel.y * dragFactor - projectile.ammo.gravityDropPerTickSq,
+                vel.z * dragFactor
             )
-            speedBpt = projectile.velocity.length()
+            speedBpt = vel.length()
         }
 
-        val segLength = start.distanceTo(end)
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val dz = end.z - start.z
+        val segLength = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
 
-        val events = mutableListOf<HitEvent>()
-        for (block in blocks) {
+        var events: MutableList<HitEvent>? = null
+        for (i in blocks.indices) {
+            val block = blocks[i]
             if (block.material == MaterialClass.AIR) continue
-            val t = block.aabb().intersectSegment(start, end)
-            if (t != null) events.add(HitEvent.BlockHit(t, block))
+            val bx = block.x.toDouble()
+            val by = block.y.toDouble()
+            val bz = block.z.toDouble()
+            val t = AabbBox.intersectAabbRaw(
+                start.x, start.y, start.z, dx, dy, dz,
+                bx, by, bz, bx + 1.0, by + 1.0, bz + 1.0
+            )
+            if (t >= 0.0) {
+                val list = events ?: ArrayList<HitEvent>(4).also { events = it }
+                list.add(HitEvent.BlockHit(t, block))
+            }
         }
-        for (target in targets) {
+        for (i in targets.indices) {
+            val target = targets[i]
             if (target.entityId == projectile.shooterUuid || target.entityId in projectile.hitEntityIds) continue
-            val t = target.box.intersectSegment(start, end)
-            if (t != null) events.add(HitEvent.EntityHit(t, target))
+            val t = target.box.intersectSegmentRaw(start.x, start.y, start.z, dx, dy, dz)
+            if (t >= 0.0) {
+                val list = events ?: ArrayList<HitEvent>(4).also { events = it }
+                list.add(HitEvent.EntityHit(t, target))
+            }
         }
-        events.sortBy { it.t }
+
+        val stillActiveDefault = !projectile.ammo.hitscan
+        val hitEvents = events
+        if (hitEvents == null) {
+            val next = projectile.copy(
+                position = end,
+                velocity = nextVel,
+                distanceTraveled = projectile.distanceTraveled + segLength,
+                ticksLived = projectile.ticksLived + 1,
+                active = stillActiveDefault && (projectile.ticksLived + 1 < projectile.maxTicks)
+            )
+            return StepTrace(start, end, next, emptyList(), emptyList())
+        }
+        if (hitEvents.size > 1) {
+            hitEvents.sortBy { it.t }
+        }
 
         var remainingPen = projectile.remainingPenetration
         var damageScale = projectile.damageScale
         var piercedCount = projectile.entitiesPierced
-        val visitedEntities = projectile.hitEntityIds.toMutableSet()
-        val entityImpacts = mutableListOf<EntityImpact>()
-        val blockImpacts = mutableListOf<BlockImpact>()
+        var visitedEntities: MutableSet<UUID>? = null
+        var entityImpacts: MutableList<EntityImpact>? = null
+        var blockImpacts: MutableList<BlockImpact>? = null
         var stoppedPos = end
-        var stillActive = !projectile.ammo.hitscan
+        var stillActive = stillActiveDefault
 
-        for (ev in events) {
+        for (ev in hitEvents) {
             val hitPos = start.lerp(end, ev.t)
             when (ev) {
                 is HitEvent.BlockHit -> {
                     val cost = ev.block.material.penetrationCost
                     val canPierce = cost.isFinite() && remainingPen >= cost
-                    val mutationAllowed = if (ev.block.mutableOnPierce) canBreakBlock(ev.block) else false
-                    blockImpacts.add(BlockImpact(ev.block, hitPos, pierced = canPierce, blockMutationAllowed = mutationAllowed))
+                    // AUD-30: Only pierced blocks may mutate/break on pierce!
+                    val mutationAllowed = if (canPierce && ev.block.mutableOnPierce) canBreakBlock(ev.block) else false
+                    val bList = blockImpacts ?: ArrayList<BlockImpact>(2).also { blockImpacts = it }
+                    bList.add(BlockImpact(ev.block, hitPos, pierced = canPierce, blockMutationAllowed = mutationAllowed, t = ev.t))
                     if (!canPierce) {
                         stoppedPos = hitPos
                         stillActive = false
@@ -162,17 +208,20 @@ object VirtualProjectileEngine {
                 is HitEvent.EntityHit -> {
                     val totalDist = projectile.distanceTraveled + segLength * ev.t
                     val hitZone = ev.target.box.classifyHitZone(hitPos.y)
-                    entityImpacts.add(
+                    val eList = entityImpacts ?: ArrayList<EntityImpact>(2).also { entityImpacts = it }
+                    eList.add(
                         EntityImpact(
                             target = ev.target,
                             hitPos = hitPos,
                             hitZone = hitZone,
                             distanceMeters = totalDist,
                             projectileSpeedBpt = speedBpt,
-                            damageScaleAtImpact = damageScale
+                            damageScaleAtImpact = damageScale,
+                            t = ev.t
                         )
                     )
-                    visitedEntities.add(ev.target.entityId)
+                    val visited = visitedEntities ?: projectile.hitEntityIds.toMutableSet().also { visitedEntities = it }
+                    visited.add(ev.target.entityId)
                     if (piercedCount >= projectile.ammo.maxEntityPierce) {
                         stoppedPos = hitPos
                         stillActive = false
@@ -192,11 +241,11 @@ object VirtualProjectileEngine {
             remainingPenetration = remainingPen,
             damageScale = damageScale,
             entitiesPierced = piercedCount,
-            hitEntityIds = visitedEntities,
+            hitEntityIds = visitedEntities ?: projectile.hitEntityIds,
             ticksLived = projectile.ticksLived + 1,
             active = stillActive && (projectile.ticksLived + 1 < projectile.maxTicks)
         )
-        return StepTrace(start, stoppedPos, next, entityImpacts, blockImpacts)
+        return StepTrace(start, stoppedPos, next, entityImpacts ?: emptyList(), blockImpacts ?: emptyList())
     }
 
     /**
@@ -218,16 +267,19 @@ object VirtualProjectileEngine {
             HitZone.LIMB -> HitZone.LIMB.defaultMultiplier
         }
         val raw = (ammo.baseDamage * falloff.multiplierAt(distanceMeters) * zoneMult * damageScale).coerceAtLeast(0.0)
-        if (raw <= 0.0) return 0.0
+        if (!raw.isFinite() || raw <= 0.0) return 0.0
 
         val armorIgnore = (if (hitZone == HitZone.HEAD) ammo.headshotArmorIgnore else ammo.armorIgnore).coerceIn(0.0, 1.0)
         val bypassPortion = raw * armorIgnore
         val mitigatedPortion = raw * (1.0 - armorIgnore)
 
-        // Vanilla Minecraft armor mitigation curve on non-bypassed portion
-        val defenseFactor = (armor.vanillaArmorPoints - (4.0 * mitigatedPortion) / (armor.vanillaArmorToughness + 8.0))
-            .coerceIn(armor.vanillaArmorPoints * 0.2, 20.0)
-            .coerceAtLeast(0.0)
+        // Vanilla Minecraft armor mitigation curve on non-bypassed portion (AUD-30: safe for armorPts > 100 or negative toughness)
+        val armorPts = armor.vanillaArmorPoints.coerceAtLeast(0.0)
+        val toughness = armor.vanillaArmorToughness.coerceAtLeast(0.0)
+        val defenseFactor = maxOf(
+            armorPts * 0.2,
+            armorPts - (4.0 * mitigatedPortion) / (toughness + 8.0)
+        ).coerceIn(0.0, 20.0)
         val afterVanilla = mitigatedPortion * (1.0 - defenseFactor / 25.0)
 
         // Exosuit armor mitigation: STF only triggers at real projectile velocity >= 3.0 block/tick (`ADR-014` §5.1)

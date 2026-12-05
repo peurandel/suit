@@ -3,6 +3,7 @@ package prd.minecraft.suit.research
 import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.fetchDbNow
+import prd.minecraft.suit.database.isPostgresUniqueViolation
 import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.sql.ResultSet
@@ -17,7 +18,7 @@ import java.util.UUID
  * Enforces:
  * - Monotonic node state machine: `LOCKED -> ACTIVE -> UNLOCKED` (never regresses from `UNLOCKED`).
  * - Pacing Cap: donations cannot exceed `floor(required_points * max_donation_ratio)` nor unlock before `min_unlock_at`.
- * - Receipt idempotency: duplicate `receipt_id` commits once under `research_nodes FOR UPDATE`.
+ * - Receipt idempotency: duplicate `receipt_id` commits once under `ON CONFLICT (receipt_id) DO NOTHING RETURNING`.
  * - Permanent account cosmetics: `account_cosmetic_entitlements.permanent = TRUE` survives season resets.
  *
  * Lock DAG: `users (FOR NO KEY UPDATE)` -> `research_nodes (FOR UPDATE)` -> `research_contributions` / `account_cosmetic_entitlements`.
@@ -26,6 +27,11 @@ class ResearchService(
     private val db: DatabaseHandle,
     private val snapshotCache: ResearchSnapshotCache? = null
 ) {
+    companion object {
+        private fun saturatingAdd(a: Long, b: Long): Long =
+            if (b > 0L && a > Long.MAX_VALUE - b) Long.MAX_VALUE else a + b
+    }
+
     suspend fun createNode(
         nodeKey: String,
         seasonId: String,
@@ -40,32 +46,41 @@ class ResearchService(
         if (seasonId.isBlank() || seasonId.length > 64) return ResearchActionResult.fail("유효하지 않은 시즌 ID입니다.")
         if (tier !in 1..10) return ResearchActionResult.fail("연구 티어는 1..10 범위여야 합니다.")
         if (requiredPoints <= 0L) return ResearchActionResult.fail("필요 포인트는 1 이상이어야 합니다.")
-        if (maxDonationRatio < 0.0 || maxDonationRatio > 1.0) return ResearchActionResult.fail("후원 가속 상한 비율은 0.0..1.0 범위여야 합니다.")
+        if (!maxDonationRatio.isFinite() || maxDonationRatio < 0.0 || maxDonationRatio > 1.0) {
+            return ResearchActionResult.fail("후원 가속 상한 비율은 0.0..1.0 유한 범위여야 합니다.")
+        }
         if (initialStatus == ResearchNodeStatus.UNLOCKED) return ResearchActionResult.fail("연구 노드는 LOCKED 또는 ACTIVE 상태로만 생성할 수 있습니다.")
 
-        val record = db.dbQuery {
-            val conn = jdbcConnection()
-            conn.prepareStatement(
-                """
-                INSERT INTO research_nodes (
-                    node_key, season_id, tier, status, required_points, current_points,
-                    donation_points_applied, max_donation_ratio, min_unlock_at, unlocked_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, NOW(), NOW())
-                RETURNING *
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setString(1, key)
-                stmt.setString(2, seasonId.trim())
-                stmt.setInt(3, tier)
-                stmt.setString(4, initialStatus.name)
-                stmt.setLong(5, requiredPoints)
-                stmt.setDouble(6, maxDonationRatio)
-                stmt.setTimestamp(7, Timestamp.from(minUnlockAt))
-                stmt.executeQuery().use { rs ->
-                    check(rs.next())
-                    rs.toNodeRecord()
+        val record = try {
+            db.dbQuery {
+                val conn = jdbcConnection()
+                conn.prepareStatement(
+                    """
+                    INSERT INTO research_nodes (
+                        node_key, season_id, tier, status, required_points, current_points,
+                        donation_points_applied, max_donation_ratio, min_unlock_at, unlocked_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, NOW(), NOW())
+                    RETURNING *
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setString(1, key)
+                    stmt.setString(2, seasonId.trim())
+                    stmt.setInt(3, tier)
+                    stmt.setString(4, initialStatus.name)
+                    stmt.setLong(5, requiredPoints)
+                    stmt.setDouble(6, maxDonationRatio)
+                    stmt.setTimestamp(7, Timestamp.from(minUnlockAt))
+                    stmt.executeQuery().use { rs ->
+                        check(rs.next())
+                        rs.toNodeRecord()
+                    }
                 }
             }
+        } catch (ex: Exception) {
+            if (isPostgresUniqueViolation(ex)) {
+                return ResearchActionResult.fail("이미 존재하는 연구 노드 키입니다: $key")
+            }
+            throw ex
         }
         refreshCacheIfBound()
         return ResearchActionResult.ok(record)
@@ -113,6 +128,10 @@ class ResearchService(
             return ResearchActionResult.fail("후원 가속은 applyDonationAcceleration을 사용해야 합니다 (INV-RES-001).")
         }
         if (pointsDelta <= 0L) return ResearchActionResult.fail("기여 포인트는 1 이상이어야 합니다.")
+        val cleanReceipt = receiptId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanReceipt != null && cleanReceipt.length > 128) {
+            return ResearchActionResult.fail("receiptId는 128자를 초과할 수 없습니다.")
+        }
 
         val result = db.dbQuery {
             val conn = jdbcConnection()
@@ -129,16 +148,31 @@ class ResearchService(
                 return@dbQuery ResearchActionResult.ok(node, "already unlocked")
             }
 
-            val cleanReceipt = receiptId?.trim()?.takeIf { it.isNotEmpty() }
-            if (cleanReceipt != null && receiptExistsTx(conn, cleanReceipt)) {
-                return@dbQuery ResearchActionResult.ok(node, "idempotent replay")
+            if (cleanReceipt != null) {
+                val existingNode = findReceiptNodeKeyTx(conn, cleanReceipt)
+                if (existingNode != null) {
+                    return@dbQuery if (existingNode == nodeKey) {
+                        ResearchActionResult.ok(node, "idempotent replay")
+                    } else {
+                        ResearchActionResult.fail("다른 연구 노드($existingNode)에서 이미 사용된 영수증 ID입니다.")
+                    }
+                }
+            }
+
+            val inserted = insertContributionIfAbsentTx(conn, nodeKey, actorUuid, sourceType, pointsDelta, cleanReceipt)
+            if (!inserted) {
+                val existingNode = cleanReceipt?.let { findReceiptNodeKeyTx(conn, it) }
+                return@dbQuery if (existingNode == nodeKey) {
+                    ResearchActionResult.ok(node, "idempotent replay")
+                } else {
+                    ResearchActionResult.fail("다른 연구 노드에서 이미 사용된 영수증 ID입니다.")
+                }
             }
 
             val now = nowOverride ?: conn.fetchDbNow()
-            val nextPoints = Math.addExact(node.currentPoints, pointsDelta)
+            val nextPoints = saturatingAdd(node.currentPoints, pointsDelta)
             val shouldUnlock = nextPoints >= node.requiredPoints && !now.isBefore(node.minUnlockAt)
 
-            insertContributionTx(conn, nodeKey, actorUuid, sourceType, pointsDelta, cleanReceipt)
             val updated = updateNodeProgressTx(
                 conn = conn,
                 nodeKey = nodeKey,
@@ -170,6 +204,10 @@ class ResearchService(
         if (cleanReceipt.isBlank() || cleanReceipt.length > 128) {
             return ResearchActionResult.fail("후원 가속에는 고유한 receiptId가 필수입니다 (INV-RES-001).")
         }
+        val cleanCosmetic = cosmeticKey?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanCosmetic != null && cleanCosmetic.length > 128) {
+            return ResearchActionResult.fail("cosmeticKey는 128자를 초과할 수 없습니다.")
+        }
 
         val result = db.dbQuery {
             val conn = jdbcConnection()
@@ -179,18 +217,23 @@ class ResearchService(
             val node = lockNodeForUpdate(conn, nodeKey)
                 ?: return@dbQuery ResearchActionResult.fail("존재하지 않는 연구 노드입니다: $nodeKey")
 
-            // Idempotent replay check before any mutation (`INV-RES-001`)
-            if (receiptExistsTx(conn, cleanReceipt)) {
-                return@dbQuery ResearchActionResult.ok(
-                    DonationApplyOutcome(
-                        node = node,
-                        appliedPoints = 0L,
-                        clampedByPacingCap = false,
-                        idempotentReplay = true,
-                        cosmeticGranted = false
-                    ),
-                    "idempotent replay"
-                )
+            // Idempotent replay check before any mutation (`INV-RES-001`, `AUD-22`)
+            val existingNode = findReceiptNodeKeyTx(conn, cleanReceipt)
+            if (existingNode != null) {
+                return@dbQuery if (existingNode == nodeKey) {
+                    ResearchActionResult.ok(
+                        DonationApplyOutcome(
+                            node = node,
+                            appliedPoints = 0L,
+                            clampedByPacingCap = false,
+                            idempotentReplay = true,
+                            cosmeticGranted = false
+                        ),
+                        "idempotent replay"
+                    )
+                } else {
+                    ResearchActionResult.fail("다른 연구 노드($existingNode)에서 이미 사용된 영수증 ID입니다.")
+                }
             }
 
             if (node.status != ResearchNodeStatus.ACTIVE) {
@@ -204,12 +247,30 @@ class ResearchService(
 
             val applied = minOf(requestedPoints, allowance)
             val clamped = applied < requestedPoints
+            val inserted = insertContributionIfAbsentTx(conn, nodeKey, actorUuid, ResearchContributionSource.DONATION, applied, cleanReceipt)
+            if (!inserted) {
+                val raceNode = findReceiptNodeKeyTx(conn, cleanReceipt)
+                return@dbQuery if (raceNode == nodeKey) {
+                    ResearchActionResult.ok(
+                        DonationApplyOutcome(
+                            node = node,
+                            appliedPoints = 0L,
+                            clampedByPacingCap = false,
+                            idempotentReplay = true,
+                            cosmeticGranted = false
+                        ),
+                        "idempotent replay"
+                    )
+                } else {
+                    ResearchActionResult.fail("다른 연구 노드에서 이미 사용된 영수증 ID입니다.")
+                }
+            }
+
             val now = nowOverride ?: conn.fetchDbNow()
-            val nextPoints = Math.addExact(node.currentPoints, applied)
-            val nextDonation = Math.addExact(node.donationPointsApplied, applied)
+            val nextPoints = saturatingAdd(node.currentPoints, applied)
+            val nextDonation = saturatingAdd(node.donationPointsApplied, applied)
             val shouldUnlock = nextPoints >= node.requiredPoints && !now.isBefore(node.minUnlockAt)
 
-            insertContributionTx(conn, nodeKey, actorUuid, ResearchContributionSource.DONATION, applied, cleanReceipt)
             val updated = updateNodeProgressTx(
                 conn = conn,
                 nodeKey = nodeKey,
@@ -218,8 +279,8 @@ class ResearchService(
                 unlockAt = if (shouldUnlock) now else null
             )
 
-            val grantedCosmetic = if (!cosmeticKey.isNullOrBlank()) {
-                grantPermanentCosmeticTx(conn, actorUuid, cosmeticKey.trim(), cosmeticKind, nodeKey)
+            val grantedCosmetic = if (cleanCosmetic != null) {
+                grantPermanentCosmeticTx(conn, actorUuid, cleanCosmetic, cosmeticKind, nodeKey)
             } else {
                 false
             }
@@ -303,7 +364,7 @@ class ResearchService(
 
     private suspend fun refreshCacheIfBound() {
         val cache = snapshotCache ?: return
-        cache.publish(listNodes())
+        cache.refreshBestEffort(db)
     }
 
     private fun lockNodeForUpdate(conn: Connection, nodeKey: String): ResearchNodeRecord? =
@@ -312,35 +373,35 @@ class ResearchService(
             stmt.executeQuery().use { rs -> if (rs.next()) rs.toNodeRecord() else null }
         }
 
-    private fun receiptExistsTx(conn: Connection, receiptId: String): Boolean =
-        conn.prepareStatement("SELECT 1 FROM research_contributions WHERE receipt_id = ? LIMIT 1").use { stmt ->
+    private fun findReceiptNodeKeyTx(conn: Connection, receiptId: String): String? =
+        conn.prepareStatement("SELECT node_key FROM research_contributions WHERE receipt_id = ? LIMIT 1").use { stmt ->
             stmt.setString(1, receiptId)
-            stmt.executeQuery().use { it.next() }
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.getString("node_key") else null }
         }
 
-    private fun insertContributionTx(
+    private fun insertContributionIfAbsentTx(
         conn: Connection,
         nodeKey: String,
         actorUuid: UUID?,
         sourceType: ResearchContributionSource,
         pointsDelta: Long,
         receiptId: String?
-    ) {
-        conn.prepareStatement(
-            """
-            INSERT INTO research_contributions (
-                contribution_id, node_key, actor_uuid, source_type, points_delta, receipt_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, NOW())
-            """.trimIndent()
-        ).use { stmt ->
-            stmt.setObject(1, UUID.randomUUID())
-            stmt.setString(2, nodeKey)
-            if (actorUuid != null) stmt.setObject(3, actorUuid) else stmt.setNull(3, Types.OTHER)
-            stmt.setString(4, sourceType.name)
-            stmt.setLong(5, pointsDelta)
-            if (receiptId != null) stmt.setString(6, receiptId) else stmt.setNull(6, Types.VARCHAR)
-            stmt.executeUpdate()
-        }
+    ): Boolean = conn.prepareStatement(
+        """
+        INSERT INTO research_contributions (
+            contribution_id, node_key, actor_uuid, source_type, points_delta, receipt_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, NOW())
+        ON CONFLICT (receipt_id) DO NOTHING
+        RETURNING contribution_id
+        """.trimIndent()
+    ).use { stmt ->
+        stmt.setObject(1, UUID.randomUUID())
+        stmt.setString(2, nodeKey)
+        if (actorUuid != null) stmt.setObject(3, actorUuid) else stmt.setNull(3, Types.OTHER)
+        stmt.setString(4, sourceType.name)
+        stmt.setLong(5, pointsDelta)
+        if (receiptId != null) stmt.setString(6, receiptId) else stmt.setNull(6, Types.VARCHAR)
+        stmt.executeQuery().use { it.next() }
     }
 
     private fun updateNodeProgressTx(

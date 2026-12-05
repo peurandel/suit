@@ -80,36 +80,80 @@ data class AabbBox(
 
     /**
      * Exact slab-method ray segment intersection for `P(t) = start + (end - start) * t`, `t in [0, 1]`.
-     * Returns entry parameter `t` in `[0.0, 1.0]`, or `null` if no intersection.
+     * Zero-allocation primitive helper returning `-1.0` on miss (`AUD-67`).
      */
+    fun intersectSegmentRaw(
+        sx: Double, sy: Double, sz: Double,
+        dx: Double, dy: Double, dz: Double
+    ): Double = intersectAabbRaw(sx, sy, sz, dx, dy, dz, minX, minY, minZ, maxX, maxY, maxZ)
+
     fun intersectSegment(start: Vec3d, end: Vec3d): Double? {
-        var tMin = 0.0
-        var tMax = 1.0
-        val dx = end.x - start.x
-        val dy = end.y - start.y
-        val dz = end.z - start.z
+        val t = intersectSegmentRaw(
+            start.x, start.y, start.z,
+            end.x - start.x, end.y - start.y, end.z - start.z
+        )
+        return if (t < 0.0) null else t
+    }
 
-        fun clipAxis(origin: Double, delta: Double, minB: Double, maxB: Double): Boolean {
-            if (kotlin.math.abs(delta) < 1e-12) {
-                return origin >= minB && origin <= maxB
+    companion object {
+        /**
+         * Allocation-free 3-axis slab intersection against primitive AABB coordinates (`AUD-67`).
+         * Returns entry parameter `t` in `[0.0, 1.0]`, or `-1.0` if no intersection.
+         */
+        fun intersectAabbRaw(
+            sx: Double, sy: Double, sz: Double,
+            dx: Double, dy: Double, dz: Double,
+            minX: Double, minY: Double, minZ: Double,
+            maxX: Double, maxY: Double, maxZ: Double
+        ): Double {
+            var tMin = 0.0
+            var tMax = 1.0
+
+            // X axis
+            if (kotlin.math.abs(dx) < 1e-12) {
+                if (sx < minX || sx > maxX) return -1.0
+            } else {
+                val invD = 1.0 / dx
+                var t1 = (minX - sx) * invD
+                var t2 = (maxX - sx) * invD
+                if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
+                if (t1 > tMin) tMin = t1
+                if (t2 < tMax) tMax = t2
+                if (tMin > tMax) return -1.0
             }
-            val invD = 1.0 / delta
-            var t1 = (minB - origin) * invD
-            var t2 = (maxB - origin) * invD
-            if (t1 > t2) {
-                val tmp = t1
-                t1 = t2
-                t2 = tmp
+
+            // Y axis
+            if (kotlin.math.abs(dy) < 1e-12) {
+                if (sy < minY || sy > maxY) return -1.0
+            } else {
+                val invD = 1.0 / dy
+                var t1 = (minY - sy) * invD
+                var t2 = (maxY - sy) * invD
+                if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
+                if (t1 > tMin) tMin = t1
+                if (t2 < tMax) tMax = t2
+                if (tMin > tMax) return -1.0
             }
-            tMin = maxOf(tMin, t1)
-            tMax = minOf(tMax, t2)
-            return tMin <= tMax
+
+            // Z axis
+            if (kotlin.math.abs(dz) < 1e-12) {
+                if (sz < minZ || sz > maxZ) return -1.0
+            } else {
+                val invD = 1.0 / dz
+                var t1 = (minZ - sz) * invD
+                var t2 = (maxZ - sz) * invD
+                if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
+                if (t1 > tMin) tMin = t1
+                if (t2 < tMax) tMax = t2
+                if (tMin > tMax) return -1.0
+            }
+
+            return when {
+                tMin < 0.0 -> 0.0
+                tMin > 1.0 -> 1.0
+                else -> tMin
+            }
         }
-
-        if (!clipAxis(start.x, dx, minX, maxX)) return null
-        if (!clipAxis(start.y, dy, minY, maxY)) return null
-        if (!clipAxis(start.z, dz, minZ, maxZ)) return null
-        return tMin.coerceIn(0.0, 1.0)
     }
 
     /**
@@ -185,11 +229,25 @@ data class SfAttachmentDefinition(
     val magazineBonus: Int = 0,
     val drawTimeDeltaMs: Long = 0L,
     val reloadTimeMultiplier: Double = 1.0
-)
+) {
+    init {
+        require(spreadMultiplier.isFinite() && spreadMultiplier > 0.0) { "spreadMultiplier must be positive finite" }
+        require(recoilMultiplier.isFinite() && recoilMultiplier > 0.0) { "recoilMultiplier must be positive finite" }
+        require(velocityMultiplier.isFinite() && velocityMultiplier > 0.0) { "velocityMultiplier must be positive finite" }
+        require(damageMultiplier.isFinite() && damageMultiplier > 0.0) { "damageMultiplier must be positive finite" }
+        require(reloadTimeMultiplier.isFinite() && reloadTimeMultiplier > 0.0) { "reloadTimeMultiplier must be positive finite" }
+    }
+}
 
 data class WeaponAttachments(
     val bySlot: Map<AttachmentSlot, SfAttachmentDefinition> = emptyMap()
 ) {
+    init {
+        for ((slot, def) in bySlot) {
+            require(def.slot == slot) { "Attachment ${def.attachmentKey} belongs to slot ${def.slot}, not $slot" }
+        }
+    }
+
     companion object {
         val EMPTY = WeaponAttachments()
     }
@@ -270,32 +328,91 @@ interface CombatFeelAdapter {
 object NoOpCombatFeelAdapter : CombatFeelAdapter
 
 /**
- * Thread-confined scope flag read by Java Mixin `CombatBallisticIframeMixin` (`INV-CMB-002`).
- * Strictly server-thread scoped (`INV-THR-002`); never bypasses i-frames outside an active `:suit-combat` ballistic hit.
+ * Thread-confined, target-scoped, re-entrancy-safe scope read by Java Mixin `CombatBallisticIframeMixin` (`INV-CMB-002`, `AUD-27`).
+ * Strictly server-thread scoped (`INV-THR-002`):
+ * - Consumes bypass on entry into `hurtServer` so nested Thorns / secondary damage events never inherit i-frame bypass.
+ * - Tracks per-frame restore callbacks so exceptions inside `hurtServer` still restore `damageCooldownTime`/`lastHurt`.
  */
 object CombatDamageContext {
-    private val activeDepth: ThreadLocal<Int> = ThreadLocal.withInitial { 0 }
+    class ScopeFrame(
+        val target: Any?,
+        var consumed: Boolean = false,
+        var restoreAction: Runnable? = null
+    ) {
+        fun restoreOnce() {
+            val action = restoreAction
+            restoreAction = null
+            action?.run()
+        }
+    }
+
+    private val frameStack: ThreadLocal<ArrayDeque<ScopeFrame>> = ThreadLocal.withInitial { ArrayDeque() }
 
     @JvmStatic
-    fun isBallisticDamageActive(): Boolean = activeDepth.get() > 0
+    fun isBallisticDamageActive(): Boolean {
+        val top = frameStack.get().lastOrNull() ?: return false
+        return !top.consumed
+    }
 
-    inline fun <T> withBallisticDamage(block: () -> T): T {
-        enter()
+    /**
+     * Called by `CombatBallisticIframeMixin` at `hurtServer` HEAD.
+     * Consumes the top frame immediately so secondary/Thorns damage cannot inherit the bypass,
+     * and registers [restoreAction] to run on RETURN or in `withBallisticDamage` finally on exception.
+     */
+    @JvmStatic
+    fun tryBeginBypassForEntity(entity: Any, restoreAction: Runnable): Boolean {
+        val top = frameStack.get().lastOrNull() ?: return false
+        if (top.consumed) return false
+        if (top.target != null && top.target !== entity) return false
+        top.consumed = true
+        top.restoreAction = restoreAction
+        return true
+    }
+
+    @JvmStatic
+    fun finishBypassForEntity(entity: Any) {
+        val stack = frameStack.get()
+        for (i in stack.lastIndex downTo 0) {
+            val frame = stack[i]
+            if (frame.restoreAction != null && (frame.target == null || frame.target === entity)) {
+                frame.restoreOnce()
+                return
+            }
+        }
+    }
+
+    inline fun <T> withBallisticDamage(block: () -> T): T = withBallisticDamage(target = null, block = block)
+
+    inline fun <T> withBallisticDamage(target: Any?, block: () -> T): T {
+        val frame = enter(target)
         return try {
             block()
         } finally {
-            exit()
+            exit(frame)
         }
     }
 
     @PublishedApi
-    internal fun enter() {
-        activeDepth.set(activeDepth.get() + 1)
+    internal fun enter(target: Any? = null): ScopeFrame {
+        val frame = ScopeFrame(target)
+        frameStack.get().addLast(frame)
+        return frame
     }
 
     @PublishedApi
-    internal fun exit() {
-        val next = (activeDepth.get() - 1).coerceAtLeast(0)
-        if (next == 0) activeDepth.remove() else activeDepth.set(next)
+    internal fun exit(frame: ScopeFrame) {
+        try {
+            frame.restoreOnce()
+        } finally {
+            val stack = frameStack.get()
+            if (stack.lastOrNull() === frame) {
+                stack.removeLast()
+            } else {
+                stack.remove(frame)
+            }
+            if (stack.isEmpty()) {
+                frameStack.remove()
+            }
+        }
     }
 }

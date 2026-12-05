@@ -42,7 +42,8 @@ sealed class ArmoryDeliveryItemEntry {
         val blueprintRevision: Int = 1,
         val trimPattern: String? = null,
         val trimMaterial: String? = null,
-        val runtimeState: SuitFlightState? = null
+        val runtimeState: SuitFlightState? = null,
+        val nanoState: SuitNanoparticleState? = null
     ) : ArmoryDeliveryItemEntry() {
         override fun label(): String = displayName
 
@@ -67,7 +68,8 @@ sealed class ArmoryDeliveryItemEntry {
                 armorSnapshot = armorSnapshot,
                 deploymentMode = deploymentMode,
                 sealed = sealed,
-                tuningCount = tuningCount
+                tuningCount = tuningCount,
+                nanoState = nanoState
             )
         }
 
@@ -91,7 +93,8 @@ sealed class ArmoryDeliveryItemEntry {
                 blueprintRevision = blueprintRevision,
                 trimPattern = trimPattern,
                 trimMaterial = trimMaterial,
-                runtimeState = runtimeState
+                runtimeState = runtimeState,
+                nanoState = nanoState
             )
         }
 
@@ -124,6 +127,23 @@ sealed class ArmoryDeliveryItemEntry {
                     addProperty("last_updated_ms", rt.lastUpdatedMs)
                     addProperty("last_charge_regen_ms", rt.lastChargeRegenMs)
                     addProperty("overheated", rt.overheated)
+                })
+            }
+            nanoState?.let { ns ->
+                add("nano_state", JsonObject().apply {
+                    addProperty("nano", ns.nano)
+                    addProperty("max_nano", ns.maxNano)
+                    addProperty("deployed", ns.deployed)
+                    addProperty("dial_head", ns.dial.headCost)
+                    addProperty("dial_chest", ns.dial.chestCost)
+                    addProperty("dial_legs", ns.dial.legsCost)
+                    addProperty("dial_feet", ns.dial.feetCost)
+                    ns.deployedDial?.let { dd ->
+                        addProperty("deployed_dial_head", dd.headCost)
+                        addProperty("deployed_dial_chest", dd.chestCost)
+                        addProperty("deployed_dial_legs", dd.legsCost)
+                        addProperty("deployed_dial_feet", dd.feetCost)
+                    }
                 })
             }
         }
@@ -218,6 +238,33 @@ sealed class ArmoryDeliveryItemEntry {
                             overheated = rt.get("overheated")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
                         ).clampedTo(bakedSpec)
                     }
+                    val nanoObj = obj.get("nano_state")?.takeIf { it.isJsonObject }?.asJsonObject
+                    val nanoState = nanoObj?.let { ns ->
+                        val maxNano = (ns.get("max_nano")?.takeIf { !it.isJsonNull }?.asInt ?: SuitNanoparticleState.DEFAULT_MAX_NANO)
+                            .coerceIn(1, SuitNanoparticleState.MAX_ALLOWED_NANO)
+                        val nano = (ns.get("nano")?.takeIf { !it.isJsonNull }?.asInt ?: maxNano).coerceIn(0, maxNano)
+                        val clampDial = { v: Int -> v.coerceIn(ArmorDurabilityDial.MIN_PIECE_COST, ArmorDurabilityDial.MAX_PIECE_COST) }
+                        val deployed = ns.get("deployed")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
+                        val dial = ArmorDurabilityDial(
+                            headCost = clampDial(ns.get("dial_head")?.takeIf { !it.isJsonNull }?.asInt ?: ArmorDurabilityDial.DEFAULT_PIECE_COST),
+                            chestCost = clampDial(ns.get("dial_chest")?.takeIf { !it.isJsonNull }?.asInt ?: ArmorDurabilityDial.DEFAULT_PIECE_COST),
+                            legsCost = clampDial(ns.get("dial_legs")?.takeIf { !it.isJsonNull }?.asInt ?: ArmorDurabilityDial.DEFAULT_PIECE_COST),
+                            feetCost = clampDial(ns.get("dial_feet")?.takeIf { !it.isJsonNull }?.asInt ?: ArmorDurabilityDial.DEFAULT_PIECE_COST)
+                        )
+                        val deployedDial = if (deployed && ns.has("deployed_dial_head")) {
+                            ArmorDurabilityDial(
+                                headCost = clampDial(ns.get("deployed_dial_head")?.takeIf { !it.isJsonNull }?.asInt ?: dial.headCost),
+                                chestCost = clampDial(ns.get("deployed_dial_chest")?.takeIf { !it.isJsonNull }?.asInt ?: dial.chestCost),
+                                legsCost = clampDial(ns.get("deployed_dial_legs")?.takeIf { !it.isJsonNull }?.asInt ?: dial.legsCost),
+                                feetCost = clampDial(ns.get("deployed_dial_feet")?.takeIf { !it.isJsonNull }?.asInt ?: dial.feetCost)
+                            )
+                        } else if (deployed) {
+                            dial
+                        } else {
+                            null
+                        }
+                        SuitNanoparticleState(nano = nano, maxNano = maxNano, dial = dial, deployed = deployed, deployedDial = deployedDial)
+                    }
                     TunedSuitCarrier(
                         suitUuid = suitUuid,
                         modelId = obj.get("model_id").asString,
@@ -234,7 +281,8 @@ sealed class ArmoryDeliveryItemEntry {
                         blueprintRevision = obj.get("blueprint_revision")?.takeIf { !it.isJsonNull }?.asInt?.coerceAtLeast(1) ?: 1,
                         trimPattern = obj.get("trim_pattern")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() },
                         trimMaterial = obj.get("trim_material")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() },
-                        runtimeState = runtimeState
+                        runtimeState = runtimeState,
+                        nanoState = nanoState
                     )
                 }
 
@@ -364,7 +412,8 @@ data class ArmoryDeliveryPayload(
                                 blueprintRevision = carrier.identity.blueprintRevision,
                                 trimPattern = carrier.identity.trimPattern,
                                 trimMaterial = carrier.identity.trimMaterial,
-                                runtimeState = carrier.runtimeState
+                                runtimeState = carrier.runtimeState,
+                                nanoState = carrier.nanoState
                             )
                         )
                         continue

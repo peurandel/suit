@@ -67,7 +67,12 @@ class CombatDefinitionRegistry {
                     while (rs.next()) {
                         val modes = rs.getString("fire_modes")
                             .split(',')
-                            .mapNotNull { token -> token.trim().takeIf { it.isNotEmpty() }?.let { FireMode.valueOf(it) } }
+                            .mapNotNull { token ->
+                                token.trim().takeIf { it.isNotEmpty() }?.let { raw ->
+                                    runCatching { FireMode.valueOf(raw.uppercase()) }.getOrNull()
+                                }
+                            }
+                            .distinct()
                             .ifEmpty { listOf(FireMode.SEMI) }
                         val def = SfWeaponDefinition(
                             weaponKey = rs.getString("weapon_key"),
@@ -129,7 +134,7 @@ class CombatDefinitionRegistry {
                 SfAmmoDefinition("nano_dart_pod", "Nano-Dart Pod", ZoneShieldDamageKind.BALLISTIC_LIGHT, 4.0, 3.6, 0.025, 0.015, 0.15, 0.30, 1.50, 0.25, 0, false),
                 SfAmmoDefinition("plasma_core_heavy", "Plasma Core (Heavy)", ZoneShieldDamageKind.BALLISTIC_HEAVY, 11.0, 3.8, 0.018, 0.010, 0.45, 0.60, 1.85, 0.70, 1, false),
                 SfAmmoDefinition("rail_slug_piercing", "Rail Slug (Piercing)", ZoneShieldDamageKind.BALLISTIC_HEAVY, 16.0, 9.5, 0.004, 0.002, 0.70, 0.85, 2.20, 1.35, 3, false),
-                SfAmmoDefinition("sonic_resonator", "Sonic Resonator Wave", ZoneShieldDamageKind.BALLISTIC_LIGHT, 7.5, Double.POSITIVE_INFINITY, 0.0, 0.0, 0.55, 0.65, 1.50, 0.40, 1, true),
+                SfAmmoDefinition("sonic_resonator", "Sonic Resonator Wave", ZoneShieldDamageKind.BALLISTIC_LIGHT, 7.5, 999.0, 0.0, 0.0, 0.55, 0.65, 1.50, 0.40, 1, true),
                 SfAmmoDefinition("siege_charge_orbital", "Siege Plasma Charge", ZoneShieldDamageKind.SIEGE_EXPLOSION, 24.0, 2.8, 0.035, 0.012, 0.65, 0.75, 1.50, 1.50, 2, false),
                 SfAmmoDefinition("exosuit_etc_slug", "Exosuit ETC Rail Slug", ZoneShieldDamageKind.SUIT_WEAPON, 14.0, 8.5, 0.006, 0.003, 0.60, 0.75, 2.00, 1.10, 2, false)
             ).associateBy { it.ammoKey }
@@ -139,6 +144,16 @@ class CombatDefinitionRegistry {
                     "pulse_carbine_mk1", "Pulse Carbine Mk.I", "pulse_cell_std",
                     listOf(FireMode.SEMI, FireMode.BURST, FireMode.AUTO), 650, 3, 30, true, 400, 1500, 2100,
                     1.2, 0.35, 1.1, 0.45, DistanceDamageFalloff(20.0, 55.0, 0.55)
+                ),
+                SfWeaponDefinition(
+                    "nano_scatter_mk1", "Nano-Dart Scatter Emitter", "nano_dart_pod",
+                    listOf(FireMode.SEMI), 180, 1, 8, false, 450, 1700, 2300,
+                    3.8, 0.65, 2.4, 0.90, DistanceDamageFalloff(8.0, 25.0, 0.35)
+                ),
+                SfWeaponDefinition(
+                    "plasma_repeater_mk1", "Plasma Repeater Mk.I", "plasma_core_heavy",
+                    listOf(FireMode.SEMI, FireMode.AUTO), 480, 3, 24, true, 500, 1800, 2450,
+                    1.5, 0.40, 1.4, 0.60, DistanceDamageFalloff(24.0, 65.0, 0.60)
                 ),
                 SfWeaponDefinition(
                     "rail_lance_mk1", "Precision Rail Lance Mk.I", "rail_slug_piercing",

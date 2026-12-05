@@ -223,4 +223,157 @@ class CombatBallisticsUnitTest {
         }
         assertFalse(CombatDamageContext.isBallisticDamageActive())
     }
+
+    @Test
+    fun `AUD-27 CombatDamageContext scopes iframe bypass to exact target, isolates Thorns, and restores on exception`() {
+        val target = Any()
+        val attackerThorns = Any()
+        var restoreCalls = 0
+
+        val caught = runCatching {
+            CombatDamageContext.withBallisticDamage(target) {
+                assertTrue(CombatDamageContext.isBallisticDamageActive())
+                // Wrong entity (e.g. Thorns reflection onto attacker) is rejected before consuming frame
+                assertFalse(CombatDamageContext.tryBeginBypassForEntity(attackerThorns) { restoreCalls += 100 })
+                // Exact target consumes frame and registers restore callback
+                assertTrue(CombatDamageContext.tryBeginBypassForEntity(target) { restoreCalls += 1 })
+                // Nested re-entry or Thorns reflection after consumption is rejected
+                assertFalse(CombatDamageContext.tryBeginBypassForEntity(target) { restoreCalls += 10 })
+                assertFalse(CombatDamageContext.tryBeginBypassForEntity(attackerThorns) { restoreCalls += 100 })
+                error("simulated hurtServer exception")
+            }
+        }
+        assertTrue(caught.isFailure)
+        assertFalse(CombatDamageContext.isBallisticDamageActive())
+        assertEquals(1, restoreCalls, "Restore callback must fire exactly once even when hurtServer throws")
+
+        // Verify normal finishBypassForEntity runs restore once and exit() does not double-run it
+        restoreCalls = 0
+        CombatDamageContext.withBallisticDamage(target) {
+            assertTrue(CombatDamageContext.tryBeginBypassForEntity(target) { restoreCalls += 1 })
+            CombatDamageContext.finishBypassForEntity(target)
+            assertEquals(1, restoreCalls)
+        }
+        assertEquals(1, restoreCalls)
+    }
+
+    @Test
+    fun `AUD-29 LagCompensationBuffer enforces cumulative occlusion, staleness, teleport jump, and dimension isolation`() {
+        val buf = LagCompensationBuffer()
+        val targetId = UUID.randomUUID()
+        val boxAt1000 = AabbBox(0.0, 0.0, 0.0, 0.6, 1.8, 0.6)
+        val boxCurrent = AabbBox(5.0, 0.0, 0.0, 5.6, 1.8, 0.6)
+        buf.recordSample(targetId, 1_000L, boxAt1000, "minecraft:overworld")
+
+        // Cross-dimension mismatch falls back to currentBox
+        assertEquals(boxCurrent, buf.rewindBox(targetId, 1_050L, 50L, boxCurrent, "minecraft:the_nether"))
+
+        // Stale sample (> 250ms old) falls back to currentBox
+        assertEquals(boxCurrent, buf.rewindBox(targetId, 1_500L, 50L, boxCurrent, "minecraft:overworld"))
+
+        // Teleport jump (> 16 blocks) falls back to currentBox
+        val farBox = AabbBox(100.0, 0.0, 0.0, 100.6, 1.8, 0.6)
+        assertEquals(farBox, buf.rewindBox(targetId, 1_050L, 50L, farBox, "minecraft:overworld"))
+
+        // Cumulative multi-block occlusion: two wood blocks (cost 0.45 + 0.45 = 0.90) occlude pen 0.80 even though each < 0.80
+        val wood1 = VirtualProjectileEngine.BlockObstacle(0, 1, 3, MaterialClass.WOOD_OR_FENCE, mutableOnPierce = false)
+        val wood2 = VirtualProjectileEngine.BlockObstacle(0, 1, 5, MaterialClass.WOOD_OR_FENCE, mutableOnPierce = false)
+        assertTrue(
+            buf.isOccludedByCurrentWorld(
+                shooterEye = Vec3d(0.5, 1.5, 0.0),
+                rewoundHitPoint = Vec3d(0.5, 1.5, 10.0),
+                currentSolidBlocks = listOf(wood2, wood1), // unsorted order
+                ammoPenetrationPower = 0.80
+            ),
+            "Cumulative penetration across two wood blocks (0.90) must occlude ammoPen=0.80"
+        )
+        assertFalse(
+            buf.isOccludedByCurrentWorld(
+                shooterEye = Vec3d(0.5, 1.5, 0.0),
+                rewoundHitPoint = Vec3d(0.5, 1.5, 10.0),
+                currentSolidBlocks = listOf(wood2, wood1),
+                ammoPenetrationPower = 1.00
+            ),
+            "Ammo with pen 1.00 can pierce two wood blocks (0.90)"
+        )
+    }
+
+    @Test
+    fun `AUD-30 and AUD-67 non-pierce glass never mutates, extreme armor never throws, and zero-alloc slab matches AabbBox`() {
+        val lowPenAmmo = registry.ammo("pulse_cell_std")!!.copy(penetrationPower = 0.0)
+        val weapon = registry.weapon("pulse_carbine_mk1")!!
+        val proj = VirtualProjectileEngine.VirtualProjectile(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = UUID.randomUUID(),
+            dimensionId = "minecraft:overworld",
+            weaponKey = weapon.weaponKey,
+            ammo = lowPenAmmo,
+            falloff = weapon.falloff,
+            origin = Vec3d(0.0, 1.5, 0.0),
+            position = Vec3d(0.0, 1.5, 0.0),
+            velocity = Vec3d(10.0, 0.0, 0.0)
+        )
+        val glass = VirtualProjectileEngine.BlockObstacle(3, 1, 0, MaterialClass.GLASS_OR_FOLIAGE, mutableOnPierce = true)
+        val trace = VirtualProjectileEngine.simulateStep(proj, emptyList(), listOf(glass))
+        assertEquals(1, trace.blockImpacts.size)
+        assertFalse(trace.blockImpacts.single().pierced, "Zero-penetration ammo must not pierce glass")
+        assertFalse(trace.blockImpacts.single().blockMutationAllowed, "Stopped projectile must not mutate block")
+
+        // Extreme modded vanilla armor (>100) and negative toughness must not throw IllegalArgumentException
+        val extremeArmorDmg = VirtualProjectileEngine.computeMitigatedDamage(
+            ammo = lowPenAmmo,
+            falloff = weapon.falloff,
+            distanceMeters = 5.0,
+            hitZone = HitZone.TORSO,
+            damageScale = 1.0,
+            armor = SuitArmorProfile(
+                vanillaArmorPoints = 150.0,
+                vanillaArmorToughness = -5.0,
+                ballisticMitigation = 0.0,
+                stfVelocityMitigation = 0.0
+            ),
+            projectileSpeedBpt = 5.0
+        )
+        assertTrue(extremeArmorDmg > 0.0 && extremeArmorDmg <= lowPenAmmo.baseDamage)
+
+        // Zero-alloc raw slab matches AabbBox.intersectSegment
+        val box = AabbBox(2.0, 1.0, -1.0, 3.0, 2.0, 1.0)
+        val boxedT = box.intersectSegment(Vec3d(0.0, 1.5, 0.0), Vec3d(10.0, 1.5, 0.0))
+        val rawT = AabbBox.intersectAabbRaw(0.0, 1.5, 0.0, 10.0, 0.0, 0.0, 2.0, 1.0, -1.0, 3.0, 2.0, 1.0)
+        assertEquals(boxedT!!, rawT, 1e-9)
+    }
+
+    @Test
+    fun `AUD-53 and AUD-54 fire modes, reload draw delay, wrong-slot attachment, and default registry definitions`() {
+        val snap = registry.snapshot()
+        assertEquals(6, snap.weaponsByKey.size, "Default snapshot must include all 6 weapons")
+        assertTrue(snap.weaponsByKey.containsKey("nano_scatter_mk1"))
+        assertTrue(snap.weaponsByKey.containsKey("plasma_repeater_mk1"))
+        assertEquals(999.0, snap.ammoByKey["sonic_resonator"]!!.muzzleVelocityBlocksPerTick)
+
+        // Wrong-slot attachment rejected
+        val optic = snap.attachmentsByKey["optic_holo_2x"]!!
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
+            WeaponAttachments(mapOf(AttachmentSlot.EMITTER to optic))
+        }
+
+        // SEMI weapon rejects held trigger until releaseTrigger()
+        val semiWeapon = snap.weaponsByKey["rail_lance_mk1"]!!
+        val semiStats = ComposedWeaponStats.compose(semiWeapon, WeaponAttachments.EMPTY)
+        val sm = WeaponStateMachine(semiStats, initialRounds = 5)
+        sm.onEquip(0L)
+        assertTrue(sm.tryFire(1_000L, isTriggerHeld = false).fired)
+        val heldAttempt = sm.tryFire(2_500L, isTriggerHeld = true)
+        assertFalse(heldAttempt.fired)
+        assertEquals("semi_trigger_reset_required", heldAttempt.reason)
+        sm.releaseTrigger()
+        assertTrue(sm.tryFire(2_600L, isTriggerHeld = false).fired)
+
+        // startReload blocked while weapon draw delay has not completed
+        val ammoPort = InMemoryAmmoPort(mapOf(semiWeapon.defaultAmmoKey to 10))
+        val fresh = WeaponStateMachine(semiStats, initialRounds = 1)
+        fresh.onEquip(10_000L)
+        assertFalse(fresh.startReload(10_050L, ammoPort), "Cannot reload during draw delay")
+        assertTrue(fresh.startReload(10_000L + semiStats.drawTimeMs, ammoPort), "Can reload once draw completes")
+    }
 }

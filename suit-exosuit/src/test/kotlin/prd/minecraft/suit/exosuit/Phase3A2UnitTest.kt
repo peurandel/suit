@@ -112,12 +112,12 @@ class Phase3A2UnitTest {
 
         assertTrue(SuitDeploymentController.evaluateEquipOrUnequip(gantry, actor, inArmoryStation = true, setOf(keyUuid)).allowed)
 
-        // ARMOR_STAND_DOCK safezone & cipher rules
+        // ARMOR_STAND_DOCK safezone & cipher rules (AUD-32: isDecrypted=true never bypasses physical cipher key)
         assertFalse(SuitDeploymentController.evaluateDockCapture(inSafezone = true).allowed)
         assertTrue(SuitDeploymentController.evaluateDockCapture(inSafezone = false).allowed)
         assertFalse(SuitDeploymentController.evaluateDockReclaim(keyUuid, isDecrypted = false, emptySet()).allowed)
         assertTrue(SuitDeploymentController.evaluateDockReclaim(keyUuid, isDecrypted = false, setOf(keyUuid)).allowed)
-        assertTrue(SuitDeploymentController.evaluateDockReclaim(keyUuid, isDecrypted = true, emptySet()).allowed)
+        assertFalse(SuitDeploymentController.evaluateDockReclaim(keyUuid, isDecrypted = true, emptySet()).allowed)
 
         // REMOTE_PARTS_SUMMON (Mk.42) 4-piece arrival & safe abort rollback
         val mk42 = sampleCarrier(SuitDeploymentMode.REMOTE_PARTS_SUMMON, cipher = encrypted)
@@ -131,12 +131,15 @@ class Phase3A2UnitTest {
         assertEquals(2, s.arrivedCount)
         assertEquals(RemoteSummonPhase.SUMMONING, s.phase)
 
-        // Abort mid-flight returns intact carrier without item loss
+        // Abort mid-flight returns intact carrier without item loss, and double-abort never duplicates return
         val aborted = SuitDeploymentController.abortRemoteSummon(s)
         assertTrue(aborted.allowed)
         assertTrue(aborted.returnedCarrierToInventory)
         assertEquals(RemoteSummonPhase.ABORTED, aborted.nextState.phase)
         assertEquals(0, aborted.nextState.arrivedCount)
+        val doubleAbort = SuitDeploymentController.abortRemoteSummon(aborted.nextState)
+        assertFalse(doubleAbort.allowed)
+        assertFalse(doubleAbort.returnedCarrierToInventory)
 
         // Full 4-part arrival completes to EQUIPPED
         var s2 = SuitDeploymentController.startRemoteSummon(mk42, actor, setOf(keyUuid), nowMs = 5_000L).nextState

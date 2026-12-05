@@ -235,8 +235,8 @@ internal class ZoneLeaseService(
                 jdbc.prepareStatement(
                     """
                     UPDATE zone_leases
-                    SET expires_at = NOW(),
-                        grace_ends_at = NOW() + (? * INTERVAL '1 millisecond')
+                    SET expires_at = GREATEST(NOW(), created_at + INTERVAL '1 microsecond'),
+                        grace_ends_at = GREATEST(NOW(), created_at + INTERVAL '1 microsecond') + (? * INTERVAL '1 millisecond')
                     WHERE lease_id = ?
                     """.trimIndent()
                 ).use { stmt ->

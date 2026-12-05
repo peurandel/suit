@@ -186,6 +186,7 @@ object SuitDeathListener {
     ) {
         val entries = buildSalvageDeliveryEntries(confirmedPlan)
         if (entries.isNotEmpty()) {
+            val salvageIdempotencyKey = UUID.nameUUIDFromBytes("death-salvage:$suitUuid".toByteArray(Charsets.UTF_8))
             retryIoOp(
                 maxAttempts = DEFAULT_DB_RETRY_ATTEMPTS,
                 baseDelayMs = DEFAULT_DB_RETRY_BASE_DELAY_MS,
@@ -197,7 +198,8 @@ object SuitDeathListener {
                     ownerUuid = playerUuid,
                     payload = ArmoryDeliveryPayload(entries),
                     suitUuid = suitUuid,
-                    packageType = ArmoryDeliveryPackageType.DETACHED_SALVAGE
+                    packageType = ArmoryDeliveryPackageType.DETACHED_SALVAGE,
+                    idempotencyKey = salvageIdempotencyKey
                 )
             }
         }

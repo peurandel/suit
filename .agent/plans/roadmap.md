@@ -20,6 +20,7 @@
 | **2026-12-03 전수 감사 하드닝 (57/57)** | 5모듈 전수 감사 57/57 전 항목 하드닝·최적화(Batch 1~5), `V8_1 ~ V8_4`(+롤백), JiJ, 구역 방어 Mixin 19종(총 24종) | PR #10 `6ac7db7` / `185/185` (`36/36 INV`) | [phases.md](../history/phases.md#2026-12-03-5모듈-전수-감사-하드닝최적화-완결-5757--batch-15-pr-10) |
 | **Phase 3M (독립 JAR 8모듈 전환)** | 기존 5모듈 → 3계층 독립 Fabric JAR 8모듈(`suit-core` 7대 API·JiJ 12 JAR + Service 6 + `suit-exosuit`) + `:suit-integration-tests`, 독립 Flyway `flyway_history_<domain>` + 레거시 `V8.4` 무손실 브릿지, 0 split packages | 독립 `core`/`social`/`zone`/`economy`/`exosuit` / `198/198` (`39/39 INV`) | [phases.md](../history/phases.md#phase-3m-기존-코드-3계층-독립-fabric-jar-8모듈-전환-adr-017-2026-12-04) |
 | **2026-12-04 심층 감사 하드닝 & 최적화** | `BUG-01 ~ BUG-10` 결함 하드닝 · `OPT-01 ~ OPT-06` 핫패스 최적화(`readOnlyJdbc`, `reWriteBatchedInserts`, `SUIT_DB_MAX_POOL_SIZE`, Fastutil 청크 인덱스, 무복사 NBT 등) · `verifyModuleJars` 3계층 DAG 일반화 | PR #15 `f93c201` / `49개 스위트 218/218` (`39/39 INV`) | 본 문서 M1 완료 내역 참조 |
+| **2026-12-05 12모듈 전수 감사 하드닝 (69/69)** | `AUD-01 ~ AUD-69` 전 항목 5배치 완료(실서버 보호구역·`ZoneMinecartHopperMixin`·실드·V4 유틸 4종·Docker/PITR, `storage`/`guild_ships`/`mothership` `V2`+롤백, 전투 탄도·스웹트 실드·락 DAG, 20 TPS 핫패스·`SuitWornStateRegistry`·JDBC 일원화, 12모듈 동시성/GameTest/SSOT 동기화) | `fix/audit-2026-12-05-hardening` / `64개 스위트 269/269` · GameTest `14/14` (`53/53 INV`) | [2026-12-05-full-codebase-audit.md](../audit/2026-12-05-full-codebase-audit.md) |
 
 ---
 
@@ -55,10 +56,11 @@
 - [x] **`M4-2` `:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` 도메인·DB·SPI 완결 (3D 맵 건축 제외)**: `vessel V1`(`VesselService` 연료·워프·잔류 파동), `mothership V1`(`MothershipService` 1인 1표 의회·전역 락 DAG 조선소 원자적 건조·`MothershipHubService` `CapabilityRegistry` 마운트), 신규 독립 Feature JAR `:suit-guild-ships`(`guild_ships V1`, `GuildShipService`, `GuildShipDuelVerifier` → `ZoneRuntime.duelVerifier` 실구현체 연결) — `VesselCorePostgresConcurrencyIntegrationTest` · `MothershipPostgresConcurrencyIntegrationTest` · `GuildShipDuelPostgresConcurrencyIntegrationTest` 통과
 - [x] **`M4-3` `:suit-news-quest` 계약 퀘스트 원장 한정 선구축 (언론·AI 제외, `flyway_history_news_quest`, `INV-QST-001`)**: 신규 독립 Service JAR `:suit-news-quest` (`news_quest V1` + 롤백), 신규 유저 10~15분 온보딩 고정 NPC 튜토리얼 3종 시드(`per_account_limit = 1`), `QuestVerificationEngine`(납품·채굴·좌표 자동 검증), `QuestContractService`(100% 선에스크로·16-way 단일 정산·정산 vs 취소 환불 코인 보존) — `QuestContractPostgresConcurrencyIntegrationTest` 통과
 
-### M5 — 전역 직전 런칭 브릿지 (진행 중 — `M5-1` · `M5-2` 완료, MC `27.x` 포팅만 잔여)
+### M5 — 전역 직전 런칭 브릿지 (진행 중 — `M5-1` · `M5-2` · `2026-12-05 전수 감사 69/69` 완료, MC `27.x` 포팅만 잔여)
 - [x] **`M5-1` 프로덕션 운영·재해복구(DR) 키트**: [ops/docker-compose.prod.yml](../../ops/docker-compose.prod.yml)(MC `26.3` + PG16 WAL 아카이빙), [ops/scripts/backup-dual-store.sh](../../ops/scripts/backup-dual-store.sh)(RCON `save-off`/`save-all flush` + `pg_basebackup` + 월드 아카이브 시점 동기화), [ops/DR_RUNBOOK.md](../../ops/DR_RUNBOOK.md)(PITR·이중 저장소 복구 및 `DELIVERING` 수동 감사 절차)
-- [x] **`M5-2` CBT 콜드스타트 대비 단순 룰 기반 Factory AI 마켓메이커**: `:suit-economy` `ColdStartMarketMaker`(기존 `BazaarService` + 고정 시스템 UUID + 일일 코인 예산 하드캡) — `ColdStartMarketMakerPostgresIntegrationTest` 통과
-- [ ] **`M5-3` Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 `:suit-zone` 19종 Mixin 중 Fabric API 이벤트로 대체 가능한 지점을 선별 치환해 포팅 표면적을 줄이고 단일 일괄 업그레이드 수행, M2의 Headless GameTest 26종+ Mixin 회귀 스위트로 주입 지점 전수 검증
+- [x] **`M5-2` CBT 콜드스타트 대비 단순 룰 기반 Factory AI 마켓메이커**: `:suit-economy` `ColdStartMarketMaker`(기존 `BazaarService` + 고정 시스템 UUID + DB 기반 일일 코인 예산 하드캡·`Mutex`·주문 통합) — `ColdStartMarketMakerPostgresIntegrationTest` 통과
+- [x] **2026-12-05 12모듈 전수 감사 하드닝 (`AUD-01 ~ AUD-69`, 69/69)**: [2026-12-05-full-codebase-audit.md](../audit/2026-12-05-full-codebase-audit.md) — `64개 스위트 269/269 (0 skipped, Kotlin 경고 0건)`, Headless GameTest `14/14` (`27 Mixin`), 12도메인 22 SQL UP/DOWN/RE-UP 드라이런, `53/53 INV` 검증 완료
+- [ ] **`M5-3` Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 `:suit-zone` 20종 Mixin 중 Fabric API 이벤트로 대체 가능한 지점을 선별 치환해 포팅 표면적을 줄이고 단일 일괄 업그레이드 수행, M2의 Headless GameTest 27종+ Mixin 회귀 스위트로 주입 지점 전수 검증
 
 ---
 

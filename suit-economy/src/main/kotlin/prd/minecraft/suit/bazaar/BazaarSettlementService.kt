@@ -16,10 +16,14 @@ internal class BazaarSettlementService(
     private val sqlSupport: BazaarSqlSupport
 ) {
     /**
-     * Atomically claims a single AVAILABLE COIN settlement for its owner (INV-CNC-002, INV-CNC-004, INV-CNC-005).
+     * Atomically claims a single AVAILABLE COIN settlement for its owner following the global
+     * lock order `users -> bazaar_settlements` (`AUD-40`, `INV-CNC-002`, `INV-CNC-004`, `INV-CNC-005`).
      */
     suspend fun claimCoinSettlement(ownerUuid: UUID, settlementId: Long): Long? = db.dbQuery {
         val conn = jdbcConnection()
+        sqlSupport.ensureUserRow(conn, ownerUuid)
+        val currentBalance = sqlSupport.lockUserBalance(conn, ownerUuid)
+
         val selectSql = """
             SELECT coin_amount
             FROM bazaar_settlements
@@ -42,7 +46,6 @@ internal class BazaarSettlementService(
             if (stmt.executeUpdate() == 0) return@dbQuery null
         }
 
-        val currentBalance = sqlSupport.lockUserBalance(conn, ownerUuid)
         sqlSupport.updateUserBalance(conn, ownerUuid, Math.addExact(currentBalance, coinAmount))
         coinAmount
     }
@@ -215,24 +218,28 @@ internal class BazaarSettlementService(
         return db.dbQuery {
             val conn = jdbcConnection()
             val idArray = conn.createArrayOf("bigint", uniqueIds.toTypedArray())
-            val rows = conn.prepareStatement(
-                """
-                SELECT id, item_id, item_amount
-                FROM bazaar_settlements
-                WHERE id = ANY(?) AND owner_uuid = ? AND kind = 'ITEM' AND status = 'AVAILABLE'
-                ORDER BY id ASC
-                FOR UPDATE
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setArray(1, idArray)
-                stmt.setObject(2, ownerUuid)
-                stmt.executeQuery().use { rs ->
-                    buildList {
-                        while (rs.next()) {
-                            add(Triple(rs.getLong("id"), rs.getString("item_id"), rs.getInt("item_amount")))
+            val rows = try {
+                conn.prepareStatement(
+                    """
+                    SELECT id, item_id, item_amount
+                    FROM bazaar_settlements
+                    WHERE id = ANY(?) AND owner_uuid = ? AND kind = 'ITEM' AND status = 'AVAILABLE'
+                    ORDER BY id ASC
+                    FOR UPDATE
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setArray(1, idArray)
+                    stmt.setObject(2, ownerUuid)
+                    stmt.executeQuery().use { rs ->
+                        buildList {
+                            while (rs.next()) {
+                                add(Triple(rs.getLong("id"), rs.getString("item_id"), rs.getInt("item_amount")))
+                            }
                         }
                     }
                 }
+            } finally {
+                runCatching { idArray.free() }
             }
             if (rows.isEmpty()) return@dbQuery emptyList()
 
@@ -267,6 +274,9 @@ internal class BazaarSettlementService(
         completions: List<Triple<Long, UUID, Int>>
     ): List<DeliveryCompletionResult> {
         if (completions.isEmpty()) return emptyList()
+        require(completions.distinctBy { it.first }.size == completions.size) {
+            "completions must not contain duplicate settlementId entries"
+        }
         val ordered = completions.sortedBy { it.first }
         return db.dbQuery {
             val conn = jdbcConnection()
@@ -355,8 +365,18 @@ internal class BazaarSettlementService(
                                 results.add(DeliveryCompletionResult(settlementId, deliveredQuantity, remainderId, releasedToAvailable = false))
                             }
                         }
-                        if (releaseBatched > 0) releaseStmt.executeBatch()
-                        if (deliverBatched > 0) deliverStmt.executeBatch()
+                        if (releaseBatched > 0) {
+                            val counts = releaseStmt.executeBatch()
+                            check(counts.size == releaseBatched && counts.all { it == 1 }) {
+                                "Unexpected batch update count while releasing item settlements: ${counts.contentToString()}"
+                            }
+                        }
+                        if (deliverBatched > 0) {
+                            val counts = deliverStmt.executeBatch()
+                            check(counts.size == deliverBatched && counts.all { it == 1 }) {
+                                "Unexpected batch update count while finalizing item settlements: ${counts.contentToString()}"
+                            }
+                        }
                     }
                 }
             }
@@ -473,10 +493,13 @@ internal class BazaarSettlementService(
 
     /**
      * Atomically claims all AVAILABLE COIN settlements for [ownerUuid] in one transaction
-     * following lock order `bazaar_settlements (id ASC) -> users` (`M-8`, `INV-CNC-002`, `INV-CNC-005`).
+     * following the global lock order `users -> bazaar_settlements (id ASC)` (`AUD-40`, `INV-CNC-002`, `INV-CNC-005`).
      */
     suspend fun claimAllAvailableCoinSettlements(ownerUuid: UUID): Pair<Int, Long> = db.dbQuery {
         val conn = jdbcConnection()
+        sqlSupport.ensureUserRow(conn, ownerUuid)
+        val currentBalance = sqlSupport.lockUserBalance(conn, ownerUuid)
+
         val selectSql = """
             SELECT id, coin_amount
             FROM bazaar_settlements
@@ -497,15 +520,17 @@ internal class BazaarSettlementService(
         }
         if (claimedIds.isEmpty()) return@dbQuery (0 to 0L)
 
-        conn.prepareStatement(
-            "UPDATE bazaar_settlements SET status = 'DELIVERED', delivered_at = NOW() WHERE id = ANY(?) AND status = 'AVAILABLE'"
-        ).use { stmt ->
-            val sqlArray = conn.createArrayOf("bigint", claimedIds.toTypedArray())
-            stmt.setArray(1, sqlArray)
-            stmt.executeUpdate()
+        val sqlArray = conn.createArrayOf("bigint", claimedIds.toTypedArray())
+        try {
+            conn.prepareStatement(
+                "UPDATE bazaar_settlements SET status = 'DELIVERED', delivered_at = NOW() WHERE id = ANY(?) AND status = 'AVAILABLE'"
+            ).use { stmt ->
+                stmt.setArray(1, sqlArray)
+                stmt.executeUpdate()
+            }
+        } finally {
+            runCatching { sqlArray.free() }
         }
-        sqlSupport.ensureUserRow(conn, ownerUuid)
-        val currentBalance = sqlSupport.lockUserBalance(conn, ownerUuid)
         sqlSupport.updateUserBalance(conn, ownerUuid, Math.addExact(currentBalance, totalCoins))
         claimedIds.size to totalCoins
     }

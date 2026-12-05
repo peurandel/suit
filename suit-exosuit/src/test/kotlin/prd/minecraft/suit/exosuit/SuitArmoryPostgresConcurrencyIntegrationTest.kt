@@ -258,6 +258,45 @@ class SuitArmoryPostgresConcurrencyIntegrationTest {
         assertEquals(SuitCoreStatus.DESTROYED, armory.getCore(mutableCore.coreUuid)!!.status)
     }
 
+    @Test
+    fun `INV-DEATH-LOOT-ONCE AUD-10 AUD-09 concurrent death salvage retries with deterministic idempotencyKey create exactly one delivery and register utility behaviors`() = runBlocking {
+        // AUD-09: All 4 Phase 3A-2 utility behaviors must be registered so JSON import/export never fails.
+        for (key in SuitUtilityController.ALL_UTILITY_BEHAVIORS) {
+            assertTrue(SuitBehaviorRegistry.isRegisteredBehavior(key), "Expected $key to be registered")
+        }
+
+        val db = requireNotNull(handle)
+        val users = UserRepository(db)
+        val pilot = UUID.randomUUID()
+        users.upsertOnJoin(pilot, "SalvagePilot")
+        val armory = SuitArmoryService(db)
+        val salvageSuitUuid = UUID.randomUUID()
+        val idempotencyKey = UUID.nameUUIDFromBytes("death-salvage:$salvageSuitUuid".toByteArray(Charsets.UTF_8))
+        val rotaryDef = requireNotNull(SuitPartRegistry.findPart(SuitPartCatalog.MUZZLE_ROTARY_VENTURI_ID))
+        val payload = ArmoryDeliveryPayload(
+            listOf(ArmoryDeliveryItemEntry.PhysicalPart(definition = rotaryDef, count = 1))
+        )
+
+        val gate = CountDownLatch(1)
+        val created = (1..8).map {
+            async(Dispatchers.IO) {
+                gate.await()
+                armory.createRollbackEscrowDelivery(
+                    ownerUuid = pilot,
+                    payload = payload,
+                    suitUuid = null,
+                    packageType = ArmoryDeliveryPackageType.DETACHED_SALVAGE,
+                    idempotencyKey = idempotencyKey
+                )
+            }
+        }
+        gate.countDown()
+        val results = created.awaitAll()
+        assertEquals(1, results.map { it.deliveryId }.distinct().size, "All concurrent retries must resolve to the exact same deliveryId")
+        val available = armory.listClaimableArmoryDeliveries(pilot)
+        assertEquals(1, available.size, "Exactly one salvage delivery row must be persisted (0 duplication)")
+    }
+
     private suspend fun setBalance(db: DatabaseHandle, userUuid: UUID, amount: Long) {
         db.dbQuery {
             val conn = connection.connection as java.sql.Connection

@@ -211,7 +211,8 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
             blueprintRevision: Int = 1,
             trimPattern: String? = null,
             trimMaterial: String? = null,
-            runtimeState: SuitFlightState? = null
+            runtimeState: SuitFlightState? = null,
+            nanoState: SuitNanoparticleState? = null
         ): ItemStack {
             val stack = ItemStack(SuitItems.carrierItemOrTestFallback(), 1)
             stack.set(
@@ -220,6 +221,12 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
             )
             val resolvedRuntime = runtimeState?.clampedTo(assembly.bakedSpec)
                 ?: SuitFlightState.initial(assembly.bakedSpec, nowMs)
+            val resolvedNano = nanoState
+                ?: if (assembly.loadout.bakedParts[assembly.loadout.corePartId]?.usesNanoparticles == true) {
+                    SuitNanoparticleState()
+                } else {
+                    null
+                }
             val data = SuitCarrierData(
                 identity = SuitCarrierIdentity(
                     suitUuid = suitUuid,
@@ -238,7 +245,8 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
                 armorSnapshot = assembly.armorSnapshot,
                 deploymentMode = assembly.deploymentMode,
                 sealed = assembly.sealed,
-                tuningCount = assembly.tuningCount
+                tuningCount = assembly.tuningCount,
+                nanoState = resolvedNano
             )
             SuitCarrierCodec.writeToStack(stack, data)
             return stack

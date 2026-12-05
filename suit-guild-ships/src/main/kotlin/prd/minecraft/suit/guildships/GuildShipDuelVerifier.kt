@@ -1,18 +1,20 @@
 package prd.minecraft.suit.guildships
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.zone.ZoneDuelVerifier
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Lock-free O(1) snapshot-backed implementation of [ZoneDuelVerifier] (`INV-ZONE-004`, `M4-2`).
+ * Lock-free O(1) snapshot-backed implementation of [ZoneDuelVerifier] (`INV-ZONE-004`, `M4-2`, `AUD-21`, `AUD-55`).
  *
  * Replaces `ZoneDuelVerifier.DENY_ALL` when `:suit-guild-ships` is loaded; returns `true` ONLY when
  * an `ACTIVE` mutually-signed [GuildShipDuelContract] exists for `zoneId`, `now` is within `[startsAt, expiresAt)`,
- * and `actorUuid` is one of the authorized signers (`proposedByUuid` or `acceptedByUuid`) or a member
- * of the defending/challenging guild authorized to initiate the zone duel state.
+ * and `actorUuid` is one of the authorized signers (`proposedByUuid` or `acceptedByUuid`).
  */
 class GuildShipDuelVerifier : ZoneDuelVerifier {
 
@@ -28,9 +30,15 @@ class GuildShipDuelVerifier : ZoneDuelVerifier {
     )
 
     private val activeByZone = AtomicReference<Map<UUID, ActiveDuelWindow>>(emptyMap())
+    private val refreshMutex = Mutex()
+    private val publishLock = Any()
+    private val mutationEpoch = AtomicLong(0L)
 
     fun replaceSnapshot(windows: Collection<ActiveDuelWindow>) {
-        activeByZone.set(windows.associateBy { it.targetZoneId })
+        synchronized(publishLock) {
+            mutationEpoch.incrementAndGet()
+            activeByZone.set(windows.associateBy { it.targetZoneId })
+        }
     }
 
     fun putActive(contract: GuildShipDuelContract) {
@@ -47,50 +55,93 @@ class GuildShipDuelVerifier : ZoneDuelVerifier {
             startsAt = contract.startsAt,
             expiresAt = contract.expiresAt
         )
-        activeByZone.updateAndGet { prev -> prev + (window.targetZoneId to window) }
+        synchronized(publishLock) {
+            mutationEpoch.incrementAndGet()
+            activeByZone.set(activeByZone.get() + (window.targetZoneId to window))
+        }
+    }
+
+    fun removeIfDuel(targetZoneId: UUID, duelId: UUID) {
+        synchronized(publishLock) {
+            val prev = activeByZone.get()
+            if (prev[targetZoneId]?.duelId == duelId) {
+                mutationEpoch.incrementAndGet()
+                activeByZone.set(prev - targetZoneId)
+            }
+        }
+    }
+
+    fun removeByGuild(guildId: UUID) {
+        synchronized(publishLock) {
+            val prev = activeByZone.get()
+            val filtered = prev.filterValues { it.challengerGuildId != guildId && it.defenderGuildId != guildId }
+            if (filtered.size != prev.size) {
+                mutationEpoch.incrementAndGet()
+                activeByZone.set(filtered)
+            }
+        }
     }
 
     fun removeByZone(targetZoneId: UUID) {
-        activeByZone.updateAndGet { prev -> prev - targetZoneId }
+        synchronized(publishLock) {
+            mutationEpoch.incrementAndGet()
+            activeByZone.set(activeByZone.get() - targetZoneId)
+        }
     }
 
     fun clear() {
-        activeByZone.set(emptyMap())
+        synchronized(publishLock) {
+            mutationEpoch.incrementAndGet()
+            activeByZone.set(emptyMap())
+        }
     }
 
     suspend fun refreshFromDatabase(db: DatabaseHandle) {
-        val loaded = db.readOnlyJdbc { conn ->
-            conn.prepareStatement(
-                """
-                SELECT duel_id, challenger_guild_id, defender_guild_id, target_zone_id,
-                       proposed_by_uuid, accepted_by_uuid, starts_at, expires_at
-                FROM guild_ship_duel_contracts
-                WHERE status = 'ACTIVE' AND expires_at > NOW()
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.executeQuery().use { rs ->
-                    val out = mutableListOf<ActiveDuelWindow>()
-                    while (rs.next()) {
-                        val acceptedBy = rs.getObject("accepted_by_uuid", UUID::class.java) ?: continue
-                        val startsAt = rs.getTimestamp("starts_at")?.toInstant() ?: continue
-                        out.add(
-                            ActiveDuelWindow(
-                                duelId = rs.getObject("duel_id", UUID::class.java),
-                                targetZoneId = rs.getObject("target_zone_id", UUID::class.java),
-                                challengerGuildId = rs.getObject("challenger_guild_id", UUID::class.java),
-                                defenderGuildId = rs.getObject("defender_guild_id", UUID::class.java),
-                                proposedByUuid = rs.getObject("proposed_by_uuid", UUID::class.java),
-                                acceptedByUuid = acceptedBy,
-                                startsAt = startsAt,
-                                expiresAt = rs.getTimestamp("expires_at").toInstant()
-                            )
-                        )
+        refreshMutex.withLock {
+            var applied = false
+            var attempts = 0
+            while (!applied && attempts < 4) {
+                attempts++
+                val epochAtStart = mutationEpoch.get()
+                val loaded = db.readOnlyJdbc { conn ->
+                    conn.prepareStatement(
+                        """
+                        SELECT duel_id, challenger_guild_id, defender_guild_id, target_zone_id,
+                               proposed_by_uuid, accepted_by_uuid, starts_at, expires_at
+                        FROM guild_ship_duel_contracts
+                        WHERE status = 'ACTIVE' AND expires_at > NOW()
+                        """.trimIndent()
+                    ).use { stmt ->
+                        stmt.executeQuery().use { rs ->
+                            val out = mutableListOf<ActiveDuelWindow>()
+                            while (rs.next()) {
+                                val acceptedBy = rs.getObject("accepted_by_uuid", UUID::class.java) ?: continue
+                                val startsAt = rs.getTimestamp("starts_at")?.toInstant() ?: continue
+                                out.add(
+                                    ActiveDuelWindow(
+                                        duelId = rs.getObject("duel_id", UUID::class.java),
+                                        targetZoneId = rs.getObject("target_zone_id", UUID::class.java),
+                                        challengerGuildId = rs.getObject("challenger_guild_id", UUID::class.java),
+                                        defenderGuildId = rs.getObject("defender_guild_id", UUID::class.java),
+                                        proposedByUuid = rs.getObject("proposed_by_uuid", UUID::class.java),
+                                        acceptedByUuid = acceptedBy,
+                                        startsAt = startsAt,
+                                        expiresAt = rs.getTimestamp("expires_at").toInstant()
+                                    )
+                                )
+                            }
+                            out
+                        }
                     }
-                    out
+                }
+                synchronized(publishLock) {
+                    if (mutationEpoch.get() == epochAtStart) {
+                        activeByZone.set(loaded.associateBy { it.targetZoneId })
+                        applied = true
+                    }
                 }
             }
         }
-        replaceSnapshot(loaded)
     }
 
     override fun isMutualDuelAuthorized(zoneId: UUID, actorUuid: UUID, now: Instant): Boolean {

@@ -2,6 +2,9 @@ package prd.minecraft.suit.newsquest
 
 import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.fetchDbNow
+import prd.minecraft.suit.database.isPostgresUniqueViolation
+import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Timestamp
@@ -53,53 +56,74 @@ class QuestContractService(private val db: DatabaseHandle) {
         val totalEscrow = runCatching { Math.multiplyExact(rewardCoins, maxCompletions.toLong()) }.getOrNull()
             ?: return QuestActionResult.fail("총 에스크로 금액이 허용 범위를 초과했습니다.")
 
-        return db.dbQuery {
-            val conn = connection.connection as Connection
-            SuitEconomyApi.ensureUserRow(conn, issuerUuid)
-            SuitEconomyApi.lockUserForNoKeyUpdate(conn, issuerUuid)
+        return try {
+            db.dbQuery {
+                val conn = jdbcConnection()
+                SuitEconomyApi.ensureUserRow(conn, issuerUuid)
+                SuitEconomyApi.lockUserForNoKeyUpdate(conn, issuerUuid)
 
-            if (idempotencyKey != null) {
-                val existing = findContractByIdempotencyTx(conn, idempotencyKey)
-                if (existing != null) {
-                    return@dbQuery QuestActionResult.ok(existing, "idempotent replay")
+                val dbNow = conn.fetchDbNow()
+                if (expiresAt != null && !expiresAt.isAfter(dbNow)) {
+                    return@dbQuery QuestActionResult.fail("계약 만료 시각은 현재 시각 이후여야 합니다.")
                 }
-            }
 
-            val remaining = SuitEconomyApi.tryDebitLocked(conn, issuerUuid, totalEscrow)
-                ?: return@dbQuery QuestActionResult.fail("선(先)에스크로 예치 잔고가 부족합니다 (필요: $totalEscrow, INV-QST-001).")
-            check(remaining >= 0L)
-
-            val record = conn.prepareStatement(
-                """
-                INSERT INTO quest_contracts (
-                    contract_id, contract_key, issuer_type, issuer_uuid, title,
-                    objective_type, objective_target, target_amount, reward_coins,
-                    escrowed_coins, remaining_escrow_coins, max_completions, completed_count,
-                    per_account_limit, status, expires_at, idempotency_key, created_at, updated_at
-                ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'OPEN', ?, ?, NOW(), NOW())
-                RETURNING *
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setObject(1, UUID.randomUUID())
-                stmt.setString(2, issuerType.name)
-                stmt.setObject(3, issuerUuid)
-                stmt.setString(4, cleanTitle)
-                stmt.setString(5, objectiveType.name)
-                stmt.setString(6, cleanTarget)
-                stmt.setLong(7, targetAmount)
-                stmt.setLong(8, rewardCoins)
-                stmt.setLong(9, totalEscrow)
-                stmt.setLong(10, totalEscrow)
-                stmt.setInt(11, maxCompletions)
-                stmt.setInt(12, perAccountLimit)
-                if (expiresAt != null) stmt.setTimestamp(13, Timestamp.from(expiresAt)) else stmt.setNull(13, Types.TIMESTAMP_WITH_TIMEZONE)
-                if (idempotencyKey != null) stmt.setObject(14, idempotencyKey) else stmt.setNull(14, Types.OTHER)
-                stmt.executeQuery().use { rs ->
-                    check(rs.next())
-                    rs.toContractRecord()
+                if (idempotencyKey != null) {
+                    val existing = findContractByIdempotencyTx(conn, idempotencyKey)
+                    if (existing != null) {
+                        if (existing.issuerUuid != issuerUuid) {
+                            return@dbQuery QuestActionResult.fail("다른 발행자가 이미 사용한 멱등키입니다.")
+                        }
+                        return@dbQuery QuestActionResult.ok(existing, "idempotent replay")
+                    }
                 }
+
+                val remaining = SuitEconomyApi.tryDebitLocked(conn, issuerUuid, totalEscrow)
+                    ?: return@dbQuery QuestActionResult.fail("선(先)에스크로 예치 잔고가 부족합니다 (필요: $totalEscrow, INV-QST-001).")
+                check(remaining >= 0L)
+
+                val record = conn.prepareStatement(
+                    """
+                    INSERT INTO quest_contracts (
+                        contract_id, contract_key, issuer_type, issuer_uuid, title,
+                        objective_type, objective_target, target_amount, reward_coins,
+                        escrowed_coins, remaining_escrow_coins, max_completions, completed_count,
+                        per_account_limit, status, expires_at, idempotency_key, created_at, updated_at
+                    ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'OPEN', ?, ?, NOW(), NOW())
+                    RETURNING *
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setObject(1, UUID.randomUUID())
+                    stmt.setString(2, issuerType.name)
+                    stmt.setObject(3, issuerUuid)
+                    stmt.setString(4, cleanTitle)
+                    stmt.setString(5, objectiveType.name)
+                    stmt.setString(6, cleanTarget)
+                    stmt.setLong(7, targetAmount)
+                    stmt.setLong(8, rewardCoins)
+                    stmt.setLong(9, totalEscrow)
+                    stmt.setLong(10, totalEscrow)
+                    stmt.setInt(11, maxCompletions)
+                    stmt.setInt(12, perAccountLimit)
+                    if (expiresAt != null) stmt.setTimestamp(13, Timestamp.from(expiresAt)) else stmt.setNull(13, Types.TIMESTAMP_WITH_TIMEZONE)
+                    if (idempotencyKey != null) stmt.setObject(14, idempotencyKey) else stmt.setNull(14, Types.OTHER)
+                    stmt.executeQuery().use { rs ->
+                        check(rs.next())
+                        rs.toContractRecord()
+                    }
+                }
+                QuestActionResult.ok(record)
             }
-            QuestActionResult.ok(record)
+        } catch (ex: Exception) {
+            if (idempotencyKey != null && isPostgresUniqueViolation(ex)) {
+                val existing = db.readOnlyJdbc { conn -> findContractByIdempotencyTx(conn, idempotencyKey) }
+                if (existing != null && existing.issuerUuid == issuerUuid) {
+                    QuestActionResult.ok(existing, "idempotent replay")
+                } else {
+                    QuestActionResult.fail("다른 발행자가 이미 사용한 멱등키입니다.")
+                }
+            } else {
+                throw ex
+            }
         }
     }
 
@@ -108,8 +132,8 @@ class QuestContractService(private val db: DatabaseHandle) {
         claimerUuid: UUID,
         nowOverride: Instant? = null
     ): QuestActionResult<QuestClaimRecord> = db.dbQuery {
-        val now = nowOverride ?: Instant.now()
-        val conn = connection.connection as Connection
+        val conn = jdbcConnection()
+        val now = nowOverride ?: conn.fetchDbNow()
         SuitEconomyApi.ensureUserRow(conn, claimerUuid)
         SuitEconomyApi.lockUserForNoKeyUpdate(conn, claimerUuid)
 
@@ -170,8 +194,8 @@ class QuestContractService(private val db: DatabaseHandle) {
         if (progressDelta <= 0L) return QuestActionResult.fail("진행 증가량은 1 이상이어야 합니다.")
 
         return db.dbQuery {
-            val now = nowOverride ?: Instant.now()
-            val conn = connection.connection as Connection
+            val conn = jdbcConnection()
+            val now = nowOverride ?: conn.fetchDbNow()
             SuitEconomyApi.ensureUserRow(conn, claimerUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, claimerUuid)
 
@@ -187,7 +211,8 @@ class QuestContractService(private val db: DatabaseHandle) {
             val claim = lockActiveClaimForUpdate(conn, contractId, claimerUuid)
                 ?: return@dbQuery QuestActionResult.fail("진행 중인 퀘스트 수락 내역이 없습니다.")
 
-            val nextProgress = (claim.progressAmount + progressDelta).coerceAtMost(contract.targetAmount)
+            val remainingNeeded = (contract.targetAmount - claim.progressAmount).coerceAtLeast(0L)
+            val nextProgress = claim.progressAmount + minOf(progressDelta, remainingNeeded)
             if (nextProgress < contract.targetAmount) {
                 val updatedClaim = conn.prepareStatement(
                     "UPDATE quest_claims SET progress_amount = ? WHERE claim_id = ? RETURNING *"
@@ -270,9 +295,11 @@ class QuestContractService(private val db: DatabaseHandle) {
     suspend fun cancelOrExpireContract(
         contractId: UUID,
         actorUuid: UUID,
-        asExpiration: Boolean = false
+        asExpiration: Boolean = false,
+        nowOverride: Instant? = null
     ): QuestActionResult<QuestCancelOutcome> = db.dbQuery {
-        val conn = connection.connection as Connection
+        val conn = jdbcConnection()
+        val now = nowOverride ?: conn.fetchDbNow()
         // Pre-read issuerUuid (non-locking) to obey global lock DAG: lock users BEFORE quest_contracts
         val pre = findContractTx(conn, contractId)
             ?: return@dbQuery QuestActionResult.fail("존재하지 않는 퀘스트 계약입니다: $contractId")
@@ -285,7 +312,16 @@ class QuestContractService(private val db: DatabaseHandle) {
         if (contract.status != QuestContractStatus.OPEN) {
             return@dbQuery QuestActionResult.fail("이미 종료된 계약입니다 (${contract.status}).")
         }
-        if (!asExpiration && contract.issuerUuid != actorUuid) {
+        if (asExpiration) {
+            if (contract.issuerType == QuestIssuerType.FIXED_NPC) {
+                return@dbQuery QuestActionResult.fail("고정 NPC 퀘스트는 만료시킬 수 없습니다 (INV-QST-001).")
+            }
+            val exp = contract.expiresAt
+                ?: return@dbQuery QuestActionResult.fail("만료 시각이 설정되지 않은 무기한 계약은 만료시킬 수 없습니다.")
+            if (now.isBefore(exp)) {
+                return@dbQuery QuestActionResult.fail("아직 만료 시각($exp)에 도달하지 않은 계약입니다.")
+            }
+        } else if (contract.issuerUuid != actorUuid) {
             return@dbQuery QuestActionResult.fail("계약 발행자만 취소할 수 있습니다.")
         }
 

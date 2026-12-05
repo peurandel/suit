@@ -3,39 +3,37 @@
 > 완료된 Phase별 구현 상세와 과거 테스트 스위트 내역은 [phases.md](../history/phases.md)에 보관합니다. 이 문서는 **현재 활성 상태**만 간결하게 유지합니다.
 
 ## 현재 단계 (Phase)
-- **현재 위치**: **`M1` · `M2` · `M3` (CBT 필수 백엔드 — `ADR-020`) 100% 완료**:
-  - `M1`: `Phase 3M` 독립 JAR + PR #15(`BUG-01~10`, `OPT-01~06`) + 대형 서비스 4종 분리 + 공통 JDBC/락 DAG 헬퍼(`SuitJdbcSupport`, `SuitEconomyApi`)
-  - `M2`: Headless Minecraft `26.3` Server GameTest(`:suit-integration-tests:runGameTest`) · 순수 엔진 마이크로 벤치마크 · `:suit-core` 최소 SRE 훅 2종(`SuitMetricsRegistry`/`SuitMetricsSink`, `StaleDeliveryAlertSink`)
-  - `M3`:
-    - **M3-1 `:suit-storage`** (`flyway_history_storage`, `INV-STR-001 ~ 003`): 2계층 저장소(DB 가상 Cargo 3단계 `AVAILABLE -> DELIVERING -> DELIVERED` 인출·모선 개인 Cargo 약탈 영구 불가·작위/제재 `WITHDRAW_ONLY`/동결/몰수 감사 로그·길드 `BREACHED` 16-way 동시 약탈 락 + Item-Component 중첩 깊이 1 & 64 KiB 가드)
-    - **M3-2 `:suit-research`** (`flyway_history_research`, `:suit-core` `ResearchGate` SPI, `INV-RES-001`): 미로드 시 `UNLOCKED` 폴백(`INV-MOD-001`), Pacing Cap(`max_donation_ratio` + `min_unlock_at`), 멱등 영수증(`receipt_id`), 단조 해금(`LOCKED -> ACTIVE -> UNLOCKED`), 시즌 불변 영구 코스메틱(`account_cosmetic_entitlements`)
-    - **M3-3 `:suit-combat`** (`flyway_history_combat` `combat V1`, `INV-CMB-001 ~ 005`): EULA 준수 비현실적 SF 무장/탄약/5부착물 시드, `VirtualProjectileEngine`(스웹트 레이캐스트·히트스캔·거리 감쇠·비례 `HitZone`·`armor_ignore`+STF 탄속 방호·관통), `WeaponStateMachine`(원자적 장전·약실 `+1`·`drawTimeMs`), `LagCompensationBuffer`(4틱 링 버퍼·`0..150ms` 클램핑·현재 월드 차폐), `CombatBallisticIframeMixin`(MC `26.3` `damageCooldownTime` 기반 탄도체 전용 i-frame 우회), `CombatResolutionPipeline`(IFF·양방향 구역·`SHIELD_ENGAGED` 1회 흡수·비대칭 벙커·Lock-in CQB·얇은 `CombatFeelAdapter` 경계)
-- **작업 브랜치**: `feature/m3-cbt-core-backends` (기반: `feature/m2-gametest-and-sre-hooks` ← `refactor/m1-service-decomposition` ← `feature/pre-discharge-strategy-adr020` ← `develop` `f93c201`)
-- **다음 구현 대상 (`ADR-020` 마일스톤 순)**:
-  - **최우선 — `M4` (확장 토대 및 온보딩 기반)**: `Phase 3A-2` 로직(나노입자 제3 자원·4대 전개 모드·채굴/공병 유틸) · `:suit-vessel-core`/`:suit-mothership`/`:suit-guild-ships` 도메인·DB·`ZoneDuelVerifier` 실구현체 · `:suit-news-quest` 계약 퀘스트 원장(`quest_contracts`, `quest_claims`, `INV-QST-001`)
-  - **`M5` → 전역 후 3단계 런칭**: `M5`(운영 Docker/WAL·PITR 이중 저장소 런북·단순 룰 기반 콜드스타트 마켓메이커·MC `27.x` 1회 일괄 포팅) → 전역 후 CBT → 시즌 1 → Phase 4 확장팩 ([roadmap.md](../plans/roadmap.md))
+- **현재 위치**: **`M1 ~ M4` + `M5-1`(DR/Docker) · `M5-2`(콜드스타트 마켓메이커) + `2026-12-05` 12모듈 전수 감사 하드닝(`AUD-01 ~ AUD-69`, 69/69 완료)**:
+  - `M1 ~ M3`: 3계층 독립 JAR 아키텍처, Headless Server GameTest, `:suit-storage` · `:suit-research` · `:suit-combat` 백엔드 완결
+  - `M4`: `Phase 3A-2` 나노입자/4대 전개·도킹/V4 유틸 4종 실시간 배선, `:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` (`ZoneDuelVerifier`), `:suit-news-quest` 계약 퀘스트 원장
+  - `M5-1` · `M5-2`: 프로덕션 Docker/WAL·PITR 이중 저장소 DR 키트, DB 기반 일일 예산·`Mutex`·주문 통합 `ColdStartMarketMaker`
+  - **2026-12-05 전수 감사 하드닝 (`69/69` — `.agent/audit/2026-12-05-full-codebase-audit.md`)**: Batch 1~5 걸쳐 실서버 보호구역/실드/외골격/Docker·PITR 수정, 3종 Flyway `V2`(+롤백) 마이그레이션(`storage`/`guild_ships`/`mothership`), 전투 탄도·스웹트 실드·락 DAG·기하 검증, 20 TPS 핫패스 최적화(`OPT-01~05` / `AUD-65~69`) 및 `SuitWornStateRegistry` 분리, 12모듈 동시성·GameTest(27 Mixin)·SSOT 문서 동기화 완료
+- **작업 브랜치**: `fix/audit-2026-12-05-hardening` (기반: `develop` @ `1e096d4`, 로컬 5개 배치 커밋 — 푸시/PR 대기)
+- **다음 구현 대상 (`ADR-020` 잔여 마일스톤)**:
+  - **`M5-3` (전역 직전 유일 잔여)**: Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅 후 27-Mixin Headless GameTest 회귀 검증 → 전역 후 3단계 라이브 런칭(CBT → 시즌 1 → Phase 4 확장팩, [roadmap.md](../plans/roadmap.md))
 
 ## 런타임 스택 & 현재 코드베이스 요약
 - **플랫폼**: Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar()`, **전역 전 버전 동결 — `ADR-020`**), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Loom `1.19.4`, Gradle `9.8.2`, Java `25`, Kotlin `2.4.21`
-- **데이터·UI**: PostgreSQL 16 + Exposed `1.6.1` + Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` 8종 + `db/rollback/<domain>/` + `LegacyFlywayMigrationBridge`) + HikariCP `6.2.1` + Polymer `0.18.7+26.3` + sgui `2.2.1+26.3` (`:suit-core` JiJ 12개 공유 런타임 JAR 번들 & `verifyCoreJarInJar` 검증)
+- **데이터·UI**: PostgreSQL 16 + Exposed `1.6.1` + Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` **12종** · **22개 마이그레이션 + 22개 롤백 SQL** + `LegacyFlywayMigrationBridge`) + HikariCP `6.2.1` + Polymer `0.18.7+26.3` + sgui `2.2.1+26.3` (`:suit-core` JiJ 12개 공유 런타임 JAR 번들 & `verifyCoreJarInJar` 검증)
 - **로컬 테스트 & CI 환경**: 격리 PostgreSQL 16 (`SUIT_TEST_DB_*` 전용, 클라우드 자동 구성 `scripts/setup-cloud-env.sh`) + GitHub Actions CI (`.github/workflows/ci.yml`: Java 25 + PostgreSQL 16 + `skipped == 0` 강제 + Headless Server GameTest `runGameTest`)
-- **멀티모듈 구성 (10개 독립 Fabric JAR + 테스트 전용 1모듈 — `ADR-017`, `ADR-018`, `ADR-020`, 0 Split Packages)**:
-  - **`:suit-core`** (Core JAR): `SuitCoreRuntime`, 7대 API + `ResearchGate`/`SuitResearchApi`(미로드 시 `UNLOCKED` 폴백) + `SuitMetricsRegistry`/`StaleDeliveryAlertSink`, `SuitJdbcSupport`, `SuitEconomyApi`, `CoreCombatTagMixin`, `/balance`, `/suitcore config`, `core V1`
-  - **`:suit-social`** (Service JAR): `SocialModuleBootstrap`, `social V1~V3`, `SocialService` 파사드 + 4종 도메인 분리, `PartyManager`, `SocialSnapshotCache`, O(1) `SocialIffResolver`
-  - **`:suit-zone`** (Service JAR): `ZoneModuleBootstrap`, `zone V1~V2`, `ZoneService` 파사드 + 4종 도메인 분리, `ZoneEnforcementController` + `ZoneBoundaryGuard`/`ZoneEnforcementTicker`, `ZoneSnapshotCache`, `ZoneShieldCombatEngine`, `/zone`, 19종 `Zone*Mixin`
-  - **`:suit-combat`** (Service JAR): `CombatModuleBootstrap`, `combat V1`, `CombatDefinitionRegistry`, `VirtualProjectileEngine`, `WeaponStateMachine`, `LagCompensationBuffer`, `CombatResolutionPipeline`, `CombatBallisticIframeMixin` (1종 Mixin)
-  - **`:suit-economy`** (Service JAR — `suit-exosuit` 무의존): `EconomyModuleBootstrap`, `economy V1~V2`, `BazaarService` 파사드 + 4종 도메인 분리, `BazaarCoordinator`, `/bazaar`, `sgui`
-  - **`:suit-storage`** (Service JAR — `suit-social`/`suit-zone` 무의존): `StorageModuleBootstrap`(`StaleDeliveryAuditor`), `storage V1`, `StorageService`, `ItemComponentStorageCodec`
-  - **`:suit-vessel-core`** & **`:suit-mothership`** (Service JARs — `M4-2` 완료): `VesselCoreBootstrap`(`vessel V1`, `VesselService`), `MothershipModuleBootstrap`(`mothership V1`, `MothershipSafezone`, `MothershipService` 의회/조선소, `MothershipHubService` `CapabilityRegistry` 마운트)
-  - **`:suit-research`** (Service JAR): `ResearchModuleBootstrap`(`ResearchGate` 구현), `research V1`, `ResearchService`, `ResearchSnapshotCache`
-  - **`:suit-news-quest`** (Service JAR — `M4-3` 완료): `NewsQuestModuleBootstrap`(`news_quest V1`), `QuestContractService`(`INV-QST-001` 선에스크로·단일 정산·환불 보존·온보딩 NPC 3종), `QuestVerificationEngine`
-  - **`:suit-exosuit`** (Feature JAR — `suit-economy` 무의존): `ExosuitModuleBootstrap`, `exosuit V1~V4`, 슈트 캐리어·물리 무기고·전투 핫바·암호키·확정 사망·나노입자(`SuitNanoparticleEngine`)·4대 전개/도킹(`SuitDeploymentController`/`SuitDockService`)·비전투 유틸(`SuitUtilityController`), 5종 슈트 Mixin, `/suit`
-  - **`:suit-guild-ships`** (Feature JAR — `M4-2` 완료): `GuildShipsModuleBootstrap`(`guild_ships V1`), `GuildShipService`, `GuildShipDuelVerifier`(`ZoneRuntime.duelVerifier` 실구현체)
-  - **`:suit-integration-tests`** (Test-Only): 크로스모듈 통합·동시성·보안 회귀 + `ModularJarArchitectureIntegrationTest` + `EngineMicroBenchmarkTest` + Headless Server GameTest(`SuitMixinRegressionGameTest`, 26종 Mixin 전수 감사)
+- **멀티모듈 구성 (12개 독립 Fabric JAR + 테스트 전용 1모듈 — `ADR-017`, `ADR-018`, `ADR-020`, 0 Split Packages, 27 Mixins, 6 fail-closed PROD 모듈)**:
+  - **`:suit-core`** (Core JAR, fail-closed): `SuitCoreRuntime`, 7대 API + `ResearchGate`/`SuitResearchApi` + `SuitMetricsRegistry`/`StaleDeliveryAlertSink`, `SuitJdbcSupport`/`SuitEconomyApi`/`StaleDeliveryMonitor.staleCutoffTimestamp`, `CoreCombatTagMixin` (1 Mixin), `core V1`
+  - **`:suit-social`** (Service JAR, fail-closed): `SocialModuleBootstrap`(자체 20틱 dirty reconcile), `social V1~V3`, `SocialService` + 4종 분리, `PartyManager`, `SocialSnapshotCache`, O(1) `SocialIffResolver`
+  - **`:suit-zone`** (Service JAR, fail-closed): `ZoneModuleBootstrap`, `zone V1~V2`, `ZoneService` + 4종 분리, `ZoneEnforcementController` + `ZoneBoundaryGuard`/`ZoneEnforcementTicker`, `ZoneSnapshotCache`(`bansByZone` 무할당 인덱스), `ZoneShieldCombatEngine`(`committedDbHp`/단일 CAS), **20종 `Zone*Mixin`**(`ZoneMinecartHopperMixin` 포함)
+  - **`:suit-combat`** (Service JAR, fail-closed): `CombatModuleBootstrap`, `combat V1`, `CombatDefinitionRegistry`, `VirtualProjectileEngine`(무할당 슬랩·스웹트 실드), `WeaponStateMachine`, `LagCompensationBuffer`, `CombatResolutionPipeline`, `CombatBallisticIframeMixin` (1 Mixin)
+  - **`:suit-economy`** (Service JAR): `EconomyModuleBootstrap`, `economy V1~V2`, `BazaarService` + 4종 분리(`readOnlyJdbc`, `users -> bazaar_settlements` 락 정렬), `ColdStartMarketMaker`(DB 기반 일일 예산·`Mutex`·주문 통합), `BazaarCoordinator`, `/bazaar`, `sgui`
+  - **`:suit-storage`** (Service JAR): `StorageModuleBootstrap`, `storage V1~V2`(0 `40P01` FK 제거 + `FOR NO KEY UPDATE`), `StorageService`, `ItemComponentStorageCodec`
+  - **`:suit-vessel-core`** & **`:suit-mothership`** (Service JARs): `VesselCoreBootstrap`(`vessel V1`, `VesselService`), `MothershipModuleBootstrap`(`mothership V1~V2` 구매자별 멱등키, `MothershipSafezone`, `MothershipService`, `MothershipHubService`)
+  - **`:suit-research`** (Service JAR, fail-closed): `ResearchModuleBootstrap`(`ResearchGate` 구현), `research V1`, `ResearchService`, `ResearchSnapshotCache`(단일비행 `Mutex` + 단조 버전)
+  - **`:suit-news-quest`** (Service JAR): `NewsQuestModuleBootstrap`(`news_quest V1`), `QuestContractService`(`INV-QST-001` 선에스크로·NPC 만료 보호), `QuestVerificationEngine`
+  - **`:suit-exosuit`** (Feature JAR): `ExosuitModuleBootstrap`, `exosuit V1~V4`, `SuitWornStateRegistry` + `SuitFlightController`(비착용자 빠른 탈출), `SuitPartItem`/`SuitCoreItem` `WeakReference` 파싱 캐시, `SuitNanoparticleEngine`, `SuitDeploymentController`/`SuitDockService`, `SuitUtilityController`(V4 유틸 4종 라이브 배선), 5종 슈트 Mixin
+  - **`:suit-guild-ships`** (Feature JAR, fail-closed): `GuildShipsModuleBootstrap`(`guild_ships V1~V2` + `GuildDisbandGuard`), `GuildShipService`, `GuildShipDuelVerifier`
+  - **`:suit-integration-tests`** (Test-Only): `IsolatedPostgresSchema` + 12모듈 `CrossModuleUserLockDeadlockPostgresIntegrationTest` + `ModularJarArchitectureIntegrationTest` + `EngineMicroBenchmarkTest` + Headless Server GameTest(`SuitMixinRegressionGameTest`, **27종 Mixin 전수 감사 + 14/14 통과**)
 
-## 최근 검증 상태 (`2026-12-05` `M4` 완료 + `M5-1` DR/Docker · `M5-2` 콜드스타트 마켓메이커 + 저장소 위생 통합 기준)
-- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary` 통과 — **JUnit 64개 스위트 총 257/257 통과(skipped 0건, `CrossModuleUserLockDeadlockPostgresIntegrationTest` · `ColdStartMarketMakerPostgresIntegrationTest` 포함), Headless Server GameTest 11/11 통과(26종 Mixin 전수 감사), `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 12개 독립 JAR(892클래스/35패키지/0 split packages, 3계층 DAG 검증) 통과, `bash -n ops/scripts/backup-dual-store.sh` 및 `git diff --check` 통과**
-- **불변조건**: [invariants.md](../invariants.md) 기준 **49/49 `VERIFIED`** (기존 48 + 신규 `INV-QST-001`)
+## 최근 검증 상태 (`2026-12-05` 12모듈 전수 감사 69/69 완료 기준 — `fix/audit-2026-12-05-hardening`)
+- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build assembleModules verifyModuleJars :suit-integration-tests:runGameTest --no-daemon --warning-mode=summary` 통과 — **JUnit 64개 스위트 총 269/269 통과(skipped 0건, Kotlin 경고 0건), Headless Server GameTest 14/14 통과(`6.420s`, 27종 Mixin 전수 감사 + 실월드 회귀), `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 12개 독립 JAR(`915`클래스/`35`패키지/0 split packages, 3계층 DAG 검증) 통과**
+- **SQL & 운영 스크립트**: 12도메인 **22 UP → 22 DOWN(잔여 객체 0) → 22 RE-UP** PG16 실드라이런 통과, `bash -n ops/scripts/backup-dual-store.sh` · `docker compose -f ops/docker-compose.prod.yml config --quiet` · `python3 scripts/code_map.py summary` · `git diff --check` 통과
+- **불변조건**: [invariants.md](../invariants.md) 기준 **53/53 `VERIFIED`** (기존 49 + 신규 `INV-VSL-001`, `INV-MSH-001`, `INV-MM-001`, `INV-NANO-001`) · 감사 기록 [2026-12-05-full-codebase-audit.md](../audit/2026-12-05-full-codebase-audit.md) (69/69)
 
 ## 활성 계획·스펙 인덱스
 - **활성 계획서**: [platform_foundation_plan.md](../plans/platform_foundation_plan.md) · [roadmap.md](../plans/roadmap.md) · [phase3a_redesign_plan.md](../plans/phase3a_redesign_plan.md)

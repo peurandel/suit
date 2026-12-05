@@ -2,6 +2,8 @@ package prd.minecraft.suit.mothership
 
 import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.isPostgresUniqueViolation
+import prd.minecraft.suit.database.jdbcConnection
 import prd.minecraft.suit.vessel.VesselClass
 import prd.minecraft.suit.vessel.VesselCoordinates
 import prd.minecraft.suit.vessel.VesselOwnerType
@@ -39,7 +41,7 @@ class MothershipService(
         if (quorumVotes < 1) return MothershipActionResult.fail("정족수는 1 이상이어야 합니다.")
 
         val record = db.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = jdbcConnection()
             SuitEconomyApi.ensureUserRow(conn, proposerUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, proposerUuid)
 
@@ -77,7 +79,7 @@ class MothershipService(
         nowOverride: Instant? = null
     ): MothershipActionResult<CouncilProposalRecord> = db.dbQuery {
         val now = nowOverride ?: Instant.now()
-        val conn = connection.connection as Connection
+        val conn = jdbcConnection()
         SuitEconomyApi.ensureUserRow(conn, voterUuid)
         SuitEconomyApi.lockUserForNoKeyUpdate(conn, voterUuid)
 
@@ -132,7 +134,7 @@ class MothershipService(
         nowOverride: Instant? = null
     ): MothershipActionResult<CouncilProposalRecord> = db.dbQuery {
         val now = nowOverride ?: Instant.now()
-        val conn = connection.connection as Connection
+        val conn = jdbcConnection()
         val proposal = lockProposalForUpdate(conn, proposalId)
             ?: return@dbQuery MothershipActionResult.fail("존재하지 않는 의회 안건입니다: $proposalId")
         if (proposal.status != CouncilProposalStatus.OPEN) {
@@ -187,71 +189,103 @@ class MothershipService(
         if (ownerType == VesselOwnerType.PUBLIC || vesselClass == VesselClass.MOTHERSHIP) {
             return MothershipActionResult.fail("조선소에서는 길드 함선 또는 소형 개인정만 건조할 수 있습니다.")
         }
+        val validPairing = (ownerType == VesselOwnerType.GUILD && vesselClass == VesselClass.GUILD_SHIP) ||
+            (ownerType == VesselOwnerType.PLAYER && vesselClass == VesselClass.PERSONAL_CRAFT)
+        if (!validPairing) {
+            return MothershipActionResult.fail("함선 소유 주체($ownerType)와 함급($vesselClass) 조합이 일치하지 않습니다 (INV-MSH-001).")
+        }
+        if (ownerType == VesselOwnerType.PLAYER && ownerId != buyerUuid) {
+            return MothershipActionResult.fail("소형 개인정은 구매자 본인 소유로만 건조할 수 있습니다 (INV-IDN-001).")
+        }
         val cleanName = displayName.trim()
         if (cleanName.isBlank() || cleanName.length > 128) return MothershipActionResult.fail("함선 이름이 유효하지 않습니다.")
         if (hullTier !in 1..10) return MothershipActionResult.fail("선체 티어는 1..10 범위여야 합니다.")
         if (costCoins <= 0L) return MothershipActionResult.fail("건조 비용은 1 이상이어야 합니다.")
+        if (maxFuel <= 0L) return MothershipActionResult.fail("최대 연료 용량은 1 이상이어야 합니다.")
+        if (!spawnCoordinates.x.isFinite() || !spawnCoordinates.y.isFinite() || !spawnCoordinates.z.isFinite()) {
+            return MothershipActionResult.fail("유효하지 않은 스폰 좌표입니다.")
+        }
 
-        return db.dbQuery {
-            val conn = connection.connection as Connection
-            SuitEconomyApi.ensureUserRow(conn, buyerUuid)
-            SuitEconomyApi.lockUserForNoKeyUpdate(conn, buyerUuid)
+        return try {
+            db.dbQuery {
+                val conn = jdbcConnection()
+                SuitEconomyApi.ensureUserRow(conn, buyerUuid)
+                SuitEconomyApi.lockUserForNoKeyUpdate(conn, buyerUuid)
 
-            if (idempotencyKey != null) {
-                val existing = findOrderByIdempotencyTx(conn, idempotencyKey)
-                if (existing != null) {
-                    val existingVessel = findVesselTx(conn, existing.vesselUuid)
-                        ?: error("Shipyard order ${existing.orderId} missing vessel ${existing.vesselUuid}")
-                    return@dbQuery MothershipActionResult.ok(
-                        ShipyardCommissionResult(existing, existingVessel, idempotentReplay = true),
-                        "idempotent replay"
-                    )
+                if (idempotencyKey != null) {
+                    val existing = findOrderByIdempotencyTx(conn, buyerUuid, idempotencyKey)
+                    if (existing != null) {
+                        val existingVessel = findVesselTx(conn, existing.vesselUuid)
+                            ?: error("Shipyard order ${existing.orderId} missing vessel ${existing.vesselUuid}")
+                        return@dbQuery MothershipActionResult.ok(
+                            ShipyardCommissionResult(existing, existingVessel, idempotentReplay = true),
+                            "idempotent replay"
+                        )
+                    }
                 }
-            }
 
-            val remaining = SuitEconomyApi.tryDebitLocked(conn, buyerUuid, costCoins)
-                ?: return@dbQuery MothershipActionResult.fail("건조 비용 잔고가 부족합니다 (필요: $costCoins).")
-            check(remaining >= 0L)
+                val remaining = SuitEconomyApi.tryDebitLocked(conn, buyerUuid, costCoins)
+                    ?: return@dbQuery MothershipActionResult.fail("건조 비용 잔고가 부족합니다 (필요: $costCoins).")
+                check(remaining >= 0L)
 
-            val vessel = vesselService.insertVesselTx(
-                conn = conn,
-                vesselUuid = UUID.randomUUID(),
-                vesselClass = vesselClass,
-                ownerType = ownerType,
-                ownerId = ownerId,
-                zoneId = null,
-                displayName = cleanName,
-                hullTier = hullTier,
-                fuel = maxFuel,
-                maxFuel = maxFuel,
-                coordinates = spawnCoordinates
-            )
+                val vessel = vesselService.insertVesselTx(
+                    conn = conn,
+                    vesselUuid = UUID.randomUUID(),
+                    vesselClass = vesselClass,
+                    ownerType = ownerType,
+                    ownerId = ownerId,
+                    zoneId = null,
+                    displayName = cleanName,
+                    hullTier = hullTier,
+                    fuel = maxFuel,
+                    maxFuel = maxFuel,
+                    coordinates = spawnCoordinates
+                )
 
-            val order = conn.prepareStatement(
-                """
-                INSERT INTO mothership_shipyard_orders (
-                    order_id, buyer_uuid, owner_type, owner_id, vessel_class, display_name,
-                    hull_tier, cost_coins, status, vessel_uuid, idempotency_key, created_at, completed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?, ?, NOW(), NOW())
-                RETURNING *
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setObject(1, UUID.randomUUID())
-                stmt.setObject(2, buyerUuid)
-                stmt.setString(3, ownerType.name)
-                stmt.setObject(4, ownerId)
-                stmt.setString(5, vesselClass.name)
-                stmt.setString(6, cleanName)
-                stmt.setInt(7, hullTier)
-                stmt.setLong(8, costCoins)
-                stmt.setObject(9, vessel.vesselUuid)
-                if (idempotencyKey != null) stmt.setObject(10, idempotencyKey) else stmt.setNull(10, Types.OTHER)
-                stmt.executeQuery().use { rs ->
-                    check(rs.next())
-                    rs.toShipyardOrderRecord()
+                val order = conn.prepareStatement(
+                    """
+                    INSERT INTO mothership_shipyard_orders (
+                        order_id, buyer_uuid, owner_type, owner_id, vessel_class, display_name,
+                        hull_tier, cost_coins, status, vessel_uuid, idempotency_key, created_at, completed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?, ?, NOW(), NOW())
+                    RETURNING *
+                    """.trimIndent()
+                ).use { stmt ->
+                    stmt.setObject(1, UUID.randomUUID())
+                    stmt.setObject(2, buyerUuid)
+                    stmt.setString(3, ownerType.name)
+                    stmt.setObject(4, ownerId)
+                    stmt.setString(5, vesselClass.name)
+                    stmt.setString(6, cleanName)
+                    stmt.setInt(7, hullTier)
+                    stmt.setLong(8, costCoins)
+                    stmt.setObject(9, vessel.vesselUuid)
+                    if (idempotencyKey != null) stmt.setObject(10, idempotencyKey) else stmt.setNull(10, Types.OTHER)
+                    stmt.executeQuery().use { rs ->
+                        check(rs.next())
+                        rs.toShipyardOrderRecord()
+                    }
                 }
+                MothershipActionResult.ok(ShipyardCommissionResult(order, vessel))
             }
-            MothershipActionResult.ok(ShipyardCommissionResult(order, vessel))
+        } catch (ex: Exception) {
+            if (idempotencyKey != null && isPostgresUniqueViolation(ex)) {
+                db.readOnlyJdbc { conn ->
+                    val existing = findOrderByIdempotencyTx(conn, buyerUuid, idempotencyKey)
+                    if (existing != null) {
+                        val existingVessel = findVesselTx(conn, existing.vesselUuid)
+                        if (existingVessel != null) {
+                            return@readOnlyJdbc MothershipActionResult.ok(
+                                ShipyardCommissionResult(existing, existingVessel, idempotentReplay = true),
+                                "idempotent replay"
+                            )
+                        }
+                    }
+                    MothershipActionResult.fail("동시 요청에서 이미 처리된 멱등키입니다.")
+                }
+            } else {
+                throw ex
+            }
         }
     }
 
@@ -261,9 +295,12 @@ class MothershipService(
             stmt.executeQuery().use { rs -> if (rs.next()) rs.toProposalRecord() else null }
         }
 
-    private fun findOrderByIdempotencyTx(conn: Connection, key: UUID): ShipyardOrderRecord? =
-        conn.prepareStatement("SELECT * FROM mothership_shipyard_orders WHERE idempotency_key = ?").use { stmt ->
-            stmt.setObject(1, key)
+    private fun findOrderByIdempotencyTx(conn: Connection, buyerUuid: UUID, key: UUID): ShipyardOrderRecord? =
+        conn.prepareStatement(
+            "SELECT * FROM mothership_shipyard_orders WHERE buyer_uuid = ? AND idempotency_key = ?"
+        ).use { stmt ->
+            stmt.setObject(1, buyerUuid)
+            stmt.setObject(2, key)
             stmt.executeQuery().use { rs -> if (rs.next()) rs.toShipyardOrderRecord() else null }
         }
 

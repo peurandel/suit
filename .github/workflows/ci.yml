@@ -52,7 +52,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build, verify 8 standalone JARs, run all unit/PostgreSQL/benchmark tests, and run Headless Server GameTest (25-Mixin audit)
+      - name: Build, verify 12 standalone JARs, run all unit/PostgreSQL/benchmark tests, and run Headless Server GameTest (27-Mixin audit)
         run: ./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary
 
       - name: Enforce zero skipped tests (AGENTS.md §4 Skip = Unverified)
