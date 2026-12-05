@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Suit Studio — GUI Previewer, Resourcepack Hub &amp; Headless Terminal</title>
+<style>
+  :root {
+    --bg: #0f131a;
+    --panel: #171d27;
+    --panel-2: #1f2734;
+    --border: #2c3748;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #38bdf8;
+    --mc-bg: #c6c6c6;
+    --mc-border-light: #ffffff;
+    --mc-border-dark: #555555;
+    --mc-slot: #8b8b8b;
+    --mc-slot-dark: #373737;
+    --mc-slot-light: #ffffff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 20px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+  .badge {
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
+    background: rgba(56, 189, 248, 0.15); color: var(--accent);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+  }
+  .tabs { display: flex; gap: 8px; }
+  .tab-btn {
+    background: var(--panel-2); color: var(--muted); border: 1px solid var(--border);
+    padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 600;
+  }
+  .tab-btn.active { background: rgba(56, 189, 248, 0.16); color: var(--accent); border-color: var(--accent); }
+  .status-pill { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; display: inline-block; }
+  .dot.ok { background: #22c55e; }
+  main { flex: 1; padding: 20px; max-width: 1320px; width: 100%; margin: 0 auto; }
+  .view { display: none; }
+  .view.active { display: block; }
+  .grid-2 { display: grid; grid-template-columns: auto 1fr; gap: 20px; align-items: start; }
+  .pack-layout { display: grid; grid-template-columns: 320px 1fr; gap: 16px; align-items: start; }
+  @media (max-width: 980px) {
+    .grid-2, .pack-layout { grid-template-columns: 1fr; }
+  }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+  .card h3 { margin: 0 0 12px 0; font-size: 14px; color: var(--text); }
+  .sub-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+  button.btn, a.btn, select, input[type="text"] {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 7px; padding: 6px 11px; font-size: 12px; text-decoration: none;
+  }
+  button.btn, a.btn { cursor: pointer; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; }
+  button.btn:hover, a.btn:hover { border-color: var(--accent); }
+  button.btn.primary, a.btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.btn.success, a.btn.success { background: #15803d; border-color: #22c55e; color: #fff; }
+  button.btn.danger { border-color: #ef4444; color: #f87171; }
+  button.btn.active { background: rgba(56, 189, 248, 0.2); border-color: var(--accent); color: var(--accent); }
+
+  /* Minecraft 9x6 Chest GUI */
+  .mc-window {
+    background: var(--mc-bg);
+    border-top: 3px solid var(--mc-border-light); border-left: 3px solid var(--mc-border-light);
+    border-right: 3px solid var(--mc-border-dark); border-bottom: 3px solid var(--mc-border-dark);
+    border-radius: 4px; padding: 12px; display: inline-block; user-select: none;
+    box-shadow: 0 18px 40px rgba(0,0,0,0.5);
+  }
+  .mc-title { color: #3f3f3f; font-size: 14px; font-weight: 700; margin-bottom: 8px; font-family: monospace; }
+  .mc-grid {
+    display: grid; grid-template-columns: repeat(9, 44px); grid-template-rows: repeat(6, 44px);
+    gap: 2px; background: #9e9e9e; padding: 2px;
+  }
+  .mc-slot {
+    width: 44px; height: 44px; background: var(--mc-slot);
+    border-top: 2px solid var(--mc-slot-dark); border-left: 2px solid var(--mc-slot-dark);
+    border-right: 2px solid var(--mc-slot-light); border-bottom: 2px solid var(--mc-slot-light);
+    display: flex; align-items: center; justify-content: center; position: relative; cursor: pointer; font-size: 20px;
+  }
+  .mc-slot:hover { background: #a5a5a5; outline: 2px solid rgba(255,255,255,0.65); outline-offset: -2px; }
+  .mc-slot.selected { outline: 2px solid #38bdf8; outline-offset: -2px; }
+  .mc-slot .slot-num { position: absolute; top: 1px; left: 2px; font-size: 9px; color: rgba(255,255,255,0.45); font-family: monospace; pointer-events: none; }
+  .mc-slot .slot-qty { position: absolute; bottom: 1px; right: 3px; font-size: 11px; font-weight: 700; color: #fff; text-shadow: 1px 1px 0 #222; font-family: monospace; pointer-events: none; }
+  .mc-slot img.custom-tex { width: 32px; height: 32px; image-rendering: pixelated; }
+
+  #mc-tooltip {
+    position: fixed; z-index: 9999; pointer-events: none; display: none;
+    background: rgba(16, 0, 16, 0.94); border: 2px solid #5000ff;
+    box-shadow: 0 0 0 2px #100010, 0 8px 20px rgba(0,0,0,0.6);
+    padding: 7px 10px; border-radius: 3px; max-width: 340px; font-family: monospace; font-size: 12px; line-height: 1.45;
+  }
+  .c-aqua { color: #55ffff; } .c-gold { color: #ffaa00; } .c-green { color: #55ff55; }
+  .c-yellow { color: #ffff55; } .c-red { color: #ff5555; } .c-white { color: #ffffff; }
+  .c-gray { color: #aaaaaa; } .c-dgray { color: #555555; }
+
+  /* Resource Pack Hub */
+  .dropzone {
+    border: 2px dashed var(--border); border-radius: 8px; padding: 12px;
+    text-align: center; font-size: 12px; color: var(--muted); margin-bottom: 12px;
+    transition: border-color .15s, background .15s;
+  }
+  .dropzone.over { border-color: var(--accent); background: rgba(56, 189, 248, 0.08); color: var(--text); }
+  .file-list { max-height: 390px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+  .file-item {
+    padding: 6px 8px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--border);
+    font-size: 12px; font-family: monospace; cursor: pointer; display: flex; justify-content: space-between; gap: 8px;
+  }
+  .file-item:hover, .file-item.active { border-color: var(--accent); background: rgba(56, 189, 248, 0.1); }
+  .file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-meta { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+  textarea.code-editor {
+    width: 100%; height: 340px; background: #0b0e14; color: #e6edf3;
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+    font-family: monospace; font-size: 12px; line-height: 1.5; resize: vertical;
+  }
+  .img-preview-box {
+    display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px;
+    background: repeating-conic-gradient(#262d3a 0% 25%, #1c222d 0% 50%) 50% / 16px 16px;
+    border: 1px solid var(--border); border-radius: 8px;
+  }
+  .img-preview-box img { max-width: 256px; max-height: 256px; min-width: 128px; image-rendering: pixelated; }
+  .kv { font-size: 12px; color: var(--muted); line-height: 1.6; }
+  .kv code { color: var(--accent); background: var(--panel-2); padding: 1px 5px; border-radius: 4px; }
+  pre.cmd {
+    background: #0b0e14; border: 1px solid var(--border); padding: 10px 12px;
+    border-radius: 8px; font-size: 12px; overflow-x: auto; color: #93c5fd;
+  }
+  .val-box { margin-top: 12px; padding: 10px 12px; border-radius: 8px; font-size: 12px; font-family: monospace; display: none; }
+  .val-box.ok { display: block; background: rgba(34, 197, 94, 0.12); border: 1px solid #22c55e; color: #86efac; }
+  .val-box.err { display: block; background: rgba(239, 68, 68, 0.12); border: 1px solid #ef4444; color: #fca5a5; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>Suit Studio</span>
+    <span class="badge">MC 26.3 · sgui &amp; Resourcepack Hub</span>
+  </div>
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="gui">1. GUI 레이아웃 프리뷰어</button>
+    <button class="tab-btn" data-tab="pack">2. 리소스팩 허브</button>
+    <button class="tab-btn" data-tab="headless">3. Headless 서버 &amp; 터미널</button>
+  </div>
+  <div class="status-pill">
+    <span id="pg-dot" class="dot"></span>
+    <span id="pg-label">PostgreSQL 확인 중...</span>
+  </div>
+</header>
+
+<main>
+  <!-- TAB 1: GUI PREVIEWER -->
+  <section id="tab-gui" class="view active">
+    <div class="sub-controls">
+      <button class="btn active" data-gui="armory_empty">SuitArmoryGui (빈 슬롯)</button>
+      <button class="btn" data-gui="armory_ready">SuitArmoryGui (조립 완료)</button>
+      <button class="btn" data-gui="bazaar_catalog">BazaarMarketGui (카탈로그)</button>
+      <button class="btn" data-gui="bazaar_detail">BazaarMarketGui (즉시거래)</button>
+      <button class="btn" data-gui="bazaar_settlement">BazaarSettlementGui (정산함)</button>
+    </div>
+
+    <div class="grid-2">
+      <div>
+        <div class="mc-window">
+          <div id="mc-gui-title" class="mc-title">Suit 무기고 워크벤치 (Armory Station)</div>
+          <div id="mc-grid" class="mc-grid"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>선택된 슬롯 상세 &amp; 리소스팩 PNG 테스트</h3>
+        <div id="slot-inspector" class="kv">
+          왼쪽 9×6 체스트 슬롯에 마우스를 올리면 인게임 툴팁이 표시됩니다.
+        </div>
+        <div style="margin-top:14px; display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <select id="slot-tex-select"><option value="">resourcepack 내 PNG 선택...</option></select>
+          <button id="btn-apply-pack-tex" class="btn primary">슬롯에 적용</button>
+          <button id="btn-clear-slot-tex" class="btn">해제</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: RESOURCE PACK HUB -->
+  <section id="tab-pack" class="view">
+    <div class="card" style="margin-bottom:14px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div>
+          <h3 style="margin:0 0 4px 0;">외부 전문 에디터 (필요 시 별도 창으로 열람 · VM 메모리 사용 0)</h3>
+          <div class="kv">무거운 3D 모델·텍스처·JSON 제작은 외부 도구에서 작업한 뒤, ZIP 또는 파일로 아래 <code>resourcepack/</code>에 바로 반영하세요.</div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <a class="btn primary" href="https://web.blockbench.net/" target="_blank" rel="noopener">Blockbench Web (3D/텍스처) ↗</a>
+          <a class="btn" href="https://misode.github.io/assets/item/" target="_blank" rel="noopener">Misode 26.3 JSON 생성기 ↗</a>
+          <a class="btn" href="https://packcrafter.net/" target="_blank" rel="noopener">PackCrafter ↗</a>
+        </div>
+      </div>
+    </div>
+
+    <div class="pack-layout">
+      <!-- Left: File Tree & ZIP Sync -->
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <h3 style="margin:0;">resourcepack/ 파일</h3>
+          <span id="pack-count" class="badge">0 files</span>
+        </div>
+
+        <div class="sub-controls">
+          <a class="btn success" href="/api/pack/export.zip" download="suit-resourcepack.zip">ZIP 내보내기</a>
+          <label class="btn" style="cursor:pointer;">
+            ZIP 가져오기
+            <input id="input-zip" type="file" accept=".zip" style="display:none;" />
+          </label>
+          <button id="btn-validate-pack" class="btn primary">무결성 검사</button>
+        </div>
+
+        <div id="pack-dropzone" class="dropzone">
+          여기에 <code>.zip</code> / <code>.png</code> / <code>.json</code> / <code>.ogg</code> 파일을 드래그&amp;드롭<br/>
+          <span style="font-size:11px;">(단일 파일 드롭 시 아래 경로 폴더에 저장)</span>
+        </div>
+
+        <div style="display:flex; gap:6px; margin-bottom:10px;">
+          <input id="new-file-path" type="text" style="flex:1; font-family:monospace;" placeholder="assets/suit/items/core.json" />
+          <button id="btn-new-file" class="btn">생성</button>
+        </div>
+
+        <div id="pack-file-list" class="file-list">불러오는 중...</div>
+        <div id="pack-val-box" class="val-box"></div>
+      </div>
+
+      <!-- Right: Lightweight Viewer / JSON Editor -->
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <h3 id="editor-title" style="margin:0; font-family:monospace;">파일을 선택하세요</h3>
+          <div style="display:flex; gap:6px;">
+            <button id="btn-save-file" class="btn success" style="display:none;">저장 (JSON 검증)</button>
+            <button id="btn-use-in-gui" class="btn primary" style="display:none;">GUI 슬롯에 테스트 적용</button>
+            <button id="btn-delete-file" class="btn danger" style="display:none;">삭제</button>
+          </div>
+        </div>
+        <div id="editor-status" class="kv" style="margin-bottom:10px;"></div>
+        <div id="editor-body" class="kv">왼쪽 목록에서 <code>pack.mcmeta</code>, JSON, PNG, OGG 파일을 클릭해 확인·편집할 수 있습니다.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: HEADLESS SERVER & TERMINAL -->
+  <section id="tab-headless" class="view">
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+        <h3 style="margin:0;">Headless Minecraft 26.3 서버 &amp; 실시간 터미널</h3>
+        <span id="runner-badge" class="badge">IDLE</span>
+      </div>
+      <div id="headless-status" class="kv" style="margin-bottom:12px;">상태 조회 중...</div>
+
+      <div class="sub-controls">
+        <button class="btn" data-run="status">Status 확인</button>
+        <button class="btn primary" data-run="gametest">Headless GameTest 실행</button>
+        <button class="btn" data-run="verify">전체 Verify 실행</button>
+        <button class="btn success" data-run="server">Headless 서버 기동</button>
+        <button id="btn-runner-stop" class="btn danger">중지 (Stop)</button>
+        <button id="btn-runner-clear" class="btn">로그 지우기</button>
+      </div>
+
+      <pre id="runner-logs" class="cmd" style="height:360px; overflow-y:auto; white-space:pre-wrap; margin:0; line-height:1.45;">[Suit Studio] 위 버튼을 눌러 서버나 GameTest를 실행하면 실시간 터미널 로그가 여기에 표시됩니다.</pre>
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <input id="runner-cmd" type="text" style="flex:1; font-family:monospace;" placeholder="서버 명령어 입력 (예: help, list, /bazaar, stop)..." />
+        <button id="btn-runner-send" class="btn primary">명령어 전송</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="mc-tooltip"></div>
+
+<script>
+// --- GUI DEFINITIONS (Synced with SuitArmoryGui.kt, BazaarMarketGui.kt, BazaarSettlementGui.kt) ---
+const GUI_PRESETS = {
+  armory_empty: {
+    title: 'Suit 무기고 워크벤치 (Armory Station)',
+    source: 'suit-exosuit/.../SuitArmoryGui.kt',
+    slots: {
+      0: { icon: '🪖', item: 'IRON_HELMET', name: '실물 갑옷: 투구 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷(염색/트림/인챈트 유지)을 클릭 투입', 'c-gray']] },
+      1: { icon: '🦺', item: 'IRON_CHESTPLATE', name: '실물 갑옷: 흉갑 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷을 클릭 투입', 'c-gray']] },
+      2: { icon: '👖', item: 'IRON_LEGGINGS', name: '실물 갑옷: 각반 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷을 클릭 투입', 'c-gray']] },
+      3: { icon: '🥾', item: 'IRON_BOOTS', name: '실물 갑옷: 부츠 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷을 클릭 투입', 'c-gray']] },
+      4: { icon: '🟨', item: 'GOLD_BLOCK', name: '중앙 슬롯: 물리 코어 또는 기존 슈트', color: 'c-gold', lore: [['인벤토리에서 물리 코어(신규) 또는 비봉인 슈트(재튜닝)를 클릭 투입', 'c-gray']] },
+      8: { icon: '📖', item: 'WRITTEN_BOOK', name: '무기고 사용 가이드', color: 'c-aqua', lore: [['필수 4부품 + 코어를 넣고 49번 모루로 확정', 'c-gray']] },
+      10: { icon: '🛡️', item: 'IRON_CHESTPLATE', name: '방어구 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 방어구 부품을 클릭 투입', 'c-gray']] },
+      12: { icon: '🚀', item: 'FIREWORK_ROCKET', name: '추진체 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 추진체 부품을 클릭 투입', 'c-gray']] },
+      14: { icon: '⚙️', item: 'PISTON', name: '프레임 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 프레임 부품을 클릭 투입', 'c-gray']] },
+      16: { icon: '🏹', item: 'CROSSBOW', name: '총구 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 총구 부품을 클릭 투입', 'c-gray']] },
+      19: { icon: '🟦', item: 'LIGHT_BLUE_STAINED_GLASS_PANE', name: '전술 액티브 슬롯 #1 (비어 있음)', color: 'c-aqua', lore: [['전술 부품 투입 가능', 'c-gray']] },
+      20: { icon: '🟦', item: 'LIGHT_BLUE_STAINED_GLASS_PANE', name: '전술 액티브 슬롯 #2 (비어 있음)', color: 'c-aqua', lore: [['전술 부품 투입 가능', 'c-gray']] },
+      21: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '전술 슬롯 #3 (잠김)', color: 'c-dgray', lore: [['프레임/코어 등급이 부족합니다.', 'c-gray']] },
+      22: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '전술 슬롯 #4 (잠김)', color: 'c-dgray', lore: [['프레임/코어 등급이 부족합니다.', 'c-gray']] },
+      23: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '전술 슬롯 #5 (잠김)', color: 'c-dgray', lore: [['프레임/코어 등급이 부족합니다.', 'c-gray']] },
+      24: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '전술 슬롯 #6 (잠김)', color: 'c-dgray', lore: [['프레임/코어 등급이 부족합니다.', 'c-gray']] },
+      28: { icon: '🟪', item: 'PURPLE_STAINED_GLASS_PANE', name: '소프트웨어 칩 #1 (비어 있음)', color: 'c-aqua', lore: [['소프트웨어 칩 투입 가능', 'c-gray']] },
+      29: { icon: '🟪', item: 'PURPLE_STAINED_GLASS_PANE', name: '소프트웨어 칩 #2 (비어 있음)', color: 'c-aqua', lore: [['소프트웨어 칩 투입 가능', 'c-gray']] },
+      30: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '소프트웨어 칩 #3 (잠김)', color: 'c-dgray', lore: [['코어 등급 부족', 'c-gray']] },
+      31: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '소프트웨어 칩 #4 (잠김)', color: 'c-dgray', lore: [['코어 등급 부족', 'c-gray']] },
+      33: { icon: '🪶', item: 'FEATHER', name: '프리셋: 기동형 (Mobility)', color: 'c-aqua', lore: [['고추력 경량 프레임 권장 조합', 'c-gray']] },
+      34: { icon: '⬛', item: 'NETHERITE_CHESTPLATE', name: '프리셋: 중장갑형 (Heavy)', color: 'c-gold', lore: [['실탄/폭발 방호 특화 권장 조합', 'c-gray']] },
+      35: { icon: '🛡️', item: 'SHIELD', name: '프리셋: 지원형 (Support)', color: 'c-green', lore: [['나노입자/전자전 보조 권장 조합', 'c-gray']] },
+      40: { icon: '⬜', item: 'GLASS_PANE', name: '조립 조건 미충족', color: 'c-yellow', lore: [['필수 부품을 모두 투입하세요.', 'c-gray']] },
+      45: { icon: '🟥', item: 'REDSTONE_BLOCK', name: '취소 및 투입 아이템 전체 반환', color: 'c-red', lore: [['클릭 시 에스크로 아이템 반환 후 닫기', 'c-gray']] },
+      49: { icon: '⛔', item: 'BARRIER', name: '슈트 조립 출하 확정', color: 'c-dgray', lore: [['필수 슬롯을 채워주세요.', 'c-gray']] }
+    }
+  },
+  armory_ready: {
+    title: 'Suit 무기고 워크벤치 (Armory Station) — 조립 가능',
+    source: 'suit-exosuit/.../SuitArmoryGui.kt',
+    slots: {
+      0: { icon: '🪖', item: 'NETHERITE_HELMET', name: '네더라이트 투구 [보호 IV]', color: 'c-aqua', lore: [['클릭하여 인벤토리로 회수', 'c-gray']] },
+      1: { icon: '🦺', item: 'NETHERITE_CHESTPLATE', name: '네더라이트 흉갑 [보호 IV]', color: 'c-aqua', lore: [['클릭하여 인벤토리로 회수', 'c-gray']] },
+      4: { icon: '💠', item: 'NETHER_STAR', name: 'MK-II 물리 코어', color: 'c-gold', lore: [['신규 조립 코어 장착됨', 'c-gray']] },
+      8: { icon: '📖', item: 'WRITTEN_BOOK', name: '무기고 사용 가이드', color: 'c-aqua', lore: [['필수 4부품 + 코어 장착 완료', 'c-gray']] },
+      10: { icon: '🛡️', item: 'IRON_CHESTPLATE', name: '반응형 세라믹 장갑판', color: 'c-aqua', lore: [['방어구 부품 장착됨', 'c-gray']] },
+      12: { icon: '🚀', item: 'FIREWORK_ROCKET', name: '플라즈마 벡터 추진기', color: 'c-aqua', lore: [['추진체 부품 장착됨', 'c-gray']] },
+      14: { icon: '⚙️', item: 'PISTON', name: '티타늄 외골격 프레임', color: 'c-aqua', lore: [['프레임 부품 장착됨', 'c-gray']] },
+      16: { icon: '🏹', item: 'CROSSBOW', name: '레일건 가속 총구', color: 'c-aqua', lore: [['총구 부품 장착됨', 'c-gray']] },
+      19: { icon: '⚡', item: 'BLAZE_POWDER', name: '오버드라이브 부스터', color: 'c-yellow', lore: [['전술 액티브 #1 장착됨', 'c-gray']] },
+      28: { icon: '💾', item: 'COMPARATOR', name: '자동 냉각 제어 칩 v2', color: 'c-green', lore: [['소프트웨어 칩 #1 장착됨', 'c-gray']] },
+      40: { icon: '🌟', item: 'NETHER_STAR', name: '조립/튜닝 예상 스펙', color: 'c-aqua', lore: [
+        ['연료: 1200 (도약 80)', 'c-gray'],
+        ['발열: 100°C | 냉각: 14.5°C/s', 'c-gray'],
+        ['추력: 1.45 | 스택: 3', 'c-gray'],
+        ['체적(Scale): x1.05 | 실탄 -32% / 폭발 -25%', 'c-yellow'],
+        ['전개 모드: 표준 전투형 | 재튜닝 가능', 'c-gold'],
+        ['신규 조립 출하 (수수료 0 코인)', 'c-green']
+      ] },
+      45: { icon: '🟥', item: 'REDSTONE_BLOCK', name: '취소 및 투입 아이템 전체 반환', color: 'c-red', lore: [['클릭 시 반환', 'c-gray']] },
+      49: { icon: '🔨', item: 'ANVIL', name: '슈트 조립 출하 확정', color: 'c-green', lore: [['클릭 시 PostgreSQL 단일 트랜잭션으로 확정 및 출하합니다.', 'c-gray']] }
+    }
+  },
+  bazaar_catalog: {
+    title: 'Suit Bazaar - 마켓 (페이지 1/1)',
+    source: 'suit-economy/.../BazaarMarketGui.kt',
+    slots: {
+      0: { icon: '💎', item: 'DIAMOND', name: '정제 티타늄 코어', color: 'c-aqua', lore: [['ID: suit:titanium_core', 'c-dgray'], ['카테고리: EXOSUIT_PARTS', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
+      1: { icon: '🔋', item: 'REDSTONE', name: '고밀도 플라즈마 셀', color: 'c-aqua', lore: [['ID: suit:plasma_cell', 'c-dgray'], ['카테고리: AMMO_FUEL', 'c-gray'], ['최저 매도가 (즉시구매): 85 코인 (120개)', 'c-green'], ['최고 매수가 (즉시판매): 78 코인 (64개)', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
+      2: { icon: '🔩', item: 'IRON_INGOT', name: '나노복합 장갑판', color: 'c-aqua', lore: [['ID: suit:nano_plate', 'c-dgray'], ['카테고리: MATERIALS', 'c-gray'], ['최저 매도가 (즉시구매): 120 코인 (40개)', 'c-green'], ['최고 매수가 (즉시판매): 주문 없음', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
+      48: { icon: '🧰', item: 'CHEST', name: '정산함 / 거래 내역 열기', color: 'c-aqua', lore: [['/bazaar history', 'c-gray']] },
+      49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-green', lore: [['최신 오더북 스냅샷 조회', 'c-gray']] },
+      50: { icon: '⛔', item: 'BARRIER', name: '닫기', color: 'c-red', lore: [] }
+    }
+  },
+  bazaar_detail: {
+    title: 'Suit Bazaar - 정제 티타늄 코어',
+    source: 'suit-economy/.../BazaarMarketGui.kt',
+    slots: {
+      13: { icon: '💎', item: 'DIAMOND', name: '정제 티타늄 코어', color: 'c-aqua', lore: [['ID: suit:titanium_core', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold'], ['지정가 주문: /bazaar order buy|sell ...', 'c-dgray']] },
+      20: { icon: '💚', qty: 1, item: 'EMERALD', name: '즉시 구매 x1', color: 'c-green', lore: [['최저 매도가: 450 코인', 'c-gray'], ['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow'], ['36칸 인벤토리 수용량 사전 검사 적용', 'c-dgray']] },
+      21: { icon: '💚', qty: 16, item: 'EMERALD', name: '즉시 구매 x16', color: 'c-green', lore: [['최저 매도가: 450 코인', 'c-gray'], ['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow']] },
+      22: { icon: '💚', qty: 64, item: 'EMERALD', name: '즉시 구매 x64', color: 'c-green', lore: [['최저 매도가: 450 코인', 'c-gray'], ['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow']] },
+      29: { icon: '🪙', qty: 1, item: 'GOLD_INGOT', name: '즉시 판매 x1', color: 'c-gold', lore: [['최고 매수가: 410 코인', 'c-gray'], ['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
+      30: { icon: '🪙', qty: 16, item: 'GOLD_INGOT', name: '즉시 판매 x16', color: 'c-gold', lore: [['최고 매수가: 410 코인', 'c-gray'], ['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
+      31: { icon: '🪙', qty: 64, item: 'GOLD_INGOT', name: '즉시 판매 x64', color: 'c-gold', lore: [['최고 매수가: 410 코인', 'c-gray'], ['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
+      45: { icon: '⬅️', item: 'ARROW', name: '목록으로 돌아가기', color: 'c-yellow', lore: [] },
+      48: { icon: '🧰', item: 'CHEST', name: '정산함 / 거래 내역 열기', color: 'c-aqua', lore: [['/bazaar history', 'c-gray']] },
+      49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-green', lore: [] },
+      50: { icon: '⛔', item: 'BARRIER', name: '닫기', color: 'c-red', lore: [] }
+    }
+  },
+  bazaar_settlement: {
+    title: '정산함 (미수령 2건 | 1/1)',
+    source: 'suit-economy/.../BazaarSettlementGui.kt',
+    slots: {
+      0: { icon: '🪙', item: 'GOLD_INGOT', name: '#1042 코인 +4,100', color: 'c-green', lore: [['상태: AVAILABLE (클릭하여 수령)', 'c-green'], ['사유: 매도 주문 체결 대금', 'c-gray']] },
+      1: { icon: '💎', qty: 16, item: 'DIAMOND', name: '#1041 정제 티타늄 코어 x16', color: 'c-green', lore: [['상태: AVAILABLE (클릭하여 수령)', 'c-green'], ['사유: 즉시 구매 잔여분 정산', 'c-gray']] },
+      2: { icon: '🪙', item: 'GOLD_INGOT', name: '#1038 코인 +850', color: 'c-gray', lore: [['상태: DELIVERED (수령 완료)', 'c-gray'], ['기록 보존 중', 'c-dgray']] },
+      47: { icon: '🟩', item: 'EMERALD_BLOCK', name: '모두 수령 (2건)', color: 'c-green', lore: [['현재 수령 가능한 모든 코인·아이템 정산을 수령합니다.', 'c-gray']] },
+      49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-yellow', lore: [] },
+      51: { icon: '🧭', item: 'COMPASS', name: '마켓으로 이동', color: 'c-aqua', lore: [] }
+    }
+  }
+};
+
+let currentGuiKey = 'armory_empty';
+let selectedSlotIdx = 4;
+const customSlotTextures = {}; // `${guiKey}:${slotIdx}` -> imageUrl
+
+// --- TAB SWITCHING ---
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+  });
+});
+
+// --- TAB 1: GUI PREVIEWER ---
+const tooltip = document.getElementById('mc-tooltip');
+function renderGui() {
+  const def = GUI_PRESETS[currentGuiKey];
+  document.getElementById('mc-gui-title').textContent = def.title;
+  const grid = document.getElementById('mc-grid');
+  grid.innerHTML = '';
+  for (let i = 0; i < 54; i++) {
+    const cell = document.createElement('div');
+    cell.className = 'mc-slot' + (i === selectedSlotIdx ? ' selected' : '');
+    const slotNum = document.createElement('span');
+    slotNum.className = 'slot-num';
+    slotNum.textContent = i;
+    cell.appendChild(slotNum);
+
+    const data = def.slots[i];
+    const texKey = `${currentGuiKey}:${i}`;
+    if (customSlotTextures[texKey]) {
+      const img = document.createElement('img');
+      img.src = customSlotTextures[texKey];
+      img.className = 'custom-tex';
+      cell.appendChild(img);
+    } else if (data) {
+      const sp = document.createElement('span');
+      sp.textContent = data.icon;
+      cell.appendChild(sp);
+    }
+    if (data && data.qty && data.qty > 1) {
+      const q = document.createElement('span');
+      q.className = 'slot-qty';
+      q.textContent = data.qty;
+      cell.appendChild(q);
+    }
+
+    cell.addEventListener('mouseenter', (e) => {
+      if (!data && !customSlotTextures[texKey]) return;
+      let html = data
+        ? `<div class="${data.color}" style="font-weight:bold;">${data.name}</div>` +
+          data.lore.map(([line, cls]) => `<div class="${cls}">${line}</div>`).join('')
+        : `<div class="c-aqua">리소스팩 텍스처 테스트 (Slot #${i})</div>`;
+      tooltip.innerHTML = html;
+      tooltip.style.display = 'block';
+      moveTooltip(e);
+    });
+    cell.addEventListener('mousemove', moveTooltip);
+    cell.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; });
+    cell.addEventListener('click', () => { selectedSlotIdx = i; renderGui(); });
+    grid.appendChild(cell);
+  }
+  const data = def.slots[selectedSlotIdx];
+  document.getElementById('slot-inspector').innerHTML = data
+    ? `<b>Slot #${selectedSlotIdx}</b> — <span class="${data.color}">${data.name}</span><br/>기본 아이템: <code>${data.item}</code><br/>소스: <code>${def.source}</code>`
+    : `<b>Slot #${selectedSlotIdx}</b> (빈 슬롯)<br/>소스: <code>${def.source}</code>`;
+}
+function moveTooltip(e) { tooltip.style.left = (e.clientX + 14) + 'px'; tooltip.style.top = (e.clientY + 14) + 'px'; }
+
+document.querySelectorAll('[data-gui]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-gui]').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    currentGuiKey = btn.dataset.gui;
+    renderGui();
+  });
+});
+
+document.getElementById('btn-apply-pack-tex').addEventListener('click', () => {
+  const path = document.getElementById('slot-tex-select').value;
+  if (!path) return;
+  customSlotTextures[`${currentGuiKey}:${selectedSlotIdx}`] = '/api/pack/file?path=' + encodeURIComponent(path) + '&t=' + Date.now();
+  renderGui();
+});
+document.getElementById('btn-clear-slot-tex').addEventListener('click', () => {
+  delete customSlotTextures[`${currentGuiKey}:${selectedSlotIdx}`];
+  renderGui();
+});
+
+// --- TAB 2: RESOURCE PACK HUB ---
+let packFiles = [];
+let activePackFile = null;
+
+async function refreshPackFiles() {
+  const res = await fetch('/api/pack/files');
+  const data = await res.json();
+  packFiles = data.files || [];
+  document.getElementById('pack-count').textContent = `${packFiles.length} files`;
+
+  const listEl = document.getElementById('pack-file-list');
+  listEl.innerHTML = '';
+  const texSelect = document.getElementById('slot-tex-select');
+  const prevTex = texSelect.value;
+  texSelect.innerHTML = '<option value="">resourcepack 내 PNG 선택...</option>';
+
+  if (!packFiles.length) {
+    listEl.innerHTML = '<div class="kv">파일이 없습니다.</div>';
+  }
+  for (const f of packFiles) {
+    const row = document.createElement('div');
+    row.className = 'file-item' + (activePackFile && activePackFile.path === f.path ? ' active' : '');
+    row.innerHTML = `<span class="file-path" title="${f.path}">${f.path}</span><span class="file-meta">${f.kind} · ${f.size}B</span>`;
+    row.addEventListener('click', () => openPackFile(f));
+    listEl.appendChild(row);
+    if (f.kind === 'image') {
+      const opt = document.createElement('option');
+      opt.value = f.path;
+      opt.textContent = f.path;
+      texSelect.appendChild(opt);
+    }
+  }
+  if (prevTex) texSelect.value = prevTex;
+}
+
+async function openPackFile(f) {
+  activePackFile = f;
+  document.getElementById('editor-title').textContent = f.path;
+  document.getElementById('editor-status').textContent = '';
+  const btnSave = document.getElementById('btn-save-file');
+  const btnUseGui = document.getElementById('btn-use-in-gui');
+  const btnDel = document.getElementById('btn-delete-file');
+  btnSave.style.display = 'none';
+  btnUseGui.style.display = 'none';
+  btnDel.style.display = 'inline-flex';
+  const body = document.getElementById('editor-body');
+  const url = '/api/pack/file?path=' + encodeURIComponent(f.path) + '&t=' + Date.now();
+
+  if (f.kind === 'json' || f.kind === 'text') {
+    const text = await (await fetch(url)).text();
+    body.innerHTML = '';
+    const ta = document.createElement('textarea');
+    ta.id = 'code-editor';
+    ta.className = 'code-editor';
+    ta.value = text;
+    body.appendChild(ta);
+    btnSave.style.display = 'inline-flex';
+  } else if (f.kind === 'image') {
+    body.innerHTML = `<div class="img-preview-box"><img src="${url}" alt="${f.path}" /><span class="kv">${f.path} (${f.size} bytes)</span></div>`;
+    btnUseGui.style.display = 'inline-flex';
+  } else if (f.kind === 'audio') {
+    body.innerHTML = `<audio controls src="${url}" style="width:100%;"></audio>`;
+  } else {
+    body.innerHTML = `<div class="kv">바이너리 파일 (${f.size} bytes) — <a class="btn" href="${url}" download>다운로드</a></div>`;
+  }
+  refreshPackFiles();
+}
+
+document.getElementById('btn-save-file').addEventListener('click', async () => {
+  if (!activePackFile) return;
+  const text = document.getElementById('code-editor').value;
+  const st = document.getElementById('editor-status');
+  const res = await fetch('/api/pack/file', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: activePackFile.path, text })
+  });
+  const out = await res.json();
+  st.innerHTML = res.ok ? `<span class="c-green">저장 완료 (${out.path})</span>` : `<span class="c-red">저장 실패: ${out.error}</span>`;
+  if (res.ok) { refreshPackFiles(); refreshStatus(); }
+});
+
+document.getElementById('btn-use-in-gui').addEventListener('click', () => {
+  if (!activePackFile) return;
+  customSlotTextures[`${currentGuiKey}:${selectedSlotIdx}`] = '/api/pack/file?path=' + encodeURIComponent(activePackFile.path) + '&t=' + Date.now();
+  renderGui();
+  document.querySelector('[data-tab="gui"]').click();
+});
+
+document.getElementById('btn-delete-file').addEventListener('click', async () => {
+  if (!activePackFile || !confirm(`삭제할까요?\n${activePackFile.path}`)) return;
+  const res = await fetch('/api/pack/file?path=' + encodeURIComponent(activePackFile.path), { method: 'DELETE' });
+  if (res.ok) {
+    activePackFile = null;
+    document.getElementById('editor-title').textContent = '파일을 선택하세요';
+    document.getElementById('editor-body').textContent = '파일이 삭제되었습니다.';
+    document.getElementById('btn-save-file').style.display = 'none';
+    document.getElementById('btn-use-in-gui').style.display = 'none';
+    document.getElementById('btn-delete-file').style.display = 'none';
+    refreshPackFiles();
+    refreshStatus();
+  }
+});
+
+document.getElementById('btn-new-file').addEventListener('click', async () => {
+  const input = document.getElementById('new-file-path');
+  const rel = input.value.trim();
+  if (!rel) return;
+  const initialText = rel.endsWith('.json') || rel.endsWith('.mcmeta') ? '{\n  \n}\n' : '';
+  const res = await fetch('/api/pack/file', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: rel, text: initialText })
+  });
+  const out = await res.json();
+  if (!res.ok) { alert(out.error); return; }
+  input.value = '';
+  await refreshPackFiles();
+  const created = packFiles.find(f => f.path === out.path);
+  if (created) openPackFile(created);
+});
+
+async function importZipFile(file) {
+  const buf = await file.arrayBuffer();
+  const res = await fetch('/api/pack/import-zip', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/zip' },
+    body: buf
+  });
+  const out = await res.json();
+  const box = document.getElementById('pack-val-box');
+  if (res.ok) {
+    box.className = 'val-box ok';
+    box.textContent = `ZIP 가져오기 완료: ${out.count}개 파일 반영`;
+    refreshPackFiles();
+    refreshStatus();
+  } else {
+    box.className = 'val-box err';
+    box.textContent = `ZIP 오류: ${out.error}`;
+  }
+}
+
+document.getElementById('input-zip').addEventListener('change', (e) => {
+  if (e.target.files[0]) importZipFile(e.target.files[0]);
+  e.target.value = '';
+});
+
+const dropzone = document.getElementById('pack-dropzone');
+dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('over'); });
+dropzone.addEventListener('dragleave', () => dropzone.classList.remove('over'));
+dropzone.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  dropzone.classList.remove('over');
+  const files = Array.from(e.dataTransfer.files || []);
+  for (const file of files) {
+    if (file.name.toLowerCase().endsWith('.zip')) {
+      await importZipFile(file);
+      continue;
+    }
+    const baseDir = document.getElementById('new-file-path').value.trim().replace(/\/+$/, '');
+    const defaultDir = file.name.endsWith('.png') ? 'assets/suit/textures/item'
+      : file.name.endsWith('.ogg') ? 'assets/suit/sounds' : 'assets/suit/models/item';
+    const targetPath = (baseDir && !baseDir.includes('.') ? baseDir : defaultDir) + '/' + file.name;
+    const b64 = await new Promise((resolve) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(',')[1]);
+      r.readAsDataURL(file);
+    });
+    await fetch('/api/pack/file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: targetPath, dataBase64: b64 })
+    });
+  }
+  refreshPackFiles();
+  refreshStatus();
+});
+
+document.getElementById('btn-validate-pack').addEventListener('click', async () => {
+  const res = await fetch('/api/pack/validate');
+  const out = await res.json();
+  const box = document.getElementById('pack-val-box');
+  if (out.ok) {
+    box.className = 'val-box ok';
+    box.textContent = `정상: JSON/MCMETA ${out.checkedFiles}건 검증 통과 (깨진 참조 0건)`;
+  } else {
+    box.className = 'val-box err';
+    box.textContent = `오류 ${out.errors.length}건:\n- ` + out.errors.join('\n- ');
+  }
+});
+
+// --- STATUS & TAB 3: HEADLESS RUNNER ---
+async function refreshStatus() {
+  try {
+    const data = await (await fetch('/api/status')).json();
+    document.getElementById('pg-dot').classList.toggle('ok', Boolean(data.postgresUp));
+    document.getElementById('pg-label').textContent = data.postgresUp ? 'PostgreSQL 16 UP' : 'PostgreSQL DOWN';
+    document.getElementById('headless-status').innerHTML = `
+      저장소: <code>${data.repo}</code> · PostgreSQL 16: <b>${data.postgresUp ? 'UP' : 'DOWN'}</b> ·
+      리소스팩 파일: <b>${data.fileCount}개</b> (이미지 ${data.pngCount}개)
+    `;
+  } catch (e) {
+    document.getElementById('pg-label').textContent = '서버 연결 실패';
+  }
+}
+
+let runnerSeq = 0;
+let runnerLogLines = [];
+let isPollingLogs = false;
+let pollTimer = null;
+
+async function pollRunnerLogs() {
+  if (isPollingLogs) return;
+  isPollingLogs = true;
+  let nextDelay = 1000;
+  try {
+    const data = await (await fetch('/api/runner/logs?since=' + runnerSeq)).json();
+    const badge = document.getElementById('runner-badge');
+    if (data.running) {
+      badge.textContent = `RUNNING: ${data.action} (PID ${data.pid})`;
+      badge.style.color = '#22c55e'; badge.style.borderColor = '#22c55e';
+      nextDelay = 200;
+    } else if (data.exitCode !== null && data.exitCode !== undefined) {
+      badge.textContent = `${data.action || 'DONE'} (EXIT ${data.exitCode})`;
+      badge.style.color = data.exitCode === 0 ? '#38bdf8' : '#f87171';
+      badge.style.borderColor = data.exitCode === 0 ? '#38bdf8' : '#f87171';
+    } else {
+      badge.textContent = 'IDLE'; badge.style.color = ''; badge.style.borderColor = '';
+    }
+    if (data.lines && data.lines.length && data.nextSeq > runnerSeq) {
+      runnerLogLines.push(...data.lines);
+      if (runnerLogLines.length > 800) runnerLogLines = runnerLogLines.slice(-800);
+      runnerSeq = data.nextSeq;
+      const box = document.getElementById('runner-logs');
+      box.textContent = runnerLogLines.join('\n');
+      box.scrollTop = box.scrollHeight;
+    }
+  } catch (e) {} finally {
+    isPollingLogs = false;
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(pollRunnerLogs, nextDelay);
+  }
+}
+
+document.querySelectorAll('[data-run]').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const action = btn.dataset.run;
+    runnerSeq = 0; runnerLogLines = [];
+    document.getElementById('runner-logs').textContent = `[Suit Studio] Starting '${action}'...\n`;
+    const res = await fetch('/api/runner/start', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action })
+    });
+    const out = await res.json();
+    if (!res.ok) document.getElementById('runner-logs').textContent += `\n[Error] ${out.error}`;
+    pollRunnerLogs();
+  });
+});
+
+document.getElementById('btn-runner-stop').addEventListener('click', async () => {
+  await fetch('/api/runner/stop', { method: 'POST' });
+  pollRunnerLogs();
+});
+document.getElementById('btn-runner-clear').addEventListener('click', () => {
+  runnerLogLines = [];
+  document.getElementById('runner-logs').textContent = '[Suit Studio] 로그를 비웠습니다.';
+});
+
+let isSendingCmd = false;
+async function sendRunnerCommand() {
+  if (isSendingCmd) return;
+  const input = document.getElementById('runner-cmd');
+  const cmd = input.value.trim();
+  if (!cmd) return;
+  isSendingCmd = true;
+  input.value = '';
+  try {
+    const res = await fetch('/api/runner/input', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command: cmd })
+    });
+    const out = await res.json();
+    if (!res.ok) {
+      runnerLogLines.push(`[Suit Studio] 입력 오류: ${out.error}`);
+      const box = document.getElementById('runner-logs');
+      box.textContent = runnerLogLines.join('\n');
+      box.scrollTop = box.scrollHeight;
+    } else {
+      setTimeout(pollRunnerLogs, 60);
+    }
+  } finally {
+    isSendingCmd = false;
+  }
+}
+document.getElementById('btn-runner-send').addEventListener('click', sendRunnerCommand);
+document.getElementById('runner-cmd').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); sendRunnerCommand(); }
+});
+
+renderGui();
+refreshStatus();
+refreshPackFiles();
+pollRunnerLogs();
+</script>
+</body>
+</html>

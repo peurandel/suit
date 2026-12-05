@@ -83,6 +83,10 @@ SUIT_TEST_DB_PASSWORD="..." \
 
 # 커밋 전 공백·충돌 마커 검사
 git diff --check
+
+# Suit Studio (GUI 프리뷰어 · 리소스팩 에디터 · Headless 터미널, setup-cloud-env.sh에서 자동 기동)
+python3 tools/suit-studio/server.py   # http://127.0.0.1:4173
+bash scripts/dev-headless-server.sh {status|gametest|verify|server}
 ```
 
 ---
