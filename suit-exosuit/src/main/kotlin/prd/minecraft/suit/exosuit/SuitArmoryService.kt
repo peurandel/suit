@@ -1,7 +1,10 @@
 package prd.minecraft.suit.exosuit
 
+import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
+import prd.minecraft.suit.core.persistence.staleCutoffTimestamp
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Timestamp
@@ -52,13 +55,11 @@ class SuitArmoryService(
         require(price > 0L) { "Core purchase price must be positive" }
 
         val conn = jdbc()
-        ensureUserRow(conn, buyerUuid)
-        val balance = lockUserBalance(conn, buyerUuid)
-        if (balance < price) {
+        SuitEconomyApi.ensureUserRow(conn, buyerUuid)
+        if (SuitEconomyApi.tryDebitLocked(conn, buyerUuid, price) == null) {
             return@dbQuery null
         }
 
-        updateUserBalance(conn, buyerUuid, balance - price)
         insertCoreRow(conn, buyerUuid, coreDef, price)
     }
 
@@ -79,13 +80,10 @@ class SuitArmoryService(
         require(price > 0L) { "Core purchase price must be positive" }
 
         val conn = jdbc()
-        ensureUserRow(conn, buyerUuid)
-        val balance = lockUserBalance(conn, buyerUuid)
-        if (balance < price) {
+        SuitEconomyApi.ensureUserRow(conn, buyerUuid)
+        if (SuitEconomyApi.tryDebitLocked(conn, buyerUuid, price) == null) {
             return@dbQuery null
         }
-
-        updateUserBalance(conn, buyerUuid, balance - price)
         val core = insertCoreRow(conn, buyerUuid, coreDef, price)
         val payload = ArmoryDeliveryPayload(
             listOf(ArmoryDeliveryItemEntry.PhysicalCore(core.coreUuid, coreDef))
@@ -124,12 +122,12 @@ class SuitArmoryService(
             "Unknown active corePartId: $corePartId"
         }
         val conn = jdbc()
-        ensureUserRow(conn, mintedByUuid)
+        SuitEconomyApi.ensureUserRow(conn, mintedByUuid)
         insertCoreRow(conn, mintedByUuid, coreDef, 0L)
     }
 
-    suspend fun getCore(coreUuid: UUID): SuitCoreRecord? = db.dbQuery {
-        jdbc().prepareStatement("SELECT * FROM suit_cores WHERE core_uuid = ?").use { stmt ->
+    suspend fun getCore(coreUuid: UUID): SuitCoreRecord? = db.readOnlyJdbc { conn ->
+        conn.prepareStatement("SELECT * FROM suit_cores WHERE core_uuid = ?").use { stmt ->
             stmt.setObject(1, coreUuid)
             stmt.executeQuery().use { rs ->
                 if (rs.next()) rs.toCoreRecord() else null
@@ -137,8 +135,8 @@ class SuitArmoryService(
         }
     }
 
-    suspend fun listAvailableCoresMintedBy(mintedByUuid: UUID): List<SuitCoreRecord> = db.dbQuery {
-        jdbc().prepareStatement(
+    suspend fun listAvailableCoresMintedBy(mintedByUuid: UUID): List<SuitCoreRecord> = db.readOnlyJdbc { conn ->
+        conn.prepareStatement(
             """
             SELECT * FROM suit_cores
             WHERE minted_by_uuid = ? AND status = 'AVAILABLE'
@@ -388,8 +386,9 @@ class SuitArmoryService(
         require(tuningFeeCoins >= 0L) { "tuningFeeCoins must be non-negative" }
 
         // M-12: Global lock DAG requires locking users (FOR NO KEY UPDATE) BEFORE suits (FOR UPDATE).
-        ensureUserRow(conn, actorUuid)
-        val lockedBalance = lockUserBalance(conn, actorUuid)
+        SuitEconomyApi.ensureUserRow(conn, actorUuid)
+        val lockedBalance = SuitEconomyApi.lockBalanceForNoKeyUpdate(conn, actorUuid)
+            ?: error("User not found: $actorUuid")
 
         data class SuitLockRow(
             val status: SuitStatus,
@@ -431,10 +430,9 @@ class SuitArmoryService(
         }
 
         if (tuningFeeCoins > 0L) {
-            if (lockedBalance < tuningFeeCoins) {
+            if (lockedBalance < tuningFeeCoins || SuitEconomyApi.tryDebitLocked(conn, actorUuid, tuningFeeCoins) == null) {
                 return SuitTuneWithDeliveryResult.InsufficientFunds(tuningFeeCoins, lockedBalance)
             }
-            updateUserBalance(conn, actorUuid, lockedBalance - tuningFeeCoins)
         }
 
         val now = Timestamp.from(clock.instant())
@@ -726,8 +724,8 @@ class SuitArmoryService(
         )
     }
 
-    suspend fun listClaimableArmoryDeliveries(ownerUuid: UUID): List<ArmoryDeliveryRecord> = db.dbQuery {
-        jdbc().prepareStatement(
+    suspend fun listClaimableArmoryDeliveries(ownerUuid: UUID): List<ArmoryDeliveryRecord> = db.readOnlyJdbc { conn ->
+        conn.prepareStatement(
             """
             SELECT * FROM armory_deliveries
             WHERE owner_uuid = ? AND delivery_status = 'AVAILABLE'
@@ -743,8 +741,8 @@ class SuitArmoryService(
         }
     }
 
-    suspend fun getArmoryDelivery(deliveryId: UUID): ArmoryDeliveryRecord? = db.dbQuery {
-        jdbc().prepareStatement("SELECT * FROM armory_deliveries WHERE delivery_id = ?").use { stmt ->
+    suspend fun getArmoryDelivery(deliveryId: UUID): ArmoryDeliveryRecord? = db.readOnlyJdbc { conn ->
+        conn.prepareStatement("SELECT * FROM armory_deliveries WHERE delivery_id = ?").use { stmt ->
             stmt.setObject(1, deliveryId)
             stmt.executeQuery().use { rs ->
                 if (rs.next()) rs.toArmoryDeliveryRecord() else null
@@ -752,8 +750,8 @@ class SuitArmoryService(
         }
     }
 
-    suspend fun findAssemblyByIdempotencyKey(idempotencyKey: UUID): SuitRecord? = db.dbQuery {
-        jdbc().prepareStatement("SELECT * FROM suits WHERE assembly_idempotency_key = ?").use { stmt ->
+    suspend fun findAssemblyByIdempotencyKey(idempotencyKey: UUID): SuitRecord? = db.readOnlyJdbc { conn ->
+        conn.prepareStatement("SELECT * FROM suits WHERE assembly_idempotency_key = ?").use { stmt ->
             stmt.setObject(1, idempotencyKey)
             stmt.executeQuery().use { rs ->
                 if (rs.next()) rs.toSuitRecord() else null
@@ -761,8 +759,8 @@ class SuitArmoryService(
         }
     }
 
-    suspend fun findArmoryDeliveryByIdempotencyKey(idempotencyKey: UUID): ArmoryDeliveryRecord? = db.dbQuery {
-        jdbc().prepareStatement("SELECT * FROM armory_deliveries WHERE idempotency_key = ?").use { stmt ->
+    suspend fun findArmoryDeliveryByIdempotencyKey(idempotencyKey: UUID): ArmoryDeliveryRecord? = db.readOnlyJdbc { conn ->
+        conn.prepareStatement("SELECT * FROM armory_deliveries WHERE idempotency_key = ?").use { stmt ->
             stmt.setObject(1, idempotencyKey)
             stmt.executeQuery().use { rs ->
                 if (rs.next()) rs.toArmoryDeliveryRecord() else null
@@ -773,12 +771,9 @@ class SuitArmoryService(
     /**
      * Strictly read-only stale `DELIVERING` audit for `armory_deliveries` (`INV-CNC-005`).
      */
-    suspend fun findStaleArmoryDeliveries(olderThanMinutes: Long = 5L): List<ArmoryDeliveryRecord> = db.dbQuery {
-        require(olderThanMinutes in 0L..SuitService.MAX_STALE_MINUTES) {
-            "olderThanMinutes must be in 0..${SuitService.MAX_STALE_MINUTES}"
-        }
-        val cutoff = Timestamp.from(clock.instant().minusSeconds(olderThanMinutes * 60L))
-        jdbc().prepareStatement(
+    suspend fun findStaleArmoryDeliveries(olderThanMinutes: Long = 5L): List<ArmoryDeliveryRecord> = db.readOnlyJdbc { conn ->
+        val cutoff = staleCutoffTimestamp(clock, olderThanMinutes, SuitService.MAX_STALE_MINUTES)
+        conn.prepareStatement(
             """
             SELECT * FROM armory_deliveries
             WHERE delivery_status = 'DELIVERING'
@@ -805,12 +800,7 @@ class SuitArmoryService(
         action: StaleResolutionAction,
         minAgeMinutes: Long? = null
     ): Boolean = db.dbQuery {
-        minAgeMinutes?.let {
-            require(it in 0L..SuitService.MAX_STALE_MINUTES) {
-                "minAgeMinutes must be in 0..${SuitService.MAX_STALE_MINUTES}"
-            }
-        }
-        val cutoff = minAgeMinutes?.let { Timestamp.from(clock.instant().minusSeconds(it * 60L)) }
+        val cutoff = minAgeMinutes?.let { staleCutoffTimestamp(clock, it, SuitService.MAX_STALE_MINUTES) }
         val conn = jdbc()
         when (action) {
             StaleResolutionAction.CONFIRM_DELIVERED -> {
@@ -956,27 +946,7 @@ class SuitArmoryService(
 
     // --- Internal JDBC helpers ---
 
-    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection =
-        connection.connection as Connection
-
-    private fun lockUserBalance(conn: Connection, userUuid: UUID): Long {
-        conn.prepareStatement("SELECT balance FROM users WHERE uuid = ? FOR NO KEY UPDATE").use { stmt ->
-            stmt.setObject(1, userUuid)
-            stmt.executeQuery().use { rs ->
-                check(rs.next()) { "User not found: $userUuid" }
-                return rs.getLong("balance")
-            }
-        }
-    }
-
-    private fun updateUserBalance(conn: Connection, userUuid: UUID, newBalance: Long) {
-        require(newBalance >= 0L) { "balance cannot be negative" }
-        conn.prepareStatement("UPDATE users SET balance = ? WHERE uuid = ?").use { stmt ->
-            stmt.setLong(1, newBalance)
-            stmt.setObject(2, userUuid)
-            stmt.executeUpdate()
-        }
-    }
+    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection = jdbcConnection()
 
     private fun insertCoreRow(
         conn: Connection,
@@ -1084,20 +1054,7 @@ class SuitArmoryService(
         error("Expected RETURNING row from armory_deliveries insert")
     }
 
-    private fun ensureUserRow(conn: Connection, userUuid: UUID) {
-        val fallbackName = "u_${userUuid.toString().replace("-", "").take(16)}"
-        conn.prepareStatement(
-            """
-            INSERT INTO users (uuid, username, balance, first_joined_at, last_seen_at)
-            VALUES (?, ?, 0, NOW(), NOW())
-            ON CONFLICT (uuid) DO NOTHING
-            """.trimIndent()
-        ).use { stmt ->
-            stmt.setObject(1, userUuid)
-            stmt.setString(2, fallbackName)
-            stmt.executeUpdate()
-        }
-    }
+    private fun ensureUserRow(conn: Connection, userUuid: UUID) = SuitEconomyApi.ensureUserRow(conn, userUuid)
 
     private fun insertSuitEvent(
         conn: Connection,

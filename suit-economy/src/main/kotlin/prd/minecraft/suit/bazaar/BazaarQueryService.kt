@@ -253,9 +253,9 @@ internal class BazaarQueryService(
     suspend fun listAvailableSettlementsForOwner(
         ownerUuid: UUID,
         limit: Int = 200
-    ): List<BazaarSettlementRecord> = db.dbQuery {
+    ): List<BazaarSettlementRecord> = db.readOnlyJdbc { conn ->
         val safeLimit = limit.coerceIn(1, 1_000)
-        jdbcConnection().prepareStatement(
+        conn.prepareStatement(
             "SELECT * FROM bazaar_settlements WHERE owner_uuid = ? AND status = 'AVAILABLE' ORDER BY created_at ASC, id ASC LIMIT ?"
         ).use { stmt ->
             stmt.setObject(1, ownerUuid)
@@ -272,9 +272,9 @@ internal class BazaarQueryService(
     suspend fun listActiveOrdersForOwner(
         ownerUuid: UUID,
         limit: Int = 200
-    ): List<BazaarOrderRecord> = db.dbQuery {
+    ): List<BazaarOrderRecord> = db.readOnlyJdbc { conn ->
         val safeLimit = limit.coerceIn(1, 1_000)
-        jdbcConnection().prepareStatement(
+        conn.prepareStatement(
             "SELECT * FROM bazaar_orders WHERE owner_uuid = ? AND status = 'ACTIVE' ORDER BY created_at DESC, id DESC LIMIT ?"
         ).use { stmt ->
             stmt.setObject(1, ownerUuid)
@@ -291,10 +291,10 @@ internal class BazaarQueryService(
         ownerUuid: UUID,
         newestFirst: Boolean = false,
         limit: Int = 500
-    ): List<BazaarSettlementRecord> = db.dbQuery {
+    ): List<BazaarSettlementRecord> = db.readOnlyJdbc { conn ->
         val direction = if (newestFirst) "DESC" else "ASC"
         val safeLimit = limit.coerceIn(1, 2_000)
-        jdbcConnection().prepareStatement(
+        conn.prepareStatement(
             "SELECT * FROM bazaar_settlements WHERE owner_uuid = ? ORDER BY created_at $direction, id $direction LIMIT ?"
         ).use { stmt ->
             stmt.setObject(1, ownerUuid)
@@ -316,8 +316,7 @@ internal class BazaarQueryService(
     suspend fun listSettlementsForInbox(
         ownerUuid: UUID,
         limit: Int = 225
-    ): Pair<List<BazaarSettlementRecord>, Int> = db.dbQuery {
-        val conn = jdbcConnection()
+    ): Pair<List<BazaarSettlementRecord>, Int> = db.readOnlyJdbc { conn ->
         val safeLimit = limit.coerceIn(1, 2_000)
         val totalAvailable = conn.prepareStatement(
             "SELECT COUNT(*) FROM bazaar_settlements WHERE owner_uuid = ? AND status = 'AVAILABLE'"
@@ -351,8 +350,8 @@ internal class BazaarQueryService(
         rows to totalAvailable
     }
 
-    suspend fun listTradesForOrder(orderId: Long): List<BazaarTradeRecord> = db.dbQuery {
-        jdbcConnection().prepareStatement(
+    suspend fun listTradesForOrder(orderId: Long): List<BazaarTradeRecord> = db.readOnlyJdbc { conn ->
+        conn.prepareStatement(
             "SELECT * FROM bazaar_trades WHERE order_id = ? ORDER BY id ASC"
         ).use { stmt ->
             stmt.setLong(1, orderId)

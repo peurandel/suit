@@ -427,8 +427,8 @@ internal class BazaarOrderMatchingService(
     suspend fun findCommittedSellOperation(
         ownerUuid: UUID,
         idempotencyKey: UUID
-    ): CommittedSellOperation? = db.dbQuery {
-        sqlSupport.findCommittedSellOperationTx(jdbcConnection(), ownerUuid, idempotencyKey)
+    ): CommittedSellOperation? = db.readOnlyJdbc { conn ->
+        sqlSupport.findCommittedSellOperationTx(conn, ownerUuid, idempotencyKey)
     }
 
     /**

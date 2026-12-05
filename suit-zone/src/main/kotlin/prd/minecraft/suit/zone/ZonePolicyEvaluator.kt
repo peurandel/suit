@@ -1044,6 +1044,18 @@ class ZonePolicyEvaluator(
     ): ZoneDecision {
         val snapshot = snapshotCache.snapshot()
         val virtualFallback = snapshotCache.currentVirtualMothership()
+        val toPrimary = snapshot.primaryZoneAt(dimensionId, hopperX, hopperY, hopperZ, virtualFallback)
+        if (toPrimary != null) {
+            val toState = effectiveOperationalState(toPrimary, snapshot, now)
+            if (toState != ZoneOperationalState.BREACHED &&
+                findAnyExclusiveActiveOrGraceLease(toPrimary, snapshot, now) != null
+            ) {
+                return ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획의 컨테이너 호퍼 이동이 차단됩니다.", toPrimary)
+            }
+        }
+        val toDeniesContainer = toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.CONTAINER_ACCESS, snapshot)
+        val toZoneId = toPrimary?.zoneId
+
         val xs = doubleArrayOf(minX, (minX + maxX) * 0.5, maxX)
         val ys = doubleArrayOf(minY, maxY)
         val zs = doubleArrayOf(minZ, (minZ + maxZ) * 0.5, maxZ)
@@ -1051,7 +1063,7 @@ class ZonePolicyEvaluator(
         for (px in xs) {
             for (py in ys) {
                 for (pz in zs) {
-                    val primary = snapshot.zonesAt(dimensionId, px, py, pz, virtualFallback).firstOrNull()
+                    val primary = snapshot.primaryZoneAt(dimensionId, px, py, pz, virtualFallback)
                     if (primary != null) {
                         val state = effectiveOperationalState(primary, snapshot, now)
                         if (state != ZoneOperationalState.BREACHED) {
@@ -1061,16 +1073,13 @@ class ZonePolicyEvaluator(
                             if (!resolveFlag(primary, ZoneFlag.CONTAINER_ACCESS, snapshot)) {
                                 return ZoneDecision(false, "보호 구역의 호퍼 마인카트 추출이 차단됩니다.", primary)
                             }
+                        } else if (primary.zoneId != toZoneId && !resolveFlag(primary, ZoneFlag.CONTAINER_ACCESS, snapshot)) {
+                            return ZoneDecision(false, "구역 경계를 넘는 호퍼 추출이 차단됩니다.", primary)
                         }
                     }
-                    val cross = evaluateBoundaryCross(
-                        dimensionId,
-                        px, py, pz,
-                        hopperX, hopperY, hopperZ,
-                        BoundaryActionKind.HOPPER_TRANSFER,
-                        now
-                    )
-                    if (!cross.allowed) return cross
+                    if (toDeniesContainer && primary?.zoneId != toZoneId) {
+                        return ZoneDecision(false, "구역 경계를 넘는 호퍼 투입이 차단됩니다.", toPrimary)
+                    }
                 }
             }
         }

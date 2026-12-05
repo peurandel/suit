@@ -4,6 +4,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.sql.ResultSet
 import java.util.concurrent.atomic.AtomicReference
@@ -128,8 +129,7 @@ object SuitBlueprintRegistry {
         changed
     }
 
-    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection =
-        connection.connection as Connection
+    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection = jdbcConnection()
 
     private fun loadAllMap(conn: Connection): Map<String, SuitBlueprint> =
         conn.prepareStatement("SELECT * FROM suit_blueprints ORDER BY blueprint_id ASC").use { stmt ->

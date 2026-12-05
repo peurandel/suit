@@ -5,6 +5,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.time.Instant
 import java.util.Collections
@@ -193,8 +194,7 @@ class SocialSnapshotCache {
             val versionAtStart = requestedVersion.get()
             refreshDbQueryCount.incrementAndGet()
             val loaded = db.dbQuery {
-                val jdbc = connection.connection as Connection
-                loadSnapshotFromConnection(jdbc)
+                loadSnapshotFromConnection(jdbcConnection())
             }
             val published = publishLoaded(loaded, versionAtStart)
             prd.minecraft.suit.core.persistence.SuitMetricsRegistry.recordSnapshotRefresh("social")

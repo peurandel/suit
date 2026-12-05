@@ -41,7 +41,7 @@ class MothershipService(
         if (quorumVotes < 1) return MothershipActionResult.fail("정족수는 1 이상이어야 합니다.")
 
         val record = db.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = jdbcConnection()
             SuitEconomyApi.ensureUserRow(conn, proposerUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, proposerUuid)
 
@@ -79,7 +79,7 @@ class MothershipService(
         nowOverride: Instant? = null
     ): MothershipActionResult<CouncilProposalRecord> = db.dbQuery {
         val now = nowOverride ?: Instant.now()
-        val conn = connection.connection as Connection
+        val conn = jdbcConnection()
         SuitEconomyApi.ensureUserRow(conn, voterUuid)
         SuitEconomyApi.lockUserForNoKeyUpdate(conn, voterUuid)
 
@@ -134,7 +134,7 @@ class MothershipService(
         nowOverride: Instant? = null
     ): MothershipActionResult<CouncilProposalRecord> = db.dbQuery {
         val now = nowOverride ?: Instant.now()
-        val conn = connection.connection as Connection
+        val conn = jdbcConnection()
         val proposal = lockProposalForUpdate(conn, proposalId)
             ?: return@dbQuery MothershipActionResult.fail("존재하지 않는 의회 안건입니다: $proposalId")
         if (proposal.status != CouncilProposalStatus.OPEN) {

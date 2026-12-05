@@ -126,9 +126,28 @@ class SuitCoreItem(properties: Properties) : Item(properties), PolymerItem {
             return createCoreStack(record.coreUuid, baked)
         }
 
+        private class CachedCoreEntry(
+            val ref: java.lang.ref.WeakReference<CustomData>,
+            val data: PhysicalSuitCoreData?
+        )
+
+        private const val CACHE_MASK: Int = 127
+        private val customDataCache = java.util.concurrent.atomic.AtomicReferenceArray<CachedCoreEntry?>(CACHE_MASK + 1)
+
         fun readCoreData(stack: ItemStack): PhysicalSuitCoreData? {
             if (stack.isEmpty || !SuitItems.isCoreItemType(stack)) return null
             val customData = stack.get(DataComponents.CUSTOM_DATA) ?: return null
+            val slot = System.identityHashCode(customData) and CACHE_MASK
+            val existing = customDataCache.get(slot)
+            if (existing != null && existing.ref.get() === customData) {
+                return existing.data
+            }
+            val parsed = parseCoreData(customData)
+            customDataCache.set(slot, CachedCoreEntry(java.lang.ref.WeakReference(customData), parsed))
+            return parsed
+        }
+
+        private fun parseCoreData(customData: CustomData): PhysicalSuitCoreData? {
             val tag = customData.copyTag().getCompound(KEY_SUIT_CORE).orElse(null) ?: return null
             val uuid = tag.getString(KEY_CORE_UUID).orElse("")
                 .takeIf { it.isNotBlank() }

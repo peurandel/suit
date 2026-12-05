@@ -2,7 +2,9 @@ package prd.minecraft.suit.config
 
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.jdbcConnection
 import java.math.BigDecimal
 import java.sql.Connection
 import java.sql.ResultSet
@@ -580,23 +582,9 @@ object DynamicParameterRegistry {
         }
     }
 
-    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection =
-        connection.connection as Connection
+    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection = jdbcConnection()
 
-    private fun ensureUserRow(conn: Connection, userUuid: UUID) {
-        val fallbackName = "u_${userUuid.toString().replace("-", "").take(16)}"
-        conn.prepareStatement(
-            """
-            INSERT INTO users (uuid, username, balance, first_joined_at, last_seen_at)
-            VALUES (?, ?, 0, NOW(), NOW())
-            ON CONFLICT (uuid) DO NOTHING
-            """.trimIndent()
-        ).use { stmt ->
-            stmt.setObject(1, userUuid)
-            stmt.setString(2, fallbackName)
-            stmt.executeUpdate()
-        }
-    }
+    private fun ensureUserRow(conn: Connection, userUuid: UUID) = SuitEconomyApi.ensureUserRow(conn, userUuid)
 
     private fun loadAllRows(conn: Connection): List<SystemParameterRecord> =
         conn.prepareStatement("SELECT * FROM system_parameters ORDER BY param_key ASC").use { stmt ->

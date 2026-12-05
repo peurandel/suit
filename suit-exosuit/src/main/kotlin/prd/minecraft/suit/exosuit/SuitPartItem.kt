@@ -146,27 +146,50 @@ class SuitPartItem(properties: Properties) : Item(properties), PolymerItem {
             return stack
         }
 
+        private class CachedPartEntry(
+            val ref: java.lang.ref.WeakReference<CustomData>,
+            val partId: String?,
+            val definition: SuitPartDefinition?
+        )
+
+        private const val CACHE_MASK: Int = 127
+        private val customDataCache = java.util.concurrent.atomic.AtomicReferenceArray<CachedPartEntry?>(CACHE_MASK + 1)
+
+        private fun readCached(customData: CustomData): CachedPartEntry {
+            val slot = System.identityHashCode(customData) and CACHE_MASK
+            val existing = customDataCache.get(slot)
+            if (existing != null && existing.ref.get() === customData) {
+                return existing
+            }
+            val partTag = customData.copyTag().getCompound(KEY_SUIT_PART).orElse(null)
+            val partId = partTag?.getString(KEY_PART_ID)?.orElse("")?.takeIf { it.isNotBlank() }
+            val bakedJson = partTag?.getString(KEY_BAKED_SPEC)?.orElse("").orEmpty()
+            val definition = when {
+                bakedJson.isNotBlank() -> SuitPartDefinition.fromFullJson(bakedJson)
+                    ?: partId?.let { SuitPartRegistry.findAnyPartIncludingRetired(it) }
+                partId != null -> SuitPartRegistry.findAnyPartIncludingRetired(partId)
+                else -> null
+            }
+            val fresh = CachedPartEntry(java.lang.ref.WeakReference(customData), partId, definition)
+            customDataCache.set(slot, fresh)
+            return fresh
+        }
+
         fun readPartId(stack: ItemStack): String? {
             if (stack.isEmpty || !SuitItems.isPartItemType(stack)) return null
             val customData = stack.get(DataComponents.CUSTOM_DATA) ?: return null
-            val partTag = customData.copyTag().getCompound(KEY_SUIT_PART).orElse(null) ?: return null
-            return partTag.getString(KEY_PART_ID).orElse("").takeIf { it.isNotBlank() }
+            return readCached(customData).partId
         }
 
         /**
          * Reads the immutable vintage [SuitPartDefinition] baked into this stack's NBT first (`INV-SPEC-IMMUTABLE`),
          * falling back to [SuitPartRegistry] only for legacy stacks without `baked_part_spec`.
+         * Cached per immutable `CustomData` identity (`AUD-69`) so Polymer packet hooks parse JSON at most once.
          */
         fun readPartDefinition(stack: ItemStack): SuitPartDefinition? {
             if (stack.isEmpty || !SuitItems.isPartItemType(stack)) return null
             val customData = stack.get(DataComponents.CUSTOM_DATA) ?: return null
-            val partTag = customData.copyTag().getCompound(KEY_SUIT_PART).orElse(null) ?: return null
-            val bakedJson = partTag.getString(KEY_BAKED_SPEC).orElse("")
-            if (bakedJson.isNotBlank()) {
-                SuitPartDefinition.fromFullJson(bakedJson)?.let { return it }
-            }
-            val partId = partTag.getString(KEY_PART_ID).orElse("").takeIf { it.isNotBlank() } ?: return null
-            return SuitPartRegistry.findAnyPartIncludingRetired(partId)
+            return readCached(customData).definition
         }
 
         private fun slotColor(slot: SuitPartSlot): ChatFormatting = when (slot) {
