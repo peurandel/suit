@@ -12,6 +12,7 @@ import prd.minecraft.suit.core.module.SuitModuleRegistry
 import prd.minecraft.suit.exosuit.ExosuitModule
 import prd.minecraft.suit.mothership.MothershipModule
 import prd.minecraft.suit.social.SocialModule
+import prd.minecraft.suit.storage.StorageModule
 import prd.minecraft.suit.vessel.VesselCoreModule
 import prd.minecraft.suit.zone.ZoneProtectionModule
 
@@ -21,7 +22,7 @@ import prd.minecraft.suit.zone.ZoneProtectionModule
 class MultiModuleBoundaryTest {
 
     @Test
-    fun `ADR-017 all eight production JAR modules discover and sort in deterministic topological DAG order`() {
+    fun `ADR-017 all production JAR modules discover and sort in deterministic topological DAG order`() {
         val discovered = SuitModuleRegistry.discoverFromEnvironment()
         val ids = discovered.map { it.moduleId }
 
@@ -32,12 +33,13 @@ class MultiModuleBoundaryTest {
                 ZoneProtectionModule.MODULE_ID,
                 CombatBallisticsModule.MODULE_ID,
                 EconomyModule.MODULE_ID,
+                StorageModule.MODULE_ID,
                 VesselCoreModule.MODULE_ID,
                 MothershipModule.MODULE_ID,
                 ExosuitModule.MODULE_ID
             ),
             ids.toSet(),
-            "All 8 production JAR modules must register via SuitModuleBootstrap ServiceLoader"
+            "All production JAR modules must register via SuitModuleBootstrap ServiceLoader"
         )
 
         // Core must always come first.
@@ -61,14 +63,17 @@ class MultiModuleBoundaryTest {
         assertEquals(ModuleTier.SERVICE, byId.getValue(ZoneProtectionModule.MODULE_ID).tier)
         assertEquals(ModuleTier.SERVICE, byId.getValue(CombatBallisticsModule.MODULE_ID).tier)
         assertEquals(ModuleTier.SERVICE, byId.getValue(EconomyModule.MODULE_ID).tier)
+        assertEquals(ModuleTier.SERVICE, byId.getValue(StorageModule.MODULE_ID).tier)
         assertEquals(ModuleTier.SERVICE, byId.getValue(VesselCoreModule.MODULE_ID).tier)
         assertEquals(ModuleTier.SERVICE, byId.getValue(MothershipModule.MODULE_ID).tier)
         assertEquals(ModuleTier.FEATURE, byId.getValue(ExosuitModule.MODULE_ID).tier)
 
-        // Verify zero mutual/unintended coupling between Economy and Exosuit/Social/Zone.
+        // Verify zero mutual/unintended coupling between Economy/Storage and Exosuit/Social/Zone.
         assertFalse(ExosuitModule.MODULE_ID in EconomyModule.requiredModules)
         assertFalse(SocialModule.MODULE_ID in EconomyModule.requiredModules)
         assertFalse(ZoneProtectionModule.MODULE_ID in EconomyModule.requiredModules)
+        assertFalse(SocialModule.MODULE_ID in StorageModule.requiredModules)
+        assertFalse(ZoneProtectionModule.MODULE_ID in StorageModule.requiredModules)
         assertFalse(EconomyModule.MODULE_ID in ExosuitModule.requiredModules)
         assertFalse(MothershipModule.MODULE_ID in ZoneProtectionModule.requiredModules)
     }

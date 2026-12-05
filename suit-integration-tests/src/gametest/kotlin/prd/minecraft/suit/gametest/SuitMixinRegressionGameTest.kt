@@ -4,10 +4,13 @@ import net.fabricmc.fabric.api.gametest.v1.GameTest
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
+import net.minecraft.core.component.DataComponents
 import net.minecraft.gametest.framework.GameTestHelper
 import net.minecraft.network.chat.Component
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import net.minecraft.world.item.component.BundleContents
+import net.minecraft.world.item.component.ItemContainerContents
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.DispenserBlock
@@ -23,6 +26,7 @@ import prd.minecraft.suit.exosuit.SuitBlueprint
 import prd.minecraft.suit.exosuit.SuitCarrierCodec
 import prd.minecraft.suit.exosuit.SuitCipherSlot
 import prd.minecraft.suit.exosuit.SuitItems
+import prd.minecraft.suit.storage.ItemComponentStorageCodec
 import prd.minecraft.suit.zone.FlagValue
 import prd.minecraft.suit.zone.TrespassPolicy
 import prd.minecraft.suit.zone.ZoneBounds
@@ -121,6 +125,7 @@ class SuitMixinRegressionGameTest {
             "suit-zone",
             "suit-combat",
             "suit-economy",
+            "suit-storage",
             "suit-vessel-core",
             "suit-mothership",
             "suit-exosuit"
@@ -333,6 +338,41 @@ class SuitMixinRegressionGameTest {
         val decoded = SuitCarrierCodec.readFromStack(carrier)
         if (decoded == null || decoded.identity.suitUuid != suitUuid || decoded.cipher.encryptionUuid != encryptionUuid) {
             helper.fail(Component.literal("SuitCarrierCodec failed round-trip on live MC 26.3 server"))
+        }
+        helper.succeed()
+    }
+
+    @GameTest(maxTicks = 20)
+    fun storageItemComponentNestingGuard(helper: GameTestHelper) {
+        val outer = ItemStack(Items.CHEST)
+        val writeRes = ItemComponentStorageCodec.writeEntries(
+            outer,
+            maxSlots = 9,
+            entries = listOf(
+                ItemComponentStorageCodec.StoredItemEntry(0, "minecraft:iron_ingot", 16, byteArrayOf(1, 2, 3))
+            )
+        )
+        if (!writeRes.allowed || !ItemComponentStorageCodec.isNestedStorageItem(outer)) {
+            helper.fail(Component.literal("Failed to write ItemComponentStorageCodec on live MC 26.3 ItemStack"))
+        }
+        val read = ItemComponentStorageCodec.readEntries(outer)
+        if (read == null || read.first != 9 || read.second.single().quantity != 16) {
+            helper.fail(Component.literal("ItemComponentStorageCodec round-trip mismatch on live ItemStack"))
+        }
+        val innerBag = ItemStack(Items.CHEST)
+        ItemComponentStorageCodec.writeEntries(innerBag, maxSlots = 9, entries = emptyList())
+        val shulker = ItemStack(Items.SHULKER_BOX).apply { set(DataComponents.CONTAINER, ItemContainerContents.EMPTY) }
+        val bundle = ItemStack(Items.BUNDLE).apply { set(DataComponents.BUNDLE_CONTENTS, BundleContents.EMPTY) }
+        val normal = ItemStack(Items.DIAMOND, 4)
+
+        if (!ItemComponentStorageCodec.validateInsertIntoItemStorage(outer, normal, 1, 9, 64).allowed) {
+            helper.fail(Component.literal("Normal item should be allowed inside depth-1 storage"))
+        }
+        if (ItemComponentStorageCodec.validateInsertIntoItemStorage(outer, innerBag, 1, 9).allowed ||
+            ItemComponentStorageCodec.validateInsertIntoItemStorage(outer, shulker, 2, 9).allowed ||
+            ItemComponentStorageCodec.validateInsertIntoItemStorage(outer, bundle, 3, 9).allowed
+        ) {
+            helper.fail(Component.literal("INV-STR-003 violation: nested storage item was not rejected"))
         }
         helper.succeed()
     }

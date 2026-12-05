@@ -27,6 +27,7 @@ dependencies {
     implementation(project(":suit-zone"))
     implementation(project(":suit-combat"))
     implementation(project(":suit-economy"))
+    implementation(project(":suit-storage"))
     implementation(project(":suit-vessel-core"))
     implementation(project(":suit-mothership"))
     implementation(project(":suit-exosuit"))
