@@ -33,8 +33,8 @@
   - **`:suit-guild-ships`** (Feature JAR — `M4-2` 완료): `GuildShipsModuleBootstrap`(`guild_ships V1`), `GuildShipService`, `GuildShipDuelVerifier`(`ZoneRuntime.duelVerifier` 실구현체)
   - **`:suit-integration-tests`** (Test-Only): 크로스모듈 통합·동시성·보안 회귀 + `ModularJarArchitectureIntegrationTest` + `EngineMicroBenchmarkTest` + Headless Server GameTest(`SuitMixinRegressionGameTest`, 26종 Mixin 전수 감사)
 
-## 최근 검증 상태 (`2026-12-05` `M4` 완료 + `M5-1` DR/Docker · `M5-2` 콜드스타트 마켓메이커 완료 기준)
-- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary` 통과 — **JUnit 63개 스위트 총 256/256 통과(skipped 0건, `ColdStartMarketMakerPostgresIntegrationTest` 포함), Headless Server GameTest 11/11 통과(26종 Mixin 전수 감사), `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 12개 독립 JAR(892클래스/35패키지/0 split packages, 3계층 DAG 검증) 통과, `bash -n ops/scripts/backup-dual-store.sh` 및 `git diff --check` 통과**
+## 최근 검증 상태 (`2026-12-05` `M4` 완료 + `M5-1` DR/Docker · `M5-2` 콜드스타트 마켓메이커 + 저장소 위생 통합 기준)
+- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary` 통과 — **JUnit 64개 스위트 총 257/257 통과(skipped 0건, `CrossModuleUserLockDeadlockPostgresIntegrationTest` · `ColdStartMarketMakerPostgresIntegrationTest` 포함), Headless Server GameTest 11/11 통과(26종 Mixin 전수 감사), `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 12개 독립 JAR(892클래스/35패키지/0 split packages, 3계층 DAG 검증) 통과, `bash -n ops/scripts/backup-dual-store.sh` 및 `git diff --check` 통과**
 - **불변조건**: [invariants.md](../invariants.md) 기준 **49/49 `VERIFIED`** (기존 48 + 신규 `INV-QST-001`)
 
 ## 활성 계획·스펙 인덱스
