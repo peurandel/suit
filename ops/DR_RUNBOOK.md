@@ -6,8 +6,8 @@
 
 ```bash
 ./gradlew assembleModules verifyModuleJars --no-daemon
-# build/distributions/modules/ 외에 런타임 필수 선행 모드(fabric-api, fabric-language-kotlin)를
-# ops/runtime-mods/ (또는 SUIT_MODS_DIR)에 함께 배치해야 Fabric Loader가 기동된다 (AUD-02).
+# 12개 독립 Suit JAR(build/distributions/modules/)는 COPY_MODS_SRC=/suit-modules로 자동 복사되며,
+# 런타임 선행 모드(fabric-api, fabric-language-kotlin)는 MODRINTH_PROJECTS 환경변수로 자동 설치된다 (AUD-02).
 export SUIT_DB_PASSWORD="<strong-password>"
 export RCON_PASSWORD="<strong-rcon-password>"
 docker compose -f ops/docker-compose.prod.yml up -d
@@ -15,7 +15,7 @@ docker compose -f ops/docker-compose.prod.yml up -d
 
 - `SUIT_ENV=prod`에서는 DB 연결·12개 모듈별 Flyway 마이그레이션·fail-closed 모듈 6종(`:suit-core`, `:suit-social`, `:suit-zone`, `:suit-combat`, `:suit-research`, `:suit-guild-ships`) 프리로드가 `SERVER_STARTING` 단계에서 완료되기 전까지 플레이어 접속이 차단된다 (`INV-MOD-003`).
 - `ONLINE_MODE=TRUE`를 반드시 유지한다 (`INV-IDN-001`).
-- `postgres` 컨테이너는 `postgres:16-alpine`(UID/GID `70:70`)으로 실행되며, `pg_wal_archive` 볼륨 소유권은 초기 기동 시 `postgres-init`가 `70:70`(`0700`)으로 정렬한다.
+- `postgres` 컨테이너는 `postgres:16-alpine`(UID/GID `70:70`)으로 실행되며, 기동 entrypoint가 `pg_wal_archive` 볼륨 소유권을 `70:70`(`0700`)으로 정렬한 뒤 `docker-entrypoint.sh`를 실행한다.
 
 ## 2. 이중 저장소(Dual-Store) 시점 동기화 백업 (`AUD-03`)
 
@@ -27,7 +27,7 @@ bash ops/scripts/backup-dual-store.sh
 ```
 
 - 권장 주기: 일 1회 전체 스냅샷 + PostgreSQL `archive_timeout=60` 연속 WAL 아카이빙.
-- 생성 산출물: `pg_base/base.tar.gz`, `world.tar.gz`, `manifest.txt` (`RESTORE_POINT=suit_sync_<STAMP>`, `WAL_LSN=...`).
+- 생성 산출물: `pg_base/base.tar.gz`, `world.tar.gz`, `manifest.txt` (`restore_point=suit_sync_<STAMP>`, `restore_point_lsn=...`).
 
 ## 3. PostgreSQL PITR (특정 시점 복구) 절차
 
@@ -35,7 +35,7 @@ bash ops/scripts/backup-dual-store.sh
    ```bash
    docker compose -f ops/docker-compose.prod.yml stop minecraft postgres
    ```
-2. **가장 가까운 직전 `pg_base` 복원** (`pg_data` 볼륨 초기화 후 `base.tar.gz` 해제, 권한 `chown -R 70:70` · `chmod 0700` 필수!) 및 `postgresql.auto.conf`에 `manifest.txt`의 `RESTORE_POINT` 지정:
+2. **가장 가까운 직전 `pg_base` 복원** (`pg_data` 볼륨 초기화 후 `base.tar.gz` 해제, 권한 `chown -R 70:70` · `chmod 0700` 필수!) 및 `postgresql.auto.conf`에 `manifest.txt`의 `restore_point` 지정:
    ```conf
    restore_command = 'cp /var/lib/postgresql/wal_archive/%f %p'
    recovery_target_name = 'suit_sync_<STAMP>'
@@ -43,7 +43,7 @@ bash ops/scripts/backup-dual-store.sh
    recovery_target_action = 'promote'
    ```
    `PGDATA` 루트에 빈 `recovery.signal` 파일을 생성하고 소유권을 `70:70`, 디렉토리 권한을 `0700`으로 확인한다.
-3. **동일 시점의 `world.tar.gz` 복원** (`mc_data` 볼륨의 `/data/world`).
+3. **동일 시점의 `world.tar.gz` 복원** (`mc_data` 볼륨의 `/data/world` 초기화 후 해제 및 `chown -R 1000:1000 /data/world`).
 4. **PostgreSQL 먼저 기동 → PITR 승격 확인 → Minecraft 기동**:
    ```bash
    docker compose -f ops/docker-compose.prod.yml up -d postgres

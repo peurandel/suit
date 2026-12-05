@@ -8,9 +8,9 @@
   - `M4`: `Phase 3A-2` 나노입자/4대 전개·도킹/V4 유틸 4종 실시간 배선, `:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` (`ZoneDuelVerifier`), `:suit-news-quest` 계약 퀘스트 원장
   - `M5-1` · `M5-2`: 프로덕션 Docker/WAL·PITR 이중 저장소 DR 키트, DB 기반 일일 예산·`Mutex`·주문 통합 `ColdStartMarketMaker`
   - **2026-12-05 전수 감사 하드닝 (`69/69` — `.agent/audit/2026-12-05-full-codebase-audit.md`)**: Batch 1~5 걸쳐 실서버 보호구역/실드/외골격/Docker·PITR 수정, 3종 Flyway `V2`(+롤백) 마이그레이션(`storage`/`guild_ships`/`mothership`), 전투 탄도·스웹트 실드·락 DAG·기하 검증, 20 TPS 핫패스 최적화(`OPT-01~05` / `AUD-65~69`) 및 `SuitWornStateRegistry` 분리, 12모듈 동시성·GameTest(27 Mixin)·SSOT 문서 동기화 완료
-- **작업 브랜치**: `fix/audit-2026-12-05-hardening` (기반: `develop` @ `1e096d4`, 로컬 5개 배치 커밋 — 푸시/PR 대기)
+- **작업 브랜치**: `develop` (`a3c2b93`, PR #19 머지 완료 · `develop` CI 통과)
 - **다음 구현 대상 (`ADR-020` 잔여 마일스톤)**:
-  - **`M5-3` (전역 직전 유일 잔여)**: Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅 후 27-Mixin Headless GameTest 회귀 검증 → 전역 후 3단계 라이브 런칭(CBT → 시즌 1 → Phase 4 확장팩, [roadmap.md](../plans/roadmap.md))
+  - **`M5-3` (전역 직전 유일 잔여)**: Minecraft 최신 안정 버전(`27.x` 출시 후 — 현재 공식 최신 안정 버전은 `26.3`, 스냅샷 `26.4-rc-1`) 1회 일괄 포팅 및 27-Mixin Headless GameTest 회귀 검증 → 전역 후 3단계 라이브 런칭(CBT → 시즌 1 → Phase 4 확장팩, [roadmap.md](../plans/roadmap.md))
 
 ## 런타임 스택 & 현재 코드베이스 요약
 - **플랫폼**: Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar()`, **전역 전 버전 동결 — `ADR-020`**), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Loom `1.19.4`, Gradle `9.8.2`, Java `25`, Kotlin `2.4.21`
@@ -30,9 +30,9 @@
   - **`:suit-guild-ships`** (Feature JAR, fail-closed): `GuildShipsModuleBootstrap`(`guild_ships V1~V2` + `GuildDisbandGuard`), `GuildShipService`, `GuildShipDuelVerifier`
   - **`:suit-integration-tests`** (Test-Only): `IsolatedPostgresSchema` + 12모듈 `CrossModuleUserLockDeadlockPostgresIntegrationTest` + `ModularJarArchitectureIntegrationTest` + `EngineMicroBenchmarkTest` + Headless Server GameTest(`SuitMixinRegressionGameTest`, **27종 Mixin 전수 감사 + 14/14 통과**)
 
-## 최근 검증 상태 (`2026-12-05` 12모듈 전수 감사 69/69 완료 기준 — `fix/audit-2026-12-05-hardening`)
-- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`)에서 `./gradlew test build assembleModules verifyModuleJars :suit-integration-tests:runGameTest --no-daemon --warning-mode=summary` 통과 — **JUnit 64개 스위트 총 269/269 통과(skipped 0건, Kotlin 경고 0건), Headless Server GameTest 14/14 통과(`6.420s`, 27종 Mixin 전수 감사 + 실월드 회귀), `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 12개 독립 JAR(`915`클래스/`35`패키지/0 split packages, 3계층 DAG 검증) 통과**
-- **SQL & 운영 스크립트**: 12도메인 **22 UP → 22 DOWN(잔여 객체 0) → 22 RE-UP** PG16 실드라이런 통과, `bash -n ops/scripts/backup-dual-store.sh` · `docker compose -f ops/docker-compose.prod.yml config --quiet` · `python3 scripts/code_map.py summary` · `git diff --check` 통과
+## 최근 검증 상태 (`2026-12-05` PR #19 머지 + 실환경 Docker PITR 리허설 완료 기준)
+- **테스트 & 빌드**: OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 (`SUIT_TEST_DB_*`) 및 GitHub Actions `develop` CI(`run 47525575514`) 통과 — **JUnit 64개 스위트 총 269/269 통과(skipped 0건, Kotlin 경고 0건), Headless Server GameTest 14/14 통과(`6.420s`, 27종 Mixin 전수 감사 + 실월드 회귀), `verifyCoreJarInJar` 12개 JiJ JAR 통과, `verifyModuleJars` 12개 독립 JAR(`915`클래스/`35`패키지/0 split packages, 3계층 DAG 검증) 통과**
+- **SQL & 실환경 Docker DR/PITR 리허설**: 12도메인 **22 UP → 22 DOWN(잔여 객체 0) → 22 RE-UP** PG16 실드라이런 통과 · `ops/docker-compose.prod.yml` 실컨테이너 기동(`postgres:16-alpine` + `itzg/minecraft-server:java25` `SUIT_ENV=prod` 12모듈 `healthy`) → `ops/scripts/backup-dual-store.sh` 이중 저장소 스냅샷 → 양측 장애 시뮬레이션 → `recovery_target_name` PITR 승격(Timeline 2) → DB·월드 시점 완벽 일치 및 MC 재기동 `healthy` 실측 통과
 - **불변조건**: [invariants.md](../invariants.md) 기준 **53/53 `VERIFIED`** (기존 49 + 신규 `INV-VSL-001`, `INV-MSH-001`, `INV-MM-001`, `INV-NANO-001`) · 감사 기록 [2026-12-05-full-codebase-audit.md](../audit/2026-12-05-full-codebase-audit.md) (69/69)
 
 ## 활성 계획·스펙 인덱스
