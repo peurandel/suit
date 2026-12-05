@@ -32,4 +32,5 @@ dependencies {
     implementation(project(":suit-mothership"))
     implementation(project(":suit-research"))
     implementation(project(":suit-exosuit"))
+    implementation(project(":suit-guild-ships"))
 }

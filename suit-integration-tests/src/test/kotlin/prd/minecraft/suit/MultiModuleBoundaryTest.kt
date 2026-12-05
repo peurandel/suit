@@ -10,6 +10,7 @@ import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleRegistry
 import prd.minecraft.suit.exosuit.ExosuitModule
+import prd.minecraft.suit.guildships.GuildShipsModule
 import prd.minecraft.suit.mothership.MothershipModule
 import prd.minecraft.suit.research.ResearchModule
 import prd.minecraft.suit.social.SocialModule
@@ -38,7 +39,8 @@ class MultiModuleBoundaryTest {
                 VesselCoreModule.MODULE_ID,
                 MothershipModule.MODULE_ID,
                 ResearchModule.MODULE_ID,
-                ExosuitModule.MODULE_ID
+                ExosuitModule.MODULE_ID,
+                GuildShipsModule.MODULE_ID
             ),
             ids.toSet(),
             "All production JAR modules must register via SuitModuleBootstrap ServiceLoader"
@@ -70,6 +72,7 @@ class MultiModuleBoundaryTest {
         assertEquals(ModuleTier.SERVICE, byId.getValue(MothershipModule.MODULE_ID).tier)
         assertEquals(ModuleTier.SERVICE, byId.getValue(ResearchModule.MODULE_ID).tier)
         assertEquals(ModuleTier.FEATURE, byId.getValue(ExosuitModule.MODULE_ID).tier)
+        assertEquals(ModuleTier.FEATURE, byId.getValue(GuildShipsModule.MODULE_ID).tier)
 
         // Verify zero mutual/unintended coupling between Economy/Storage and Exosuit/Social/Zone.
         assertFalse(ExosuitModule.MODULE_ID in EconomyModule.requiredModules)

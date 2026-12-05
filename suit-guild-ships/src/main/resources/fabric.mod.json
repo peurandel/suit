@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-guild-ships",
+  "version": "${version}",
+  "name": "Suit Guild Ships",
+  "description": "Guild ship registry, boarding passes, and mutual-consent ship duel contracts backing ZoneDuelVerifier (ADR-017/018/020).",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": {
+    "suit:module": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.guildships.GuildShipsModuleBootstrap"
+      }
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}",
+    "suit-core": "*",
+    "suit-social": "*",
+    "suit-zone": "*",
+    "suit-vessel-core": "*"
+  }
+}

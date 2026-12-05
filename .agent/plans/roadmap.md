@@ -50,9 +50,9 @@
   - **EULA 컴플라이언스 (`ADR-020`)**: 모든 원거리 무장·탄약·역할군·시드 데이터를 비현실적 **SF 에너지·레일·플라즈마·음향·나노** 컨셉으로 고정(현실 총기·구경 0건)
   - **체감층 분리 & 검증**: 좌클릭 ADS·패킷 반동·150ms 손맛 튜닝은 얇은 `CombatFeelAdapter` 뒤로 분리; `CombatBallisticsUnitTest` · `CombatPipelineIntegrationTest` · `EngineMicroBenchmarkTest`(500발 멀티틱 시뮬레이션) · GameTest `combatBallisticIframeBypassPreservesVanillaIframes`(26종 Mixin 전수 감사) 통과
 
-### M4 — 확장 토대 및 온보딩 기반 (진행 중 — `M4-1` 완료)
+### M4 — 확장 토대 및 온보딩 기반 (진행 중 — `M4-1` · `M4-2` 완료)
 - [x] **`M4-1` `Phase 3A-2` (`:suit-exosuit` 도메인·DB 완결 — Display 연출 제외, `exosuit V4`)**: `SuitNanoparticleEngine`(나노입자 제3 자원·`armorcost` 다이얼·카트리지·전개/환수 보존·현장 수복 + `SuitCarrierCodec` NBT 직렬화), `SuitDeploymentController` & `SuitDockService`(4대 전개 모드 상태 머신 + `suit_docked_stands` 부분 유니크·16-way 단일 회수/노획·암호키/안전구역 보호), `SuitUtilityController`(채굴 레이저·광맥 스캐너·정밀 호버·수리 빔 `behavior_key` 실행기 + `V4` 시드) — `Phase3A2UnitTest` · `SuitDockPostgresConcurrencyIntegrationTest` 통과 ([phase3a_redesign_plan.md](phase3a_redesign_plan.md))
-- [ ] **`:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` 도메인·DB·SPI 완결 (3D 맵 건축 제외)**: 공통 함선 코어·연료·워프 좌표·방어막 브릿지, 조선소 건조 트랜잭션(전역 락 DAG), 의회 1인 1표 투표 모델, 모선 공공 허브 `CapabilityRegistry` 마운트, 길드 함선 원장 및 현재 `DENY_ALL`인 `ZoneDuelVerifier` 실제 구현체 연결
+- [x] **`M4-2` `:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` 도메인·DB·SPI 완결 (3D 맵 건축 제외)**: `vessel V1`(`VesselService` 연료·워프·잔류 파동), `mothership V1`(`MothershipService` 1인 1표 의회·전역 락 DAG 조선소 원자적 건조·`MothershipHubService` `CapabilityRegistry` 마운트), 신규 독립 Feature JAR `:suit-guild-ships`(`guild_ships V1`, `GuildShipService`, `GuildShipDuelVerifier` → `ZoneRuntime.duelVerifier` 실구현체 연결) — `VesselCorePostgresConcurrencyIntegrationTest` · `MothershipPostgresConcurrencyIntegrationTest` · `GuildShipDuelPostgresConcurrencyIntegrationTest` 통과
 - [ ] **`:suit-news-quest` 계약 퀘스트 원장 한정 선구축 (언론·AI 제외, `flyway_history_news_quest`)**: 신규 유저 10~15분 온보딩용 고정 NPC 튜토리얼 + 선에스크로 계약 퀘스트(`quest_contracts`, `quest_claims`, `INV-QST-001`) 자동 검증(납품·채굴·좌표) 엔진만 먼저 구축
 
 ### M5 — 전역 직전 런칭 브릿지

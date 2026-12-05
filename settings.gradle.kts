@@ -30,8 +30,9 @@ include(
     "suit-vessel-core",
     "suit-mothership",
     "suit-research",
-    // Feature Tier (1 JAR)
+    // Feature Tier (2 JARs)
     "suit-exosuit",
+    "suit-guild-ships",
     // Test-only Cross-Module Integration Harness (not distributed)
     "suit-integration-tests"
 )
