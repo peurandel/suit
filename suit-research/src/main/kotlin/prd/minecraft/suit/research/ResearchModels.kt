@@ -65,16 +65,6 @@ data class ResearchNodeRecord(
         status == ResearchNodeStatus.ACTIVE && currentPoints >= requiredPoints && !now.isBefore(minUnlockAt)
 }
 
-data class ResearchContributionRecord(
-    val contributionId: UUID,
-    val nodeKey: String,
-    val actorUuid: UUID?,
-    val sourceType: ResearchContributionSource,
-    val pointsDelta: Long,
-    val receiptId: String?,
-    val createdAt: Instant
-)
-
 data class CosmeticEntitlementRecord(
     val entitlementId: UUID,
     val accountUuid: UUID,

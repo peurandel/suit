@@ -280,6 +280,150 @@ class CombatPipelineIntegrationTest {
     }
 
     @Test
+    fun `INV-CMB-005 early-stopped hitscan and ballistic shots rescale shield cutoff to full segment and never bypass dome`() {
+        val defenderGuild = UUID.randomUUID()
+        val raider = UUID.randomUUID()
+
+        val partyManager = PartyManager()
+        val socialCache = SocialSnapshotCache()
+        val iff = SocialIffResolver(partyManager, socialCache)
+
+        val shieldZone = makeZone(ownerGuildId = defenderGuild, state = ZoneOperationalState.SHIELD_ENGAGED, minX = 10, maxX = 30)
+        val thinShieldZone = makeZone(ownerGuildId = defenderGuild, state = ZoneOperationalState.SHIELD_ENGAGED, minX = 5, maxX = 5)
+        fun makeSchedule(zoneId: UUID) = ZoneShieldScheduleRecord(
+            zoneId = zoneId,
+            activeDayMask = 0b1111111,
+            activeStartMinuteUtc = 0,
+            activeDurationMinutes = 60,
+            pendingDayMask = null,
+            pendingStartMinuteUtc = null,
+            pendingDurationMinutes = null,
+            pendingEffectiveAt = null,
+            warGraceHours = 24,
+            shieldMaxHp = 1_000L,
+            shieldHp = 1_000L,
+            shieldEpoch = 1L,
+            shieldInvulnerable = false
+        )
+        val zoneCache = ZoneSnapshotCache().apply {
+            publish(
+                ZoneSnapshot.buildFromRecords(
+                    zones = listOf(shieldZone),
+                    flagsByZone = mapOf(
+                        shieldZone.zoneId to mapOf(
+                            ZoneFlag.BLOCK_BREAK to FlagValue.DENY,
+                            ZoneFlag.PROJECTILE_ENTRY to FlagValue.DENY
+                        )
+                    ),
+                    shieldSchedules = mapOf(shieldZone.zoneId to makeSchedule(shieldZone.zoneId))
+                )
+            )
+        }
+        val zoneEval = ZonePolicyEvaluator(zoneCache, iff)
+        val shieldEngine = ZoneShieldCombatEngine(zoneCache).apply { syncFromSnapshot(zoneCache.snapshot()) }
+        val pipeline = CombatResolutionPipeline(iff, zoneCache, zoneEval, shieldEngine)
+        val registry = CombatDefinitionRegistry()
+
+        // 1. 160m hitscan (`sonic_resonator`, maxEntityPierce=1) from x=0 through shield [10..30]
+        //    with wilderness glass at x=34, target at x=35, and solid wall stopping at x=40.
+        //    Without fullSegmentLength rescaling, glass.t=34/160 and target.t=35/160 were < tShield=10/40!
+        val sonicAmmo = registry.ammo("sonic_resonator")!! // baseDamage=7.5, BALLISTIC_LIGHT (1.0x), hitscan=true
+        val sonicWeapon = registry.weapon("sonic_projector_mk1")!! // falloff(15.0, 40.0, 0.45)
+        val hitscanShot = VirtualProjectileEngine.VirtualProjectile(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = raider,
+            dimensionId = "minecraft:overworld",
+            weaponKey = sonicWeapon.weaponKey,
+            ammo = sonicAmmo,
+            falloff = sonicWeapon.falloff,
+            origin = Vec3d(0.0, 1.2, 0.0),
+            position = Vec3d(0.0, 1.2, 0.0),
+            velocity = Vec3d(1.0, 0.0, 0.0)
+        )
+        val postShieldGlass = VirtualProjectileEngine.BlockObstacle(34, 1, 0, MaterialClass.GLASS_OR_FOLIAGE, mutableOnPierce = true)
+        val postShieldWall = VirtualProjectileEngine.BlockObstacle(40, 1, 0, MaterialClass.ARMORED_SOLID)
+        val postShieldTarget = VirtualProjectileEngine.TargetEntity(UUID.randomUUID(), true, false, AabbBox(35.0, 0.0, -0.4, 35.6, 1.8, 0.4))
+
+        val res1 = pipeline.resolveStep(
+            projectile = hitscanShot,
+            targets = listOf(postShieldTarget),
+            blocks = listOf(postShieldGlass, postShieldWall),
+            nowMs = 30_000L
+        )
+        assertEquals(160.0, res1.trace.fullSegmentLength, 1e-6)
+        assertTrue(res1.brokenBlocks.isEmpty(), "Post-shield wilderness glass must not break when stopped by dome")
+        val shieldHit1 = res1.outcomes.single() as CombatResolutionPipeline.HitOutcome.AbsorbedByShield
+        assertEquals(shieldZone.zoneId, shieldHit1.zone.zoneId)
+        assertEquals(8L, shieldHit1.impact.damageDealt, "Expected ceil(7.5 * 1.0 * 1.0) = 8 shield dmg at 10m dome entry")
+        assertEquals(992L, shieldEngine.currentHp(shieldZone.zoneId))
+        assertEquals(10.0, res1.trace.nextProjectile.distanceTraveled, 1e-6)
+        assertFalse(res1.trace.nextProjectile.active)
+
+        // 2. Hitscan from x=-15 (25m to dome -> falloff=0.78) piercing pre-shield glass (0.90) + pre-shield enemy (0.80)
+        //    before dome [10..30], with post-shield glass (x=34) + post-shield enemy (x=35) stopping ray at x=35.
+        val preShieldGlass = VirtualProjectileEngine.BlockObstacle(5, 1, 0, MaterialClass.GLASS_OR_FOLIAGE, mutableOnPierce = true)
+        val preShieldTarget = VirtualProjectileEngine.TargetEntity(UUID.randomUUID(), true, false, AabbBox(7.0, 0.0, -0.4, 7.6, 1.8, 0.4))
+        val falloffShot = hitscanShot.copy(
+            projectileId = UUID.randomUUID(),
+            origin = Vec3d(-15.0, 1.2, 0.0),
+            position = Vec3d(-15.0, 1.2, 0.0)
+        )
+        val res2 = pipeline.resolveStep(
+            projectile = falloffShot,
+            targets = listOf(preShieldTarget, postShieldTarget),
+            blocks = listOf(preShieldGlass, postShieldGlass, postShieldWall),
+            nowMs = 31_000L
+        )
+        assertEquals(listOf(preShieldGlass), res2.brokenBlocks, "Only pre-shield glass may break")
+        assertEquals(2, res2.outcomes.size, "Expected pre-shield DamageApplied + single AbsorbedByShield")
+        val preDamage = res2.outcomes[0] as CombatResolutionPipeline.HitOutcome.DamageApplied
+        assertEquals(preShieldTarget.entityId, preDamage.targetId)
+        val shieldHit2 = res2.outcomes[1] as CombatResolutionPipeline.HitOutcome.AbsorbedByShield
+        // falloff(25m)=0.78, scaleAtShield=0.90*0.80=0.72 -> 7.5*0.78*0.72=4.212 -> ceil=5L
+        assertEquals(5L, shieldHit2.impact.damageDealt, "scaleAtShield must exclude post-shield impacts and apply 25m falloff")
+        assertEquals(987L, shieldEngine.currentHp(shieldZone.zoneId))
+
+        // 3. Non-hitscan ballistic (`rail_slug_piercing`, 9.5 bpt) stopped early by wall at x=7 behind thin dome [5..6]
+        val thinCache = ZoneSnapshotCache().apply {
+            publish(
+                ZoneSnapshot.buildFromRecords(
+                    zones = listOf(thinShieldZone),
+                    flagsByZone = mapOf(
+                        thinShieldZone.zoneId to mapOf(
+                            ZoneFlag.BLOCK_BREAK to FlagValue.DENY,
+                            ZoneFlag.PROJECTILE_ENTRY to FlagValue.DENY
+                        )
+                    ),
+                    shieldSchedules = mapOf(thinShieldZone.zoneId to makeSchedule(thinShieldZone.zoneId))
+                )
+            )
+        }
+        val thinEval = ZonePolicyEvaluator(thinCache, iff)
+        val thinShieldEngine = ZoneShieldCombatEngine(thinCache).apply { syncFromSnapshot(thinCache.snapshot()) }
+        val thinPipeline = CombatResolutionPipeline(iff, thinCache, thinEval, thinShieldEngine)
+        val railAmmo = registry.ammo("rail_slug_piercing")!! // baseDamage=16.0, BALLISTIC_HEAVY (2.0x)
+        val railWeapon = registry.weapon("rail_lance_mk1")!!
+        val railShot = VirtualProjectileEngine.VirtualProjectile(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = raider,
+            dimensionId = "minecraft:overworld",
+            weaponKey = railWeapon.weaponKey,
+            ammo = railAmmo,
+            falloff = railWeapon.falloff,
+            origin = Vec3d(0.0, 1.2, 0.0),
+            position = Vec3d(0.0, 1.2, 0.0),
+            velocity = Vec3d(9.5, 0.0, 0.0)
+        )
+        val behindThinTarget = VirtualProjectileEngine.TargetEntity(UUID.randomUUID(), true, false, AabbBox(6.2, 0.0, -0.4, 6.8, 1.8, 0.4))
+        val wallAt7 = VirtualProjectileEngine.BlockObstacle(7, 1, 0, MaterialClass.ARMORED_SOLID)
+        val res3 = thinPipeline.resolveStep(railShot, listOf(behindThinTarget), listOf(wallAt7), nowMs = 32_000L)
+        val shieldHit3 = res3.outcomes.single() as CombatResolutionPipeline.HitOutcome.AbsorbedByShield
+        assertEquals(thinShieldZone.zoneId, shieldHit3.zone.zoneId)
+        assertEquals(32L, shieldHit3.impact.damageDealt)
+        assertEquals(968L, thinShieldEngine.currentHp(thinShieldZone.zoneId))
+    }
+
+    @Test
     fun `combat V1 Flyway migration and CombatDefinitionRegistry preload EULA SF definitions from PostgreSQL`() = runBlocking {
         val cfg = testDbConfig()
         assumeTrue(cfg != null, "SUIT_TEST_DB_* must be set for PostgreSQL verification")
@@ -297,5 +441,113 @@ class CombatPipelineIntegrationTest {
             assertEquals("Pulse Carbine Mk.I", snap.weaponsByKey["pulse_carbine_mk1"]?.displayName)
             assertTrue(snap.ammoByKey["sonic_resonator"]!!.hitscan)
         }
+    }
+
+    @Test
+    fun `AUD-11 and AUD-17 unscheduled SHIELD_ENGAGED cylinder root is indexed and bisected and non-shield boundary blocks do not drain shield`() {
+        val iff = SocialIffResolver(PartyManager(), SocialSnapshotCache())
+        val guildId = UUID.randomUUID()
+        val raider = UUID.randomUUID()
+        val registry = CombatDefinitionRegistry()
+        // Cylinder SHIELD_ENGAGED root (tests CylinderY [tMin, tAabbMax] bisection + non-shield_absorbed check)
+        val cylShieldZone = makeZone(
+            ownerGuildId = guildId,
+            state = ZoneOperationalState.SHIELD_ENGAGED
+        ).copy(
+            zoneKey = "cyl-shield",
+            bounds = ZoneBounds.CylinderY(centerX = 20.0, centerZ = 0.0, radius = 6.0, minY = 0, maxY = 10),
+            stateReason = prd.minecraft.suit.zone.ZoneStateReason.WAR_SHIELD_TIMER,
+            stateExpiresAt = java.time.Instant.parse("2099-01-01T00:00:00Z")
+        )
+        val cylSchedule = ZoneShieldScheduleRecord(
+            zoneId = cylShieldZone.zoneId,
+            activeDayMask = 0b1111111,
+            activeStartMinuteUtc = 0,
+            activeDurationMinutes = 60,
+            pendingDayMask = null,
+            pendingStartMinuteUtc = null,
+            pendingDurationMinutes = null,
+            pendingEffectiveAt = null,
+            warGraceHours = 24,
+            shieldMaxHp = 500L,
+            shieldHp = 500L,
+            shieldEpoch = 1L,
+            shieldInvulnerable = false
+        )
+        // Shooter stands inside SAFE_HARBOR -> boundaryDecision is blocked by SAFE_HARBOR, NOT "shield_absorbed"
+        val safeHarborZone = makeZone(
+            state = ZoneOperationalState.SAFE_HARBOR,
+            minX = -5,
+            maxX = 5
+        ).copy(zoneKey = "shooter-safe-harbor")
+
+        val cache = ZoneSnapshotCache().apply {
+            publish(
+                ZoneSnapshot.buildFromRecords(
+                    zones = listOf(cylShieldZone, safeHarborZone),
+                    flagsByZone = mapOf(
+                        cylShieldZone.zoneId to mapOf(ZoneFlag.PROJECTILE_ENTRY to FlagValue.DENY),
+                        safeHarborZone.zoneId to mapOf(ZoneFlag.PROJECTILE_ENTRY to FlagValue.DENY)
+                    ),
+                    shieldSchedules = mapOf(cylShieldZone.zoneId to cylSchedule)
+                )
+            )
+        }
+        val eval = ZonePolicyEvaluator(cache, iff)
+        val shieldEngine = ZoneShieldCombatEngine(cache).apply { syncFromSnapshot(cache.snapshot()) }
+        val pipeline = CombatResolutionPipeline(iff, cache, eval, shieldEngine)
+        val ammo = registry.ammo("rail_slug_piercing")!!
+        val weapon = registry.weapon("rail_lance_mk1")!!
+
+        // 1. Shot from wilderness (x=8) into unscheduled cylinder shield (center x=20, r=6 -> entry near x=14)
+        val wildShot = VirtualProjectileEngine.VirtualProjectile(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = raider,
+            dimensionId = "minecraft:overworld",
+            weaponKey = weapon.weaponKey,
+            ammo = ammo,
+            falloff = weapon.falloff,
+            origin = Vec3d(8.0, 2.0, 0.0),
+            position = Vec3d(8.0, 2.0, 0.0),
+            velocity = Vec3d(20.0, 0.0, 0.0)
+        )
+        val res1 = pipeline.resolveStep(wildShot, emptyList(), emptyList(), nowMs = 32_000L)
+        val shieldHit = res1.outcomes.single() as CombatResolutionPipeline.HitOutcome.AbsorbedByShield
+        assertEquals(cylShieldZone.zoneId, shieldHit.zone.zoneId)
+        assertTrue(res1.trace.nextProjectile.position.x in 13.9..14.2, "Bisection must stop near cylinder entry x=14, got ${res1.trace.nextProjectile.position.x}")
+        val hpAfterWildShot = shieldEngine.currentHp(cylShieldZone.zoneId)
+        assertTrue(hpAfterWildShot < 500L)
+
+        // 2. Non-shield_absorbed boundary block must NOT drain shield HP (#11):
+        //    When fromPrimary (SAFE_HARBOR, PROJECTILE_ENTRY=DENY) blocks projectile exit and toPrimary has PROJECTILE_ENTRY=ALLOW,
+        //    evaluateBoundaryCross returns !allowed with reason != "shield_absorbed" -> shield HP must remain untouched.
+        val allowEntryShieldZone = cylShieldZone.copy(
+            zoneId = UUID.randomUUID(),
+            zoneKey = "allow-entry-shield"
+        )
+        val allowEntrySchedule = cylSchedule.copy(zoneId = allowEntryShieldZone.zoneId, shieldHp = 500L)
+        val cache2 = ZoneSnapshotCache().apply {
+            publish(
+                ZoneSnapshot.buildFromRecords(
+                    zones = listOf(allowEntryShieldZone, safeHarborZone),
+                    flagsByZone = mapOf(
+                        allowEntryShieldZone.zoneId to mapOf(ZoneFlag.PROJECTILE_ENTRY to FlagValue.ALLOW),
+                        safeHarborZone.zoneId to mapOf(ZoneFlag.PROJECTILE_ENTRY to FlagValue.DENY)
+                    ),
+                    shieldSchedules = mapOf(allowEntryShieldZone.zoneId to allowEntrySchedule)
+                )
+            )
+        }
+        val eval2 = ZonePolicyEvaluator(cache2, iff)
+        val shieldEngine2 = ZoneShieldCombatEngine(cache2).apply { syncFromSnapshot(cache2.snapshot()) }
+        val pipeline2 = CombatResolutionPipeline(iff, cache2, eval2, shieldEngine2)
+        val harborShot = wildShot.copy(
+            projectileId = UUID.randomUUID(),
+            origin = Vec3d(0.0, 2.0, 0.0),
+            position = Vec3d(0.0, 2.0, 0.0),
+            velocity = Vec3d(25.0, 0.0, 0.0)
+        )
+        pipeline2.resolveStep(harborShot, emptyList(), emptyList(), nowMs = 32_000L)
+        assertEquals(500L, shieldEngine2.currentHp(allowEntryShieldZone.zoneId))
     }
 }

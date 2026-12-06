@@ -902,4 +902,170 @@ class ZonePostgresConcurrencyIntegrationTest {
         zoneCache.refreshFromDatabase(db!!)
         assertFalse(evaluator.evaluateEnvironmentBlockModify("minecraft:overworld", 50.5, 70.5, 50.5).allowed)
     }
+
+    @Test
+    fun `INV-ZONE-004 concurrent shield recharges, uncheckpointed combat damage, checkpoint flushes, and snapshot refreshes conserve exact HP`() = runBlocking {
+        val leader = UUID.randomUUID()
+        users.upsertOnJoin(leader, "ShieldConserve")
+        db!!.dbQuery {
+            val jdbc = connection.connection as Connection
+            jdbc.prepareStatement("UPDATE users SET balance = 500000 WHERE uuid = ?").use {
+                it.setObject(1, leader)
+                it.executeUpdate()
+            }
+        }
+        val guild = socialService.createGuild(leader, "Conserve Fleet", "CNSV").data!!
+        val ship = zoneService.createRootZone(
+            actorUuid = leader,
+            isAdmin = false,
+            rawZoneKey = "conserve_ship",
+            rawDisplayName = "Conserve Ship",
+            zoneType = ZoneType.GUILD_SHIP,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 50, 0, 100, 120, 100),
+            ownerGuildId = guild.guildId
+        ).data!!
+        assertTrue(zoneService.configureShieldParams(leader, true, ship.zoneId, maxHp = 20_000L, currentHp = 10_000L, invulnerable = false).success)
+        assertTrue(
+            zoneService.transitionOperationalState(
+                leader, true, ship.zoneId,
+                ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.ADMIN_OVERRIDE,
+                duration = Duration.ofMinutes(30)
+            ).success
+        )
+        zoneCache.refreshFromDatabase(db!!)
+        val liveShip = zoneCache.snapshot().zonesById[ship.zoneId]!!
+        assertEquals(ZoneOperationalState.SHIELD_ENGAGED, liveShip.operationalState)
+
+        // Deal 6,000 uncheckpointed combat damage (live HP = 4,000 while DB still holds 10,000)
+        val initialHit = shieldEngine.absorbHostileHit(liveShip, rawDamage = 2_400.0, kind = ZoneShieldDamageKind.SIEGE_EXPLOSION, evaluator = evaluator)
+        assertEquals(6_000L, initialHit.damageDealt)
+        assertEquals(4_000L, shieldEngine.currentHp(ship.zoneId))
+
+        // Race 4x +1,000 HP recharges, concurrent snapshot refreshes, extra combat hits (10 x 100 = 1,000 dmg), and dirty checkpoint flushes
+        val rechargeJobs = (1..4).map {
+            async(Dispatchers.IO) {
+                zoneService.rechargeShieldBattery(leader, false, ship.zoneId, requestedHp = 1_000L)
+            }
+        }
+        val refreshJobs = (1..4).map {
+            async(Dispatchers.IO) {
+                zoneCache.refreshFromDatabase(db!!)
+            }
+        }
+        val hitJob = async(Dispatchers.IO) {
+            var dealt = 0L
+            repeat(10) {
+                dealt += shieldEngine.absorbHostileHit(liveShip, rawDamage = 40.0, kind = ZoneShieldDamageKind.SIEGE_EXPLOSION, evaluator = evaluator).damageDealt
+            }
+            dealt
+        }
+        val flushJob = async(Dispatchers.IO) {
+            repeat(3) {
+                val dirty = shieldEngine.drainDirtyCheckpointsWithEpoch()
+                if (dirty.isNotEmpty()) {
+                    zoneService.persistShieldHpCheckpointsBatch(dirty)
+                    shieldEngine.markCheckpointsPersisted(dirty)
+                }
+            }
+        }
+
+        val rechargeResults = rechargeJobs.awaitAll()
+        refreshJobs.awaitAll()
+        val extraDamageDealt = hitJob.await()
+        flushJob.await()
+
+        // Final flush of any remaining dirty checkpoints
+        val finalDirty = shieldEngine.drainDirtyCheckpointsWithEpoch()
+        if (finalDirty.isNotEmpty()) {
+            zoneService.persistShieldHpCheckpointsBatch(finalDirty)
+            shieldEngine.markCheckpointsPersisted(finalDirty)
+        }
+        zoneCache.refreshFromDatabase(db!!)
+
+        val totalAdded = rechargeResults.filter { it.success && it.data != null }.sumOf { it.data!!.addedHp }
+        val totalCoinsPaid = rechargeResults.filter { it.success && it.data != null }.sumOf { it.data!!.costPaid }
+        val totalCombatDamage = initialHit.damageDealt + extraDamageDealt
+        val expectedHp = 10_000L - totalCombatDamage + totalAdded
+
+        assertEquals(4_000L, totalAdded, "All 4 concurrent recharges must succeed cleanly")
+        assertEquals(1_000L, extraDamageDealt, "All 10 concurrent combat hits must register without premature collapse")
+        assertEquals(expectedHp, zoneCache.snapshot().shieldSchedulesByZone[ship.zoneId]!!.shieldHp, "DB HP must equal exact conservation balance")
+        assertEquals(expectedHp, shieldEngine.currentHp(ship.zoneId), "Live HP must match exact conservation balance")
+        assertEquals(ZoneOperationalState.SHIELD_ENGAGED, zoneCache.snapshot().zonesById[ship.zoneId]!!.operationalState)
+        assertTrue(shieldEngine.claimStuckZeroHpCollapseZones(evaluator).isEmpty(), "Paid recharge must never leave shield stuck at 0 HP")
+        assertEquals(500_000L - totalCoinsPaid, users.findByUuid(leader)!!.balance)
+    }
+
+    @Test
+    fun `INV-ZONE-005 DUEL-collapsed BREACHED keeps exclusive tenant lease protected and reboots back to DUEL_COMBAT`() = runBlocking {
+        val landlord = UUID.randomUUID()
+        val tenant = UUID.randomUUID()
+        users.upsertOnJoin(landlord, "DuelLandlord")
+        users.upsertOnJoin(tenant, "DuelTenant")
+        db!!.dbQuery {
+            val jdbc = connection.connection as Connection
+            jdbc.prepareStatement("UPDATE users SET balance = 500000 WHERE uuid = ?").use {
+                it.setObject(1, landlord)
+                it.executeUpdate()
+            }
+        }
+        val guild = socialService.createGuild(landlord, "Duel Guild", "DUEL").data!!
+        val duelZoneService = ZoneService(db!!, zoneCache, shieldEngine, ZoneDuelVerifier { _, _, _ -> true })
+        val ship = duelZoneService.createRootZone(
+            actorUuid = landlord,
+            isAdmin = false,
+            rawZoneKey = "duel_reboot_ship",
+            rawDisplayName = "Duel Reboot Ship",
+            zoneType = ZoneType.GUILD_SHIP,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 50, 0, 100, 120, 100),
+            ownerGuildId = guild.guildId
+        ).data!!
+        val cabin = duelZoneService.createSubzone(
+            actorUuid = landlord,
+            isAdmin = false,
+            parentZoneId = ship.zoneId,
+            rawZoneKey = "duel_reboot_cabin",
+            rawDisplayName = "Duel Reboot Cabin",
+            subzoneRole = SubzoneRole.CABIN,
+            bounds = ZoneBounds.Aabb3D(10, 60, 10, 30, 80, 30)
+        ).data!!
+        assertTrue(
+            duelZoneService.grantLease(
+                actorUuid = landlord, isAdmin = false, zoneId = cabin.zoneId,
+                tenantUuid = tenant, leaseType = LeaseType.CABIN_LEASE, duration = Duration.ofHours(24)
+            ).success
+        )
+        assertTrue(duelZoneService.configureShieldParams(landlord, true, ship.zoneId, maxHp = 4_000L, currentHp = 4_000L, invulnerable = false).success)
+
+        // Enter verified DUEL_COMBAT, then collapse shield to BREACHED (preserving state_reason = DUEL)
+        val duelStart = Instant.now()
+        assertTrue(
+            duelZoneService.transitionOperationalState(
+                actorUuid = landlord, isAdmin = false, zoneId = ship.zoneId,
+                targetState = ZoneOperationalState.DUEL_COMBAT, reason = ZoneStateReason.DUEL,
+                duration = Duration.ofMinutes(30), evaluationNow = duelStart
+            ).success
+        )
+        assertTrue(duelZoneService.collapseShieldToBreached(ship.zoneId, nowOverride = duelStart.plusSeconds(10)).success)
+        zoneCache.refreshFromDatabase(db!!)
+        assertEquals(ZoneOperationalState.BREACHED, zoneCache.snapshot().zonesById[ship.zoneId]!!.operationalState)
+        assertEquals(ZoneStateReason.DUEL, zoneCache.snapshot().zonesById[ship.zoneId]!!.stateReason)
+
+        // Exclusive tenant cabin MUST stay protected from landlord break, hoppers, and minecart hoppers during DUEL-collapsed BREACHED
+        assertFalse(evaluator.evaluateBlockBreak(landlord, "minecraft:overworld", 15, 65, 15, isBreachableBlock = true).allowed)
+        assertFalse(evaluator.evaluateBoundaryCross("minecraft:overworld", 14.5, 65.5, 14.5, 15.5, 65.5, 15.5, BoundaryActionKind.HOPPER_TRANSFER).allowed)
+        assertFalse(evaluator.evaluateHopperMinecartSuck("minecraft:overworld", 14.0, 64.0, 14.0, 16.0, 66.0, 16.0, 15.0, 65.0, 15.0).allowed)
+
+        // Rebooting after 30s lockout with >=25% HP (1,000 HP) must return ship to DUEL_COMBAT (NOT SHIELD_ENGAGED)
+        val reboot = duelZoneService.rechargeShieldBattery(
+            actorUuid = landlord, isAdmin = false, zoneId = ship.zoneId,
+            requestedHp = 1_000L, nowOverride = duelStart.plusSeconds(45)
+        )
+        assertTrue(reboot.success, "Expected DUEL shield reboot to succeed: ${reboot.message}")
+        assertEquals(ZoneOperationalState.DUEL_COMBAT, reboot.data!!.rebootedState)
+        zoneCache.refreshFromDatabase(db!!)
+        assertEquals(ZoneOperationalState.DUEL_COMBAT, zoneCache.snapshot().zonesById[ship.zoneId]!!.operationalState)
+    }
 }

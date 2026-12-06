@@ -495,7 +495,11 @@ internal class BazaarSettlementService(
      * Atomically claims all AVAILABLE COIN settlements for [ownerUuid] in one transaction
      * following the global lock order `users -> bazaar_settlements (id ASC)` (`AUD-40`, `INV-CNC-002`, `INV-CNC-005`).
      */
-    suspend fun claimAllAvailableCoinSettlements(ownerUuid: UUID): Pair<Int, Long> = db.dbQuery {
+    suspend fun claimAllAvailableCoinSettlements(
+        ownerUuid: UUID,
+        batchLimit: Int = 500
+    ): Pair<Int, Long> = db.dbQuery {
+        val safeLimit = batchLimit.coerceIn(1, 2_000)
         val conn = jdbcConnection()
         sqlSupport.ensureUserRow(conn, ownerUuid)
         val currentBalance = sqlSupport.lockUserBalance(conn, ownerUuid)
@@ -505,12 +509,14 @@ internal class BazaarSettlementService(
             FROM bazaar_settlements
             WHERE owner_uuid = ? AND kind = 'COIN' AND status = 'AVAILABLE'
             ORDER BY id ASC
+            LIMIT ?
             FOR UPDATE
         """.trimIndent()
         val claimedIds = mutableListOf<Long>()
         var totalCoins = 0L
         conn.prepareStatement(selectSql).use { stmt ->
             stmt.setObject(1, ownerUuid)
+            stmt.setInt(2, safeLimit)
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
                     claimedIds += rs.getLong("id")
@@ -533,6 +539,41 @@ internal class BazaarSettlementService(
         }
         sqlSupport.updateUserBalance(conn, ownerUuid, Math.addExact(currentBalance, totalCoins))
         claimedIds.size to totalCoins
+    }
+
+    /**
+     * Marks a bounded batch of `AVAILABLE` `ITEM` settlements owned by a headless system account
+     * (e.g. [ColdStartMarketMaker.FACTORY_AI_UUID]) as `DELIVERED` so market-maker order consolidations
+     * and BUY fills do not accumulate unbounded `AVAILABLE` rows in `bazaar_settlements` (`INV-MM-001`).
+     * Never modifies `DELIVERING` rows (`INV-CNC-003`, `INV-CNC-005`) or `COIN` settlements.
+     */
+    suspend fun consumeAvailableItemSettlements(
+        ownerUuid: UUID,
+        batchLimit: Int = 500
+    ): Int = db.dbQuery {
+        val safeLimit = batchLimit.coerceIn(1, 2_000)
+        val conn = jdbcConnection()
+        val now = Timestamp.from(clock.instant())
+        val sql = """
+            WITH batch AS (
+                SELECT id
+                FROM bazaar_settlements
+                WHERE owner_uuid = ? AND kind = 'ITEM' AND status = 'AVAILABLE'
+                ORDER BY id ASC
+                LIMIT ?
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE bazaar_settlements s
+            SET status = 'DELIVERED', delivered_at = ?
+            FROM batch
+            WHERE s.id = batch.id AND s.status = 'AVAILABLE'
+        """.trimIndent()
+        conn.prepareStatement(sql).use { stmt ->
+            stmt.setObject(1, ownerUuid)
+            stmt.setInt(2, safeLimit)
+            stmt.setTimestamp(3, now)
+            stmt.executeUpdate()
+        }
     }
 
 }

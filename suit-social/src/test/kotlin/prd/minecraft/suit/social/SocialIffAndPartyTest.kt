@@ -248,4 +248,37 @@ class SocialIffAndPartyTest {
         assertFalse(GuildPermission.isValidMask(-1L))
         assertFalse(GuildPermission.isValidMask(1L shl 8))
     }
+
+    @Test
+    fun `isFriendlyToGuild honors guildless ally-merc and blocks warring prior-merc`() {
+        val now = Instant.parse("2026-12-06T06:00:00Z")
+        val targetGuild = UUID.randomUUID()
+        val allyGuild = UUID.randomUUID()
+        val enemyGuild = UUID.randomUUID()
+        val roleId = UUID.randomUUID()
+        val allyMerc = UUID.randomUUID()
+        val warringPriorMerc = UUID.randomUUID()
+
+        val clock = MutableClock(now)
+        val cache = SocialSnapshotCache()
+        cache.publish(
+            SocialSnapshot(
+                guildMemberByUser = mapOf(
+                    warringPriorMerc to GuildMemberSnapshot(warringPriorMerc, enemyGuild, roleId, GuildPermission.DEFAULT_MEMBER_MASK, isLeader = false)
+                ),
+                diplomacyByPair = mapOf(
+                    CanonicalUuidPair.of(targetGuild, allyGuild) to DiplomacyStatus.ALLY,
+                    CanonicalUuidPair.of(targetGuild, enemyGuild) to DiplomacyStatus.WAR
+                ),
+                mercenaryByUser = mapOf(
+                    allyMerc to listOf(ActiveMercenaryWindow(allyGuild, now.plusSeconds(3600))),
+                    warringPriorMerc to listOf(ActiveMercenaryWindow(targetGuild, now.plusSeconds(3600)))
+                ),
+                loadedAt = now
+            )
+        )
+        val resolver = SocialIffResolver(PartyManager(clock = clock), cache)
+        assertTrue(resolver.isFriendlyToGuild(allyMerc, targetGuild, now))
+        assertFalse(resolver.isFriendlyToGuild(warringPriorMerc, targetGuild, now))
+    }
 }

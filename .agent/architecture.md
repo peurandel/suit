@@ -27,17 +27,17 @@
 - Exosuit item delivery (`suits.delivery_status` and `armory_deliveries.delivery_status`: `AVAILABLE -> DELIVERING -> DELIVERED` with a single `delivery_token`) follows the identical reservation, `AVAILABLE` fallback, and non-auto-reissue manual audit contract (`ADR-008`, `ADR-013`).
 
 ## Schema management & per-module Flyway (`ADR-007`, `ADR-017`, `INV-MOD-002`)
-- Each DB-owning Fabric JAR module owns its versioned Flyway migrations under `<module>/src/main/resources/db/migration/<domain>/V*__*.sql`, its explicit rollback SQL under `db/rollback/<domain>/`, and its isolated history table `flyway_history_<domain>` (**12 domains · 22 migrations + 22 rollbacks**):
+- Each DB-owning Fabric JAR module owns its versioned Flyway migrations under `<module>/src/main/resources/db/migration/<domain>/V*__*.sql`, its explicit rollback SQL under `db/rollback/<domain>/`, and its isolated history table `flyway_history_<domain>` (**12 domains · 24 migrations + 24 rollbacks**):
   - `suit-core`: `flyway_history_core` (`V1`: `users`, `system_parameters`, `parameter_audit_log`)
   - `suit-social`: `flyway_history_social` (`V1~V3`: friends, blocks, guilds, diplomacy, mercenaries, invitations)
   - `suit-zone`: `flyway_history_zone` (`V1~V2`: zones, flags, ACLs, leases, shield schedules + `shield_epoch` + `zone.shield.coin_per_hp`)
   - `suit-combat`: `flyway_history_combat` (`V1`: SF weapon/ammo/attachment definitions)
   - `suit-economy`: `flyway_history_economy` (`V1~V2`: bazaar items, orders, escrow ledger, trades, settlements, idempotency keys, partial indexes)
-  - `suit-storage`: `flyway_history_storage` (`V1~V2`: storage containers, entries, deliveries, sanction audits; `V2` drops `storage_deliveries.entry_id` FK to eliminate `40P01` deadlock)
+  - `suit-storage`: `flyway_history_storage` (`V1~V3`: storage containers, entries, deliveries, sanction audits; `V2` drops `storage_deliveries.entry_id` FK to eliminate `40P01` deadlock; `V3` scopes `storage_deposit_idempotency` PK by `(actor_uuid, idempotency_key)`)
   - `suit-vessel-core`: `flyway_history_vessel` (`V1`: vessels, residual warp waves)
   - `suit-mothership`: `flyway_history_mothership` (`V1~V2`: council proposals/votes, shipyard orders; `V2` scopes idempotency key per `(buyer_uuid, idempotency_key)`)
   - `suit-research`: `flyway_history_research` (`V1`: research nodes, contributions, cosmetic entitlements)
-  - `suit-news-quest`: `flyway_history_news_quest` (`V1`: escrowed quest contracts, claims, 3 onboarding NPC tutorials)
+  - `suit-news-quest`: `flyway_history_news_quest` (`V1~V2`: escrowed quest contracts, claims, 3 onboarding NPC tutorials; `V2` scopes contract idempotency key by `(issuer_uuid, idempotency_key)`)
   - `suit-exosuit`: `flyway_history_exosuit` (`V1~V4`: suits, events, blueprints, part definitions, cores, armory deliveries, docked stands & V4 utilities)
   - `suit-guild-ships`: `flyway_history_guild_ships` (`V1~V2`: guild ship registry, duel contracts; `V2` relaxes FKs for safe guild disband / zone delete)
 - `SchemaUtils.create` is never used for runtime or test schema evolution.
@@ -47,7 +47,7 @@
 ## 3-tier independent Fabric JAR boundaries (`Phase 3M` / `M4` — `ADR-017 ~ ADR-020`, `INV-MOD-001 ~ 003`)
 - Production distribution consists of **12 standalone Fabric Mod JARs** assembled into `build/distributions/modules/` (verified by root `verifyModuleJars` and `:suit-core:verifyCoreJarInJar`):
   - **Core (1 JAR)**: `:suit-core` (JiJ bundles 12 shared runtime JARs: Exposed, PostgreSQL JDBC, Flyway, Jackson, HikariCP, Polymer, sgui; provides 7 Core APIs + `ResearchGate` SPI + SRE hooks; owns `CoreCombatTagMixin`).
-  - **Service (9 JARs)**: `:suit-social`, `:suit-zone` (**20** `Zone*Mixin` + enforcement + `/zone`), `:suit-combat` (`combat V1` + `CombatBallisticIframeMixin`), `:suit-economy` (Bazaar + `ColdStartMarketMaker` + `/bazaar` + `sgui`), `:suit-storage` (`storage V1~V2`), `:suit-vessel-core` (`vessel V1`), `:suit-mothership` (`mothership V1~V2`), `:suit-research` (`research V1`), `:suit-news-quest` (`news_quest V1`).
+  - **Service (9 JARs)**: `:suit-social`, `:suit-zone` (**20** `Zone*Mixin` + enforcement + `/zone`), `:suit-combat` (`combat V1` + `CombatBallisticIframeMixin`), `:suit-economy` (Bazaar + `ColdStartMarketMaker` + `/bazaar` + `sgui`), `:suit-storage` (`storage V1~V3`), `:suit-vessel-core` (`vessel V1`), `:suit-mothership` (`mothership V1~V2`), `:suit-research` (`research V1`), `:suit-news-quest` (`news_quest V1~V2`).
   - **Feature (2 JARs)**: `:suit-exosuit` (**5** Exosuit Mixins + Armory + Phase 3A-2 nanoparticles/docks/utilities + `/suit`), `:suit-guild-ships` (`guild_ships V1~V2` + `GuildShipDuelVerifier` + `GuildDisbandGuard`).
   - **Test-Only (non-distributed)**: `:suit-integration-tests` (cross-module concurrency/lock-DAG + Headless Server GameTest auditing all **27 Mixins**).
 - **Zero split packages & optional isolation (`INV-MOD-001`)**: Every JAR owns disjoint Java/Kotlin packages and its own Mixin JSON. Modules discover via Fabric `suit:module` entrypoint (and `ServiceLoader` fallback for JUnit), sort deterministically via Kahn topological sort (`SuitModuleRegistry`), and communicate across optional boundaries via `CapabilityRegistry` (`ZoneSuitEnforcementHook`, `StaleDeliveryAuditor`, `SuitPermissionApi`, `SuitOwnershipApi`, `ResearchGate`, `MothershipHubService`) and `SuitEventBus`.

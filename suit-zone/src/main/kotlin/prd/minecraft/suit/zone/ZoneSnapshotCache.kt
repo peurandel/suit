@@ -221,7 +221,6 @@ data class ZoneSnapshot(
                     if (virtualMothership.protectBlocks) FlagValue.DENY else FlagValue.ALLOW
                 ZoneFlag.PVP_DAMAGE,
                 ZoneFlag.PVE_DAMAGE,
-                ZoneFlag.NON_HOSTILE_ENTITY_PROTECT,
                 ZoneFlag.EXPLOSION_BLOCK_DAMAGE,
                 ZoneFlag.EXPLOSION_ENTITY_DAMAGE,
                 ZoneFlag.FIRE_SPREAD,
@@ -229,6 +228,7 @@ data class ZoneSnapshot(
                 ZoneFlag.PISTON_CROSS_BOUNDARY,
                 ZoneFlag.PROJECTILE_ENTRY,
                 ZoneFlag.CHORUS_PEARL_TELEPORT -> FlagValue.DENY
+                ZoneFlag.NON_HOSTILE_ENTITY_PROTECT,
                 ZoneFlag.ARMORY_STATION,
                 ZoneFlag.ENTRY,
                 ZoneFlag.INTERACT,

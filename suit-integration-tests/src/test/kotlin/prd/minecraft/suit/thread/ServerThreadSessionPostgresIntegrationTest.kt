@@ -9,24 +9,22 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import prd.minecraft.suit.IsolatedPostgresSchema
 import prd.minecraft.suit.bazaar.BazaarService
 import prd.minecraft.suit.core.inventory.InventoryDelivery
 import prd.minecraft.suit.bazaar.SettlementReason
 import prd.minecraft.suit.bazaar.SettlementStatus
 import prd.minecraft.suit.core.inventory.SlotItemSpec
 import prd.minecraft.suit.core.inventory.SlotStack
-import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
 import prd.minecraft.suit.exosuit.SuitDeliveryStatus
 import prd.minecraft.suit.exosuit.SuitMk1Spec
 import prd.minecraft.suit.exosuit.SuitService
-import java.sql.DriverManager
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -58,8 +56,7 @@ class ServerThreadSessionPostgresIntegrationTest {
         override fun activeSession(playerUuid: UUID): PlayerSession? = sessions[playerUuid]
     }
 
-    private var baseConfig: DatabaseConfig? = null
-    private var isolatedSchema: String? = null
+    private var isolated: IsolatedPostgresSchema? = null
     private var handle: DatabaseHandle? = null
 
     private lateinit var serverExecutor: ExecutorService
@@ -68,26 +65,15 @@ class ServerThreadSessionPostgresIntegrationTest {
 
     @BeforeAll
     fun setupIsolatedSchema() {
-        val cfg = DatabaseConfig.fromTestEnv()
-        assumeTrue(cfg != null, "SUIT_TEST_DB_* is not set; skipping thread/session PostgreSQL integration tests (unverified)")
-        baseConfig = cfg
-
-        val schemaName = "suit_thr_" + UUID.randomUUID().toString().replace("-", "").take(12)
-        isolatedSchema = schemaName
-        handle = DatabaseHandle.connect(cfg!!.copy(schema = schemaName), runMigrations = true)
+        val env = IsolatedPostgresSchema.openOrSkip("suit_thr")
+        isolated = env
+        handle = env.handle
     }
 
     @AfterAll
     fun tearDownIsolatedSchema() {
         ServerSessionGuard.clearServerThread()
-        handle?.close()
-        val cfg = baseConfig ?: return
-        val schemaName = isolatedSchema ?: return
-        DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
-            conn.createStatement().use { stmt ->
-                stmt.execute("DROP SCHEMA IF EXISTS \"$schemaName\" CASCADE")
-            }
-        }
+        isolated?.close()
     }
 
     @BeforeEach

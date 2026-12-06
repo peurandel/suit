@@ -272,7 +272,8 @@ class QuestContractPostgresConcurrencyIntegrationTest {
         assertEquals(10_000L, expired.data!!.refundedCoins)
         assertEquals(15_000L, requireNotNull(users.findByUuid(issuerA)).balance)
 
-        // AUD-42: Cross-issuer idempotency key reuse must fail cleanly (not replay issuerA's contract!)
+        // #20 / V2: Cross-issuer idempotency key reuse is scoped by (issuer_uuid, idempotency_key)
+        // so issuerB creates its own independent contract instead of colliding or replaying issuerA's contract.
         val crossIssuer = service.publishEscrowedContract(
             issuerType = QuestIssuerType.PLAYER,
             issuerUuid = issuerB,
@@ -284,6 +285,168 @@ class QuestContractPostgresConcurrencyIntegrationTest {
             maxCompletions = 1,
             idempotencyKey = firstContract.idempotencyKey
         )
-        assertFalse(crossIssuer.success)
+        assertTrue(crossIssuer.success, crossIssuer.message)
+        assertEquals(issuerB, crossIssuer.data!!.issuerUuid)
+        assertFalse(crossIssuer.data!!.contractId == firstContract.contractId)
+    }
+
+    @Test
+    fun `V2 idempotency checked before expiresAt, listOpenContracts filters expired and limits, and per-issuer active cap enforced`() = runBlocking {
+        val issuer = UUID.randomUUID()
+        users.upsertOnJoin(issuer, "CapAndReplayIssuer")
+        db!!.dbQuery {
+            val conn = connection.connection as Connection
+            SuitEconomyApi.creditLocked(conn, issuer, 1_000_000L)
+        }
+
+        val now = Instant.now()
+        val expKey = UUID.randomUUID()
+        val expiresSoon = now.plusSeconds(60)
+
+        val first = service.publishEscrowedContract(
+            issuerType = QuestIssuerType.PLAYER,
+            issuerUuid = issuer,
+            title = "Replayable Expiring Contract",
+            objectiveType = QuestObjectiveType.MINING,
+            objectiveTarget = "minecraft:iron_ore",
+            targetAmount = 5L,
+            rewardCoins = 100L,
+            maxCompletions = 1,
+            expiresAt = expiresSoon,
+            idempotencyKey = expKey,
+            nowOverride = now
+        )
+        assertTrue(first.success, first.message)
+
+        // Retry with same idempotencyKey AFTER expiresAt has passed -> must replay, NOT fail on expiresAt!
+        val replayAfterExpiry = service.publishEscrowedContract(
+            issuerType = QuestIssuerType.PLAYER,
+            issuerUuid = issuer,
+            title = "Replayable Expiring Contract",
+            objectiveType = QuestObjectiveType.MINING,
+            objectiveTarget = "minecraft:iron_ore",
+            targetAmount = 5L,
+            rewardCoins = 100L,
+            maxCompletions = 1,
+            expiresAt = expiresSoon,
+            idempotencyKey = expKey,
+            nowOverride = expiresSoon.plusSeconds(10)
+        )
+        assertTrue(replayAfterExpiry.success, replayAfterExpiry.message)
+        assertEquals(first.data!!.contractId, replayAfterExpiry.data!!.contractId)
+        assertEquals("idempotent replay", replayAfterExpiry.message)
+
+        // Insert an already-expired OPEN row directly to verify listOpenContracts filters expires_at > NOW()
+        val expiredContractId = UUID.randomUUID()
+        db!!.dbQuery {
+            val conn = connection.connection as Connection
+            conn.prepareStatement(
+                """
+                INSERT INTO quest_contracts (
+                    contract_id, contract_key, issuer_type, issuer_uuid, title,
+                    objective_type, objective_target, target_amount, reward_coins,
+                    escrowed_coins, remaining_escrow_coins, max_completions, completed_count,
+                    per_account_limit, status, expires_at
+                ) VALUES (?, NULL, 'PLAYER', ?, 'Already Expired', 'MINING', 'minecraft:stone', 1, 10, 10, 10, 1, 0, 1, 'OPEN', NOW() - INTERVAL '1 minute')
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setObject(1, expiredContractId)
+                stmt.setObject(2, issuer)
+                stmt.executeUpdate()
+            }
+        }
+        val openList = service.listOpenContracts(limit = 500)
+        assertFalse(openList.any { it.contractId == expiredContractId })
+        assertTrue(service.listOpenContracts(limit = 2).size <= 2)
+
+        // Fill up to MAX_ACTIVE_CONTRACTS_PER_ISSUER (currently 1 active from `first`)
+        repeat(QuestContractService.MAX_ACTIVE_CONTRACTS_PER_ISSUER - 1) { idx ->
+            val res = service.publishEscrowedContract(
+                issuerType = QuestIssuerType.PLAYER,
+                issuerUuid = issuer,
+                title = "Cap Filler #$idx",
+                objectiveType = QuestObjectiveType.MINING,
+                objectiveTarget = "minecraft:iron_ore",
+                targetAmount = 5L,
+                rewardCoins = 10L,
+                maxCompletions = 1,
+                expiresAt = now.plusSeconds(3600),
+                nowOverride = now
+            )
+            assertTrue(res.success, res.message)
+        }
+
+        val overCap = service.publishEscrowedContract(
+            issuerType = QuestIssuerType.PLAYER,
+            issuerUuid = issuer,
+            title = "Over Cap Contract",
+            objectiveType = QuestObjectiveType.MINING,
+            objectiveTarget = "minecraft:iron_ore",
+            targetAmount = 5L,
+            rewardCoins = 10L,
+            maxCompletions = 1,
+            expiresAt = now.plusSeconds(3600),
+            nowOverride = now
+        )
+        assertFalse(overCap.success, "Per-issuer active contract cap must reject contracts above MAX_ACTIVE_CONTRACTS_PER_ISSUER")
+    }
+
+    @Test
+    fun `INV-QST-001 concurrent accept and non-settling partial progress under FOR SHARE vs completion under FOR UPDATE`() = runBlocking {
+        val issuer = UUID.randomUUID()
+        users.upsertOnJoin(issuer, "ShareIssuer")
+        db!!.dbQuery {
+            val conn = connection.connection as Connection
+            SuitEconomyApi.creditLocked(conn, issuer, 100_000L)
+        }
+        val contract = service.publishEscrowedContract(
+            issuerType = QuestIssuerType.PLAYER,
+            issuerUuid = issuer,
+            title = "Concurrent Partial Progress",
+            objectiveType = QuestObjectiveType.MINING,
+            objectiveTarget = "minecraft:iron_ore",
+            targetAmount = 10L,
+            rewardCoins = 1_000L,
+            maxCompletions = 2
+        ).data!!
+
+        val claimers = (1..6).map { idx ->
+            UUID.randomUUID().also { users.upsertOnJoin(it, "ShareClaimer_$idx") }
+        }
+        val gate1 = CompletableDeferred<Unit>()
+        val accepts = coroutineScope {
+            claimers.map { c ->
+                async(Dispatchers.IO) {
+                    gate1.await()
+                    service.acceptContract(contract.contractId, c)
+                }
+            }.also { gate1.complete(Unit) }.awaitAll()
+        }
+        assertTrue(accepts.all { it.success })
+
+        // Concurrent partial progress (FOR SHARE)
+        val gate2 = CompletableDeferred<Unit>()
+        val partials = coroutineScope {
+            claimers.map { c ->
+                async(Dispatchers.IO) {
+                    gate2.await()
+                    service.recordProgressAndSettle(contract.contractId, c, 4L)
+                }
+            }.also { gate2.complete(Unit) }.awaitAll()
+        }
+        assertTrue(partials.all { it.success && it.data?.settledNow == false && it.data?.claim?.progressAmount == 4L })
+
+        // Concurrent completion (FOR UPDATE) -> only maxCompletions=2 succeed
+        val gate3 = CompletableDeferred<Unit>()
+        val completions = coroutineScope {
+            claimers.map { c ->
+                async(Dispatchers.IO) {
+                    gate3.await()
+                    service.recordProgressAndSettle(contract.contractId, c, 6L)
+                }
+            }.also { gate3.complete(Unit) }.awaitAll()
+        }
+        assertEquals(2, completions.count { it.success && it.data?.settledNow == true })
+        assertEquals(2_000L, claimers.sumOf { requireNotNull(users.findByUuid(it)).balance })
     }
 }

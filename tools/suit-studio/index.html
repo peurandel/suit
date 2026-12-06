@@ -520,7 +520,9 @@ async function refreshPackFiles() {
   if (prevTex) texSelect.value = prevTex;
 }
 
+let openPackReqId = 0;
 async function openPackFile(f) {
+  const reqId = ++openPackReqId;
   activePackFile = f;
   document.getElementById('editor-title').textContent = f.path;
   document.getElementById('editor-status').textContent = '';
@@ -534,7 +536,10 @@ async function openPackFile(f) {
   const url = '/api/pack/file?path=' + encodeURIComponent(f.path) + '&t=' + Date.now();
 
   if (f.kind === 'json' || f.kind === 'text') {
-    const text = await (await fetch(url)).text();
+    const res = await fetch(url);
+    if (reqId !== openPackReqId) return;
+    const text = await res.text();
+    if (reqId !== openPackReqId) return;
     body.innerHTML = '';
     const ta = document.createElement('textarea');
     ta.id = 'code-editor';
@@ -714,6 +719,10 @@ async function pollRunnerLogs() {
     } else {
       badge.textContent = 'IDLE'; badge.style.color = ''; badge.style.borderColor = '';
     }
+    if (typeof data.nextSeq === 'number' && data.nextSeq < runnerSeq) {
+      runnerSeq = 0;
+      runnerLogLines = [];
+    }
     if (data.lines && data.lines.length && data.nextSeq > runnerSeq) {
       runnerLogLines.push(...data.lines);
       if (runnerLogLines.length > 800) runnerLogLines = runnerLogLines.slice(-800);
@@ -729,6 +738,15 @@ async function pollRunnerLogs() {
   }
 }
 
+async function readJsonError(res, fallback = '요청 실패') {
+  try {
+    const out = await res.json();
+    return out.error || `${fallback} (HTTP ${res.status})`;
+  } catch (e) {
+    return `${fallback} (HTTP ${res.status})`;
+  }
+}
+
 document.querySelectorAll('[data-run]').forEach(btn => {
   btn.addEventListener('click', async () => {
     const action = btn.dataset.run;
@@ -737,14 +755,19 @@ document.querySelectorAll('[data-run]').forEach(btn => {
     const res = await fetch('/api/runner/start', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action })
     });
-    const out = await res.json();
-    if (!res.ok) document.getElementById('runner-logs').textContent += `\n[Error] ${out.error}`;
+    if (!res.ok) document.getElementById('runner-logs').textContent += `\n[Error] ${await readJsonError(res, '실행 실패')}`;
     pollRunnerLogs();
   });
 });
 
 document.getElementById('btn-runner-stop').addEventListener('click', async () => {
-  await fetch('/api/runner/stop', { method: 'POST' });
+  const res = await fetch('/api/runner/stop', { method: 'POST' });
+  if (!res.ok) {
+    runnerLogLines.push(`[Suit Studio] 중지 오류: ${await readJsonError(res, '중지 실패')}`);
+    const box = document.getElementById('runner-logs');
+    box.textContent = runnerLogLines.join('\n');
+    box.scrollTop = box.scrollHeight;
+  }
   pollRunnerLogs();
 });
 document.getElementById('btn-runner-clear').addEventListener('click', () => {

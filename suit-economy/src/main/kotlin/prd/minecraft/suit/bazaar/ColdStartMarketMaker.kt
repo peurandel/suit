@@ -78,6 +78,8 @@ class ColdStartMarketMaker(
     companion object {
         val FACTORY_AI_UUID: UUID = UUID.fromString("00000000-0000-4000-8000-00000000f001")
         const val FACTORY_AI_NAME: String = "FactoryAI_MarketMaker"
+        const val ITEM_DRAIN_BATCH_SIZE: Int = 500
+        const val MAX_ITEM_DRAIN_BATCHES_PER_CYCLE: Int = 10
 
         private fun saturatingAdd(a: Long, b: Long): Long =
             if (b > 0L && a > Long.MAX_VALUE - b) Long.MAX_VALUE else a + b
@@ -150,8 +152,10 @@ class ColdStartMarketMaker(
                         var carriedQty = 0
                         for (oldOrder in ownBuyOrders) {
                             val cancelRes = bazaar.cancelOrder(systemUuid, oldOrder.id)
+                            // oldOrder was snapshotted as ACTIVE; whether cancelled here or concurrently filled/closed,
+                            // its active order slot is now free, preventing currentActiveOrderCount drift past 100.
+                            currentActiveOrderCount = (currentActiveOrderCount - 1).coerceAtLeast(0)
                             if (cancelRes != null) {
-                                currentActiveOrderCount = (currentActiveOrderCount - 1).coerceAtLeast(0)
                                 carriedQty = (carriedQty + cancelRes.refundedQuantity).coerceAtMost(rule.targetDepth)
                             }
                         }
@@ -193,10 +197,9 @@ class ColdStartMarketMaker(
                 val projectedOrdersAfterReplace = currentActiveOrderCount - ownSellOrders.size + 1
                 if (projectedOrdersAfterReplace <= BazaarService.MAX_ACTIVE_ORDERS_PER_PLAYER) {
                     for (oldOrder in ownSellOrders) {
-                        val cancelRes = bazaar.cancelOrder(systemUuid, oldOrder.id)
-                        if (cancelRes != null) {
-                            currentActiveOrderCount = (currentActiveOrderCount - 1).coerceAtLeast(0)
-                        }
+                        bazaar.cancelOrder(systemUuid, oldOrder.id)
+                        // oldOrder is no longer ACTIVE whether cancelled here or concurrently filled.
+                        currentActiveOrderCount = (currentActiveOrderCount - 1).coerceAtLeast(0)
                     }
                     bazaar.placeSellOrder(systemUuid, rule.itemId, rule.targetDepth, rule.askPrice)
                     currentActiveOrderCount++
@@ -206,11 +209,22 @@ class ColdStartMarketMaker(
             }
         }
 
+        // Drain headless system account's AVAILABLE ITEM settlements (CANCEL_SELL_RETURN & MAKER_BUY_ITEMS)
+        // in bounded batches so bazaar_settlements does not grow unboundedly across consolidation cycles.
+        drainSystemItemSettlements()
+
         MarketMakerCycleReport(
             buyOrdersPlaced = buysPlaced,
             sellOrdersPlaced = sellsPlaced,
             buyCoinsCommitted = buyCoinsCommitted,
             sellUnitsPosted = sellUnitsPosted
         )
+    }
+
+    private suspend fun drainSystemItemSettlements() {
+        repeat(MAX_ITEM_DRAIN_BATCHES_PER_CYCLE) {
+            val drained = bazaar.consumeAvailableItemSettlements(systemUuid, ITEM_DRAIN_BATCH_SIZE)
+            if (drained < ITEM_DRAIN_BATCH_SIZE) return
+        }
     }
 }

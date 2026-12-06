@@ -4,6 +4,7 @@ import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.fetchDbNow
 import prd.minecraft.suit.database.jdbcConnection
+import prd.minecraft.suit.social.CanonicalUuidPair
 import java.sql.Timestamp
 import java.sql.Types
 import java.time.Duration
@@ -95,7 +96,7 @@ internal class ZoneShieldService(
                         updated_at = NOW()
                 RETURNING active_day_mask, active_start_minute_utc, active_duration_minutes,
                           pending_day_mask, pending_start_minute_utc, pending_duration_minutes, pending_effective_at,
-                          war_grace_hours, shield_max_hp, shield_hp, shield_reboot_locked_until, shield_invulnerable
+                          war_grace_hours, shield_max_hp, shield_hp, shield_epoch, shield_reboot_locked_until, shield_invulnerable
                 """.trimIndent()
             ).use { stmt ->
                 stmt.setObject(1, zoneId)
@@ -119,6 +120,7 @@ internal class ZoneShieldService(
                         warGraceHours = rs.getInt("war_grace_hours"),
                         shieldMaxHp = rs.getLong("shield_max_hp"),
                         shieldHp = rs.getLong("shield_hp"),
+                        shieldEpoch = rs.getLong("shield_epoch"),
                         shieldRebootLockedUntil = rs.getTimestamp("shield_reboot_locked_until")?.toInstant(),
                         shieldInvulnerable = rs.getBoolean("shield_invulnerable")
                     )
@@ -167,6 +169,9 @@ internal class ZoneShieldService(
                 zone.operationalState
             }
 
+            if (reason == ZoneStateReason.ADMIN_OVERRIDE && !isAdmin) {
+                return@dbQuery ZoneActionResult.fail("관리자만 ADMIN_OVERRIDE를 사용할 수 있습니다.")
+            }
             val isAdminOverride = isAdmin && reason == ZoneStateReason.ADMIN_OVERRIDE
 
             // Audit C-05 / INV-ZONE-004: Protect active SHIELD_ENGAGED, BREACHED, and DUEL_COMBAT from early cancel,
@@ -408,7 +413,7 @@ internal class ZoneShieldService(
         if (checkpoints.isEmpty()) return 0
         return db.dbQuery {
             val jdbc = jdbcConnection()
-            val ordered = checkpoints.entries.sortedBy { it.key }
+            val ordered = checkpoints.entries.sortedWith { a, b -> CanonicalUuidPair.compareUnsigned(a.key, b.key) }
             jdbc.prepareStatement(
                 """
                 UPDATE zone_shield_schedules
@@ -496,6 +501,10 @@ internal class ZoneShieldService(
             }
 
             ZoneSqlSupport.recordAudit(jdbc, zoneId, "SHIELD_COLLAPSED", null, null, """{"lockoutSeconds":${ZoneShieldEvaluator.SHIELD_REBOOT_LOCKOUT.seconds}}""")
+            val collapsedEpoch: Long = committedEpoch
+            shieldCombatEngine?.let { engine ->
+                engine.recordEpochDamageWatermark(zoneId, collapsedEpoch, engine.currentTotalDamage(zoneId))
+            }
             ZoneActionResult.ok("구역 '${zone.zoneKey}'의 프로토스 방어막이 붕괴되어 BREACHED 상태에 진입했습니다!", ZoneOperationalState.BREACHED)
         }
         if (result.success) {
@@ -530,6 +539,7 @@ internal class ZoneShieldService(
             return ZoneActionResult.fail("충전할 실드 HP는 1 이상 ${ZoneService.MAX_SHIELD_HP} 이하여야 합니다.")
         }
 
+        var committedCapturedDamage = 0L
         val result: ZoneActionResult<ShieldRechargeResult> = db.dbQuery {
             val jdbc = jdbcConnection()
             // Global lock order: 1. users -> 2. guilds -> 3. zones -> 4. zone_shield_schedules
@@ -554,13 +564,28 @@ internal class ZoneShieldService(
                 return@dbQuery ZoneActionResult.fail("영구 과충전(무적) 방어막은 별도 충전이 필요하지 않습니다.")
             }
 
-            // Use the lower of DB HP and live combat HP ONLY when live engine is at the same epoch (AUD-01)
-            val liveMatchesEpoch = shieldCombatEngine != null &&
-                shieldCombatEngine.currentEpoch(zoneId) == schedule.shieldEpoch
-            val effectiveCurrentHp = if (liveMatchesEpoch) {
-                shieldCombatEngine.currentHp(zoneId).coerceIn(0L, schedule.shieldHp)
+            // Capture consistent (hp, epoch, totalDamageDealt) once from live combat engine so damage already
+            // incorporated into this recharge tx is never double-subtracted on epoch advance.
+            val engine = shieldCombatEngine
+            val liveState = engine?.readLiveState(zoneId)
+            val effectiveCurrentHp: Long
+            val capturedDamage: Long
+            if (liveState != null && liveState.epoch == schedule.shieldEpoch) {
+                effectiveCurrentHp = liveState.hp.coerceIn(0L, schedule.shieldHp)
+                capturedDamage = liveState.totalDamageDealt
+            } else if (liveState != null && liveState.epoch < schedule.shieldEpoch) {
+                val prevWatermark = engine.damageWatermarkForEpoch(zoneId, schedule.shieldEpoch)
+                if (prevWatermark != null) {
+                    val extraDamage = (liveState.totalDamageDealt - prevWatermark).coerceAtLeast(0L)
+                    effectiveCurrentHp = (schedule.shieldHp - extraDamage).coerceIn(0L, schedule.shieldHp)
+                    capturedDamage = liveState.totalDamageDealt
+                } else {
+                    effectiveCurrentHp = schedule.shieldHp
+                    capturedDamage = liveState.totalDamageDealt
+                }
             } else {
-                schedule.shieldHp
+                effectiveCurrentHp = schedule.shieldHp
+                capturedDamage = liveState?.totalDamageDealt ?: 0L
             }
             val missingHp = (schedule.shieldMaxHp - effectiveCurrentHp).coerceAtLeast(0L)
             if (missingHp <= 0L) {
@@ -588,12 +613,13 @@ internal class ZoneShieldService(
                         "붕괴된 방어막을 재가동하려면 최소 ${minReboot} HP(최대 실드의 25%) 이상 일괄 충전해야 합니다."
                     )
                 }
-                rebootedState = if (isWindowStillActive &&
-                    (zone.stateReason == ZoneStateReason.WAR_SHIELD_TIMER || zone.stateReason == ZoneStateReason.DUEL)
-                ) {
-                    ZoneOperationalState.SHIELD_ENGAGED
-                } else {
-                    ZoneOperationalState.SAFE_HARBOR
+                rebootedState = when {
+                    isWindowStillActive && zone.stateReason == ZoneStateReason.WAR_SHIELD_TIMER ->
+                        ZoneOperationalState.SHIELD_ENGAGED
+                    isWindowStillActive && zone.stateReason == ZoneStateReason.DUEL ->
+                        ZoneOperationalState.DUEL_COMBAT
+                    else ->
+                        ZoneOperationalState.SAFE_HARBOR
                 }
             }
 
@@ -669,6 +695,8 @@ internal class ZoneShieldService(
                 null,
                 """{"addedHp":$hpToAdd,"currentHp":$nextHp,"maxHp":${schedule.shieldMaxHp},"cost":$coinCost,"epoch":$nextEpoch,"rebooted":"${rebootedState?.name ?: ""}"}"""
             )
+            committedCapturedDamage = capturedDamage
+            shieldCombatEngine?.recordEpochDamageWatermark(zoneId, nextEpoch, capturedDamage)
 
             val msg = if (rebootedState != null) {
                 "실드 배터리 ${hpToAdd} HP 충전(${coinCost} 코인)! 방어막이 ${rebootedState.name} 상태로 재가동되었습니다 (${nextHp}/${schedule.shieldMaxHp} HP)."
@@ -699,7 +727,8 @@ internal class ZoneShieldService(
                 maxHp = d.maxHp,
                 newEpoch = d.shieldEpoch,
                 invulnerable = false,
-                committedDbHp = d.currentHp
+                committedDbHp = d.currentHp,
+                capturedDamage = committedCapturedDamage
             )
             snapshotCache.refreshBestEffort(db)
         }
@@ -778,6 +807,9 @@ internal class ZoneShieldService(
                 }
             }
             ZoneSqlSupport.recordAudit(jdbc, zoneId, "SHIELD_CONFIGURED", actorUuid, null, """{"maxHp":$maxHp,"hp":$clampedHp,"invulnerable":$invulnerable,"epoch":${updated.shieldEpoch}}""")
+            shieldCombatEngine?.let { engine ->
+                engine.recordEpochDamageWatermark(zoneId, updated.shieldEpoch, engine.currentTotalDamage(zoneId))
+            }
             ZoneActionResult.ok("구역 '${zone.zoneKey}' 방어막 설정 완료 (${clampedHp}/${maxHp} HP, invulnerable=$invulnerable).", updated)
         }
         if (result.success && result.data != null) {

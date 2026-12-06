@@ -376,4 +376,35 @@ class CombatBallisticsUnitTest {
         assertFalse(fresh.startReload(10_050L, ammoPort), "Cannot reload during draw delay")
         assertTrue(fresh.startReload(10_000L + semiStats.drawTimeMs, ammoPort), "Can reload once draw completes")
     }
+
+    @Test
+    fun `LagCompensationBuffer blocks safezone-teleport rewind bypass between interpolated samples and CombatDamageContext tracks nested hurt`() {
+        val lagBuffer = LagCompensationBuffer()
+        val victim = UUID.randomUUID()
+        val dim = "minecraft:overworld"
+        // Two close samples at t=1000 and t=1050 outside safezone
+        lagBuffer.recordSample(victim, 1_000L, AabbBox(0.0, 0.0, 0.0, 0.6, 1.8, 0.6), dim)
+        lagBuffer.recordSample(victim, 1_050L, AabbBox(1.0, 0.0, 0.0, 1.6, 1.8, 0.6), dim)
+        // Victim teleports 200 blocks away into a safezone before t=1100
+        val safezoneCurrentBox = AabbBox(200.0, 64.0, 200.0, 200.6, 65.8, 200.6)
+        val rewound = lagBuffer.rewindBox(victim, nowMs = 1_100L, shooterLatencyMs = 75L, currentBox = safezoneCurrentBox, dimensionId = dim)
+        assertEquals(safezoneCurrentBox, rewound, "Rewind > 16 blocks from currentBox must fall back to currentBox")
+
+        // CombatDamageContext fast-path and nested hurtServer tracking
+        assertFalse(CombatDamageContext.isBallisticDamageActive())
+        val target = Any()
+        var restoredCount = 0
+        CombatDamageContext.withBallisticDamage(target) {
+            assertTrue(CombatDamageContext.isBallisticDamageActive())
+            assertTrue(CombatDamageContext.tryBeginBypassForEntity(target) { restoredCount++ })
+            // Nested hurtServer on same entity must not consume or prematurely restore
+            assertFalse(CombatDamageContext.isBallisticDamageActive())
+            CombatDamageContext.trackNestedHurtHead(target)
+            CombatDamageContext.finishBypassForEntity(target)
+            assertEquals(0, restoredCount, "Inner hurtServer RETURN must not restore outer bypass")
+            CombatDamageContext.finishBypassForEntity(target)
+            assertEquals(1, restoredCount, "Outer hurtServer RETURN must restore exactly once")
+        }
+        assertEquals(1, restoredCount)
+    }
 }

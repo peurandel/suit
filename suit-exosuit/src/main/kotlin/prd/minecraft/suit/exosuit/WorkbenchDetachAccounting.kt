@@ -1,7 +1,6 @@
 package prd.minecraft.suit.exosuit
 
 import net.minecraft.world.entity.EquipmentSlot
-import net.minecraft.world.item.ItemStack
 
 /**
  * Pure deterministic detach accounting result (`INV-PART-CONSERVATION`).
@@ -10,12 +9,6 @@ data class DetachAccountingResult(
     val recoveredParts: List<SuitPartDefinition>,
     val destroyedPartIds: List<String>,
     val recoveredArmorSlots: Set<EquipmentSlot>
-)
-
-data class DetachItemReturns(
-    val accounting: DetachAccountingResult,
-    val returnedPartStacks: List<ItemStack>,
-    val returnedArmorStacks: List<ItemStack>
 )
 
 /**
@@ -54,31 +47,6 @@ object WorkbenchDetachAccounting {
             recoveredParts = recovered,
             destroyedPartIds = destroyed,
             recoveredArmorSlots = recoveredArmor
-        )
-    }
-
-    fun computeItemReturns(
-        originalParts: List<SuitPartDefinition>,
-        retainedOriginalParts: List<SuitPartDefinition>,
-        originalArmorBySlot: Map<EquipmentSlot, ItemStack>,
-        retainedOriginalArmorSlots: Set<EquipmentSlot>
-    ): DetachItemReturns {
-        val accounting = compute(
-            originalParts = originalParts,
-            retainedOriginalParts = retainedOriginalParts,
-            originalArmorSlots = originalArmorBySlot.keys,
-            retainedOriginalArmorSlots = retainedOriginalArmorSlots
-        )
-        val returnedParts = accounting.recoveredParts.map { def ->
-            SuitPartItem.createPartStack(def, 1)
-        }
-        val returnedArmor = ArmorConstraint.ARMOR_SLOTS.mapNotNull { slot ->
-            if (slot in accounting.recoveredArmorSlots) originalArmorBySlot[slot]?.copy() else null
-        }
-        return DetachItemReturns(
-            accounting = accounting,
-            returnedPartStacks = returnedParts,
-            returnedArmorStacks = returnedArmor
         )
     }
 }

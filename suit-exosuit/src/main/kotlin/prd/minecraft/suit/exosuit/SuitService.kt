@@ -153,34 +153,6 @@ class SuitService(
     }
 
     /**
-     * Records an immutable REFUELED audit event after the carrier `ItemStack` has been refueled directly.
-     * Runtime fuel state lives solely in `CUSTOM_DATA["suit"].runtime_state`; this method never mirrors
-     * or overrides carrier fuel in PostgreSQL.
-     */
-    suspend fun recordRefuelAuditEvent(
-        suitUuid: UUID,
-        ownerUuid: UUID,
-        previousFuel: Int,
-        newFuel: Int
-    ): Boolean = db.dbQuery {
-        val conn = jdbc()
-        val status = conn.prepareStatement(
-            "SELECT status FROM suits WHERE suit_uuid = ? AND owner_uuid = ?"
-        ).use { stmt ->
-            stmt.setObject(1, suitUuid)
-            stmt.setObject(2, ownerUuid)
-            stmt.executeQuery().use { rs ->
-                if (!rs.next()) null else rs.getString("status")
-            }
-        }
-        if (status != SuitStatus.ACTIVE.name) {
-            return@dbQuery false
-        }
-        insertSuitEvent(conn, suitUuid, ownerUuid, SuitEventType.REFUELED, "Fuel $previousFuel -> $newFuel")
-        true
-    }
-
-    /**
      * Reserves an ACTIVE suit in AVAILABLE delivery state by issuing a single delivery token
      * and transitioning AVAILABLE -> DELIVERING (INV-CNC-003, INV-CNC-004).
      */

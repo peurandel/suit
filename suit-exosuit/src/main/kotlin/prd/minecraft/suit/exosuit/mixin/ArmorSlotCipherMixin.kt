@@ -1,7 +1,5 @@
 package prd.minecraft.suit.exosuit.mixin
 
-import net.minecraft.ChatFormatting
-import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.LivingEntity
@@ -15,9 +13,9 @@ import org.spongepowered.asm.mixin.Shadow
 import org.spongepowered.asm.mixin.injection.At
 import org.spongepowered.asm.mixin.injection.Inject
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable
-import prd.minecraft.suit.exosuit.CipherKeyAuthorization
 import prd.minecraft.suit.exosuit.ExosuitCarrierItem
 import prd.minecraft.suit.exosuit.SuitCarrierCodec
+import prd.minecraft.suit.exosuit.SuitDeploymentController
 import prd.minecraft.suit.exosuit.SuitFlightController
 
 /**
@@ -45,15 +43,7 @@ abstract class ArmorSlotCipherMixin {
         val serverPlayer = owner as? ServerPlayer ?: return
         if (!ExosuitCarrierItem.isActiveSuitStack(stack)) return
         val carrier = SuitCarrierCodec.readActiveFromStack(stack) ?: return
-        if (!carrier.cipher.isEncrypted) return
-
-        val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(serverPlayer)
-        if (!ExosuitCarrierItem.canPlayerEquipCarrier(carrier, heldKeys)) {
-            val shortKey = carrier.cipher.encryptionUuid.toString().take(8)
-            serverPlayer.sendOverlayMessage(
-                Component.literal("[${carrier.identity.displayName}] 암호 잠금: 키 [$shortKey] 없이는 착용할 수 없습니다.")
-                    .withStyle(ChatFormatting.RED)
-            )
+        if (!SuitDeploymentController.checkEquipOrUnequipForPlayer(serverPlayer, carrier, notify = true)) {
             cir.returnValue = false
         }
     }
@@ -68,6 +58,11 @@ abstract class ArmorSlotCipherMixin {
         val currentStack = (this as Any as Slot).item
         if (!ExosuitCarrierItem.isActiveSuitStack(currentStack)) return
 
+        val carrier = SuitCarrierCodec.readActiveFromStack(currentStack)
+        if (carrier != null && !SuitDeploymentController.checkEquipOrUnequipForPlayer(serverPlayer, carrier, notify = true)) {
+            cir.returnValue = false
+            return
+        }
         if (!SuitFlightController.checkUnequipAllowed(serverPlayer, notify = true)) {
             cir.returnValue = false
         }

@@ -300,7 +300,10 @@ object SuitCoreRuntime {
             val activeChildren = scope.coroutineContext[Job]?.children?.filter { it.isActive }?.toList().orEmpty()
             if (activeChildren.isEmpty()) {
                 if (pumped < SHUTDOWN_MAX_POLL_PER_SLICE && !pollServerTask()) {
-                    return@runBlocking true
+                    val stillEmpty = scope.coroutineContext[Job]?.children?.none { it.isActive } ?: true
+                    if (stillEmpty) {
+                        return@runBlocking true
+                    }
                 }
                 if (System.nanoTime() - deadlineNs >= 0L) {
                     logger.warn("Timed out pumping queued server tasks after {}ms during shutdown", timeoutMs)

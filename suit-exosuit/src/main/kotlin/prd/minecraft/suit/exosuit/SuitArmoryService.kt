@@ -81,6 +81,33 @@ class SuitArmoryService(
 
         val conn = jdbc()
         SuitEconomyApi.ensureUserRow(conn, buyerUuid)
+        if (idempotencyKey != null) {
+            SuitEconomyApi.lockUserForNoKeyUpdate(conn, buyerUuid)
+            val existing = findArmoryDeliveryByIdempotencyKey(conn, buyerUuid, idempotencyKey)
+            if (existing != null) {
+                val decodedPayload = existing.decodePayload()
+                val coreEntry = decodedPayload.items.firstOrNull() as? ArmoryDeliveryItemEntry.PhysicalCore
+                val existingCore = coreEntry?.let { entry ->
+                    conn.prepareStatement("SELECT * FROM suit_cores WHERE core_uuid = ?").use { stmt ->
+                        stmt.setObject(1, entry.coreUuid)
+                        stmt.executeQuery().use { rs -> if (rs.next()) rs.toCoreRecord() else null }
+                    }
+                }
+                if (existingCore != null) {
+                    return@dbQuery CorePurchaseReservation(
+                        core = existingCore,
+                        delivery = ArmoryDeliveryReservation(
+                            deliveryId = existing.deliveryId,
+                            ownerUuid = existing.ownerUuid,
+                            suitUuid = existing.suitUuid,
+                            packageType = existing.packageType,
+                            payload = decodedPayload,
+                            deliveryToken = existing.deliveryToken ?: existing.deliveryId
+                        )
+                    )
+                }
+            }
+        }
         if (SuitEconomyApi.tryDebitLocked(conn, buyerUuid, price) == null) {
             return@dbQuery null
         }

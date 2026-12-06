@@ -1,6 +1,10 @@
 package prd.minecraft.suit.mothership
 
+import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.module.CapabilityRegistry
+import prd.minecraft.suit.core.module.getCapability
+import prd.minecraft.suit.core.permission.SuitPermissionApi
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.isPostgresUniqueViolation
 import prd.minecraft.suit.database.jdbcConnection
@@ -25,8 +29,13 @@ import java.util.UUID
  */
 class MothershipService(
     private val db: DatabaseHandle,
-    private val vesselService: VesselService = VesselService(db)
+    private val vesselService: VesselService = VesselService(db),
+    private val capabilities: CapabilityRegistry = SuitCoreRuntime.capabilities
 ) {
+    companion object {
+        // Matches GuildPermission.ZONE_MANAGE (1L shl 2) without coupling :suit-mothership to :suit-social.
+        private const val GUILD_SHIP_COMMISSION_PERMISSION_BIT: Long = 1L shl 2
+    }
 
     suspend fun createProposal(
         proposerUuid: UUID,
@@ -205,6 +214,13 @@ class MothershipService(
         if (!spawnCoordinates.x.isFinite() || !spawnCoordinates.y.isFinite() || !spawnCoordinates.z.isFinite()) {
             return MothershipActionResult.fail("유효하지 않은 스폰 좌표입니다.")
         }
+        if (ownerType == VesselOwnerType.GUILD) {
+            val permissionApi = capabilities.getCapability<SuitPermissionApi>()
+                ?: return MothershipActionResult.fail("길드 권한 검증 서비스(SuitPermissionApi)가 초기화되지 않아 길드 함선을 건조할 수 없습니다.")
+            if (!permissionApi.hasGuildPermission(buyerUuid, ownerId, GUILD_SHIP_COMMISSION_PERMISSION_BIT)) {
+                return MothershipActionResult.fail("해당 길드의 함선 건조 권한(ZONE_MANAGE)이 없습니다 (INV-MSH-001).")
+            }
+        }
 
         return try {
             db.dbQuery {
@@ -215,7 +231,7 @@ class MothershipService(
                 if (idempotencyKey != null) {
                     val existing = findOrderByIdempotencyTx(conn, buyerUuid, idempotencyKey)
                     if (existing != null) {
-                        val existingVessel = findVesselTx(conn, existing.vesselUuid)
+                        val existingVessel = vesselService.findVesselTx(conn, existing.vesselUuid)
                             ?: error("Shipyard order ${existing.orderId} missing vessel ${existing.vesselUuid}")
                         return@dbQuery MothershipActionResult.ok(
                             ShipyardCommissionResult(existing, existingVessel, idempotentReplay = true),
@@ -273,7 +289,7 @@ class MothershipService(
                 db.readOnlyJdbc { conn ->
                     val existing = findOrderByIdempotencyTx(conn, buyerUuid, idempotencyKey)
                     if (existing != null) {
-                        val existingVessel = findVesselTx(conn, existing.vesselUuid)
+                        val existingVessel = vesselService.findVesselTx(conn, existing.vesselUuid)
                         if (existingVessel != null) {
                             return@readOnlyJdbc MothershipActionResult.ok(
                                 ShipyardCommissionResult(existing, existingVessel, idempotentReplay = true),
@@ -302,35 +318,6 @@ class MothershipService(
             stmt.setObject(1, buyerUuid)
             stmt.setObject(2, key)
             stmt.executeQuery().use { rs -> if (rs.next()) rs.toShipyardOrderRecord() else null }
-        }
-
-    private fun findVesselTx(conn: Connection, vesselUuid: UUID) =
-        conn.prepareStatement("SELECT * FROM vessels WHERE vessel_uuid = ?").use { stmt ->
-            stmt.setObject(1, vesselUuid)
-            stmt.executeQuery().use { rs ->
-                if (!rs.next()) null
-                else prd.minecraft.suit.vessel.VesselRecord(
-                    vesselUuid = rs.getObject("vessel_uuid", UUID::class.java),
-                    vesselClass = VesselClass.valueOf(rs.getString("vessel_class")),
-                    ownerType = VesselOwnerType.valueOf(rs.getString("owner_type")),
-                    ownerId = rs.getObject("owner_id", UUID::class.java),
-                    zoneId = rs.getObject("zone_id", UUID::class.java),
-                    displayName = rs.getString("display_name"),
-                    hullTier = rs.getInt("hull_tier"),
-                    fuel = rs.getLong("fuel"),
-                    maxFuel = rs.getLong("max_fuel"),
-                    coordinates = VesselCoordinates(
-                        dimensionId = rs.getString("warp_dim_id"),
-                        x = rs.getDouble("warp_x"),
-                        y = rs.getDouble("warp_y"),
-                        z = rs.getDouble("warp_z")
-                    ),
-                    warpCooldownUntil = rs.getTimestamp("warp_cooldown_until")?.toInstant(),
-                    status = prd.minecraft.suit.vessel.VesselStatus.valueOf(rs.getString("status")),
-                    createdAt = rs.getTimestamp("created_at").toInstant(),
-                    updatedAt = rs.getTimestamp("updated_at").toInstant()
-                )
-            }
         }
 
     private fun ResultSet.toProposalRecord(): CouncilProposalRecord = CouncilProposalRecord(

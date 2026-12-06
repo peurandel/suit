@@ -26,6 +26,12 @@ import java.util.UUID
  */
 class QuestContractService(private val db: DatabaseHandle) {
 
+    companion object {
+        const val MAX_ACTIVE_CONTRACTS_PER_ISSUER: Int = 20
+        const val DEFAULT_OPEN_CONTRACT_LIMIT: Int = 100
+        const val MAX_OPEN_CONTRACT_LIMIT: Int = 500
+    }
+
     suspend fun publishEscrowedContract(
         issuerType: QuestIssuerType,
         issuerUuid: UUID,
@@ -37,7 +43,8 @@ class QuestContractService(private val db: DatabaseHandle) {
         maxCompletions: Int = 1,
         perAccountLimit: Int = 1,
         expiresAt: Instant? = null,
-        idempotencyKey: UUID? = null
+        idempotencyKey: UUID? = null,
+        nowOverride: Instant? = null
     ): QuestActionResult<QuestContractRecord> {
         if (issuerType != QuestIssuerType.PLAYER && issuerType != QuestIssuerType.GUILD) {
             return QuestActionResult.fail("유저/길드 계약 발행에는 PLAYER 또는 GUILD 주체만 허용됩니다.")
@@ -62,19 +69,21 @@ class QuestContractService(private val db: DatabaseHandle) {
                 SuitEconomyApi.ensureUserRow(conn, issuerUuid)
                 SuitEconomyApi.lockUserForNoKeyUpdate(conn, issuerUuid)
 
-                val dbNow = conn.fetchDbNow()
+                if (idempotencyKey != null) {
+                    val existing = findContractByIdempotencyTx(conn, issuerUuid, idempotencyKey)
+                    if (existing != null) {
+                        return@dbQuery QuestActionResult.ok(existing, "idempotent replay")
+                    }
+                }
+
+                val dbNow = nowOverride ?: conn.fetchDbNow()
                 if (expiresAt != null && !expiresAt.isAfter(dbNow)) {
                     return@dbQuery QuestActionResult.fail("계약 만료 시각은 현재 시각 이후여야 합니다.")
                 }
 
-                if (idempotencyKey != null) {
-                    val existing = findContractByIdempotencyTx(conn, idempotencyKey)
-                    if (existing != null) {
-                        if (existing.issuerUuid != issuerUuid) {
-                            return@dbQuery QuestActionResult.fail("다른 발행자가 이미 사용한 멱등키입니다.")
-                        }
-                        return@dbQuery QuestActionResult.ok(existing, "idempotent replay")
-                    }
+                val activeCount = countActiveOpenContractsForIssuerTx(conn, issuerUuid, dbNow)
+                if (activeCount >= MAX_ACTIVE_CONTRACTS_PER_ISSUER) {
+                    return@dbQuery QuestActionResult.fail("발행자당 활성 계약 한도(${MAX_ACTIVE_CONTRACTS_PER_ISSUER}건)에 도달했습니다.")
                 }
 
                 val remaining = SuitEconomyApi.tryDebitLocked(conn, issuerUuid, totalEscrow)
@@ -115,11 +124,11 @@ class QuestContractService(private val db: DatabaseHandle) {
             }
         } catch (ex: Exception) {
             if (idempotencyKey != null && isPostgresUniqueViolation(ex)) {
-                val existing = db.readOnlyJdbc { conn -> findContractByIdempotencyTx(conn, idempotencyKey) }
-                if (existing != null && existing.issuerUuid == issuerUuid) {
+                val existing = db.readOnlyJdbc { conn -> findContractByIdempotencyTx(conn, issuerUuid, idempotencyKey) }
+                if (existing != null) {
                     QuestActionResult.ok(existing, "idempotent replay")
                 } else {
-                    QuestActionResult.fail("다른 발행자가 이미 사용한 멱등키입니다.")
+                    QuestActionResult.fail("멱등키 충돌이 발생했습니다.")
                 }
             } else {
                 throw ex
@@ -137,7 +146,7 @@ class QuestContractService(private val db: DatabaseHandle) {
         SuitEconomyApi.ensureUserRow(conn, claimerUuid)
         SuitEconomyApi.lockUserForNoKeyUpdate(conn, claimerUuid)
 
-        val contract = lockContractForUpdate(conn, contractId)
+        val contract = lockContractForShare(conn, contractId)
             ?: return@dbQuery QuestActionResult.fail("존재하지 않는 퀘스트 계약입니다: $contractId")
         if (contract.status != QuestContractStatus.OPEN) {
             return@dbQuery QuestActionResult.fail("수락할 수 없는 계약 상태입니다 (${contract.status}).")
@@ -199,8 +208,19 @@ class QuestContractService(private val db: DatabaseHandle) {
             SuitEconomyApi.ensureUserRow(conn, claimerUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, claimerUuid)
 
-            val contract = lockContractForUpdate(conn, contractId)
+            // Non-locking pre-read under user lock to avoid FOR SHARE -> FOR UPDATE upgrade deadlocks on completion.
+            val preContract = findContractTx(conn, contractId)
                 ?: return@dbQuery QuestActionResult.fail("존재하지 않는 퀘스트 계약입니다: $contractId")
+            val preClaim = findActiveClaimTx(conn, contractId, claimerUuid)
+                ?: return@dbQuery QuestActionResult.fail("진행 중인 퀘스트 수락 내역이 없습니다.")
+            val remainingNeededPre = (preContract.targetAmount - preClaim.progressAmount).coerceAtLeast(0L)
+            val willSettle = progressDelta >= remainingNeededPre
+
+            val contract = if (willSettle) {
+                lockContractForUpdate(conn, contractId)
+            } else {
+                lockContractForShare(conn, contractId)
+            } ?: return@dbQuery QuestActionResult.fail("존재하지 않는 퀘스트 계약입니다: $contractId")
             if (contract.status != QuestContractStatus.OPEN) {
                 return@dbQuery QuestActionResult.fail("종료된 계약은 정산할 수 없습니다 (${contract.status}).")
             }
@@ -307,7 +327,7 @@ class QuestContractService(private val db: DatabaseHandle) {
         usersToLock.forEach { SuitEconomyApi.ensureUserRow(conn, it) }
         SuitEconomyApi.lockUsersCanonical(conn, usersToLock)
 
-        val contract = lockContractForUpdate(conn, contractId)
+        val contract = lockContractForShare(conn, contractId)
             ?: return@dbQuery QuestActionResult.fail("존재하지 않는 퀘스트 계약입니다: $contractId")
         if (contract.status != QuestContractStatus.OPEN) {
             return@dbQuery QuestActionResult.fail("이미 종료된 계약입니다 (${contract.status}).")
@@ -356,8 +376,17 @@ class QuestContractService(private val db: DatabaseHandle) {
         }
     }
 
-    suspend fun listOpenContracts(): List<QuestContractRecord> = db.readOnlyJdbc { conn ->
-        conn.prepareStatement("SELECT * FROM quest_contracts WHERE status = 'OPEN' ORDER BY created_at ASC").use { stmt ->
+    suspend fun listOpenContracts(limit: Int = DEFAULT_OPEN_CONTRACT_LIMIT): List<QuestContractRecord> = db.readOnlyJdbc { conn ->
+        val safeLimit = limit.coerceIn(1, MAX_OPEN_CONTRACT_LIMIT)
+        conn.prepareStatement(
+            """
+            SELECT * FROM quest_contracts
+            WHERE status = 'OPEN' AND (expires_at IS NULL OR expires_at > NOW())
+            ORDER BY created_at ASC
+            LIMIT ?
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setInt(1, safeLimit)
             stmt.executeQuery().use { rs ->
                 val out = mutableListOf<QuestContractRecord>()
                 while (rs.next()) out.add(rs.toContractRecord())
@@ -372,9 +401,25 @@ class QuestContractService(private val db: DatabaseHandle) {
             stmt.executeQuery().use { rs -> if (rs.next()) rs.toContractRecord() else null }
         }
 
-    private fun findContractByIdempotencyTx(conn: Connection, key: UUID): QuestContractRecord? =
-        conn.prepareStatement("SELECT * FROM quest_contracts WHERE idempotency_key = ?").use { stmt ->
-            stmt.setObject(1, key)
+    private fun findContractByIdempotencyTx(conn: Connection, issuerUuid: UUID, key: UUID): QuestContractRecord? =
+        conn.prepareStatement("SELECT * FROM quest_contracts WHERE issuer_uuid = ? AND idempotency_key = ?").use { stmt ->
+            stmt.setObject(1, issuerUuid)
+            stmt.setObject(2, key)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.toContractRecord() else null }
+        }
+
+    private fun countActiveOpenContractsForIssuerTx(conn: Connection, issuerUuid: UUID, now: Instant): Int =
+        conn.prepareStatement(
+            "SELECT COUNT(*) FROM quest_contracts WHERE issuer_uuid = ? AND status = 'OPEN' AND (expires_at IS NULL OR expires_at > ?)"
+        ).use { stmt ->
+            stmt.setObject(1, issuerUuid)
+            stmt.setTimestamp(2, Timestamp.from(now))
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+        }
+
+    private fun lockContractForShare(conn: Connection, contractId: UUID): QuestContractRecord? =
+        conn.prepareStatement("SELECT * FROM quest_contracts WHERE contract_id = ? FOR SHARE").use { stmt ->
+            stmt.setObject(1, contractId)
             stmt.executeQuery().use { rs -> if (rs.next()) rs.toContractRecord() else null }
         }
 

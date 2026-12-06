@@ -14,10 +14,18 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.event.SuitEventBus
+import prd.minecraft.suit.core.module.CapabilityRegistry
+import prd.minecraft.suit.core.module.SuitModuleContext
+import prd.minecraft.suit.core.module.SuitModuleRegistry
+import prd.minecraft.suit.core.registry.SuitContentRegistry
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
+import prd.minecraft.suit.database.jdbcConnection
 import prd.minecraft.suit.social.SocialModule
+import prd.minecraft.suit.social.SocialRuntime
 import prd.minecraft.suit.social.SocialService
 import prd.minecraft.suit.social.SocialSnapshotCache
 import prd.minecraft.suit.vessel.VesselClass
@@ -25,8 +33,10 @@ import prd.minecraft.suit.vessel.VesselCoreModule
 import prd.minecraft.suit.vessel.VesselOwnerType
 import prd.minecraft.suit.vessel.VesselService
 import prd.minecraft.suit.zone.ZoneBounds
+import prd.minecraft.suit.zone.ZoneModuleBootstrap
 import prd.minecraft.suit.zone.ZoneOperationalState
 import prd.minecraft.suit.zone.ZoneProtectionModule
+import prd.minecraft.suit.zone.ZoneRuntime
 import prd.minecraft.suit.zone.ZoneService
 import prd.minecraft.suit.zone.ZoneSnapshotCache
 import prd.minecraft.suit.zone.ZoneStateReason
@@ -248,5 +258,224 @@ class GuildShipDuelPostgresConcurrencyIntegrationTest {
         // Challenger has only completed duels and no active ship -> disband succeeds without 23503!
         val disbanded = guardedSocial.disbandGuild(challengerLeader, challengerGuild.guildId)
         assertTrue(disbanded.success, "Disbanding guild with historical duel contracts must succeed (AUD-19): ${disbanded.message}")
+    }
+
+    @Test
+    fun `INV-SOC-001 INV-ZONE-004 real SocialRuntime disband runs guild-ships guard before zone-protection without 23503 or duel cascade wipe`() = runBlocking {
+        val database = db!!
+        val previousVerifier = ZoneRuntime.duelVerifier
+        val ctx = object : SuitModuleContext {
+            override val registry: SuitModuleRegistry = SuitModuleRegistry()
+            override val capabilities: CapabilityRegistry = CapabilityRegistry()
+            override val events: SuitEventBus = SuitEventBus { SuitCoreRuntime.ioScope }
+            override val content: SuitContentRegistry = SuitContentRegistry()
+        }
+        ZoneModuleBootstrap().onInitialize(ctx)
+        GuildShipsModuleBootstrap().onInitialize(ctx)
+
+        try {
+            val runtimeSocial = SocialRuntime.createService(database)
+
+            // Case 1: Guild with an ACTIVE registered guild ship -> rejected cleanly by suit-guild-ships
+            // BEFORE zone-protection runs `DELETE FROM zones` (zero uncaught 23503 FK violation).
+            val shipLeader = UUID.randomUUID()
+            users.upsertOnJoin(shipLeader, "GuardShipLead")
+            val shipGuild = requireNotNull(social.createGuild(shipLeader, "ShipGuardFleet", "SGF").data)
+            val shipZone = requireNotNull(
+                zone.createRootZone(
+                    actorUuid = shipLeader,
+                    isAdmin = false,
+                    rawZoneKey = "disband_guard_ship_zone",
+                    rawDisplayName = "Disband Guard Ship",
+                    zoneType = ZoneType.GUILD_SHIP,
+                    dimensionId = "minecraft:overworld",
+                    bounds = ZoneBounds.Aabb3D(8500, 60, 8500, 8564, 140, 8564),
+                    ownerGuildId = shipGuild.guildId
+                ).data
+            )
+            val shipVessel = requireNotNull(
+                vessel.registerVessel(
+                    vesselClass = VesselClass.GUILD_SHIP,
+                    ownerType = VesselOwnerType.GUILD,
+                    ownerId = shipGuild.guildId,
+                    displayName = "HMS Guard",
+                    zoneId = shipZone.zoneId
+                ).data
+            )
+            val shipReg = guildShips.registerGuildShip(
+                actorUuid = shipLeader,
+                shipUuid = shipVessel.vesselUuid,
+                guildId = shipGuild.guildId,
+                zoneId = shipZone.zoneId,
+                shipName = "HMS Guard"
+            )
+            assertTrue(shipReg.success, shipReg.message)
+
+            val disbandActiveShip = runtimeSocial.disbandGuild(shipLeader, shipGuild.guildId)
+            assertFalse(disbandActiveShip.success, "Disband with active ship must fail cleanly without 23503")
+            assertTrue(
+                disbandActiveShip.message.contains("함선"),
+                "Expected guild-ships guard rejection before zone cleanup, got: ${disbandActiveShip.message}"
+            )
+            assertTrue(
+                database.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT 1 FROM zones WHERE zone_id = ?").use { st ->
+                        st.setObject(1, shipZone.zoneId)
+                        st.executeQuery().use { it.next() }
+                    }
+                },
+                "Ship zone must remain intact after rejected disband"
+            )
+
+            // Case 2: Guild owning a GUILD_OUTPOST (SAFE_HARBOR, no guild_ship_registry row) with a live ACTIVE duel
+            // -> rejected cleanly BEFORE zone-protection runs `DELETE FROM zones` (zero V2 ON DELETE CASCADE duel wipe).
+            val outpostDefLeader = UUID.randomUUID()
+            val outpostChlLeader = UUID.randomUUID()
+            users.upsertOnJoin(outpostDefLeader, "OutpostDefL")
+            users.upsertOnJoin(outpostChlLeader, "OutpostChlL")
+            val outpostDefGuild = requireNotNull(social.createGuild(outpostDefLeader, "OutpostDef", "OPD").data)
+            val outpostChlGuild = requireNotNull(social.createGuild(outpostChlLeader, "OutpostChl", "OPC").data)
+            val outpostZone = requireNotNull(
+                zone.createRootZone(
+                    actorUuid = outpostDefLeader,
+                    isAdmin = false,
+                    rawZoneKey = "disband_guard_outpost_zone",
+                    rawDisplayName = "Disband Guard Outpost",
+                    zoneType = ZoneType.GUILD_OUTPOST,
+                    dimensionId = "minecraft:overworld",
+                    bounds = ZoneBounds.Aabb3D(8700, 60, 8700, 8764, 140, 8764),
+                    ownerGuildId = outpostDefGuild.guildId
+                ).data
+            )
+            val proposed = guildShips.proposeDuel(
+                proposerUuid = outpostChlLeader,
+                challengerGuildId = outpostChlGuild.guildId,
+                defenderGuildId = outpostDefGuild.guildId,
+                targetZoneId = outpostZone.zoneId,
+                duration = Duration.ofMinutes(30)
+            )
+            assertTrue(proposed.success, proposed.message)
+            val duelId = proposed.data!!.duelId
+            val accepted = guildShips.acceptDuel(outpostDefLeader, duelId)
+            assertTrue(accepted.success, accepted.message)
+
+            val disbandDefWithDuel = runtimeSocial.disbandGuild(outpostDefLeader, outpostDefGuild.guildId)
+            assertFalse(disbandDefWithDuel.success, "Defender disband during live ACTIVE duel must be rejected")
+            assertTrue(
+                disbandDefWithDuel.message.contains("결투"),
+                "Expected guild-ships live-duel rejection before zone deletion, got: ${disbandDefWithDuel.message}"
+            )
+            val duelStatusAfterAttempt = database.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT status FROM guild_ship_duel_contracts WHERE duel_id = ?").use { st ->
+                    st.setObject(1, duelId)
+                    st.executeQuery().use { rs -> if (rs.next()) rs.getString("status") else null }
+                }
+            }
+            assertEquals("ACTIVE", duelStatusAfterAttempt, "Live ACTIVE duel must not be wiped by zone ON DELETE CASCADE")
+            assertTrue(
+                database.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT 1 FROM zones WHERE zone_id = ?").use { st ->
+                        st.setObject(1, outpostZone.zoneId)
+                        st.executeQuery().use { it.next() }
+                    }
+                },
+                "Outpost zone must remain intact after rejected disband"
+            )
+
+            // Challenger also blocked while duel is live; once completed, both guilds disband cleanly.
+            assertFalse(runtimeSocial.disbandGuild(outpostChlLeader, outpostChlGuild.guildId).success)
+            assertTrue(guildShips.completeDuel(outpostDefLeader, duelId).success)
+            assertTrue(runtimeSocial.disbandGuild(outpostDefLeader, outpostDefGuild.guildId).success)
+            assertTrue(runtimeSocial.disbandGuild(outpostChlLeader, outpostChlGuild.guildId).success)
+
+            // Case 3: Once ship is DISABLED, priority-0 guard deletes the DISABLED row BEFORE zone-protection deletes zones.
+            database.dbQuery {
+                val conn = jdbcConnection()
+                conn.prepareStatement("UPDATE guild_ship_registry SET status = 'DISABLED' WHERE ship_uuid = ?").use { st ->
+                    st.setObject(1, shipVessel.vesselUuid)
+                    st.executeUpdate()
+                }
+            }
+            val disbandDisabledShip = runtimeSocial.disbandGuild(shipLeader, shipGuild.guildId)
+            assertTrue(
+                disbandDisabledShip.success,
+                "Disbanding after disabling ship must succeed without 23503: ${disbandDisabledShip.message}"
+            )
+        } finally {
+            SocialRuntime.unregisterGuildDisbandHooks(GuildShipsModule.MODULE_ID)
+            ZoneRuntime.duelVerifier = previousVerifier
+        }
+    }
+
+    @Test
+    fun `disableGuildShip, coalesced refreshFromDatabase, and pruneMissingZones behave cleanly`() = runBlocking {
+        assumeTrue(db != null, "SUIT_TEST_DB_* must be set for PostgreSQL concurrency verification")
+        val verifier = GuildShipDuelVerifier()
+        val testZone = ZoneService(db!!, ZoneSnapshotCache(), duelVerifier = verifier)
+        val testGuildShips = GuildShipService(db!!, verifier)
+
+        val leader = UUID.randomUUID()
+        val outsider = UUID.randomUUID()
+        users.upsertOnJoin(leader, "ShipLeader")
+        users.upsertOnJoin(outsider, "Outsider")
+        val guild = requireNotNull(social.createGuild(leader, "FleetGuild_${UUID.randomUUID().toString().take(6)}", "FLT").data)
+        val shipZone = requireNotNull(
+            testZone.createRootZone(
+                actorUuid = leader,
+                isAdmin = true,
+                rawZoneKey = "fleet-ship-${UUID.randomUUID().toString().take(8)}",
+                rawDisplayName = "Fleet Ship",
+                zoneType = ZoneType.GUILD_SHIP,
+                dimensionId = "minecraft:overworld",
+                bounds = ZoneBounds.Aabb3D(0, 60, 0, 16, 80, 16),
+                ownerGuildId = guild.guildId
+            ).data
+        )
+        val shipVessel = requireNotNull(
+            vessel.registerVessel(
+                vesselClass = VesselClass.GUILD_SHIP,
+                ownerType = VesselOwnerType.GUILD,
+                ownerId = guild.guildId,
+                displayName = "Destroyer",
+                zoneId = shipZone.zoneId
+            ).data
+        )
+        assertTrue(testGuildShips.registerGuildShip(leader, shipVessel.vesselUuid, guild.guildId, shipZone.zoneId, "Destroyer").success)
+
+        // Outsider cannot disable
+        assertFalse(testGuildShips.disableGuildShip(outsider, shipVessel.vesselUuid).success)
+        // Leader can disable, and repeat is idempotent
+        val disabled = testGuildShips.disableGuildShip(leader, shipVessel.vesselUuid)
+        assertTrue(disabled.success, disabled.message)
+        assertEquals(GuildShipStatus.DISABLED, disabled.data!!.status)
+        assertTrue(testGuildShips.disableGuildShip(leader, shipVessel.vesselUuid).success)
+
+        // Coalesced refreshFromDatabase & pruneMissingZones
+        val defenderGuild = requireNotNull(social.createGuild(outsider, "TargetGuild_${UUID.randomUUID().toString().take(6)}", "TGT").data)
+        val duelZone = requireNotNull(
+            testZone.createRootZone(
+                actorUuid = outsider,
+                isAdmin = true,
+                rawZoneKey = "duel-ship-${UUID.randomUUID().toString().take(8)}",
+                rawDisplayName = "Duel Ship",
+                zoneType = ZoneType.GUILD_SHIP,
+                dimensionId = "minecraft:overworld",
+                bounds = ZoneBounds.Aabb3D(50, 60, 50, 66, 80, 66),
+                ownerGuildId = defenderGuild.guildId
+            ).data
+        )
+        val proposed = requireNotNull(testGuildShips.proposeDuel(leader, guild.guildId, defenderGuild.guildId, duelZone.zoneId).data)
+        val accepted = requireNotNull(testGuildShips.acceptDuel(outsider, proposed.duelId).data)
+        assertTrue(verifier.isMutualDuelAuthorized(duelZone.zoneId, outsider, accepted.startsAt!!.plusSeconds(1)))
+
+        // Concurrent refreshFromDatabase calls coalesce cleanly
+        coroutineScope {
+            (1..6).map { async(Dispatchers.IO) { verifier.refreshFromDatabase(db!!) } }.awaitAll()
+        }
+        assertTrue(verifier.isMutualDuelAuthorized(duelZone.zoneId, outsider, accepted.startsAt!!.plusSeconds(1)))
+
+        // Deleting zone prunes duel window
+        verifier.pruneMissingZones(emptySet())
+        assertFalse(verifier.isMutualDuelAuthorized(duelZone.zoneId, outsider, accepted.startsAt!!.plusSeconds(1)))
     }
 }

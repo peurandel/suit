@@ -58,6 +58,9 @@ object SuitUtilityController {
     /** Thermal cutting buffer bonus multiplier against active Protoss Plasma Shields (`SHIELD_ENGAGED`). */
     const val MINING_LASER_SHIELD_BONUS_MULTIPLIER: Double = 1.5
 
+    /** Maximum block destroy speed (hardness) breakable by `muzzle_mining_laser` (allows ores/ancient debris, blocks obsidian/reinforced deepslate). */
+    const val MINING_LASER_MAX_HARDNESS: Float = 30.0f
+
     val ALL_UTILITY_BEHAVIORS: Set<String> = setOf(
         BEHAVIOR_UTILITY_MINING_LASER,
         BEHAVIOR_UTILITY_ORE_SCANNER,
@@ -135,7 +138,21 @@ object SuitUtilityController {
         if (!act.allowed) {
             return OreScanResult(false, act.nextState, rejectionReason = act.rejectionReason?.name)
         }
-        val radiusSq = part.effectRadius * part.effectRadius
+        val (counts, nearest) = summarizeOreScan(originX, originY, originZ, part.effectRadius, candidates)
+        return OreScanResult(true, act.nextState, countsByOre = counts, nearestOre = nearest)
+    }
+
+    /**
+     * Pure ore scan aggregation helper (shared with `SuitWeaponController` to avoid duplicate `advanceState` calls).
+     */
+    fun summarizeOreScan(
+        originX: Int,
+        originY: Int,
+        originZ: Int,
+        radius: Double,
+        candidates: List<OreScanSample>
+    ): Pair<Map<String, Int>, OreScanSample?> {
+        val radiusSq = radius * radius
         val inRange = candidates.filter { s ->
             val dx = (s.x - originX).toDouble()
             val dy = (s.y - originY).toDouble()
@@ -149,7 +166,7 @@ object SuitUtilityController {
             val dz = (s.z - originZ).toDouble()
             sqrt(dx * dx + dy * dy + dz * dz)
         }
-        return OreScanResult(true, act.nextState, countsByOre = counts, nearestOre = nearest)
+        return counts to nearest
     }
 
     fun executePrecisionHover(
@@ -224,8 +241,16 @@ object SuitUtilityController {
         if (!act.allowed) {
             return RepairBeamResult(false, act.nextState, rejectionReason = act.rejectionReason?.name)
         }
-        val repairPower = part.effectAmplifier.coerceAtLeast(1)
-        val restored = minOf(currentTargetDamage, repairPower)
+        val restored = computeRepairAmount(part, currentTargetDamage)
         return RepairBeamResult(true, act.nextState, durabilityRestored = restored)
+    }
+
+    /**
+     * Pure durability restore helper (shared with `SuitWeaponController` to avoid duplicate `advanceState` calls).
+     */
+    fun computeRepairAmount(part: SuitPartDefinition, currentTargetDamage: Int): Int {
+        if (currentTargetDamage <= 0) return 0
+        val repairPower = part.effectAmplifier.coerceAtLeast(1)
+        return minOf(currentTargetDamage, repairPower)
     }
 }

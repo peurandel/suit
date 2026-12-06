@@ -273,6 +273,11 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
                 val displayName = reservation.displayName?.takeIf { it.isNotBlank() }
                     ?: "커스텀 슈트 [$coreName·$armorName]"
                 val projectionItemId = armorPart?.projectionItemId ?: "minecraft:netherite_chestplate"
+                val resolvedNano = if (loadout.resolvePart(loadout.corePartId)?.usesNanoparticles == true) {
+                    SuitNanoparticleState()
+                } else {
+                    null
+                }
                 return SuitCarrierData(
                     identity = SuitCarrierIdentity(
                         suitUuid = reservation.suitUuid,
@@ -289,7 +294,8 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
                     armorSnapshot = armorSnapshot,
                     deploymentMode = reservation.deploymentMode,
                     sealed = reservation.sealed,
-                    tuningCount = reservation.tuningCount
+                    tuningCount = reservation.tuningCount,
+                    nanoState = resolvedNano
                 )
             }
 

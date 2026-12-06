@@ -87,7 +87,7 @@ internal object ZoneEnforcementTicker {
                 now = now,
                 wasAlreadyInsideZoneId = ZoneEnforcementController.lastPrimaryZoneId[uuid]
             )
-            when (entry) {
+            val primaryZone = when (entry) {
                 is EntryDecision.Allow -> {
                     ZoneEnforcementController.lastSafePos[uuid] = ZoneEnforcementController.SafePos(dimId, player.x, player.y, player.z)
                     ZoneEnforcementController.trespassTrackers.remove(uuid)
@@ -106,25 +106,30 @@ internal object ZoneEnforcementTicker {
                             )
                         }
                     }
+                    zone
                 }
                 is EntryDecision.DenyCombatTag -> {
                     pushBackOrEvict(server, player, entry.zone, "전투 태그 활성 중에는 [${entry.zone.displayName}] 안전구역에 진입할 수 없습니다!")
                     continue
                 }
                 is EntryDecision.DenyBanned -> {
-                    handleUnauthorizedPresence(server, player, entry.zone, "출입 금지: ${entry.reason}", monoNowMs, isBanned = true)
-                    continue
+                    if (handleUnauthorizedPresence(server, player, entry.zone, "출입 금지: ${entry.reason}", monoNowMs, isBanned = true)) {
+                        continue
+                    }
+                    entry.zone
                 }
                 is EntryDecision.DenyUnauthorized -> {
-                    handleUnauthorizedPresence(server, player, entry.zone, "[${entry.zone.displayName}] 승선권/출입 권한이 없는 구역입니다.", monoNowMs, isBanned = false)
-                    continue
+                    if (handleUnauthorizedPresence(server, player, entry.zone, "[${entry.zone.displayName}] 승선권/출입 권한이 없는 구역입니다.", monoNowMs, isBanned = false)) {
+                        continue
+                    }
+                    entry.zone
                 }
             }
 
             // Graceful Disarm Suit Policy enforcement via optional ZoneSuitEnforcementHook capability (ADR-016/017, INV-MOD-001)
             val suitHook = SuitCoreRuntime.capabilities.getCapability<ZoneSuitEnforcementHook>()
             if (suitHook != null) {
-                val suitPolicy = evaluator.evaluateSuitPolicyForZone(uuid, entry.primaryZone, snapshot, isAdmin, now)
+                val suitPolicy = evaluator.evaluateSuitPolicyForZone(uuid, primaryZone, snapshot, isAdmin, now)
                 if (!suitPolicy.combatModeAllowed && suitHook.isInCombatMode(uuid)) {
                     suitHook.exitCombatMode(player, notify = false)
                     ZoneEnforcementController.warnPlayer(player, "[${suitPolicy.primaryZone?.displayName ?: "Zone"}] 무장 해제 구역: 전투 모드가 안전하게 종료되었습니다.")
@@ -154,7 +159,7 @@ internal object ZoneEnforcementTicker {
         message: String,
         nowMs: Long,
         isBanned: Boolean = false
-    ) {
+    ): Boolean {
         val uuid = player.uuid
         val safe = ZoneEnforcementController.lastSafePos[uuid]
         val dimId = player.level().dimension().identifier().toString()
@@ -164,12 +169,12 @@ internal object ZoneEnforcementTicker {
             if (player.isPassenger) player.stopRiding()
             player.teleportTo(safe.x, safe.y, safe.z)
             ZoneEnforcementController.warnPlayer(player, message)
-            return
+            return true
         }
 
         // Already inside the zone (e.g., lease expired, newly banned, or logged in inside): run grace countdown!
         // Audit M-15: NEVER skip eviction for DenyBanned even when trespassPolicy == ALLOW_PASS!
-        if (ZoneEnforcementController.shouldSkipEvictionOnTrespassPolicy(zone.trespassPolicy, isBanned)) return
+        if (ZoneEnforcementController.shouldSkipEvictionOnTrespassPolicy(zone.trespassPolicy, isBanned)) return false
         val effectivePolicy = if (isBanned && zone.trespassPolicy == TrespassPolicy.ALLOW_PASS) {
             TrespassPolicy.EVICT_TO_POINT
         } else {
@@ -188,7 +193,7 @@ internal object ZoneEnforcementTicker {
             player.sendOverlayMessage(
                 Component.literal("[경고] $message (${sec}초 후 $actionText)").withStyle(ChatFormatting.RED)
             )
-            return
+            return false
         }
 
         when (effectivePolicy) {
@@ -203,6 +208,7 @@ internal object ZoneEnforcementTicker {
                 } else {
                     pushBackOrEvict(server, player, zone, message)
                 }
+                return true
             }
             TrespassPolicy.MARK_TRESPASSER -> {
                 if (ZoneEnforcementController.markedTrespassers.put(uuid, zone.zoneId) != zone.zoneId) {
@@ -214,8 +220,9 @@ internal object ZoneEnforcementTicker {
                 player.sendOverlayMessage(
                     Component.literal("[TRESPASSER] [${zone.displayName}] 방어측 교전 허용 상태").withStyle(ChatFormatting.DARK_RED)
                 )
+                return false
             }
-            TrespassPolicy.ALLOW_PASS -> Unit
+            TrespassPolicy.ALLOW_PASS -> return false
         }
     }
 
@@ -442,6 +449,7 @@ internal object ZoneEnforcementTicker {
                 try {
                     // O-09: Persist all dirty shield HP checkpoints in a single batched PostgreSQL transaction.
                     svc.persistShieldHpCheckpointsBatch(dirty)
+                    ZoneRuntime.shieldCombatEngine.markCheckpointsPersisted(dirty)
                 } catch (ex: CancellationException) {
                     ZoneRuntime.shieldCombatEngine.restoreDirtyCheckpoints(dirty)
                     throw ex

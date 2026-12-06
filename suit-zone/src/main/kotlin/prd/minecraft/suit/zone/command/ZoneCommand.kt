@@ -16,6 +16,7 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.command.CommandCooldownThrottle
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.social.SocialRuntime
 import prd.minecraft.suit.thread.ServerSessionGuard
@@ -44,6 +45,8 @@ import java.util.UUID
  * and `INV-THR-002`/`INV-THR-003` (`ServerSessionGuard` validated server-thread feedback).
  */
 object ZoneCommand {
+    internal val cooldown = CommandCooldownThrottle(cooldownMs = 1_000L)
+
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         val root = Commands.literal("zone")
             .then(Commands.literal("info").executes { ctx -> handleInfo(ctx.source) })
@@ -1054,6 +1057,10 @@ object ZoneCommand {
     ): Int {
         if (SuitCoreRuntime.isShuttingDown) {
             return failSync(player, "서버가 종료 중이어서 구역 변경을 처리할 수 없습니다.")
+        }
+        val remainingMs = cooldown.tryAcquire(player.uuid)
+        if (remainingMs > 0L) {
+            return failSync(player, "잠시 후 다시 시도하세요. (${(remainingMs + 999L) / 1000L}초 대기)")
         }
         SuitCoreRuntime.ioScope.launch {
             val res = try {

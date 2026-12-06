@@ -119,49 +119,18 @@ internal object BazaarOrderFlow {
 
         SuitCoreRuntime.ioScope.launch {
             try {
-                val activeItem = try {
-                    BazaarReadGuard.isActiveItemCached(service, itemId)
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    SuitCoreRuntime.logger.error("Failed active-item precheck for placeSellOrder {} ({})", playerUuid, itemId, ex)
-                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                        player.sendSystemMessage(Component.literal("[Bazaar] 품목 검증 중 오류가 발생했습니다. 잠시 후 다시 시도하세요."))
-                        onComplete()
-                    }
-                    return@launch
-                }
-                if (!activeItem) {
-                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                        player.sendSystemMessage(Component.literal("[Bazaar] 바자에 등록되지 않았거나 비활성화된 품목입니다: $itemId"))
-                        onComplete()
-                    }
-                    return@launch
-                }
-
-                // BUG-05: Structured await on server thread guarantees top-level finally always releases inFlightPlayers.
-                val (validSession, removed) = BazaarCoordinator.awaitOnValidatedSession(
-                    server = server,
-                    playerUuid = playerUuid,
-                    expectedPlayer = player,
-                    onValidSession = { activePlayer ->
-                        if (SuitCoreRuntime.isShuttingDown) {
-                            activePlayer.sendSystemMessage(Component.literal("[Bazaar] 서버 종료 중이므로 매도 주문을 등록할 수 없습니다."))
-                            false
-                        } else if (!InventoryDelivery.removeExact(activePlayer.inventory, template, quantity)) {
-                            val owned = InventoryDelivery.countMatching(activePlayer.inventory, template)
-                            activePlayer.sendSystemMessage(
-                                Component.literal("[Bazaar] 인벤토리에 아이템이 부족합니다. (요청: ${quantity}개, 보유: ${owned}개)")
-                            )
-                            onComplete()
-                            false
-                        } else {
-                            true
-                        }
-                    },
-                    onInvalidSession = { false }
-                )
-                if (!validSession || !removed) {
+                if (!BazaarCoordinator.prepareSellInventoryRemoval(
+                        server = server,
+                        service = service,
+                        player = player,
+                        playerUuid = playerUuid,
+                        itemId = itemId,
+                        template = template,
+                        quantity = quantity,
+                        actionLabel = "매도 주문 등록",
+                        onComplete = onComplete
+                    )
+                ) {
                     return@launch
                 }
 
@@ -188,63 +157,33 @@ internal object BazaarOrderFlow {
                     throw ex
                 } catch (ex: Exception) {
                     // C-04: Never blindly refund on ambiguous DB/JDBC exceptions — probe PostgreSQL by idempotencyKey first!
-                    when (val probe = BazaarCoordinator.probeSellErrorOutcome(service, playerUuid, idempotencyKey)) {
-                        is BazaarCoordinator.SellErrorProbeOutcome.AlreadyCommitted -> {
-                            val committed = probe.committed
-                            SuitCoreRuntime.logger.warn(
-                                "placeSellOrder threw post-commit exception for {} ({}, key={}); DB commit confirmed (orderId={}) — suppressing duplicate refund",
-                                playerUuid, itemId, idempotencyKey, committed.orderId, ex
-                            )
-                            BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                                player.sendSystemMessage(
-                                    Component.literal(
-                                        "[Bazaar] 매도 주문 #${committed.orderId ?: "-"} 이(가) DB에 정상 등록되었습니다: $itemId ${quantity}개 @ ${unitPrice} 코인"
-                                    )
+                    BazaarCoordinator.handleSellCommitException(
+                        server = server,
+                        service = service,
+                        player = player,
+                        playerUuid = playerUuid,
+                        itemId = itemId,
+                        template = template,
+                        quantity = quantity,
+                        idempotencyKey = idempotencyKey,
+                        fallbackReason = SettlementReason.CANCEL_SELL_RETURN,
+                        opName = "placeSellOrder",
+                        failurePrefix = "매도 주문 등록 실패",
+                        indeterminateMessage = "데이터베이스 연결 불안정으로 매도 주문 등록 결과를 확인할 수 없습니다. 중복 방지를 위해 자동 환불을 보류했으니 관리자에게 문의하세요.",
+                        ex = ex,
+                        onComplete = onComplete
+                    ) { committed ->
+                        SuitCoreRuntime.logger.warn(
+                            "placeSellOrder threw post-commit exception for {} ({}, key={}); DB commit confirmed (orderId={}) — suppressing duplicate refund",
+                            playerUuid, itemId, idempotencyKey, committed.orderId, ex
+                        )
+                        BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
+                            player.sendSystemMessage(
+                                Component.literal(
+                                    "[Bazaar] 매도 주문 #${committed.orderId ?: "-"} 이(가) DB에 정상 등록되었습니다: $itemId ${quantity}개 @ ${unitPrice} 코인"
                                 )
-                                onComplete()
-                            }
-                        }
-                        BazaarCoordinator.SellErrorProbeOutcome.ConfirmedRolledBack -> {
-                            SuitCoreRuntime.logger.error(
-                                "placeSellOrder failed and confirmed rolled back for {} ({}, key={}); safely returning {} items",
-                                playerUuid, itemId, idempotencyKey, quantity, ex
                             )
-                            BazaarSettlementDelivery.deliverOrFallback(
-                                server = server,
-                                service = service,
-                                player = player,
-                                playerUuid = playerUuid,
-                                itemId = itemId,
-                                template = template,
-                                quantity = quantity,
-                                fallbackReason = SettlementReason.CANCEL_SELL_RETURN,
-                                orderId = null,
-                                tradeId = null
-                            ) { _, remainder, fallbackSaved ->
-                                val suffix = when {
-                                    remainder <= 0 -> ""
-                                    fallbackSaved -> " (정산함에 ${remainder}개 보관)"
-                                    else -> " (경고: 미반환 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
-                                }
-                                player.sendSystemMessage(
-                                    Component.literal("[Bazaar] 매도 주문 등록 실패(${BazaarCoordinator.formatSafeOrderError(ex)}): 아이템을 반환했습니다.$suffix")
-                                )
-                                onComplete()
-                            }
-                        }
-                        is BazaarCoordinator.SellErrorProbeOutcome.IndeterminateDbUnreachable -> {
-                            SuitCoreRuntime.logger.error(
-                                "CRITICAL: placeSellOrder failed with indeterminate commit state (DB unreachable on probe) for {} (itemId={}, qty={}, unitPrice={}, key={}) — manual audit required; auto-refund suppressed to prevent duplication",
-                                playerUuid, itemId, quantity, unitPrice, idempotencyKey, probe.probeError
-                            )
-                            BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                                player.sendSystemMessage(
-                                    Component.literal(
-                                        "[Bazaar] 데이터베이스 연결 불안정으로 매도 주문 등록 결과를 확인할 수 없습니다. 중복 방지를 위해 자동 환불을 보류했으니 관리자에게 문의하세요. (추적키: ${idempotencyKey.toString().take(8)})"
-                                    )
-                                )
-                                onComplete()
-                            }
+                            onComplete()
                         }
                     }
                 }

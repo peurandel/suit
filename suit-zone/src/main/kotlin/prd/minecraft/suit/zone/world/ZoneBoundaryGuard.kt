@@ -4,6 +4,7 @@ import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.network.chat.Component
+import net.minecraft.resources.ResourceKey
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.Container
@@ -38,6 +39,7 @@ import prd.minecraft.suit.zone.ZoneRuntime
 import prd.minecraft.suit.zone.ZoneShieldDamageKind
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pure deterministic click & expiry filter enforcing `WITHDRAW_ONLY` container access during
@@ -98,6 +100,11 @@ object ZoneWithdrawOnlyGuard {
  * Static Mixin bridge for `:zone-protection` physical boundary & container guards (`INV-ZONE-001`, `INV-ZONE-005`).
  */
 object ZoneBoundaryGuard {
+    private val dimIdCache = ConcurrentHashMap<ResourceKey<Level>, String>()
+
+    internal fun dimId(level: Level): String =
+        dimIdCache.computeIfAbsent(level.dimension()) { it.identifier().toString() }
+
     fun connectedDoubleChestPartner(level: Level, pos: BlockPos): BlockPos? {
         val state = level.getBlockState(pos)
         if (state.hasProperty(ChestBlock.TYPE) && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
@@ -267,12 +274,41 @@ object ZoneBoundaryGuard {
 
     fun allowSpongeAbsorb(level: Level, spongePos: BlockPos): Boolean {
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = dimId(level)
         val sx = spongePos.x + 0.5
         val sy = spongePos.y + 0.5
         val sz = spongePos.z + 0.5
-        val r = 6.0
-        val offsets = doubleArrayOf(-r, 0.0, r)
+        val r = 6
+        val minBx = spongePos.x - r
+        val maxBx = spongePos.x + r
+        val minBy = spongePos.y - r
+        val maxBy = spongePos.y + r
+        val minBz = spongePos.z - r
+        val maxBz = spongePos.z + r
+        val snapshot = ZoneRuntime.snapshotCache.snapshot()
+        val dimZones = snapshot.dimensionZonesByDim[dimId].orEmpty()
+        for (zone in dimZones) {
+            val b = zone.bounds
+            if (b.maxBlockX < minBx || b.minBlockX > maxBx ||
+                b.maxBlockY < minBy || b.minBlockY > maxBy ||
+                b.maxBlockZ < minBz || b.minBlockZ > maxBz
+            ) {
+                continue
+            }
+            val cx = sx.coerceIn(b.minBlockX + 0.5, b.maxBlockX + 0.5)
+            val cy = sy.coerceIn(b.minBlockY + 0.5, b.maxBlockY + 0.5)
+            val cz = sz.coerceIn(b.minBlockZ + 0.5, b.maxBlockZ + 0.5)
+            if (!ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
+                    dimId,
+                    sx, sy, sz,
+                    cx, cy, cz,
+                    BoundaryActionKind.FLUID_FLOW
+                ).allowed
+            ) {
+                return false
+            }
+        }
+        val offsets = doubleArrayOf(-r.toDouble(), 0.0, r.toDouble())
         for (dx in offsets) {
             for (dy in offsets) {
                 for (dz in offsets) {
@@ -301,7 +337,7 @@ object ZoneBoundaryGuard {
 
     fun allowHopperTransfer(level: Level, fromPos: BlockPos, toPos: BlockPos): Boolean {
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = dimId(level)
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
         val virtualFallback = ZoneRuntime.snapshotCache.currentVirtualMothership()
         // O-08: Fast-path wilderness hoppers before calling level.getBlockState() for double-chest partners!
@@ -339,8 +375,8 @@ object ZoneBoundaryGuard {
 
     fun allowHopperSuck(level: Level, hopper: Hopper): Boolean {
         if (level.isClientSide) return true
+        val dimId = dimId(level)
         if (hopper is MinecartHopper) {
-            val dimId = level.dimension().identifier().toString()
             val hx = hopper.levelX
             val hy = hopper.levelY
             val hz = hopper.levelZ
