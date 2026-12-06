@@ -451,6 +451,23 @@ object SuitWeaponController {
                 return false
             }
         }
+        if (behavior == BEHAVIOR_RAYCAST_RAIL || behavior == BEHAVIOR_RAYCAST_ROTARY) {
+            val requireBelt = prd.minecraft.suit.config.DynamicParameterRegistry.snapshot()
+                .rawValueOrNull("combat.exosuit_require_belt_ammo")
+                ?.equals("true", ignoreCase = true) == true
+            if (requireBelt) {
+                val weaponKey = if (behavior == BEHAVIOR_RAYCAST_RAIL) "rail_lance_mk1" else "exosuit_rotary_mk1"
+                val wDef = prd.minecraft.suit.combat.CombatRuntime.definitionRegistry.weapon(weaponKey)
+                val port = prd.minecraft.suit.combat.PlayerInventoryAmmoPort(player.inventory)
+                val hasAmmo = wDef?.effectiveCompatibleAmmo()?.any { port.countAvailable(it) > 0 } == true
+                if (!hasAmmo) {
+                    player.sendOverlayMessage(
+                        Component.literal("[${part.displayName}] 링크탄이 부족합니다.").withStyle(ChatFormatting.YELLOW)
+                    )
+                    return false
+                }
+            }
+        }
         val eval = evaluateActivation(
             currentState = carrier.runtimeState,
             bakedSpec = carrier.bakedSpec,
@@ -479,8 +496,6 @@ object SuitWeaponController {
 
         val eyePos = player.eyePosition
         val look = player.lookAngle
-        val ray = traceRay(level, player, eyePos, look, range)
-        spawnBeamParticles(level, eyePos, ray.hitPos, behavior)
 
         // Apply frame/software recoilReduction on ballistic muzzle firing (ADR-011)
         val baseRecoil = when (behavior) {
@@ -496,6 +511,47 @@ object SuitWeaponController {
                 player.syncVelocity = true
             }
         }
+
+        // ADR-023 §5.2: Unify ballistic Exosuit muzzles (RAYCAST_RAIL, RAYCAST_ROTARY) into :suit-combat
+        // so they share 3-state angular armor penetration, IFF passthrough, velocity inheritance, and lag-comp.
+        if (behavior == BEHAVIOR_RAYCAST_RAIL || behavior == BEHAVIOR_RAYCAST_ROTARY) {
+            val (weaponKey, defaultAmmoKey) = if (behavior == BEHAVIOR_RAYCAST_RAIL) {
+                "rail_lance_mk1" to "rail_sabot_hv"
+            } else {
+                "exosuit_rotary_mk1" to "exosuit_rotary_cell"
+            }
+            val requireBelt = prd.minecraft.suit.config.DynamicParameterRegistry.snapshot()
+                .rawValueOrNull("combat.exosuit_require_belt_ammo")
+                ?.equals("true", ignoreCase = true) == true
+            val fired = prd.minecraft.suit.combat.CombatWorldRuntime.fireExosuitBallisticMuzzle(
+                shooter = player,
+                level = level,
+                partId = part.partId,
+                weaponKey = weaponKey,
+                defaultAmmoKey = defaultAmmoKey,
+                bakedDamage = baseDamage.toDouble(),
+                maxRange = range,
+                origin = eyePos,
+                aimDir = look,
+                nowMs = cooldownNowMs,
+                requireBeltAmmo = requireBelt
+            )
+            if (!fired && requireBelt) {
+                player.sendOverlayMessage(
+                    Component.literal("[${part.displayName}] 링크탄이 부족합니다.").withStyle(ChatFormatting.YELLOW)
+                )
+                return false
+            }
+            player.sendOverlayMessage(
+                Component.literal(
+                    "[${part.displayName}] 발사! 연료 ${eval.nextState.fuel}/${carrier.bakedSpec.maxFuel} | 발열 ${eval.nextState.heat.toInt()}°C"
+                ).withStyle(ChatFormatting.GOLD)
+            )
+            return true
+        }
+
+        val ray = traceRay(level, player, eyePos, look, range)
+        spawnBeamParticles(level, eyePos, ray.hitPos, behavior)
 
         val target = ray.hitEntity
         if (target != null) {

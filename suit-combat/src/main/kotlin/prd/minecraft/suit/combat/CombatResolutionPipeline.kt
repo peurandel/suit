@@ -1,5 +1,6 @@
 package prd.minecraft.suit.combat
 
+import prd.minecraft.suit.config.AtmosphereProfile
 import prd.minecraft.suit.social.IffContext
 import prd.minecraft.suit.social.SocialIffResolver
 import prd.minecraft.suit.zone.BoundaryActionKind
@@ -13,15 +14,16 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * Unified server-side SF combat resolution pipeline (`ADR-014` §5.3, `ADR-016`, `ADR-020` M3).
+ * Unified server-side SF combat resolution pipeline (`ADR-014` §5.3, `ADR-016`, `ADR-020` M3, `ADR-023`).
  *
  * Guarantees:
- * - `INV-CMB-001`: Every ballistic shot passes `:suit-social` [SocialIffResolver] (`FRIEND` never bypasses IFF)
- *   and `:suit-zone` [ZonePolicyEvaluator] (bidirectional safezone, asymmetric bunker defense, Lock-in CQB).
+ * - `INV-CMB-001`: Every ballistic & explosion hit passes `:suit-social` [SocialIffResolver] (`FRIEND` never bypasses IFF)
+ *   and `:suit-zone` [ZonePolicyEvaluator]. Friendly players let bullets pass through without consuming `maxEntityPierce`.
  * - `INV-CMB-003`: Optional lag compensation is strictly clamped to `0..150ms` and validated against current-world cover.
- * - `INV-CMB-005`: Hostile shots crossing a `SHIELD_ENGAGED` boundary are absorbed ONCE by [ZoneShieldCombatEngine]
- *   with the ammo's [ZoneShieldDamageKind] multiplier and never reach interior victims; block-mutating pierce
- *   is gated by [ZonePolicyEvaluator.evaluateBlockBreak].
+ * - `INV-CMB-005`: Hostile shots & explosions crossing a `SHIELD_ENGAGED` boundary are absorbed ONCE by
+ *   [ZoneShieldCombatEngine] with the ammo's [ZoneShieldDamageKind] multiplier and never reach interior victims.
+ * - `INV-CMB-006`: Deterministic 3-state angular armor penetration (`RICOCHET`/`BLUNT`/`PENETRATE`),
+ *   4-dir ERA interception, and HE/APHE non-penetration surface detonation.
  */
 class CombatResolutionPipeline(
     private val iffResolver: SocialIffResolver,
@@ -37,7 +39,32 @@ class CombatResolutionPipeline(
             val hitPos: Vec3d,
             val hitZone: HitZone,
             val distanceMeters: Double,
-            val finalDamage: Double
+            val finalDamage: Double,
+            val dotKind: DotKind = DotKind.NONE,
+            val dotDurationMs: Int = 0,
+            val dotDamagePerSec: Double = 0.0,
+            val isExplosionSplash: Boolean = false
+        ) : HitOutcome()
+
+        data class BluntImpact(
+            val targetId: UUID,
+            val hitPos: Vec3d,
+            val bluntDamage: Double,
+            val suitHeatAdded: Double,
+            val incidenceAngleDeg: Double
+        ) : HitOutcome()
+
+        data class Ricocheted(
+            val targetId: UUID?,
+            val hitPos: Vec3d,
+            val incidenceAngleDeg: Double,
+            val spawnedContinuation: VirtualProjectileEngine.VirtualProjectile?
+        ) : HitOutcome()
+
+        data class EraIntercepted(
+            val targetId: UUID,
+            val hitPos: Vec3d,
+            val direction: EraDirection
         ) : HitOutcome()
 
         data class BlockedByIff(
@@ -64,12 +91,14 @@ class CombatResolutionPipeline(
     data class ResolutionResult(
         val trace: VirtualProjectileEngine.StepTrace,
         val outcomes: List<HitOutcome>,
-        val brokenBlocks: List<VirtualProjectileEngine.BlockObstacle>
+        val brokenBlocks: List<VirtualProjectileEngine.BlockObstacle>,
+        val spawnedProjectiles: List<VirtualProjectileEngine.VirtualProjectile> = emptyList(),
+        val explosionCenter: Vec3d? = null
     )
 
     /**
-     * Resolves one simulation step (or full hitscan ray) of [projectile] through IFF, Zone, Shield,
-     * lag-compensation occlusion, and unified SF armor mitigation.
+     * Resolves one simulation step (or full hitscan ray) of [projectile] through IFF passthrough,
+     * Zone, Shield, lag-compensation occlusion, 3-state angular armor penetration, ricochet, ERA, and HE AoE.
      */
     fun resolveStep(
         projectile: VirtualProjectileEngine.VirtualProjectile,
@@ -78,16 +107,49 @@ class CombatResolutionPipeline(
         nowMs: Long,
         shooterLatencyMs: Long = 0L,
         now: Instant = Instant.ofEpochMilli(nowMs),
-        isAdminBypass: Boolean = false
+        isAdminBypass: Boolean = false,
+        atmosphere: AtmosphereProfile? = null,
+        iffPassthrough: Boolean = true,
+        onEraConsumed: ((targetId: UUID, dir: EraDirection) -> Unit)? = null
     ): ResolutionResult {
         val rewoundTargets = if (shooterLatencyMs > 0L) {
             targets.map { target ->
-                target.copy(
-                    box = lagBuffer.rewindBox(target.entityId, nowMs, shooterLatencyMs, target.box, projectile.dimensionId)
-                )
+                if (target.isPlayer) {
+                    target.copy(
+                        box = lagBuffer.rewindBox(target.entityId, nowMs, shooterLatencyMs, target.box, projectile.dimensionId)
+                    )
+                } else {
+                    target
+                }
             }
         } else {
             targets
+        }
+
+        // Cache IFF lookup per player target during this step to avoid double resolution
+        var friendlyReasons: MutableMap<UUID, String>? = null
+        val ignoreFriendly: (VirtualProjectileEngine.TargetEntity) -> Boolean = if (iffPassthrough) {
+            { target ->
+                if (target.isPlayer) {
+                    val iff = iffResolver.resolve(
+                        actorUuid = projectile.shooterUuid,
+                        targetUuid = target.entityId,
+                        context = IffContext.COMBAT_DAMAGE,
+                        now = now
+                    )
+                    if (iff.friendlyFireBlocked) {
+                        val map = friendlyReasons ?: HashMap<UUID, String>(4).also { friendlyReasons = it }
+                        map[target.entityId] = iff.detail
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+        } else {
+            { false }
         }
 
         // Step 1: Simulate swept/hitscan ray with ZonePolicyEvaluator.evaluateBlockBreak guard (`INV-CMB-005`)
@@ -109,15 +171,22 @@ class CombatResolutionPipeline(
                     actorY = projectile.origin.y,
                     actorZ = projectile.origin.z
                 ).allowed
-            }
+            },
+            atmosphere = atmosphere,
+            shouldIgnoreEntity = ignoreFriendly
         )
 
         val outcomes = mutableListOf<HitOutcome>()
+        val spawned = mutableListOf<VirtualProjectileEngine.VirtualProjectile>()
         var shieldAbsorbedOnce = false
         var finalProjectile = trace.nextProjectile
 
+        // Emit audit BlockedByIff entries for friendly teammates that the projectile safely passed through
+        for (friendly in trace.passedFriendlyTargets) {
+            outcomes.add(HitOutcome.BlockedByIff(friendly.entityId, friendlyReasons?.get(friendly.entityId) ?: "friendly_fire_blocked"))
+        }
+
         // Step 2 (AUD-28): Swept segment [trace.startPos, trace.endPos] intersection against all SHIELD_ENGAGED domes
-        // Prevents tunneling completely across a dome in 1 tick while keeping pre-shield entity/block hits intact.
         val snapshot = zoneSnapshotCache.snapshot()
         val virtualFallback = zoneSnapshotCache.currentVirtualMothership()
         val originZone = snapshot.primaryZoneAt(
@@ -141,8 +210,6 @@ class CombatResolutionPipeline(
             null
         }
         val stoppedLength = trace.startPos.distanceTo(trace.endPos)
-        // Rescale tShield (over [trace.startPos, trace.endPos]) into the full unclipped step parameter space
-        // used by BlockImpact.t and EntityImpact.t (`INV-CMB-005`).
         val shieldCutoffT = if (shieldHit != null) {
             if (trace.fullSegmentLength > 1e-12) {
                 (stoppedLength * shieldHit.first) / trace.fullSegmentLength
@@ -153,18 +220,28 @@ class CombatResolutionPipeline(
             Double.POSITIVE_INFINITY
         }
 
-        // AUD-30 & AUD-28: Only pierced blocks strictly in front of any shield dome cutoff can break
         val brokenBlocks = trace.blockImpacts
             .filter { it.pierced && it.block.mutableOnPierce && it.blockMutationAllowed && it.t < shieldCutoffT }
             .map { it.block }
 
-        // Step 3: Resolve each entity impact strictly in front of shieldCutoffT through occlusion -> IFF -> Zone/Shield -> Armor mitigation
+        // Block ricochet strictly in front of any shield dome
+        val blockRic = trace.blockImpacts.firstOrNull { it.ricocheted && it.t < shieldCutoffT }
+        if (blockRic != null) {
+            val cont = trace.ricochetSpawn
+            if (cont != null) spawned.add(cont)
+            outcomes.add(HitOutcome.Ricocheted(null, blockRic.hitPos, 0.0, cont))
+            if (cont != null) {
+                feelAdapter.onRicochet(projectile.shooterUuid, blockRic.hitPos, cont.velocity.normalized())
+            }
+        }
+
+        // Step 3: Resolve each entity impact strictly in front of shieldCutoffT
         for (impact in trace.entityImpacts) {
             if (impact.t >= shieldCutoffT) break
             val target = impact.target
 
             // INV-CMB-003 & AUD-29: Rewound shots must pass current-world solid cover occlusion check from trace.startPos
-            if (shooterLatencyMs > 0L && lagBuffer.isOccludedByCurrentWorld(
+            if (shooterLatencyMs > 0L && target.isPlayer && lagBuffer.isOccludedByCurrentWorld(
                     shooterEye = trace.startPos,
                     rewoundHitPoint = impact.hitPos,
                     currentSolidBlocks = blocks,
@@ -175,8 +252,8 @@ class CombatResolutionPipeline(
                 continue
             }
 
-            // INV-CMB-001: Deterministic Social IFF check (`FRIEND` never bypasses IFF)
-            if (target.isPlayer) {
+            // INV-CMB-001: Deterministic Social IFF check (when iffPassthrough == false)
+            if (!iffPassthrough && target.isPlayer) {
                 val iff = iffResolver.resolve(
                     actorUuid = projectile.shooterUuid,
                     targetUuid = target.entityId,
@@ -210,7 +287,7 @@ class CombatResolutionPipeline(
             if (!zoneDecision.allowed) {
                 if (zoneDecision.reason == "shield_absorbed" && zoneDecision.zone != null) {
                     if (!shieldAbsorbedOnce) {
-                        val shieldRaw = projectile.ammo.baseDamage *
+                        val shieldRaw = projectile.ammo.effectivePelletDamage *
                             projectile.falloff.multiplierAt(impact.distanceMeters) *
                             impact.damageScaleAtImpact
                         val shieldImpact = shieldEngine.absorbHostileHit(
@@ -239,39 +316,166 @@ class CombatResolutionPipeline(
                 continue
             }
 
-            // Unified damage calculation (`HitZone` + `DistanceDamageFalloff` + `armor_ignore` + Suit armor)
-            val finalDamage = VirtualProjectileEngine.computeMitigatedDamage(
-                ammo = projectile.ammo,
-                falloff = projectile.falloff,
-                distanceMeters = impact.distanceMeters,
-                hitZone = impact.hitZone,
-                damageScale = impact.damageScaleAtImpact,
-                armor = target.armorProfile,
-                projectileSpeedBpt = impact.projectileSpeedBpt
-            )
-            outcomes.add(
-                HitOutcome.DamageApplied(
-                    targetId = target.entityId,
-                    hitPos = impact.hitPos,
-                    hitZone = impact.hitZone,
-                    distanceMeters = impact.distanceMeters,
-                    finalDamage = finalDamage
-                )
-            )
-            feelAdapter.onHitConfirmed(
-                shooterUuid = projectile.shooterUuid,
-                targetUuid = target.entityId,
-                hitZone = impact.hitZone,
-                finalDamage = finalDamage,
-                shieldAbsorbed = false
-            )
+            val eval = impact.armorEvaluation
+            when (eval?.outcome ?: PenetrationOutcome.PENETRATE) {
+                PenetrationOutcome.ERA_INTERCEPTED -> {
+                    val dir = eval?.eraDirection ?: EraDirection.FRONT
+                    onEraConsumed?.invoke(target.entityId, dir)
+                    outcomes.add(HitOutcome.EraIntercepted(target.entityId, impact.hitPos, dir))
+                    feelAdapter.onEraTriggered(projectile.shooterUuid, target.entityId, dir)
+                }
+
+                PenetrationOutcome.RICOCHET -> {
+                    val cont = if (eval?.shouldDetonate == true) null else trace.ricochetSpawn
+                    if (cont != null) spawned.add(cont)
+                    outcomes.add(HitOutcome.Ricocheted(target.entityId, impact.hitPos, eval?.incidenceAngleDeg ?: 0.0, cont))
+                    if (cont != null) {
+                        feelAdapter.onRicochet(projectile.shooterUuid, impact.hitPos, cont.velocity.normalized())
+                    }
+                }
+
+                PenetrationOutcome.BLUNT -> {
+                    if (eval?.shouldDetonate != true) {
+                        val bluntDmg = VirtualProjectileEngine.computeBluntDamage(
+                            ammo = projectile.ammo,
+                            falloff = projectile.falloff,
+                            distanceMeters = impact.distanceMeters,
+                            damageScale = impact.damageScaleAtImpact
+                        )
+                        val heatAdded = if (target.armorProfile.isExosuitOrArmored) {
+                            VirtualProjectileEngine.DEFAULT_BLUNT_SUIT_HEAT
+                        } else {
+                            0.0
+                        }
+                        outcomes.add(
+                            HitOutcome.BluntImpact(
+                                targetId = target.entityId,
+                                hitPos = impact.hitPos,
+                                bluntDamage = bluntDmg,
+                                suitHeatAdded = heatAdded,
+                                incidenceAngleDeg = eval?.incidenceAngleDeg ?: 0.0
+                            )
+                        )
+                        feelAdapter.onBluntImpact(projectile.shooterUuid, target.entityId, bluntDmg, heatAdded)
+                    }
+                }
+
+                PenetrationOutcome.PENETRATE -> {
+                    val finalDamage = VirtualProjectileEngine.computeMitigatedDamage(
+                        ammo = projectile.ammo,
+                        falloff = projectile.falloff,
+                        distanceMeters = impact.distanceMeters,
+                        hitZone = impact.hitZone,
+                        damageScale = impact.damageScaleAtImpact,
+                        armor = target.armorProfile,
+                        projectileSpeedBpt = impact.projectileSpeedBpt
+                    )
+                    outcomes.add(
+                        HitOutcome.DamageApplied(
+                            targetId = target.entityId,
+                            hitPos = impact.hitPos,
+                            hitZone = impact.hitZone,
+                            distanceMeters = impact.distanceMeters,
+                            finalDamage = finalDamage,
+                            dotKind = projectile.ammo.dotKind,
+                            dotDurationMs = projectile.ammo.dotDurationMs,
+                            dotDamagePerSec = projectile.ammo.dotDamagePerSec
+                        )
+                    )
+                    feelAdapter.onHitConfirmed(
+                        shooterUuid = projectile.shooterUuid,
+                        targetUuid = target.entityId,
+                        hitZone = impact.hitZone,
+                        finalDamage = finalDamage,
+                        shieldAbsorbed = false
+                    )
+                }
+            }
         }
 
-        // Step 4 (AUD-28): Apply swept shield absorption once at exact dome entry distance after pre-shield hits
+        // Step 4: Resolve HE/APHE explosion AoE if detonation occurred strictly before shieldCutoffT (`INV-CMB-001`, `INV-CMB-005`)
+        var resolvedExplosionCenter: Vec3d? = null
+        val det = trace.detonation
+        if (det != null && det.t < shieldCutoffT && !shieldAbsorbedOnce) {
+            resolvedExplosionCenter = det.center
+            feelAdapter.onExplosion(projectile.shooterUuid, det.center, det.radius)
+            val splashHits = VirtualProjectileEngine.computeExplosionImpacts(
+                center = det.center,
+                radius = det.radius,
+                baseExplosionDamage = det.baseExplosionDamage,
+                targets = rewoundTargets,
+                blocks = blocks
+            )
+            for (splash in splashHits) {
+                val t = splash.target
+                if (t.isPlayer && t.entityId != projectile.shooterUuid) {
+                    val iff = iffResolver.resolve(projectile.shooterUuid, t.entityId, IffContext.COMBAT_DAMAGE, now)
+                    if (iff.friendlyFireBlocked) {
+                        outcomes.add(HitOutcome.BlockedByIff(t.entityId, iff.detail))
+                        continue
+                    }
+                }
+                val zDec = zoneEvaluator.evaluateEntityDamage(
+                    attackerUuid = projectile.shooterUuid,
+                    victimUuid = t.entityId,
+                    attackerDim = projectile.dimensionId,
+                    attackerX = det.center.x,
+                    attackerY = det.center.y,
+                    attackerZ = det.center.z,
+                    victimDim = projectile.dimensionId,
+                    victimX = t.box.center().x,
+                    victimY = t.box.center().y,
+                    victimZ = t.box.center().z,
+                    isVictimPlayer = t.isPlayer,
+                    isVictimNonHostile = t.isNonHostile,
+                    isAdminBypass = isAdminBypass,
+                    now = now
+                )
+                if (!zDec.allowed) {
+                    if (zDec.reason == "shield_absorbed" && zDec.zone != null && !shieldAbsorbedOnce) {
+                        val sImp = shieldEngine.absorbHostileHit(
+                            targetZone = zDec.zone!!,
+                            rawDamage = det.baseExplosionDamage,
+                            kind = projectile.ammo.shieldDamageKind,
+                            evaluator = zoneEvaluator,
+                            now = now
+                        )
+                        if (sImp.absorbed) {
+                            shieldAbsorbedOnce = true
+                            outcomes.add(HitOutcome.AbsorbedByShield(sImp.zone ?: zDec.zone!!, sImp))
+                        }
+                    } else if (zDec.reason != "shield_absorbed") {
+                        outcomes.add(HitOutcome.BlockedByZone(t.entityId, zDec.zone, zDec.reason))
+                    }
+                    continue
+                }
+                outcomes.add(
+                    HitOutcome.DamageApplied(
+                        targetId = t.entityId,
+                        hitPos = t.box.center(),
+                        hitZone = HitZone.TORSO, // Explosion AoE uses fixed 1.0x HitZone (`ADR-023` §4.3)
+                        distanceMeters = splash.distanceMeters,
+                        finalDamage = splash.mitigatedDamage,
+                        dotKind = projectile.ammo.dotKind,
+                        dotDurationMs = projectile.ammo.dotDurationMs,
+                        dotDamagePerSec = projectile.ammo.dotDamagePerSec,
+                        isExplosionSplash = true
+                    )
+                )
+                feelAdapter.onHitConfirmed(
+                    shooterUuid = projectile.shooterUuid,
+                    targetUuid = t.entityId,
+                    hitZone = HitZone.TORSO,
+                    finalDamage = splash.mitigatedDamage,
+                    shieldAbsorbed = false
+                )
+            }
+        }
+
+        // Step 5 (AUD-28): Apply swept shield absorption once at exact dome entry distance after pre-shield hits
         if (shieldHit != null && !shieldAbsorbedOnce) {
             val (tShield, shieldZone, entryPos) = shieldHit
             val hitDistMeters = projectile.distanceTraveled + stoppedLength * tShield
-            // Compute remaining damage scale after any blocks/entities pierced strictly before shieldCutoffT
             var scaleAtShield = projectile.damageScale
             for (b in trace.blockImpacts) {
                 if (b.t < shieldCutoffT && b.pierced) scaleAtShield *= b.block.material.damageRetention
@@ -279,7 +483,12 @@ class CombatResolutionPipeline(
             for (e in trace.entityImpacts) {
                 if (e.t < shieldCutoffT) scaleAtShield *= 0.80
             }
-            val shieldDmg = projectile.ammo.baseDamage *
+            val baseShieldDmg = if (projectile.ammo.isExplosive) {
+                maxOf(projectile.ammo.effectivePelletDamage, projectile.ammo.explosionDamage)
+            } else {
+                projectile.ammo.effectivePelletDamage
+            }
+            val shieldDmg = baseShieldDmg *
                 projectile.falloff.multiplierAt(hitDistMeters) *
                 scaleAtShield
             val impact = shieldEngine.absorbHostileHit(
@@ -300,7 +509,13 @@ class CombatResolutionPipeline(
             }
         }
 
-        return ResolutionResult(trace.copy(nextProjectile = finalProjectile), outcomes, brokenBlocks)
+        return ResolutionResult(
+            trace = trace.copy(nextProjectile = finalProjectile),
+            outcomes = outcomes,
+            brokenBlocks = brokenBlocks,
+            spawnedProjectiles = spawned,
+            explosionCenter = resolvedExplosionCenter
+        )
     }
 
     @Volatile

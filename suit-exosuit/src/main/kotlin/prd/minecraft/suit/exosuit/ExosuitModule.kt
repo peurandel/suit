@@ -164,6 +164,51 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
         SuitArmoryGui.register()
         SuitDefenseMitigation.register()
         SuitFlightController.register()
+
+        prd.minecraft.suit.combat.CombatRuntime.exosuitArmorProvider = object : prd.minecraft.suit.combat.ExosuitArmorProvider {
+            override fun resolveArmorProfile(player: ServerPlayer): prd.minecraft.suit.combat.SuitArmorProfile {
+                val loadout = SuitDefenseMitigation.resolveAuthorizedLoadout(player)
+                    ?: return prd.minecraft.suit.combat.SuitArmorProfile.NONE
+                val ballistic = loadout.ballisticMitigation.coerceIn(0.0, SuitAssemblyPolicy.MAX_BALLISTIC_MITIGATION)
+                val explosion = loadout.explosionMitigation.coerceIn(0.0, SuitAssemblyPolicy.MAX_EXPLOSION_MITIGATION)
+                // Derive physical armor plate thickness & ricochet angle monotonically from baked ballisticMitigation
+                val baseThickness = (ballistic * 1.4).coerceIn(0.0, 1.4)
+                val ricochetAngle = if (baseThickness >= 0.25) 70.0 else 90.0
+                return prd.minecraft.suit.combat.SuitArmorProfile(
+                    ballisticMitigation = ballistic,
+                    explosionMitigation = explosion,
+                    baseThickness = baseThickness,
+                    ricochetAngleDeg = ricochetAngle,
+                    normalMode = prd.minecraft.suit.combat.NormalMode.YAW_4_FACE,
+                    isExosuitOrArmored = baseThickness > 0.0
+                )
+            }
+
+            override fun isWearingAuthorizedExosuit(player: ServerPlayer): Boolean =
+                SuitDefenseMitigation.resolveAuthorizedLoadout(player) != null
+
+            override fun recoilReductionFor(player: ServerPlayer): Double =
+                SuitDefenseMitigation.resolveAuthorizedLoadout(player)
+                    ?.recoilReduction
+                    ?.coerceIn(0.0, SuitAssemblyPolicy.MAX_RECOIL_REDUCTION)
+                    ?: 0.0
+
+            override fun addBluntHeat(player: ServerPlayer, heatDelta: Double) {
+                if (!heatDelta.isFinite() || heatDelta <= 0.0) return
+                val chest = player.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.CHEST)
+                val carrier = SuitFlightController.getCachedWornCarrier(player, chest) ?: return
+                val nowMs = System.currentTimeMillis()
+                val advanced = ImpulseThrusterPhysics.advanceState(carrier.runtimeState, nowMs, carrier.bakedSpec)
+                val nextHeat = (advanced.heat + heatDelta).coerceAtMost(carrier.bakedSpec.maxHeat)
+                val nextState = advanced.copy(
+                    heat = nextHeat,
+                    lastUpdatedMs = nowMs,
+                    overheated = advanced.overheated || nextHeat >= carrier.bakedSpec.maxHeat - 1e-6
+                )
+                SuitCarrierCodec.updateRuntimeState(chest, nextState)
+                SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, nextState)
+            }
+        }
     }
 
     override fun onRegisterCommands(
@@ -193,6 +238,7 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
     }
 
     override fun onServerStoppingAfterDrain(server: MinecraftServer, context: SuitModuleContext) {
+        prd.minecraft.suit.combat.CombatRuntime.exosuitArmorProvider = null
         SuitFlightController.onServerStoppingAfterDrain()
         SuitCommand.clearInFlightForShutdown()
         SuitArmoryGui.clearCommittingSessionsForShutdown()
