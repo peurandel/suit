@@ -656,9 +656,10 @@ class ArmoryCommitCoordinator<S : Any>(
         } catch (ex: CancellationException) {
             throw ex
         } catch (probeEx: Exception) {
+            val escrowSnapshotJson = workbench.markAmbiguousHeld()
             SuitCoreRuntime.logger.error(
-                "CRITICAL (INV-CNC-005): DB unreachable while probing commitId={} for player={} (mode={}, coreUuid={}, modelId={}); withholding automatic escrow return",
-                plan.commitId, playerUuid, plan.mode, coreUuid, plan.assembly.modelId, probeEx
+                "CRITICAL (INV-CNC-005): DB unreachable while probing commitId={} for player={} (mode={}, coreUuid={}, modelId={}, escrowPayload={}); transitioned to AMBIGUOUS_HELD",
+                plan.commitId, playerUuid, plan.mode, coreUuid, plan.assembly.modelId, escrowSnapshotJson, probeEx
             )
             notifyAmbiguousHold(playerUuid, expectedSession)
             return
@@ -717,9 +718,10 @@ class ArmoryCommitCoordinator<S : Any>(
         } catch (ex: CancellationException) {
             throw ex
         } catch (probeEx: Exception) {
+            val escrowSnapshotJson = workbench.markAmbiguousHeld()
             SuitCoreRuntime.logger.error(
-                "CRITICAL (INV-CNC-005): DB unreachable while probing tune commitId={} for player={} (mode={}, suitUuid={}); withholding automatic escrow return",
-                plan.commitId, playerUuid, plan.mode, plan.existingSuitUuid, probeEx
+                "CRITICAL (INV-CNC-005): DB unreachable while probing tune commitId={} for player={} (mode={}, suitUuid={}, escrowPayload={}); transitioned to AMBIGUOUS_HELD",
+                plan.commitId, playerUuid, plan.mode, plan.existingSuitUuid, escrowSnapshotJson, probeEx
             )
             notifyAmbiguousHold(playerUuid, expectedSession)
             return

@@ -111,6 +111,15 @@ fi
 source "$TEST_ENV_FILE"
 
 # 5. Initialize and start isolated user-space PostgreSQL 16 test instance on 127.0.0.1:5432
+PROVISION_TEST_DB_SQL=$(cat <<'SQL'
+SELECT format('CREATE ROLE suit_test LOGIN PASSWORD %L', :'test_pass')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'suit_test')\gexec
+SELECT format('ALTER ROLE suit_test WITH LOGIN PASSWORD %L', :'test_pass')\gexec
+SELECT 'CREATE DATABASE suit_test OWNER suit_test'
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'suit_test')\gexec
+SQL
+)
+
 if [ "$(id -u)" -ne 0 ]; then
   PG_DATA="$HOME/.local/share/suit-pg16"
   PG_RUN="$HOME/.local/state/suit-pg16"
@@ -146,15 +155,37 @@ EOF
     sleep 0.5
   done
 
-  "$PG_BIN/pg_isready" -h 127.0.0.1 -p 5432 -q
+  if ! "$PG_BIN/pg_isready" -h 127.0.0.1 -p 5432 -q; then
+    echo "Error: PostgreSQL 16 failed to start on 127.0.0.1:5432." >&2
+    exit 1
+  fi
 
-  "$PG_BIN/psql" -h "$PG_RUN" -p 5432 -U postgres -v ON_ERROR_STOP=1 --set=test_pass="$SUIT_TEST_DB_PASSWORD" >/dev/null <<'SQL'
-SELECT format('CREATE ROLE suit_test LOGIN PASSWORD %L', :'test_pass')
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'suit_test')\gexec
-SELECT format('ALTER ROLE suit_test WITH LOGIN PASSWORD %L', :'test_pass')\gexec
-SELECT 'CREATE DATABASE suit_test OWNER suit_test'
-WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'suit_test')\gexec
-SQL
+  "$PG_BIN/psql" -h "$PG_RUN" -p 5432 -U postgres -v ON_ERROR_STOP=1 --set=test_pass="$SUIT_TEST_DB_PASSWORD" >/dev/null <<<"$PROVISION_TEST_DB_SQL"
+else
+  if ! "$PG_BIN/pg_isready" -h 127.0.0.1 -p 5432 -q; then
+    if command -v pg_ctlcluster >/dev/null 2>&1; then
+      pg_ctlcluster 16 main start || true
+    elif command -v service >/dev/null 2>&1; then
+      service postgresql start || true
+    fi
+    for _ in $(seq 1 30); do
+      if "$PG_BIN/pg_isready" -h 127.0.0.1 -p 5432 -q; then
+        break
+      fi
+      sleep 0.5
+    done
+  fi
+
+  if ! "$PG_BIN/pg_isready" -h 127.0.0.1 -p 5432 -q; then
+    echo "Error: PostgreSQL 16 failed to start on 127.0.0.1:5432 under UID 0 (root)." >&2
+    exit 1
+  fi
+
+  if command -v runuser >/dev/null 2>&1; then
+    runuser -u postgres -- "$PG_BIN/psql" -p 5432 -v ON_ERROR_STOP=1 --set=test_pass="$SUIT_TEST_DB_PASSWORD" >/dev/null <<<"$PROVISION_TEST_DB_SQL"
+  else
+    su -s /bin/bash postgres -c 'exec "$1" -p 5432 -v ON_ERROR_STOP=1 --set=test_pass="$2" >/dev/null' _ "$PG_BIN/psql" "$SUIT_TEST_DB_PASSWORD" <<<"$PROVISION_TEST_DB_SQL"
+  fi
 fi
 
 # 6. Warm Gradle wrapper, Fabric Loom, and project compile dependencies

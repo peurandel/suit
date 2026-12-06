@@ -47,77 +47,23 @@ object SuitCipherOperations {
         rootTag: CompoundTag,
         code: DecryptionCodeSpec,
         canReceiveKey: () -> Boolean
-    ): CipherDecryptionResult {
-        val carrier = SuitCarrierCodec.readActiveFromRootTag(rootTag)
-            ?: return CipherDecryptionResult.Rejected("활성 상태의 유효한 슈트가 아닙니다.")
-
-        val encUuid = carrier.cipher.encryptionUuid
-            ?: return CipherDecryptionResult.Rejected("비암호화 슈트는 해독할 필요가 없습니다.")
-
-        if (carrier.cipher.isDecrypted) {
-            return CipherDecryptionResult.Rejected("이미 해독이 완료된 슈트입니다. 재암호화(Rekey) 전까지 추가 해독할 수 없습니다.")
-        }
-
-        val (nextCipher, completed) = carrier.cipher.applyDecryption(code)
-        if (completed && !canReceiveKey()) {
-            return CipherDecryptionResult.Rejected("해독 완료 키를 수령할 인벤토리 빈 칸(1칸)이 필요합니다.")
-        }
-
-        if (!SuitCarrierCodec.updateCipherInRootTag(rootTag, nextCipher)) {
-            return CipherDecryptionResult.Rejected("슈트 암호 상태를 갱신할 수 없습니다.")
-        }
-
-        return if (completed) {
-            CipherDecryptionResult.Completed(
-                suitUuid = carrier.identity.suitUuid,
-                encryptionUuid = encUuid,
-                strength = nextCipher.encryptionStrength
-            )
-        } else {
-            CipherDecryptionResult.Progressed(
-                suitUuid = carrier.identity.suitUuid,
-                encryptionUuid = encUuid,
-                progress = nextCipher.decryptionProgress,
-                strength = nextCipher.encryptionStrength
-            )
-        }
-    }
+    ): CipherDecryptionResult = decryptCarrier(
+        carrier = SuitCarrierCodec.readActiveFromRootTag(rootTag),
+        code = code,
+        canReceiveKey = canReceiveKey
+    ) { nextCipher -> SuitCarrierCodec.updateCipherInRootTag(rootTag, nextCipher) }
 
     fun rekeyInRootTag(
         rootTag: CompoundTag,
         newCipher: CipherCodeSpec?,
         heldKeyUuids: Set<UUID>,
         canReceiveKey: () -> Boolean
-    ): CipherRekeyResult {
-        val carrier = SuitCarrierCodec.readActiveFromRootTag(rootTag)
-            ?: return CipherRekeyResult.Rejected("활성 상태의 유효한 슈트가 아닙니다.")
-
-        val previousUuid = carrier.cipher.encryptionUuid
-        if (previousUuid != null && previousUuid !in heldKeyUuids) {
-            return CipherRekeyResult.Rejected(
-                "현재 활성 암호화 키(${previousUuid.toString().take(8)})를 소지해야 암호를 재설정할 수 있습니다."
-            )
-        }
-        if (newCipher != null && newCipher.encryptionUuid == previousUuid) {
-            return CipherRekeyResult.Rejected("동일한 암호화 UUID로는 재설정(Rekey)할 수 없습니다.")
-        }
-
-        if (newCipher != null && !canReceiveKey()) {
-            return CipherRekeyResult.Rejected("새 암호화 키를 수령할 인벤토리 빈 칸(1칸)이 필요합니다.")
-        }
-
-        val nextSlot = carrier.cipher.rekey(newCipher, heldKeyUuids)
-        if (!SuitCarrierCodec.updateCipherInRootTag(rootTag, nextSlot)) {
-            return CipherRekeyResult.Rejected("슈트 암호 상태를 갱신할 수 없습니다.")
-        }
-
-        return CipherRekeyResult.Rekeyed(
-            suitUuid = carrier.identity.suitUuid,
-            previousEncryptionUuid = previousUuid,
-            newEncryptionUuid = nextSlot.encryptionUuid,
-            newStrength = nextSlot.encryptionStrength
-        )
-    }
+    ): CipherRekeyResult = rekeyCarrier(
+        carrier = SuitCarrierCodec.readActiveFromRootTag(rootTag),
+        newCipher = newCipher,
+        heldKeyUuids = heldKeyUuids,
+        canReceiveKey = canReceiveKey
+    ) { nextSlot -> SuitCarrierCodec.updateCipherInRootTag(rootTag, nextSlot) }
 
     fun decryptStack(
         stack: ItemStack,
@@ -127,39 +73,11 @@ object SuitCipherOperations {
         if (stack.isEmpty || stack.count != 1 || !SuitItems.isCarrierItemType(stack)) {
             return CipherDecryptionResult.Rejected("단일(수량 1) 활성 슈트 캐리어만 해독할 수 있습니다.")
         }
-        val carrier = SuitCarrierCodec.readActiveFromStack(stack)
-            ?: return CipherDecryptionResult.Rejected("활성 상태의 유효한 슈트가 아닙니다.")
-
-        val encUuid = carrier.cipher.encryptionUuid
-            ?: return CipherDecryptionResult.Rejected("비암호화 슈트는 해독할 필요가 없습니다.")
-
-        if (carrier.cipher.isDecrypted) {
-            return CipherDecryptionResult.Rejected("이미 해독이 완료된 슈트입니다. 재암호화(Rekey) 전까지 추가 해독할 수 없습니다.")
-        }
-
-        val (nextCipher, completed) = carrier.cipher.applyDecryption(code)
-        if (completed && !canReceiveKey()) {
-            return CipherDecryptionResult.Rejected("해독 완료 키를 수령할 인벤토리 빈 칸(1칸)이 필요합니다.")
-        }
-
-        if (!SuitCarrierCodec.updateCipher(stack, nextCipher)) {
-            return CipherDecryptionResult.Rejected("슈트 암호 상태를 갱신할 수 없습니다.")
-        }
-
-        return if (completed) {
-            CipherDecryptionResult.Completed(
-                suitUuid = carrier.identity.suitUuid,
-                encryptionUuid = encUuid,
-                strength = nextCipher.encryptionStrength
-            )
-        } else {
-            CipherDecryptionResult.Progressed(
-                suitUuid = carrier.identity.suitUuid,
-                encryptionUuid = encUuid,
-                progress = nextCipher.decryptionProgress,
-                strength = nextCipher.encryptionStrength
-            )
-        }
+        return decryptCarrier(
+            carrier = SuitCarrierCodec.readActiveFromStack(stack),
+            code = code,
+            canReceiveKey = canReceiveKey
+        ) { nextCipher -> SuitCarrierCodec.updateCipher(stack, nextCipher) }
     }
 
     fun rekeyStack(
@@ -171,9 +89,61 @@ object SuitCipherOperations {
         if (stack.isEmpty || stack.count != 1 || !SuitItems.isCarrierItemType(stack)) {
             return CipherRekeyResult.Rejected("단일(수량 1) 활성 슈트 캐리어만 암호를 재설정할 수 있습니다.")
         }
-        val carrier = SuitCarrierCodec.readActiveFromStack(stack)
-            ?: return CipherRekeyResult.Rejected("활성 상태의 유효한 슈트가 아닙니다.")
+        return rekeyCarrier(
+            carrier = SuitCarrierCodec.readActiveFromStack(stack),
+            newCipher = newCipher,
+            heldKeyUuids = heldKeyUuids,
+            canReceiveKey = canReceiveKey
+        ) { nextSlot -> SuitCarrierCodec.updateCipher(stack, nextSlot) }
+    }
 
+    private inline fun decryptCarrier(
+        carrier: SuitCarrierData?,
+        code: DecryptionCodeSpec,
+        canReceiveKey: () -> Boolean,
+        persist: (SuitCipherSlot) -> Boolean
+    ): CipherDecryptionResult {
+        if (carrier == null) {
+            return CipherDecryptionResult.Rejected("활성 상태의 유효한 슈트가 아닙니다.")
+        }
+        val encUuid = carrier.cipher.encryptionUuid
+            ?: return CipherDecryptionResult.Rejected("비암호화 슈트는 해독할 필요가 없습니다.")
+        if (carrier.cipher.isDecrypted) {
+            return CipherDecryptionResult.Rejected("이미 해독이 완료된 슈트입니다. 재암호화(Rekey) 전까지 추가 해독할 수 없습니다.")
+        }
+        val (nextCipher, completed) = carrier.cipher.applyDecryption(code)
+        if (completed && !canReceiveKey()) {
+            return CipherDecryptionResult.Rejected("해독 완료 키를 수령할 인벤토리 빈 칸(1칸)이 필요합니다.")
+        }
+        if (!persist(nextCipher)) {
+            return CipherDecryptionResult.Rejected("슈트 암호 상태를 갱신할 수 없습니다.")
+        }
+        return if (completed) {
+            CipherDecryptionResult.Completed(
+                suitUuid = carrier.identity.suitUuid,
+                encryptionUuid = encUuid,
+                strength = nextCipher.encryptionStrength
+            )
+        } else {
+            CipherDecryptionResult.Progressed(
+                suitUuid = carrier.identity.suitUuid,
+                encryptionUuid = encUuid,
+                progress = nextCipher.decryptionProgress,
+                strength = nextCipher.encryptionStrength
+            )
+        }
+    }
+
+    private inline fun rekeyCarrier(
+        carrier: SuitCarrierData?,
+        newCipher: CipherCodeSpec?,
+        heldKeyUuids: Set<UUID>,
+        canReceiveKey: () -> Boolean,
+        persist: (SuitCipherSlot) -> Boolean
+    ): CipherRekeyResult {
+        if (carrier == null) {
+            return CipherRekeyResult.Rejected("활성 상태의 유효한 슈트가 아닙니다.")
+        }
         val previousUuid = carrier.cipher.encryptionUuid
         if (previousUuid != null && previousUuid !in heldKeyUuids) {
             return CipherRekeyResult.Rejected(
@@ -183,16 +153,13 @@ object SuitCipherOperations {
         if (newCipher != null && newCipher.encryptionUuid == previousUuid) {
             return CipherRekeyResult.Rejected("동일한 암호화 UUID로는 재설정(Rekey)할 수 없습니다.")
         }
-
         if (newCipher != null && !canReceiveKey()) {
             return CipherRekeyResult.Rejected("새 암호화 키를 수령할 인벤토리 빈 칸(1칸)이 필요합니다.")
         }
-
         val nextSlot = carrier.cipher.rekey(newCipher, heldKeyUuids)
-        if (!SuitCarrierCodec.updateCipher(stack, nextSlot)) {
+        if (!persist(nextSlot)) {
             return CipherRekeyResult.Rejected("슈트 암호 상태를 갱신할 수 없습니다.")
         }
-
         return CipherRekeyResult.Rekeyed(
             suitUuid = carrier.identity.suitUuid,
             previousEncryptionUuid = previousUuid,

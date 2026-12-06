@@ -1,5 +1,6 @@
 package prd.minecraft.suit.storage
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -17,6 +18,7 @@ import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.jdbcConnection
 import java.sql.DriverManager
 import java.time.Clock
 import java.time.Duration
@@ -440,6 +442,371 @@ class StoragePostgresConcurrencyIntegrationTest {
             assertTrue(outcomes.first.all { it != null && it.remainderQuantity == 2 })
             assertTrue(outcomes.second.all { it.success && it.data!!.quantity == 6 })
             assertTrue(service.listEntries(container.containerUuid).isEmpty())
+        }
+    }
+
+    @Test
+    fun `INV-STR-001 deposit idempotency replay after full withdrawal returns IDEMPOTENT_REPLAY not REJECTED and probe works`() = runBlocking {
+        val cfg = testDbConfig()
+        assumeTrue(cfg != null, "SUIT_TEST_DB_* must be set for PostgreSQL concurrency verification")
+
+        openHandle(cfg!!).use { handle ->
+            val service = StorageService(handle)
+            val guildId = UUID.randomUUID()
+            val actorA = UUID.randomUUID()
+            val actorB = UUID.randomUUID()
+            val judge = UUID.randomUUID()
+            val container1 = service.createGuildContainer(guildId = guildId, zoneId = null, maxSlots = 18)
+            val container2 = service.createGuildContainer(guildId = guildId, zoneId = null, maxSlots = 18)
+            val idemKey = UUID.randomUUID()
+
+            // 1. Fresh deposit commits with StorageDepositOutcome.COMMITTED
+            val first = service.depositEntry(
+                containerUuid = container1.containerUuid,
+                actorUuid = actorA,
+                slotIndex = 0,
+                resourceKind = StorageResourceKind.ITEM_STACK,
+                resourceKey = "minecraft:diamond",
+                payloadBytes = byteArrayOf(1, 2, 3),
+                quantity = 64,
+                isAuthorized = true,
+                idempotencyKey = idemKey
+            )
+            assertTrue(first.success, first.message)
+            assertEquals(StorageDepositOutcome.COMMITTED, first.depositOutcome)
+            assertFalse(first.isIdempotentReplay)
+            val entryId = requireNotNull(first.data).entryId
+
+            // Read-only probe confirms actor-scoped idempotency record
+            val probed = service.findDepositIdempotency(actorA, idemKey)
+            assertNotNull(probed)
+            assertEquals(actorA, probed!!.actorUuid)
+            assertEquals(container1.containerUuid, probed.containerUuid)
+            assertEquals(entryId, probed.entryId)
+            assertEquals(64, probed.quantity)
+            assertNull(service.findDepositIdempotency(actorB, idemKey))
+
+            // 2. Live replay returns IDEMPOTENT_REPLAY with existing entry
+            val liveReplay = service.depositEntry(
+                containerUuid = container1.containerUuid,
+                actorUuid = actorA,
+                slotIndex = 0,
+                resourceKind = StorageResourceKind.ITEM_STACK,
+                resourceKey = "minecraft:diamond",
+                payloadBytes = byteArrayOf(1, 2, 3),
+                quantity = 64,
+                isAuthorized = true,
+                idempotencyKey = idemKey
+            )
+            assertTrue(liveReplay.success)
+            assertEquals(StorageDepositOutcome.IDEMPOTENT_REPLAY, liveReplay.depositOutcome)
+            assertTrue(liveReplay.isIdempotentReplay)
+            assertEquals(entryId, liveReplay.data?.entryId)
+
+            // 3. Guildmate withdraws ALL 64 items (deletes row from storage_entries)
+            val withdrawal = service.reserveWithdrawal(
+                containerUuid = container1.containerUuid,
+                entryId = entryId,
+                actorUuid = actorB,
+                requestedQuantity = 64,
+                isAuthorized = true
+            )
+            assertTrue(withdrawal.success, withdrawal.message)
+            assertTrue(service.listEntries(container1.containerUuid).isEmpty())
+
+            // 4. Retry after full withdrawal MUST return IDEMPOTENT_REPLAY (success=true, data=null) — NEVER REJECTED!
+            val postWithdrawReplay = service.depositEntry(
+                containerUuid = container1.containerUuid,
+                actorUuid = actorA,
+                slotIndex = 0,
+                resourceKind = StorageResourceKind.ITEM_STACK,
+                resourceKey = "minecraft:diamond",
+                payloadBytes = byteArrayOf(1, 2, 3),
+                quantity = 64,
+                isAuthorized = true,
+                idempotencyKey = idemKey
+            )
+            assertTrue(postWithdrawReplay.success, "Post-withdrawal idempotent replay must stay success=true to prevent caller refund dupes")
+            assertEquals(StorageDepositOutcome.IDEMPOTENT_REPLAY, postWithdrawReplay.depositOutcome)
+            assertTrue(postWithdrawReplay.isIdempotentReplay)
+            assertNull(postWithdrawReplay.data)
+            assertTrue(service.listEntries(container1.containerUuid).isEmpty(), "Replay must not re-insert withdrawn items")
+
+            // 5. Even after container is FROZEN, retrying the already-committed key still returns IDEMPOTENT_REPLAY
+            assertTrue(service.applyFreeze(container1.containerUuid, judge, null, "Audit freeze").success)
+            val frozenReplay = service.depositEntry(
+                containerUuid = container1.containerUuid,
+                actorUuid = actorA,
+                slotIndex = 0,
+                resourceKind = StorageResourceKind.ITEM_STACK,
+                resourceKey = "minecraft:diamond",
+                payloadBytes = byteArrayOf(1, 2, 3),
+                quantity = 64,
+                isAuthorized = true,
+                idempotencyKey = idemKey
+            )
+            assertTrue(frozenReplay.success)
+            assertEquals(StorageDepositOutcome.IDEMPOTENT_REPLAY, frozenReplay.depositOutcome)
+
+            // 6. Same actor reusing the same key on a DIFFERENT container is REJECTED
+            val wrongContainer = service.depositEntry(
+                containerUuid = container2.containerUuid,
+                actorUuid = actorA,
+                slotIndex = 0,
+                resourceKind = StorageResourceKind.ITEM_STACK,
+                resourceKey = "minecraft:diamond",
+                payloadBytes = byteArrayOf(1, 2, 3),
+                quantity = 64,
+                isAuthorized = true,
+                idempotencyKey = idemKey
+            )
+            assertFalse(wrongContainer.success)
+            assertEquals(StorageDepositOutcome.REJECTED, wrongContainer.depositOutcome)
+            assertFalse(wrongContainer.isIdempotentReplay)
+        }
+    }
+
+    @Test
+    fun `INV-STR-001 storage V3 actor-scoped deposit idempotency isolates concurrent actors sharing identical key`() = runBlocking {
+        val cfg = testDbConfig()
+        assumeTrue(cfg != null, "SUIT_TEST_DB_* must be set for PostgreSQL concurrency verification")
+
+        openHandle(cfg!!).use { handle ->
+            val service = StorageService(handle)
+            val guildId = UUID.randomUUID()
+            val actorA = UUID.randomUUID()
+            val actorB = UUID.randomUUID()
+            val guildCargo = service.createGuildContainer(guildId = guildId, zoneId = null, maxSlots = 18)
+            val sharedKey = UUID.randomUUID()
+
+            // Two distinct guild members concurrently deposit into the SAME GUILD_CARGO using the exact same idempotencyKey
+            val gate = CompletableDeferred<Unit>()
+            val (resA, resB) = coroutineScope {
+                val jobA = async(Dispatchers.IO) {
+                    gate.await()
+                    service.depositEntry(
+                        containerUuid = guildCargo.containerUuid,
+                        actorUuid = actorA,
+                        slotIndex = 0,
+                        resourceKind = StorageResourceKind.ITEM_STACK,
+                        resourceKey = "minecraft:iron_ingot",
+                        payloadBytes = byteArrayOf(1),
+                        quantity = 12,
+                        isAuthorized = true,
+                        idempotencyKey = sharedKey
+                    )
+                }
+                val jobB = async(Dispatchers.IO) {
+                    gate.await()
+                    service.depositEntry(
+                        containerUuid = guildCargo.containerUuid,
+                        actorUuid = actorB,
+                        slotIndex = 1,
+                        resourceKind = StorageResourceKind.ITEM_STACK,
+                        resourceKey = "minecraft:gold_ingot",
+                        payloadBytes = byteArrayOf(2),
+                        quantity = 20,
+                        isAuthorized = true,
+                        idempotencyKey = sharedKey
+                    )
+                }
+                gate.complete(Unit)
+                jobA.await() to jobB.await()
+            }
+
+            assertTrue(resA.success, resA.message)
+            assertTrue(resB.success, resB.message)
+            assertEquals(StorageDepositOutcome.COMMITTED, resA.depositOutcome)
+            assertEquals(StorageDepositOutcome.COMMITTED, resB.depositOutcome)
+            assertEquals(2, service.listEntries(guildCargo.containerUuid).size)
+
+            val probeA = requireNotNull(service.findDepositIdempotency(actorA, sharedKey))
+            val probeB = requireNotNull(service.findDepositIdempotency(actorB, sharedKey))
+            assertEquals(resA.data!!.entryId, probeA.entryId)
+            assertEquals(12, probeA.quantity)
+            assertEquals(resB.data!!.entryId, probeB.entryId)
+            assertEquals(20, probeB.quantity)
+        }
+    }
+
+    @Test
+    fun `INV-MOD-002 storage V3 rollback and forward re-apply handles cross-actor keys and legacy guild rows cleanly`() = runBlocking {
+        val cfg = testDbConfig()
+        assumeTrue(cfg != null, "SUIT_TEST_DB_* must be set for PostgreSQL concurrency verification")
+
+        openHandle(cfg!!).use { handle ->
+            val service = StorageService(handle)
+            val playerOwner = UUID.randomUUID()
+            val guildMemberA = UUID.randomUUID()
+            val guildMemberB = UUID.randomUUID()
+            val personal = service.ensureMothershipPersonalContainer(playerOwner, defaultSlots = 18)
+            val guildCargo = service.createGuildContainer(guildId = UUID.randomUUID(), zoneId = null, maxSlots = 18)
+
+            val personalKey = UUID.randomUUID()
+            val sharedGuildKey = UUID.randomUUID()
+            assertTrue(
+                service.depositEntry(
+                    containerUuid = personal.containerUuid,
+                    actorUuid = playerOwner,
+                    slotIndex = 0,
+                    resourceKind = StorageResourceKind.ITEM_STACK,
+                    resourceKey = "minecraft:iron_ingot",
+                    payloadBytes = byteArrayOf(1),
+                    quantity = 5,
+                    isAuthorized = true,
+                    idempotencyKey = personalKey
+                ).success
+            )
+            assertTrue(
+                service.depositEntry(
+                    containerUuid = guildCargo.containerUuid,
+                    actorUuid = guildMemberA,
+                    slotIndex = 0,
+                    resourceKind = StorageResourceKind.ITEM_STACK,
+                    resourceKey = "minecraft:gold_ingot",
+                    payloadBytes = byteArrayOf(2),
+                    quantity = 7,
+                    isAuthorized = true,
+                    idempotencyKey = sharedGuildKey
+                ).success
+            )
+            assertTrue(
+                service.depositEntry(
+                    containerUuid = guildCargo.containerUuid,
+                    actorUuid = guildMemberB,
+                    slotIndex = 1,
+                    resourceKind = StorageResourceKind.ITEM_STACK,
+                    resourceKey = "minecraft:diamond",
+                    payloadBytes = byteArrayOf(3),
+                    quantity = 9,
+                    isAuthorized = true,
+                    idempotencyKey = sharedGuildKey
+                ).success
+            )
+
+            val cl = Thread.currentThread().contextClassLoader
+            val rollbackSql = requireNotNull(cl.getResourceAsStream("db/rollback/storage/V3__rollback.sql"))
+                .bufferedReader().use { it.readText() }
+            val forwardSql = requireNotNull(cl.getResourceAsStream("db/migration/storage/V3__scope_deposit_idempotency_by_actor.sql"))
+                .bufferedReader().use { it.readText() }
+
+            handle.dbQuery {
+                val conn = jdbcConnection()
+                conn.createStatement().use { stmt ->
+                    stmt.execute(rollbackSql)
+                    stmt.execute(forwardSql)
+                }
+            }
+
+            // Personal row was backfilled with real playerOwner; guild legacy row backfilled safely with legacy sentinel
+            val backfilledPersonal = service.findDepositIdempotency(playerOwner, personalKey)
+            assertNotNull(backfilledPersonal)
+            assertEquals(personal.containerUuid, backfilledPersonal!!.containerUuid)
+            assertEquals(5, backfilledPersonal.quantity)
+
+            val legacySentinel = UUID.fromString("00000000-0000-4000-8000-000000000000")
+            val backfilledGuild = service.findDepositIdempotency(legacySentinel, sharedGuildKey)
+            assertNotNull(backfilledGuild, "Legacy GUILD_CARGO idempotency row must survive V3 backfill under sentinel actor")
+            assertEquals(guildCargo.containerUuid, backfilledGuild!!.containerUuid)
+
+            // Post-reapply actor-scoped deposits work cleanly for multiple actors sharing a fresh key
+            val postKey = UUID.randomUUID()
+            val postA = service.depositEntry(
+                containerUuid = guildCargo.containerUuid,
+                actorUuid = guildMemberA,
+                slotIndex = 2,
+                resourceKind = StorageResourceKind.ITEM_STACK,
+                resourceKey = "minecraft:emerald",
+                payloadBytes = byteArrayOf(4),
+                quantity = 3,
+                isAuthorized = true,
+                idempotencyKey = postKey
+            )
+            val postB = service.depositEntry(
+                containerUuid = guildCargo.containerUuid,
+                actorUuid = guildMemberB,
+                slotIndex = 3,
+                resourceKind = StorageResourceKind.ITEM_STACK,
+                resourceKey = "minecraft:emerald",
+                payloadBytes = byteArrayOf(4),
+                quantity = 4,
+                isAuthorized = true,
+                idempotencyKey = postKey
+            )
+            assertTrue(postA.success && postA.depositOutcome == StorageDepositOutcome.COMMITTED)
+            assertTrue(postB.success && postB.depositOutcome == StorageDepositOutcome.COMMITTED)
+        }
+    }
+
+    @Test
+    fun `confiscateEntry normalizes expired FROZEN container state and listSanctionAudits respects limit`() = runBlocking {
+        val cfg = testDbConfig()
+        assumeTrue(cfg != null, "SUIT_TEST_DB_* must be set for PostgreSQL concurrency verification")
+
+        openHandle(cfg!!).use { handle ->
+            val service = StorageService(handle)
+            val owner = UUID.randomUUID()
+            val admin = UUID.randomUUID()
+
+            val container = service.ensureMothershipPersonalContainer(owner, defaultSlots = 10)
+            val dep0 = service.depositEntry(
+                containerUuid = container.containerUuid,
+                actorUuid = owner,
+                slotIndex = 0,
+                resourceKind = StorageResourceKind.ITEM_STACK,
+                resourceKey = "minecraft:iron_ingot",
+                payloadBytes = byteArrayOf(1),
+                quantity = 5,
+                isAuthorized = true
+            ).data!!
+            val dep8 = service.depositEntry(
+                containerUuid = container.containerUuid,
+                actorUuid = owner,
+                slotIndex = 8,
+                resourceKind = StorageResourceKind.ITEM_STACK,
+                resourceKey = "minecraft:diamond",
+                payloadBytes = byteArrayOf(2),
+                quantity = 3,
+                isAuthorized = true
+            ).data!!
+
+            // Shrink quota to 4 so slot 8 is overflow, then freeze for 60s
+            assertTrue(service.applyQuotaChange(container.containerUuid, admin, newMaxSlots = 4, reason = "shrink").success)
+            val freezeUntil = Instant.now().plusSeconds(60)
+            assertTrue(service.applyFreeze(container.containerUuid, admin, freezeUntil, reason = "audit freeze").success)
+
+            // Confiscate slot 0 while freeze is STILL ACTIVE -> container stays FROZEN
+            val duringFreeze = service.confiscateEntry(
+                containerUuid = container.containerUuid,
+                entryId = dep0.entryId,
+                actorUuid = admin,
+                destinationRef = "treasury:vault-1",
+                reason = "during freeze",
+                nowOverride = freezeUntil.minusSeconds(10)
+            )
+            assertTrue(duringFreeze.success, duringFreeze.message)
+            val afterFirst = service.ensureMothershipPersonalContainer(owner)
+            assertEquals(StorageAccessState.FROZEN, afterFirst.accessState)
+
+            // Confiscate last overflow slot 8 AFTER freezeUntil expired -> normalizes FROZEN -> ACTIVE
+            val afterExpiry = service.confiscateEntry(
+                containerUuid = container.containerUuid,
+                entryId = dep8.entryId,
+                actorUuid = admin,
+                destinationRef = "treasury:vault-2",
+                reason = "after freeze expiry",
+                nowOverride = freezeUntil.plusSeconds(10)
+            )
+            assertTrue(afterExpiry.success, afterExpiry.message)
+            val afterSecond = service.ensureMothershipPersonalContainer(owner)
+            assertEquals(StorageAccessState.ACTIVE, afterSecond.accessState)
+            assertNull(afterSecond.freezeUntil)
+
+            // listSanctionAudits respects limit
+            val capped = service.listSanctionAudits(container.containerUuid, limit = 1)
+            assertEquals(1, capped.size)
+            val allAudits = service.listSanctionAudits(container.containerUuid, limit = 10)
+            assertTrue(allAudits.size >= 3)
         }
     }
 }

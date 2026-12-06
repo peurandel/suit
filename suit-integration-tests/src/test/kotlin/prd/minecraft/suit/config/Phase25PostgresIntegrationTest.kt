@@ -11,12 +11,12 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import prd.minecraft.suit.IsolatedPostgresSchema
+import prd.minecraft.suit.MutableClock
 import prd.minecraft.suit.bazaar.BazaarService
-import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
 import prd.minecraft.suit.exosuit.SuitBakedSpec
@@ -30,42 +30,21 @@ import prd.minecraft.suit.exosuit.SuitFlightState
 import prd.minecraft.suit.exosuit.SuitService
 import prd.minecraft.suit.thread.ServerSessionGuard
 import prd.minecraft.suit.mothership.MothershipSafezone
-import java.sql.DriverManager
-import java.time.Clock
 import java.time.Instant
-import java.time.ZoneId
-import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicReference
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class Phase25PostgresIntegrationTest {
-    private class MutableClock(initial: Instant) : Clock() {
-        private val current = AtomicReference(initial)
-        override fun getZone(): ZoneId = ZoneOffset.UTC
-        override fun withZone(zone: ZoneId): Clock = this
-        override fun instant(): Instant = current.get()
-        fun advanceSeconds(seconds: Long) {
-            current.updateAndGet { it.plusSeconds(seconds) }
-        }
-    }
-
-    private var baseConfig: DatabaseConfig? = null
-    private var isolatedSchema: String? = null
+    private var isolated: IsolatedPostgresSchema? = null
     private var handle: DatabaseHandle? = null
 
     @BeforeAll
     fun setUp() {
-        val cfg = DatabaseConfig.fromTestEnv()
-        assumeTrue(
-            cfg != null,
-            "Skipping Phase 2.5 PostgreSQL integration tests: SUIT_TEST_DB_URL / USER / PASSWORD not set"
-        )
-        baseConfig = cfg
-        val schemaName = "suit_p25_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-        isolatedSchema = schemaName
-        handle = DatabaseHandle.connect(cfg!!.copy(schema = schemaName), runMigrations = true)
+        val env = IsolatedPostgresSchema.openOrSkip("suit_p25")
+        isolated = env
+        handle = env.handle
     }
 
     @AfterEach
@@ -78,14 +57,7 @@ class Phase25PostgresIntegrationTest {
     @AfterAll
     fun tearDown() {
         ServerSessionGuard.clearServerThread()
-        handle?.close()
-        val cfg = baseConfig ?: return
-        val schemaName = isolatedSchema ?: return
-        DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
-            conn.createStatement().use { stmt ->
-                stmt.execute("DROP SCHEMA IF EXISTS \"$schemaName\" CASCADE")
-            }
-        }
+        isolated?.close()
     }
 
     @Test

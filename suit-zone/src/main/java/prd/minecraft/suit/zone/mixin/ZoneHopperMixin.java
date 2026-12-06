@@ -2,6 +2,7 @@ package prd.minecraft.suit.zone.mixin;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.entity.vehicle.minecart.MinecartHopper;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.HopperBlock;
 import net.minecraft.world.level.block.entity.Hopper;
@@ -46,6 +47,9 @@ public abstract class ZoneHopperMixin {
         Hopper hopper,
         CallbackInfoReturnable<Boolean> cir
     ) {
+        if (hopper instanceof MinecartHopper) {
+            return;
+        }
         if (!ZoneBoundaryGuard.INSTANCE.allowHopperSuck(level, hopper)) {
             cir.setReturnValue(false);
         }

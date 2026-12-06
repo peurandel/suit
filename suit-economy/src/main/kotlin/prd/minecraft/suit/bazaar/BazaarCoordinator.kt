@@ -4,9 +4,11 @@ import kotlinx.coroutines.CancellationException
 import net.minecraft.network.chat.Component
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.world.item.ItemStack
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.core.inventory.InventoryDelivery
 import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -69,6 +71,125 @@ object BazaarCoordinator {
         throw ex
     } catch (ex: Throwable) {
         SellErrorProbeOutcome.IndeterminateDbUnreachable(ex)
+    }
+
+    internal suspend fun prepareSellInventoryRemoval(
+        server: MinecraftServer,
+        service: BazaarService,
+        player: ServerPlayer,
+        playerUuid: UUID,
+        itemId: String,
+        template: ItemStack,
+        quantity: Int,
+        actionLabel: String,
+        onComplete: () -> Unit
+    ): Boolean {
+        val activeItem = try {
+            BazaarReadGuard.isActiveItemCached(service, itemId)
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: Exception) {
+            SuitCoreRuntime.logger.error("Failed active-item precheck for {} {} ({})", actionLabel, playerUuid, itemId, ex)
+            runOnValidatedPlayer(server, playerUuid, player) {
+                player.sendSystemMessage(Component.literal("[Bazaar] 품목 검증 중 오류가 발생했습니다. 잠시 후 다시 시도하세요."))
+                onComplete()
+            }
+            return false
+        }
+        if (!activeItem) {
+            runOnValidatedPlayer(server, playerUuid, player) {
+                player.sendSystemMessage(Component.literal("[Bazaar] 바자에 등록되지 않았거나 비활성화된 품목입니다: $itemId"))
+                onComplete()
+            }
+            return false
+        }
+
+        val (validSession, removed) = awaitOnValidatedSession(
+            server = server,
+            playerUuid = playerUuid,
+            expectedPlayer = player,
+            onValidSession = { activePlayer ->
+                if (SuitCoreRuntime.isShuttingDown) {
+                    activePlayer.sendSystemMessage(Component.literal("[Bazaar] 서버 종료 중이므로 ${actionLabel}할 수 없습니다."))
+                    false
+                } else if (!InventoryDelivery.removeExact(activePlayer.inventory, template, quantity)) {
+                    val owned = InventoryDelivery.countMatching(activePlayer.inventory, template)
+                    activePlayer.sendSystemMessage(
+                        Component.literal("[Bazaar] 인벤토리에 아이템이 부족합니다. (요청: ${quantity}개, 보유: ${owned}개)")
+                    )
+                    onComplete()
+                    false
+                } else {
+                    true
+                }
+            },
+            onInvalidSession = { false }
+        )
+        return validSession && removed
+    }
+
+    internal suspend fun handleSellCommitException(
+        server: MinecraftServer,
+        service: BazaarService,
+        player: ServerPlayer,
+        playerUuid: UUID,
+        itemId: String,
+        template: ItemStack,
+        quantity: Int,
+        idempotencyKey: UUID,
+        fallbackReason: SettlementReason,
+        opName: String,
+        failurePrefix: String,
+        indeterminateMessage: String,
+        ex: Exception,
+        onComplete: () -> Unit,
+        onAlreadyCommitted: suspend (CommittedSellOperation) -> Unit
+    ) {
+        when (val probe = probeSellErrorOutcome(service, playerUuid, idempotencyKey)) {
+            is SellErrorProbeOutcome.AlreadyCommitted -> onAlreadyCommitted(probe.committed)
+            SellErrorProbeOutcome.ConfirmedRolledBack -> {
+                SuitCoreRuntime.logger.error(
+                    "{} failed and confirmed rolled back for {} ({}, key={}); safely returning {} items",
+                    opName, playerUuid, itemId, idempotencyKey, quantity, ex
+                )
+                BazaarSettlementDelivery.deliverOrFallback(
+                    server = server,
+                    service = service,
+                    player = player,
+                    playerUuid = playerUuid,
+                    itemId = itemId,
+                    template = template,
+                    quantity = quantity,
+                    fallbackReason = fallbackReason,
+                    orderId = null,
+                    tradeId = null
+                ) { _, remainder, fallbackSaved ->
+                    val suffix = when {
+                        remainder <= 0 -> ""
+                        fallbackSaved -> " (정산함에 ${remainder}개 보관)"
+                        else -> " (경고: 미반환 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
+                    }
+                    player.sendSystemMessage(
+                        Component.literal("[Bazaar] $failurePrefix(${formatSafeOrderError(ex)}): 아이템을 반환했습니다.$suffix")
+                    )
+                    onComplete()
+                }
+            }
+            is SellErrorProbeOutcome.IndeterminateDbUnreachable -> {
+                SuitCoreRuntime.logger.error(
+                    "CRITICAL: {} failed with indeterminate commit state (DB unreachable on probe) for {} (itemId={}, qty={}, key={}) — manual audit required; auto-refund suppressed to prevent duplication",
+                    opName, playerUuid, itemId, quantity, idempotencyKey, probe.probeError
+                )
+                runOnValidatedPlayer(server, playerUuid, player) {
+                    player.sendSystemMessage(
+                        Component.literal(
+                            "[Bazaar] $indeterminateMessage (추적키: ${idempotencyKey.toString().take(8)})"
+                        )
+                    )
+                    onComplete()
+                }
+            }
+        }
     }
 
     fun serviceOrNull(): BazaarService? {

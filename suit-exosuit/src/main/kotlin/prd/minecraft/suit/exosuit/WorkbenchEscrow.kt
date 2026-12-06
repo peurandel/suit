@@ -18,7 +18,8 @@ enum class WorkbenchSessionState {
     EDITING,
     COMMITTING,
     COMMITTED,
-    ABORTED
+    ABORTED,
+    AMBIGUOUS_HELD
 }
 
 data class EscrowedSlot(
@@ -212,7 +213,9 @@ class WorkbenchEscrow {
             guiClosedDuringCommit = true
             EscrowDrainResult.EMPTY
         }
-        WorkbenchSessionState.COMMITTED, WorkbenchSessionState.ABORTED -> EscrowDrainResult.EMPTY
+        WorkbenchSessionState.COMMITTED,
+        WorkbenchSessionState.ABORTED,
+        WorkbenchSessionState.AMBIGUOUS_HELD -> EscrowDrainResult.EMPTY
     }
 
     fun onGuiRemoved(): List<ItemStack> = onGuiRemovedDetailed().stacks
@@ -294,7 +297,38 @@ class WorkbenchEscrow {
         return collectAndClearPlayerEscrow().stacks
     }
 
-    private fun collectAndClearPlayerEscrow(): EscrowDrainResult {
+    /**
+     * Captures a non-destructive JSON snapshot of all player-owned escrowed entries for forensic recovery
+     * when a commit probe fails ambiguously (`#19`).
+     */
+    @Synchronized
+    fun snapshotPayloadJson(): String =
+        ArmoryDeliveryPayload(collectPlayerEscrowEntries().second).toJson()
+
+    /**
+     * Transitions `COMMITTING -> AMBIGUOUS_HELD` (terminal), capturing the forensic escrow payload JSON
+     * and clearing in-memory slots so items can never be auto-returned or re-committed.
+     */
+    fun markAmbiguousHeld(): String {
+        var leaveCb: (() -> Unit)? = null
+        val snapshotJson = synchronized(this) {
+            val json = ArmoryDeliveryPayload(collectPlayerEscrowEntries().second).toJson()
+            if (state == WorkbenchSessionState.AMBIGUOUS_HELD) return@synchronized json
+            val wasCommitting = state == WorkbenchSessionState.COMMITTING
+            state = WorkbenchSessionState.AMBIGUOUS_HELD
+            pendingCommitId = null
+            clearAllSlots()
+            if (wasCommitting) {
+                leaveCb = onLeaveCommitting
+                onLeaveCommitting = null
+            }
+            json
+        }
+        leaveCb?.invoke()
+        return snapshotJson
+    }
+
+    private fun collectPlayerEscrowEntries(): Pair<List<ItemStack>, List<ArmoryDeliveryItemEntry>> {
         val stacks = mutableListOf<ItemStack>()
         val entries = mutableListOf<ArmoryDeliveryItemEntry>()
         if (!primaryStack.isEmpty) {
@@ -315,6 +349,11 @@ class WorkbenchEscrow {
         collect(corePartSlots.values)
         collect(tacticalSlots.values)
         collect(softwareSlots.values)
+        return stacks to entries
+    }
+
+    private fun collectAndClearPlayerEscrow(): EscrowDrainResult {
+        val (stacks, entries) = collectPlayerEscrowEntries()
         clearAllSlots()
         return EscrowDrainResult(stacks = stacks, entries = entries)
     }

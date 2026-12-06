@@ -471,7 +471,7 @@ class SuitMixinRegressionGameTest {
         }
     }
 
-    @GameTest(maxTicks = 40)
+    @GameTest(maxTicks = 60)
     fun zoneDropperAndLavaCrossBoundaryBlocked(helper: GameTestHelper) {
         val zoneId = registerProtectedBox(
             helper = helper,
@@ -494,19 +494,31 @@ class SuitMixinRegressionGameTest {
         dropper.setItem(0, ItemStack(Items.IRON_INGOT, 1))
         helper.setBlock(BlockPos(0, 2, 2), Blocks.REDSTONE_BLOCK)
 
-        // 2. ZoneLavaMixin: Lava outside zone must not spread into protected zone
+        // 2. ZoneFluidMixin + ZoneLavaMixin: Overworld lava ticks every 30t; 3-side walls + vertical cast ensure reliable failure if mixins are removed
         helper.setBlock(BlockPos(2, 1, 4), Blocks.STONE)
         helper.setBlock(BlockPos(1, 1, 4), Blocks.STONE)
+        helper.setBlock(BlockPos(0, 2, 4), Blocks.STONE)
+        helper.setBlock(BlockPos(1, 2, 3), Blocks.STONE)
+        helper.setBlock(BlockPos(1, 2, 5), Blocks.STONE)
         helper.setBlock(BlockPos(2, 2, 4), Blocks.AIR)
         helper.setBlock(BlockPos(1, 2, 4), Blocks.LAVA)
 
-        helper.runAfterDelay(25L) {
+        // Vertical lava cast from directly above relMax.y (3) into protected (3, 3, 4)
+        helper.setBlock(BlockPos(2, 4, 4), Blocks.STONE)
+        helper.setBlock(BlockPos(4, 4, 4), Blocks.STONE)
+        helper.setBlock(BlockPos(3, 4, 3), Blocks.STONE)
+        helper.setBlock(BlockPos(3, 4, 5), Blocks.STONE)
+        helper.setBlock(BlockPos(3, 3, 4), Blocks.AIR)
+        helper.setBlock(BlockPos(3, 4, 4), Blocks.LAVA)
+
+        helper.runAfterDelay(35L) {
             try {
                 val chest = helper.getBlockEntity(BlockPos(2, 2, 2), ChestBlockEntity::class.java)
                 if (!chest.getItem(0).isEmpty) {
                     helper.fail(Component.literal("ZoneDropperMixin failed: dropper injected item into protected chest"))
                 }
                 helper.assertBlockPresent(Blocks.AIR, BlockPos(2, 2, 4))
+                helper.assertBlockPresent(Blocks.AIR, BlockPos(3, 3, 4))
                 helper.succeed()
             } finally {
                 unregisterZone(zoneId)

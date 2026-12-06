@@ -361,7 +361,12 @@ data class ArmoryDeliveryPayload(
                         blueprintRevision = existingCarrier.identity.blueprintRevision,
                         trimPattern = existingCarrier.identity.trimPattern,
                         trimMaterial = existingCarrier.identity.trimMaterial,
-                        runtimeState = existingCarrier.runtimeState.clampedTo(plan.assembly.bakedSpec)
+                        runtimeState = existingCarrier.runtimeState.clampedTo(plan.assembly.bakedSpec),
+                        nanoState = if (plan.assembly.loadout.resolvePart(plan.assembly.loadout.corePartId)?.usesNanoparticles == true) {
+                            existingCarrier.nanoState ?: SuitNanoparticleState()
+                        } else {
+                            null
+                        }
                     )
                 )
                 for (partDef in plan.recoveredPartDefinitions) {

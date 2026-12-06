@@ -44,13 +44,6 @@ data class GuiBeforeOpenEvent(
     val guiId: String
 ) : ServerSyncEvent
 
-data class CombatActivityEvent(
-    val victimUuid: UUID?,
-    val attackerUuid: UUID?,
-    val isPvp: Boolean,
-    val timestampMs: Long
-) : ServerSyncEvent
-
 /**
  * Core Event Bus (`ADR-017` Core API #2) separating server-thread synchronous gameplay hooks
  * from non-blocking IO asynchronous domain broadcasts (`INV-THR-001 ~ 002`).

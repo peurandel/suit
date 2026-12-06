@@ -14,4 +14,10 @@ class ZoneProtectionModuleTest {
             ZoneProtectionModule.requiredModules
         )
     }
+
+    @Test
+    fun `ZoneRuntime registers zone-protection disband cleanup at priority 100 after default validators`() {
+        assertEquals("zone-protection", ZoneRuntime.ZONE_DISBAND_HOOK_KEY)
+        assertEquals(100, ZoneRuntime.ZONE_DISBAND_HOOK_PRIORITY)
+    }
 }

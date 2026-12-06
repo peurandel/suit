@@ -16,12 +16,7 @@ object VirtualProjectileEngine {
         val z: Int,
         val material: MaterialClass,
         val mutableOnPierce: Boolean = false
-    ) {
-        fun aabb(): AabbBox = AabbBox(
-            x.toDouble(), y.toDouble(), z.toDouble(),
-            x + 1.0, y + 1.0, z + 1.0
-        )
-    }
+    )
 
     data class TargetEntity(
         val entityId: UUID,
@@ -74,7 +69,8 @@ object VirtualProjectileEngine {
         val endPos: Vec3d,
         val nextProjectile: VirtualProjectile,
         val entityImpacts: List<EntityImpact>,
-        val blockImpacts: List<BlockImpact>
+        val blockImpacts: List<BlockImpact>,
+        val fullSegmentLength: Double = startPos.distanceTo(endPos)
     )
 
     private sealed interface HitEvent {
@@ -96,7 +92,7 @@ object VirtualProjectileEngine {
         canBreakBlock: (BlockObstacle) -> Boolean = { true }
     ): StepTrace {
         if (!projectile.active || projectile.ticksLived >= projectile.maxTicks) {
-            return StepTrace(projectile.position, projectile.position, projectile.copy(active = false), emptyList(), emptyList())
+            return StepTrace(projectile.position, projectile.position, projectile.copy(active = false), emptyList(), emptyList(), 0.0)
         }
         val start = projectile.position
         val vel = projectile.velocity
@@ -104,7 +100,7 @@ object VirtualProjectileEngine {
             !vel.x.isFinite() || !vel.y.isFinite() || !vel.z.isFinite() ||
             !hitscanMaxRangeMeters.isFinite() || hitscanMaxRangeMeters <= 0.0
         ) {
-            return StepTrace(start, start, projectile.copy(active = false), emptyList(), emptyList())
+            return StepTrace(start, start, projectile.copy(active = false), emptyList(), emptyList(), 0.0)
         }
 
         val end: Vec3d
@@ -114,7 +110,7 @@ object VirtualProjectileEngine {
         if (projectile.ammo.hitscan) {
             val dir = vel.normalized()
             if (dir.lengthSquared() <= 1e-12) {
-                return StepTrace(start, start, projectile.copy(active = false), emptyList(), emptyList())
+                return StepTrace(start, start, projectile.copy(active = false), emptyList(), emptyList(), 0.0)
             }
             end = start + dir * hitscanMaxRangeMeters
             nextVel = vel
@@ -171,7 +167,7 @@ object VirtualProjectileEngine {
                 ticksLived = projectile.ticksLived + 1,
                 active = stillActiveDefault && (projectile.ticksLived + 1 < projectile.maxTicks)
             )
-            return StepTrace(start, end, next, emptyList(), emptyList())
+            return StepTrace(start, end, next, emptyList(), emptyList(), segLength)
         }
         if (hitEvents.size > 1) {
             hitEvents.sortBy { it.t }
@@ -245,7 +241,7 @@ object VirtualProjectileEngine {
             ticksLived = projectile.ticksLived + 1,
             active = stillActive && (projectile.ticksLived + 1 < projectile.maxTicks)
         )
-        return StepTrace(start, stoppedPos, next, entityImpacts ?: emptyList(), blockImpacts ?: emptyList())
+        return StepTrace(start, stoppedPos, next, entityImpacts ?: emptyList(), blockImpacts ?: emptyList(), segLength)
     }
 
     /**

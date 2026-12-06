@@ -103,6 +103,76 @@ class GuildShipService(
     }
 
     /**
+     * Transitions an active guild ship to `DISABLED` so the guild may later disband cleanly (`INV-SOC-001`, `AUD-19`).
+     * Follows the global lock DAG: `users -> guilds -> zones -> guild_ship_registry -> guild_ship_duel_contracts`.
+     */
+    suspend fun disableGuildShip(
+        actorUuid: UUID,
+        shipUuid: UUID
+    ): GuildShipActionResult<GuildShipRecord> = db.dbQuery {
+        val conn = jdbcConnection()
+        SuitEconomyApi.ensureUserRow(conn, actorUuid)
+        SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
+
+        val pre = conn.prepareStatement("SELECT * FROM guild_ship_registry WHERE ship_uuid = ?").use { stmt ->
+            stmt.setObject(1, shipUuid)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.toGuildShipRecord() else null }
+        } ?: return@dbQuery GuildShipActionResult.fail("존재하지 않는 길드 함선입니다: $shipUuid")
+
+        val leaders = lockGuildsCanonical(conn, listOf(pre.guildId))
+        val leaderUuid = leaders[pre.guildId]
+            ?: return@dbQuery GuildShipActionResult.fail("존재하지 않는 길드입니다: ${pre.guildId}")
+        if (!hasGuildPermissionTx(conn, pre.guildId, leaderUuid, actorUuid, GuildPermission.ZONE_MANAGE)) {
+            return@dbQuery GuildShipActionResult.fail("길드 함선 비활성화 권한(ZONE_MANAGE)이 없습니다.")
+        }
+
+        lockZoneForUpdate(conn, pre.zoneId)
+
+        val current = conn.prepareStatement("SELECT * FROM guild_ship_registry WHERE ship_uuid = ? FOR UPDATE").use { stmt ->
+            stmt.setObject(1, shipUuid)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.toGuildShipRecord() else null }
+        } ?: return@dbQuery GuildShipActionResult.fail("존재하지 않는 길드 함선입니다: $shipUuid")
+
+        if (current.status == GuildShipStatus.DISABLED) {
+            return@dbQuery GuildShipActionResult.ok(current)
+        }
+        if (current.status == GuildShipStatus.IN_DUEL) {
+            return@dbQuery GuildShipActionResult.fail("결투 중인 함선은 비활성화할 수 없습니다.")
+        }
+
+        val hasLiveDuel = conn.prepareStatement(
+            """
+            SELECT 1 FROM guild_ship_duel_contracts
+            WHERE target_zone_id = ? AND status = 'ACTIVE' AND expires_at > NOW()
+            LIMIT 1
+            FOR UPDATE
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, current.zoneId)
+            stmt.executeQuery().use { it.next() }
+        }
+        if (hasLiveDuel) {
+            return@dbQuery GuildShipActionResult.fail("진행 중인 결투가 있는 함선은 비활성화할 수 없습니다 (INV-ZONE-004).")
+        }
+
+        val updated = conn.prepareStatement(
+            """
+            UPDATE guild_ship_registry
+            SET status = 'DISABLED', updated_at = NOW()
+            WHERE ship_uuid = ?
+            RETURNING *
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, shipUuid)
+            stmt.executeQuery().use { rs ->
+                check(rs.next())
+                rs.toGuildShipRecord()
+            }
+        }
+        GuildShipActionResult.ok(updated)
+    }
+
+    /**
      * Proposes a mutual-consent duel on [targetZoneId] owned by [defenderGuildId].
      */
     suspend fun proposeDuel(

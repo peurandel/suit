@@ -364,40 +364,54 @@ internal class BazaarQueryService(
     }
 
     /**
-     * Sums net BUY coins committed by [ownerUuid] per item in `[sinceInclusive, untilExclusive)` (`AUD-04`).
-     * For cancelled BUY orders, only the actually filled quantity `(initial_amount - remaining_amount)` counts,
-     * so order consolidation cancels never double-count refunded escrow while restart budget enforcement stays exact.
+     * Sums net BUY coins committed by [ownerUuid] per item in `[sinceInclusive, untilExclusive)` (`AUD-04`, `INV-MM-001`).
+     * Computes `GREATEST(0, SUM(today_buy_initial_coins) - SUM(today_cancel_buy_refund_coins))` so consolidating an
+     * active BUY order carried over from a previous UTC day counts only the net newly committed escrow against today's
+     * budget instead of double-counting carried-over coins or starving sibling rules' global budget.
      */
     suspend fun sumCommittedBuyCoinsByItem(
         ownerUuid: UUID,
         sinceInclusive: java.time.Instant,
         untilExclusive: java.time.Instant
     ): Map<String, Long> = db.readOnlyJdbc { conn ->
+        val startTs = java.sql.Timestamp.from(sinceInclusive)
+        val endTs = java.sql.Timestamp.from(untilExclusive)
         conn.prepareStatement(
             """
-            SELECT item_id,
-                   COALESCE(
-                       SUM(
-                           unit_price::NUMERIC * (
-                               CASE WHEN status = 'CANCELLED'
-                                   THEN filled_amount
-                                   ELSE initial_amount
-                               END
-                           )::NUMERIC
-                       ),
-                       0
-                   ) AS committed_coins
-            FROM bazaar_orders
-            WHERE owner_uuid = ?
-              AND side = 'BUY'
-              AND created_at >= ?
-              AND created_at < ?
-            GROUP BY item_id
+            WITH created_buy AS (
+                SELECT item_id,
+                       SUM(unit_price::NUMERIC * initial_amount::NUMERIC) AS gross_coins
+                FROM bazaar_orders
+                WHERE owner_uuid = ?
+                  AND side = 'BUY'
+                  AND created_at >= ?
+                  AND created_at < ?
+                GROUP BY item_id
+            ),
+            cancel_refunds AS (
+                SELECT bo.item_id,
+                       SUM(bs.coin_amount::NUMERIC) AS refunded_coins
+                FROM bazaar_settlements bs
+                JOIN bazaar_orders bo ON bo.id = bs.order_id
+                WHERE bs.owner_uuid = ?
+                  AND bs.kind = 'COIN'
+                  AND bs.reason = 'CANCEL_BUY_REFUND'
+                  AND bs.created_at >= ?
+                  AND bs.created_at < ?
+                GROUP BY bo.item_id
+            )
+            SELECT c.item_id,
+                   GREATEST(0::NUMERIC, c.gross_coins - COALESCE(r.refunded_coins, 0::NUMERIC)) AS committed_coins
+            FROM created_buy c
+            LEFT JOIN cancel_refunds r ON r.item_id = c.item_id
             """.trimIndent()
         ).use { stmt ->
             stmt.setObject(1, ownerUuid)
-            stmt.setTimestamp(2, java.sql.Timestamp.from(sinceInclusive))
-            stmt.setTimestamp(3, java.sql.Timestamp.from(untilExclusive))
+            stmt.setTimestamp(2, startTs)
+            stmt.setTimestamp(3, endTs)
+            stmt.setObject(4, ownerUuid)
+            stmt.setTimestamp(5, startTs)
+            stmt.setTimestamp(6, endTs)
             stmt.executeQuery().use { rs ->
                 buildMap {
                     while (rs.next()) {

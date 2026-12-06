@@ -908,8 +908,9 @@ async function refreshPackFiles() {
   } catch (_) {}
 }
 
+let openPackReqId = 0;
 async function openPackFile(f) {
-  const reqId = ++openReqId;
+  const reqId = ++openPackReqId;
   activePackFile = f;
   updateActivePackHighlight();
   document.getElementById('editor-title').textContent = f.path;
@@ -925,7 +926,7 @@ async function openPackFile(f) {
 
   if (f.kind === 'json' || f.kind === 'text') {
     const res = await fetch(url);
-    if (reqId !== openReqId) return;
+    if (reqId !== openPackReqId) return;
     if (!res.ok) {
       const msg = await readJsonError(res);
       body.textContent = '';
@@ -934,7 +935,7 @@ async function openPackFile(f) {
       return;
     }
     const text = await res.text();
-    if (reqId !== openReqId) return;
+    if (reqId !== openPackReqId) return;
     body.textContent = '';
     const ta = document.createElement('textarea');
     ta.id = 'code-editor';
@@ -1180,8 +1181,9 @@ async function pollRunnerLogs() {
     } else {
       badge.textContent = 'IDLE'; badge.style.color = ''; badge.style.borderColor = '';
     }
-    if (data.nextSeq < runnerSeq) {
+    if (typeof data.nextSeq === 'number' && data.nextSeq < runnerSeq) {
       runnerSeq = 0;
+      runnerLogLines = [];
     }
     if (data.lines && data.lines.length && data.nextSeq > runnerSeq) {
       runnerLogLines.push(...data.lines);
@@ -1198,13 +1200,21 @@ async function pollRunnerLogs() {
   }
 }
 
+async function readJsonError(res, fallback = '요청 실패') {
+  try {
+    const out = await res.json();
+    return out.error || `${fallback} (HTTP ${res.status})`;
+  } catch (e) {
+    return `${fallback} (HTTP ${res.status})`;
+  }
+}
+
 document.querySelectorAll('[data-run]').forEach(btn => {
   btn.addEventListener('click', async () => {
     const action = btn.dataset.run;
     const res = await fetch('/api/runner/start', {
       method: 'POST', headers: STUDIO_JSON_HEADERS, body: JSON.stringify({ action })
     });
-    const out = await res.json();
     const box = document.getElementById('runner-logs');
     if (res.ok) {
       runnerSeq = 0;
@@ -1212,7 +1222,7 @@ document.querySelectorAll('[data-run]').forEach(btn => {
       box.textContent = `[Suit Studio] Starting '${action}'...\n`;
       pollRunnerLogs();
     } else {
-      runnerLogLines.push(`[Error] ${out.error}`);
+      runnerLogLines.push(`[Error] ${await readJsonError(res, '실행 실패')}`);
       box.textContent = runnerLogLines.join('\n');
       box.scrollTop = box.scrollHeight;
     }
@@ -1222,8 +1232,7 @@ document.querySelectorAll('[data-run]').forEach(btn => {
 document.getElementById('btn-runner-stop').addEventListener('click', async () => {
   const res = await fetch('/api/runner/stop', { method: 'POST', headers: STUDIO_HEADERS });
   if (!res.ok) {
-    const msg = await readJsonError(res);
-    runnerLogLines.push(`[Suit Studio] 중지 오류: ${msg}`);
+    runnerLogLines.push(`[Suit Studio] 중지 오류: ${await readJsonError(res, '중지 실패')}`);
     const box = document.getElementById('runner-logs');
     box.textContent = runnerLogLines.join('\n');
     box.scrollTop = box.scrollHeight;

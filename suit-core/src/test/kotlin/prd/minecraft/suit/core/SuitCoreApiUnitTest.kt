@@ -264,4 +264,43 @@ class SuitCoreApiUnitTest {
             }
         }
     }
+
+    @Test
+    fun `CommandCooldownThrottle throttles per player until cooldown expires`() {
+        val throttle = prd.minecraft.suit.core.command.CommandCooldownThrottle(cooldownMs = 1_000L)
+        val p1 = UUID.randomUUID()
+        val p2 = UUID.randomUUID()
+
+        assertEquals(0L, throttle.tryAcquire(p1, nowMs = 10_000L))
+        assertEquals(750L, throttle.tryAcquire(p1, nowMs = 10_250L))
+        assertEquals(0L, throttle.tryAcquire(p2, nowMs = 10_250L))
+        assertEquals(0L, throttle.tryAcquire(p1, nowMs = 11_000L))
+    }
+
+    @Test
+    fun `SuitCoreRuntime drainIoAndServerTasksForShutdown rechecks activeChildren spawned during pollServerTask`() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val spawned = AtomicBoolean(false)
+        val childDone = AtomicBoolean(false)
+        try {
+            val drained = SuitCoreRuntime.drainIoAndServerTasksForShutdown(
+                scope = scope,
+                pollServerTask = {
+                    if (spawned.compareAndSet(false, true)) {
+                        scope.launch {
+                            delay(25)
+                            childDone.set(true)
+                        }
+                    }
+                    false
+                },
+                timeoutMs = 2_000L,
+                sliceMs = 10L
+            )
+            assertTrue(drained)
+            assertTrue(childDone.get())
+        } finally {
+            scope.cancel()
+        }
+    }
 }

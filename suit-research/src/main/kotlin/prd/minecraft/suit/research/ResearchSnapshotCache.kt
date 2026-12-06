@@ -130,9 +130,9 @@ class ResearchSnapshotCache : ResearchGate {
 
     fun reset() {
         synchronized(publishLock) {
-            ref.set(Snapshot.EMPTY)
-            requestedVersion.set(0L)
-            loadedVersion.set(0L)
+            val nextVersion = requestedVersion.incrementAndGet()
+            ref.set(Snapshot.EMPTY.copy(version = nextVersion))
+            loadedVersion.updateAndGet { maxOf(it, nextVersion) }
         }
     }
 }

@@ -101,6 +101,11 @@ class GuildShipsModuleBootstrap : SuitModuleBootstrap {
 
     override fun onInitialize(context: SuitModuleContext) {
         ZoneRuntime.duelVerifier = GuildShipsModule.duelVerifier
+        ZoneRuntime.snapshotCache.addPublishListener { snap ->
+            GuildShipsModule.duelVerifier.pruneMissingZones(snap.zonesById.keys)
+        }
+        // Registers at default priority 0 so guild-ship/duel validation and DISABLED cleanup
+        // always run before zone-protection's priority 100 `DELETE FROM zones` (`INV-SOC-001`, `INV-ZONE-004`).
         SocialRuntime.registerGuildDisbandHooks(
             key = GuildShipsModule.MODULE_ID,
             guard = GuildDisbandGuard { jdbc, guildId ->

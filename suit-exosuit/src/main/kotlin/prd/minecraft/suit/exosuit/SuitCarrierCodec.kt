@@ -87,23 +87,25 @@ object SuitCarrierCodec {
             suitTag.put(KEY_ARMOR_SNAPSHOT, it.toCompoundTag())
         }
         data.nanoState?.let { ns ->
-            suitTag.put(KEY_NANO_STATE, CompoundTag().apply {
-                putInt("nano", ns.nano)
-                putInt("max_nano", ns.maxNano)
-                putBoolean("deployed", ns.deployed)
-                putInt("dial_head", ns.dial.headCost)
-                putInt("dial_chest", ns.dial.chestCost)
-                putInt("dial_legs", ns.dial.legsCost)
-                putInt("dial_feet", ns.dial.feetCost)
-                ns.deployedDial?.let { dd ->
-                    putInt("deployed_dial_head", dd.headCost)
-                    putInt("deployed_dial_chest", dd.chestCost)
-                    putInt("deployed_dial_legs", dd.legsCost)
-                    putInt("deployed_dial_feet", dd.feetCost)
-                }
-            })
+            suitTag.put(KEY_NANO_STATE, toNanoCompound(ns))
         }
         return suitTag
+    }
+
+    private fun toNanoCompound(ns: SuitNanoparticleState): CompoundTag = CompoundTag().apply {
+        putInt("nano", ns.nano)
+        putInt("max_nano", ns.maxNano)
+        putBoolean("deployed", ns.deployed)
+        putInt("dial_head", ns.dial.headCost)
+        putInt("dial_chest", ns.dial.chestCost)
+        putInt("dial_legs", ns.dial.legsCost)
+        putInt("dial_feet", ns.dial.feetCost)
+        ns.deployedDial?.let { dd ->
+            putInt("deployed_dial_head", dd.headCost)
+            putInt("deployed_dial_chest", dd.chestCost)
+            putInt("deployed_dial_legs", dd.legsCost)
+            putInt("deployed_dial_feet", dd.feetCost)
+        }
     }
 
     fun fromSuitCompound(suitTag: CompoundTag): SuitCarrierData? {
@@ -248,21 +250,22 @@ object SuitCarrierCodec {
     fun readActiveFromRootTag(rootTag: CompoundTag): SuitCarrierData? =
         readFromRootTag(rootTag)?.takeIf { !it.destroyed }
 
-    fun updateRuntimeStateInRootTag(rootTag: CompoundTag, runtimeState: SuitFlightState): Boolean {
+    private inline fun mutateActiveSuitTag(rootTag: CompoundTag, block: (CompoundTag) -> Unit): Boolean {
         val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return false
         if (suitCompound.getBooleanOr(KEY_DESTROYED, false)) return false
-        suitCompound.put(KEY_RUNTIME_STATE, toRuntimeCompound(runtimeState))
+        block(suitCompound)
         rootTag.put(KEY_SUIT, suitCompound)
         return true
     }
 
-    fun updateCipherInRootTag(rootTag: CompoundTag, cipher: SuitCipherSlot): Boolean {
-        val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return false
-        if (suitCompound.getBooleanOr(KEY_DESTROYED, false)) return false
-        suitCompound.put(KEY_CIPHER, toCipherCompound(cipher))
-        rootTag.put(KEY_SUIT, suitCompound)
-        return true
-    }
+    fun updateRuntimeStateInRootTag(rootTag: CompoundTag, runtimeState: SuitFlightState): Boolean =
+        mutateActiveSuitTag(rootTag) { it.put(KEY_RUNTIME_STATE, toRuntimeCompound(runtimeState)) }
+
+    fun updateCipherInRootTag(rootTag: CompoundTag, cipher: SuitCipherSlot): Boolean =
+        mutateActiveSuitTag(rootTag) { it.put(KEY_CIPHER, toCipherCompound(cipher)) }
+
+    fun updateNanoStateInRootTag(rootTag: CompoundTag, nanoState: SuitNanoparticleState): Boolean =
+        mutateActiveSuitTag(rootTag) { it.put(KEY_NANO_STATE, toNanoCompound(nanoState)) }
 
     fun setAuthorizedWearerUuidInRootTag(rootTag: CompoundTag, wearerUuid: UUID?): Boolean {
         val suitCompound = rootTag.getCompound(KEY_SUIT).orElse(null) ?: return false
@@ -398,23 +401,23 @@ object SuitCarrierCodec {
         return readLightCached(customData).identity
     }
 
-    fun updateRuntimeState(stack: ItemStack, runtimeState: SuitFlightState): Boolean {
+    private inline fun updateStackRootTag(stack: ItemStack, crossinline fn: (CompoundTag) -> Boolean): Boolean {
         if (stack.isEmpty) return false
         var updated = false
         CustomData.update(DataComponents.CUSTOM_DATA, stack) { tag ->
-            updated = updateRuntimeStateInRootTag(tag, runtimeState)
+            updated = fn(tag)
         }
         return updated
     }
 
-    fun updateCipher(stack: ItemStack, cipher: SuitCipherSlot): Boolean {
-        if (stack.isEmpty) return false
-        var updated = false
-        CustomData.update(DataComponents.CUSTOM_DATA, stack) { tag ->
-            updated = updateCipherInRootTag(tag, cipher)
-        }
-        return updated
-    }
+    fun updateRuntimeState(stack: ItemStack, runtimeState: SuitFlightState): Boolean =
+        updateStackRootTag(stack) { updateRuntimeStateInRootTag(it, runtimeState) }
+
+    fun updateCipher(stack: ItemStack, cipher: SuitCipherSlot): Boolean =
+        updateStackRootTag(stack) { updateCipherInRootTag(it, cipher) }
+
+    fun updateNanoState(stack: ItemStack, nanoState: SuitNanoparticleState): Boolean =
+        updateStackRootTag(stack) { updateNanoStateInRootTag(it, nanoState) }
 
     fun setAuthorizedWearerUuid(stack: ItemStack, wearerUuid: UUID?): Boolean {
         if (stack.isEmpty) return false

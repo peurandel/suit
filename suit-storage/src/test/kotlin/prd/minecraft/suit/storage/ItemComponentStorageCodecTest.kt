@@ -70,6 +70,15 @@ class ItemComponentStorageCodecTest {
             )
         )
         assertFalse(tooLarge.first.allowed)
+
+        // maxSlots outside 1..256 must return ValidationResult.reject instead of throwing
+        val zeroSlots = ItemComponentStorageCodec.encodeRootTag(maxSlots = 0, entries = emptyList())
+        assertFalse(zeroSlots.first.allowed)
+        assertNull(zeroSlots.second)
+
+        val overMaxSlots = ItemComponentStorageCodec.encodeRootTag(maxSlots = 257, entries = emptyList())
+        assertFalse(overMaxSlots.first.allowed)
+        assertNull(overMaxSlots.second)
     }
 
     @Test

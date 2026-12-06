@@ -33,13 +33,8 @@ class GuildShipDuelVerifier : ZoneDuelVerifier {
     private val refreshMutex = Mutex()
     private val publishLock = Any()
     private val mutationEpoch = AtomicLong(0L)
-
-    fun replaceSnapshot(windows: Collection<ActiveDuelWindow>) {
-        synchronized(publishLock) {
-            mutationEpoch.incrementAndGet()
-            activeByZone.set(windows.associateBy { it.targetZoneId })
-        }
-    }
+    private val requestedVersion = AtomicLong(0L)
+    private val loadedVersion = AtomicLong(0L)
 
     fun putActive(contract: GuildShipDuelContract) {
         if (contract.status != GuildShipDuelStatus.ACTIVE || contract.acceptedByUuid == null || contract.startsAt == null) {
@@ -84,8 +79,20 @@ class GuildShipDuelVerifier : ZoneDuelVerifier {
 
     fun removeByZone(targetZoneId: UUID) {
         synchronized(publishLock) {
-            mutationEpoch.incrementAndGet()
-            activeByZone.set(activeByZone.get() - targetZoneId)
+            val prev = activeByZone.get()
+            if (prev.containsKey(targetZoneId)) {
+                mutationEpoch.incrementAndGet()
+                activeByZone.set(prev - targetZoneId)
+            }
+        }
+    }
+
+    fun pruneMissingZones(validZoneIds: Set<UUID>) {
+        val currentKeys = activeByZone.get().keys
+        for (zoneId in currentKeys) {
+            if (zoneId !in validZoneIds) {
+                removeByZone(zoneId)
+            }
         }
     }
 
@@ -97,11 +104,12 @@ class GuildShipDuelVerifier : ZoneDuelVerifier {
     }
 
     suspend fun refreshFromDatabase(db: DatabaseHandle) {
+        val minTargetVersion = requestedVersion.incrementAndGet()
         refreshMutex.withLock {
-            var applied = false
             var attempts = 0
-            while (!applied && attempts < 4) {
+            while (loadedVersion.get() < maxOf(minTargetVersion, requestedVersion.get()) && attempts < 4) {
                 attempts++
+                val versionAtStart = requestedVersion.get()
                 val epochAtStart = mutationEpoch.get()
                 val loaded = db.readOnlyJdbc { conn ->
                     conn.prepareStatement(
@@ -137,7 +145,7 @@ class GuildShipDuelVerifier : ZoneDuelVerifier {
                 synchronized(publishLock) {
                     if (mutationEpoch.get() == epochAtStart) {
                         activeByZone.set(loaded.associateBy { it.targetZoneId })
-                        applied = true
+                        loadedVersion.updateAndGet { maxOf(it, versionAtStart) }
                     }
                 }
             }

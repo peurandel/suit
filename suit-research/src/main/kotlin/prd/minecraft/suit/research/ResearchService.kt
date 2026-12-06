@@ -149,23 +149,23 @@ class ResearchService(
             }
 
             if (cleanReceipt != null) {
-                val existingNode = findReceiptNodeKeyTx(conn, cleanReceipt)
-                if (existingNode != null) {
-                    return@dbQuery if (existingNode == nodeKey) {
+                val existing = findReceiptTx(conn, cleanReceipt)
+                if (existing != null) {
+                    return@dbQuery if (existing.nodeKey == nodeKey && existing.actorUuid == actorUuid) {
                         ResearchActionResult.ok(node, "idempotent replay")
                     } else {
-                        ResearchActionResult.fail("다른 연구 노드($existingNode)에서 이미 사용된 영수증 ID입니다.")
+                        ResearchActionResult.fail("다른 연구 노드 또는 다른 계정에서 이미 사용된 영수증 ID입니다.")
                     }
                 }
             }
 
             val inserted = insertContributionIfAbsentTx(conn, nodeKey, actorUuid, sourceType, pointsDelta, cleanReceipt)
             if (!inserted) {
-                val existingNode = cleanReceipt?.let { findReceiptNodeKeyTx(conn, it) }
-                return@dbQuery if (existingNode == nodeKey) {
+                val existing = cleanReceipt?.let { findReceiptTx(conn, it) }
+                return@dbQuery if (existing != null && existing.nodeKey == nodeKey && existing.actorUuid == actorUuid) {
                     ResearchActionResult.ok(node, "idempotent replay")
                 } else {
-                    ResearchActionResult.fail("다른 연구 노드에서 이미 사용된 영수증 ID입니다.")
+                    ResearchActionResult.fail("다른 연구 노드 또는 다른 계정에서 이미 사용된 영수증 ID입니다.")
                 }
             }
 
@@ -218,9 +218,9 @@ class ResearchService(
                 ?: return@dbQuery ResearchActionResult.fail("존재하지 않는 연구 노드입니다: $nodeKey")
 
             // Idempotent replay check before any mutation (`INV-RES-001`, `AUD-22`)
-            val existingNode = findReceiptNodeKeyTx(conn, cleanReceipt)
-            if (existingNode != null) {
-                return@dbQuery if (existingNode == nodeKey) {
+            val existing = findReceiptTx(conn, cleanReceipt)
+            if (existing != null) {
+                return@dbQuery if (existing.nodeKey == nodeKey && existing.actorUuid == actorUuid) {
                     ResearchActionResult.ok(
                         DonationApplyOutcome(
                             node = node,
@@ -232,7 +232,7 @@ class ResearchService(
                         "idempotent replay"
                     )
                 } else {
-                    ResearchActionResult.fail("다른 연구 노드($existingNode)에서 이미 사용된 영수증 ID입니다.")
+                    ResearchActionResult.fail("다른 연구 노드 또는 다른 계정에서 이미 사용된 영수증 ID입니다.")
                 }
             }
 
@@ -240,17 +240,22 @@ class ResearchService(
                 return@dbQuery ResearchActionResult.fail("활성(ACTIVE) 상태의 연구 노드에만 후원 가속을 적용할 수 있습니다.")
             }
 
+            val remainingPointsNeeded = (node.requiredPoints - node.currentPoints).coerceAtLeast(0L)
+            if (remainingPointsNeeded <= 0L) {
+                return@dbQuery ResearchActionResult.fail("이미 목표 연구 포인트가 모두 채워져 최소 해금 시각(min_unlock_at)을 대기 중인 노드입니다.")
+            }
+
             val allowance = node.remainingDonationAllowance()
             if (allowance <= 0L) {
                 return@dbQuery ResearchActionResult.fail("이 연구 노드의 후원 가속 상한(Pacing Cap)에 도달했습니다 (INV-RES-001).")
             }
 
-            val applied = minOf(requestedPoints, allowance)
+            val applied = minOf(requestedPoints, allowance, remainingPointsNeeded)
             val clamped = applied < requestedPoints
             val inserted = insertContributionIfAbsentTx(conn, nodeKey, actorUuid, ResearchContributionSource.DONATION, applied, cleanReceipt)
             if (!inserted) {
-                val raceNode = findReceiptNodeKeyTx(conn, cleanReceipt)
-                return@dbQuery if (raceNode == nodeKey) {
+                val raceReceipt = findReceiptTx(conn, cleanReceipt)
+                return@dbQuery if (raceReceipt != null && raceReceipt.nodeKey == nodeKey && raceReceipt.actorUuid == actorUuid) {
                     ResearchActionResult.ok(
                         DonationApplyOutcome(
                             node = node,
@@ -262,7 +267,7 @@ class ResearchService(
                         "idempotent replay"
                     )
                 } else {
-                    ResearchActionResult.fail("다른 연구 노드에서 이미 사용된 영수증 ID입니다.")
+                    ResearchActionResult.fail("다른 연구 노드 또는 다른 계정에서 이미 사용된 영수증 ID입니다.")
                 }
             }
 
@@ -373,10 +378,21 @@ class ResearchService(
             stmt.executeQuery().use { rs -> if (rs.next()) rs.toNodeRecord() else null }
         }
 
-    private fun findReceiptNodeKeyTx(conn: Connection, receiptId: String): String? =
-        conn.prepareStatement("SELECT node_key FROM research_contributions WHERE receipt_id = ? LIMIT 1").use { stmt ->
+    private data class ReceiptRef(val nodeKey: String, val actorUuid: UUID?)
+
+    private fun findReceiptTx(conn: Connection, receiptId: String): ReceiptRef? =
+        conn.prepareStatement("SELECT node_key, actor_uuid FROM research_contributions WHERE receipt_id = ? LIMIT 1").use { stmt ->
             stmt.setString(1, receiptId)
-            stmt.executeQuery().use { rs -> if (rs.next()) rs.getString("node_key") else null }
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) {
+                    ReceiptRef(
+                        nodeKey = rs.getString("node_key"),
+                        actorUuid = rs.getObject("actor_uuid", UUID::class.java)
+                    )
+                } else {
+                    null
+                }
+            }
         }
 
     private fun insertContributionIfAbsentTx(

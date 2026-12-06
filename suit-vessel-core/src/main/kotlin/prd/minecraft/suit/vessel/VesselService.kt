@@ -270,11 +270,14 @@ class VesselService(private val db: DatabaseHandle) {
         }
 
     suspend fun getVessel(vesselUuid: UUID): VesselRecord? = db.readOnlyJdbc { conn ->
+        findVesselTx(conn, vesselUuid)
+    }
+
+    fun findVesselTx(conn: Connection, vesselUuid: UUID): VesselRecord? =
         conn.prepareStatement("SELECT * FROM vessels WHERE vessel_uuid = ?").use { stmt ->
             stmt.setObject(1, vesselUuid)
             stmt.executeQuery().use { rs -> if (rs.next()) rs.toVesselRecord() else null }
         }
-    }
 
     suspend fun listActiveWarpWaves(nowOverride: Instant? = null): List<VesselWarpWaveRecord> = db.readOnlyJdbc { conn ->
         val now = nowOverride ?: Instant.now()

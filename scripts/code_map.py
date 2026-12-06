@@ -63,7 +63,7 @@ def iter_source_files(root: Path, include_tests: bool = True, include_sql: bool 
         for path in sorted(mod_dir.rglob("*")):
             if not path.is_file() or path.suffix not in exts:
                 continue
-            if not include_tests and "/src/test/" in path.as_posix():
+            if not include_tests and ("/src/test/" in path.as_posix() or "/src/gametest/" in path.as_posix()):
                 continue
             files.append(path)
     return files

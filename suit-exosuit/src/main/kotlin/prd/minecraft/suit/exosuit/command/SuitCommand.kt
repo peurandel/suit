@@ -486,55 +486,64 @@ object SuitCommand {
             onInvalidSession = { false }
         ) { stillSameSession, delivered ->
             SuitCoreRuntime.ioScope.launch {
-                var dbAcked = false
-                var lastErr: Exception? = null
-                for (attempt in 1..3) {
-                    try {
-                        dbAcked = SuitService(handle).finishSuitDelivery(
-                            suitUuid = reservation.suitUuid,
-                            deliveryToken = reservation.deliveryToken,
-                            delivered = delivered
-                        )
-                        lastErr = null
-                        break
-                    } catch (ex: CancellationException) {
-                        throw ex
-                    } catch (ex: Exception) {
-                        lastErr = ex
-                        if (attempt < 3) kotlinx.coroutines.delay(attempt * 150L)
-                    }
-                }
-                if (lastErr != null || !dbAcked) {
-                    SuitCoreRuntime.logger.error(
-                        "CRITICAL: finishSuitDelivery failed or returned false after insert={} (suitUuid={}, token={}, acked={})",
-                        delivered, reservation.suitUuid, reservation.deliveryToken, dbAcked, lastErr
-                    )
-                }
-
-                if (stillSameSession && !SuitCoreRuntime.isShuttingDown) {
-                    ServerSessionGuard.runWithSessionCheck(
-                        runtime = ServerSessionGuard.minecraftRuntime(server),
-                        playerUuid = playerUuid,
-                        expectedSession = player,
-                        onValidSession = {
-                            if (dbAcked) {
-                                onValidatedResult(delivered)
-                            } else {
-                                player.sendSystemMessage(
-                                    Component.literal(
-                                        "[Suit] DB 지급 상태 확정이 지연되었습니다(보존됨). 중복 지급 방지를 위해 관리자에게 suitUuid=${reservation.suitUuid} 감사를 요청하세요."
-                                    ).withStyle(ChatFormatting.RED)
-                                )
-                            }
-                            true
-                        },
-                        onInvalidSession = {
-                            onDisconnected()
-                            false
+                try {
+                    var dbAcked = false
+                    var lastErr: Exception? = null
+                    for (attempt in 1..3) {
+                        try {
+                            dbAcked = SuitService(handle).finishSuitDelivery(
+                                suitUuid = reservation.suitUuid,
+                                deliveryToken = reservation.deliveryToken,
+                                delivered = delivered
+                            )
+                            lastErr = null
+                            break
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (ex: Exception) {
+                            lastErr = ex
+                            if (attempt < 3) kotlinx.coroutines.delay(attempt * 150L)
                         }
-                    ) { _, _ -> }
-                } else {
+                    }
+                    if (lastErr != null || !dbAcked) {
+                        SuitCoreRuntime.logger.error(
+                            "CRITICAL: finishSuitDelivery failed or returned false after insert={} (suitUuid={}, token={}, acked={})",
+                            delivered, reservation.suitUuid, reservation.deliveryToken, dbAcked, lastErr
+                        )
+                    }
+
+                    if (stillSameSession && !SuitCoreRuntime.isShuttingDown) {
+                        ServerSessionGuard.runWithSessionCheck(
+                            runtime = ServerSessionGuard.minecraftRuntime(server),
+                            playerUuid = playerUuid,
+                            expectedSession = player,
+                            onValidSession = {
+                                if (dbAcked) {
+                                    onValidatedResult(delivered)
+                                } else {
+                                    onDisconnected()
+                                    player.sendSystemMessage(
+                                        Component.literal(
+                                            "[Suit] DB 지급 상태 확정이 지연되었습니다(보존됨). 중복 지급 방지를 위해 관리자에게 suitUuid=${reservation.suitUuid} 감사를 요청하세요."
+                                        ).withStyle(ChatFormatting.RED)
+                                    )
+                                }
+                                true
+                            },
+                            onInvalidSession = {
+                                onDisconnected()
+                                false
+                            }
+                        ) { _, _ -> }
+                    } else {
+                        onDisconnected()
+                    }
+                } catch (ex: CancellationException) {
                     onDisconnected()
+                    throw ex
+                } catch (ex: Throwable) {
+                    onDisconnected()
+                    throw ex
                 }
             }
         }

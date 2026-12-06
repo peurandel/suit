@@ -56,6 +56,7 @@ class ZoneModuleBootstrap : SuitModuleBootstrap {
     override val failClosedInProdOnPreloadFailure: Boolean = true
 
     override fun onInitialize(context: SuitModuleContext) {
+        ZoneRuntime.registerDisbandHooks()
         ZoneRuntime.shieldBatteryCostProvider = ShieldBatteryCostProvider { _, hp ->
             val perHp = DynamicParameterRegistry.snapshot().shieldCoinPerHp.coerceAtLeast(0L)
             Math.multiplyExact(hp, perHp)

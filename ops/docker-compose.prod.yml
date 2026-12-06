@@ -7,8 +7,9 @@ services:
       POSTGRES_DB: ${SUIT_DB_NAME:-suit_prod}
       POSTGRES_USER: ${SUIT_DB_USER:-suit}
       POSTGRES_PASSWORD: ${SUIT_DB_PASSWORD:?SUIT_DB_PASSWORD is required}
-    # Audit AUD-02: Ensure /var/lib/postgresql/wal_archive is writable by UID 70 (postgres) before starting
-    # PostgreSQL, and write WAL archives atomically via .tmp + mv so mid-copy crashes never wedge archiving.
+    # Audit AUD-02 & 2026-12-06 #1: Ensure /var/lib/postgresql/wal_archive is writable by UID 70 (postgres)
+    # before starting PostgreSQL, and write WAL archives atomically via .tmp + mv -f (without `test ! -f`)
+    # so neither mid-copy nor post-mv pre-.done crashes can wedge archiving.
     entrypoint:
       - /bin/sh
       - -c
@@ -27,7 +28,7 @@ services:
       - -c
       - archive_timeout=60
       - -c
-      - archive_command=test ! -f /var/lib/postgresql/wal_archive/%f && cp %p /var/lib/postgresql/wal_archive/%f.tmp && mv /var/lib/postgresql/wal_archive/%f.tmp /var/lib/postgresql/wal_archive/%f
+      - archive_command=cp %p /var/lib/postgresql/wal_archive/%f.tmp && mv -f /var/lib/postgresql/wal_archive/%f.tmp /var/lib/postgresql/wal_archive/%f
       - -c
       - max_wal_senders=4
       - -c

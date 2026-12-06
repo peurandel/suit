@@ -16,13 +16,13 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import prd.minecraft.suit.IsolatedPostgresSchema
+import prd.minecraft.suit.MutableClock
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.config.ParameterAccessTier
-import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
 import prd.minecraft.suit.exosuit.ExosuitCarrierItem
@@ -30,11 +30,7 @@ import prd.minecraft.suit.exosuit.SuitBakedSpec
 import prd.minecraft.suit.exosuit.SuitBlueprint
 import prd.minecraft.suit.exosuit.SuitBlueprintRegistry
 import prd.minecraft.suit.exosuit.SuitService
-import java.sql.DriverManager
-import java.time.Clock
 import java.time.Instant
-import java.time.ZoneId
-import java.time.ZoneOffset
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicReference
@@ -47,18 +43,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class MediumSecurityPostgresIntegrationTest {
-    private class MutableClock(initial: Instant) : Clock() {
-        private val current = AtomicReference(initial)
-        override fun getZone(): ZoneId = ZoneOffset.UTC
-        override fun withZone(zone: ZoneId): Clock = this
-        override fun instant(): Instant = current.get()
-        fun advanceSeconds(seconds: Long) {
-            current.updateAndGet { it.plusSeconds(seconds) }
-        }
-    }
-
-    private var baseConfig: DatabaseConfig? = null
-    private var isolatedSchema: String? = null
+    private var isolated: IsolatedPostgresSchema? = null
     private var handle: DatabaseHandle? = null
     private lateinit var clock: MutableClock
     private lateinit var users: UserRepository
@@ -69,13 +54,9 @@ class MediumSecurityPostgresIntegrationTest {
     fun setupIsolatedSchema() {
         SharedConstants.tryDetectVersion()
         Bootstrap.bootStrap()
-        val cfg = DatabaseConfig.fromTestEnv()
-        assumeTrue(cfg != null, "SUIT_TEST_DB_* is not set; skipping MediumSecurityPostgresIntegrationTest (unverified)")
-        baseConfig = cfg
-
-        val schemaName = "suit_med_" + UUID.randomUUID().toString().replace("-", "").take(12)
-        isolatedSchema = schemaName
-        val dbHandle = DatabaseHandle.connect(cfg!!.copy(schema = schemaName), runMigrations = true)
+        val env = IsolatedPostgresSchema.openOrSkip("suit_med")
+        isolated = env
+        val dbHandle = env.handle
         handle = dbHandle
         clock = MutableClock(Instant.parse("2026-12-01T00:00:00Z"))
         users = UserRepository(dbHandle)
@@ -91,14 +72,7 @@ class MediumSecurityPostgresIntegrationTest {
     fun tearDownIsolatedSchema() {
         DynamicParameterRegistry.resetToDefaults()
         SuitBlueprintRegistry.resetToDefaults()
-        handle?.close()
-        val cfg = baseConfig ?: return
-        val schemaName = isolatedSchema ?: return
-        DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
-            conn.createStatement().use { stmt ->
-                stmt.execute("DROP SCHEMA IF EXISTS \"$schemaName\" CASCADE")
-            }
-        }
+        isolated?.close()
     }
 
     private suspend fun newUser(prefix: String, initialBalance: Long = 0L): UUID {

@@ -108,11 +108,11 @@ class StorageService(
         nestingDepth: Int = 0,
         nowOverride: Instant? = null
     ): StorageActionResult<StorageEntryRecord> {
-        if (!isAuthorized) return StorageActionResult.fail("해당 Cargo 컨테이너에 입고할 권한이 없습니다.")
-        if (quantity <= 0) return StorageActionResult.fail("입고 수량은 1 이상이어야 합니다.")
-        if (resourceKey.isBlank() || resourceKey.length > 128) return StorageActionResult.fail("유효하지 않은 리소스 키입니다.")
+        if (!isAuthorized) return StorageActionResult.fail("해당 Cargo 컨테이너에 입고할 권한이 없습니다.", StorageDepositOutcome.REJECTED)
+        if (quantity <= 0) return StorageActionResult.fail("입고 수량은 1 이상이어야 합니다.", StorageDepositOutcome.REJECTED)
+        if (resourceKey.isBlank() || resourceKey.length > 128) return StorageActionResult.fail("유효하지 않은 리소스 키입니다.", StorageDepositOutcome.REJECTED)
         val payloadCheck = ItemComponentStorageCodec.validateDbCargoPayload(payloadBytes, nestingDepth)
-        if (!payloadCheck.allowed) return StorageActionResult.fail(payloadCheck.reason)
+        if (!payloadCheck.allowed) return StorageActionResult.fail(payloadCheck.reason, StorageDepositOutcome.REJECTED)
 
         return db.dbQuery {
             val conn = jdbcConnection()
@@ -120,10 +120,32 @@ class StorageService(
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
 
             val container = lockContainerForUpdate(conn, containerUuid)
-                ?: return@dbQuery StorageActionResult.fail("존재하지 않는 Cargo 컨테이너입니다.")
+                ?: return@dbQuery StorageActionResult.fail("존재하지 않는 Cargo 컨테이너입니다.", StorageDepositOutcome.REJECTED)
             if (container.containerType == StorageContainerType.MOTHERSHIP_PERSONAL && container.ownerId != actorUuid) {
-                return@dbQuery StorageActionResult.fail("모선 개인 Cargo에는 소유자 본인만 입고할 수 있습니다 (INV-STR-002).")
+                return@dbQuery StorageActionResult.fail("모선 개인 Cargo에는 소유자 본인만 입고할 수 있습니다 (INV-STR-002).", StorageDepositOutcome.REJECTED)
             }
+
+            // Check actor-scoped idempotency BEFORE accessState/slot mutations so retries of an
+            // already-committed deposit never return REJECTED even if the entry was later withdrawn
+            // or the container subsequently became FROZEN / WITHDRAW_ONLY (INV-STR-001, INV-CNC-005).
+            if (idempotencyKey != null) {
+                val prior = findDepositIdempotencyTx(conn, actorUuid, idempotencyKey)
+                if (prior != null) {
+                    if (prior.containerUuid != containerUuid) {
+                        return@dbQuery StorageActionResult.fail(
+                            "다른 Cargo 컨테이너에서 이미 사용된 멱등키입니다 (idempotencyKey=$idempotencyKey).",
+                            StorageDepositOutcome.REJECTED
+                        )
+                    }
+                    val existing = findEntryByIdTx(conn, prior.entryId)
+                    return@dbQuery if (existing != null) {
+                        StorageActionResult.idempotentReplay(existing, "idempotent replay")
+                    } else {
+                        StorageActionResult.idempotentReplay(null, "idempotent replay (entry already withdrawn)")
+                    }
+                }
+            }
+
             val now = nowOverride ?: conn.fetchDbNow()
             val hasOverflow = hasOverflowSlotsTx(conn, containerUuid, container.maxSlots)
             val effectiveState = container.effectiveAccessState(now, hasOverflow)
@@ -131,28 +153,13 @@ class StorageService(
                 normalizeContainerAccessStateTx(conn, containerUuid, effectiveState)
             }
             if (effectiveState == StorageAccessState.FROZEN) {
-                return@dbQuery StorageActionResult.fail("압류/동결(FROZEN) 상태의 Cargo에는 입고할 수 없습니다.")
+                return@dbQuery StorageActionResult.fail("압류/동결(FROZEN) 상태의 Cargo에는 입고할 수 없습니다.", StorageDepositOutcome.REJECTED)
             }
             if (effectiveState == StorageAccessState.WITHDRAW_ONLY) {
-                return@dbQuery StorageActionResult.fail("반출 전용(WITHDRAW_ONLY) 상태의 Cargo에는 신규 입고할 수 없습니다 (INV-STR-002).")
+                return@dbQuery StorageActionResult.fail("반출 전용(WITHDRAW_ONLY) 상태의 Cargo에는 신규 입고할 수 없습니다 (INV-STR-002).", StorageDepositOutcome.REJECTED)
             }
             if (slotIndex !in 0 until container.maxSlots) {
-                return@dbQuery StorageActionResult.fail("슬롯 인덱스($slotIndex)가 컨테이너 용량(${container.maxSlots})을 초과합니다.")
-            }
-
-            if (idempotencyKey != null) {
-                val prior = findDepositIdempotencyTx(conn, idempotencyKey)
-                if (prior != null) {
-                    if (prior.first != containerUuid) {
-                        return@dbQuery StorageActionResult.fail("다른 Cargo 컨테이너에서 이미 사용된 멱등키입니다 (idempotencyKey=$idempotencyKey).")
-                    }
-                    val existing = findEntryByIdTx(conn, prior.second)
-                    return@dbQuery if (existing != null) {
-                        StorageActionResult.ok(existing, "idempotent replay")
-                    } else {
-                        StorageActionResult.fail("이미 처리된 입고 요청입니다 (idempotencyKey=$idempotencyKey).")
-                    }
-                }
+                return@dbQuery StorageActionResult.fail("슬롯 인덱스($slotIndex)가 컨테이너 용량(${container.maxSlots})을 초과합니다.", StorageDepositOutcome.REJECTED)
             }
 
             // Lock existing slot if present; reject collision with different resource/payload
@@ -169,11 +176,11 @@ class StorageService(
                     existingSlot.resourceKey != resourceKey ||
                     !existingSlot.payloadBytes.contentEquals(payloadBytes)
                 ) {
-                    return@dbQuery StorageActionResult.fail("해당 슬롯($slotIndex)에 이미 다른 품목이 적재되어 있습니다.")
+                    return@dbQuery StorageActionResult.fail("해당 슬롯($slotIndex)에 이미 다른 품목이 적재되어 있습니다.", StorageDepositOutcome.REJECTED)
                 }
                 val sumLong = existingSlot.quantity.toLong() + quantity.toLong()
                 if (sumLong > Int.MAX_VALUE.toLong()) {
-                    return@dbQuery StorageActionResult.fail("슬롯 수량이 허용 상한(${Int.MAX_VALUE})을 초과합니다.")
+                    return@dbQuery StorageActionResult.fail("슬롯 수량이 허용 상한(${Int.MAX_VALUE})을 초과합니다.", StorageDepositOutcome.REJECTED)
                 }
                 val nextQty = sumLong.toInt()
                 conn.prepareStatement(
@@ -218,23 +225,27 @@ class StorageService(
             if (idempotencyKey != null) {
                 val inserted = conn.prepareStatement(
                     """
-                    INSERT INTO storage_deposit_idempotency (idempotency_key, container_uuid, entry_id, quantity, created_at)
-                    VALUES (?, ?, ?, ?, NOW())
-                    ON CONFLICT (idempotency_key) DO NOTHING
+                    INSERT INTO storage_deposit_idempotency (actor_uuid, idempotency_key, container_uuid, entry_id, quantity, created_at)
+                    VALUES (?, ?, ?, ?, ?, NOW())
+                    ON CONFLICT (actor_uuid, idempotency_key) DO NOTHING
                     """.trimIndent()
                 ).use { stmt ->
-                    stmt.setObject(1, idempotencyKey)
-                    stmt.setObject(2, containerUuid)
-                    stmt.setObject(3, saved.entryId)
-                    stmt.setInt(4, quantity)
+                    stmt.setObject(1, actorUuid)
+                    stmt.setObject(2, idempotencyKey)
+                    stmt.setObject(3, containerUuid)
+                    stmt.setObject(4, saved.entryId)
+                    stmt.setInt(5, quantity)
                     stmt.executeUpdate()
                 }
                 if (inserted == 0) {
                     rollback()
-                    return@dbQuery StorageActionResult.fail("동시 요청에서 이미 사용된 멱등키입니다 (idempotencyKey=$idempotencyKey).")
+                    return@dbQuery StorageActionResult.fail(
+                        "동시 요청에서 이미 사용된 멱등키입니다 (idempotencyKey=$idempotencyKey).",
+                        StorageDepositOutcome.REJECTED
+                    )
                 }
             }
-            StorageActionResult.ok(saved)
+            StorageActionResult.ok(saved, depositOutcome = StorageDepositOutcome.COMMITTED)
         }
     }
 
@@ -731,7 +742,8 @@ class StorageService(
         entryId: UUID,
         actorUuid: UUID,
         destinationRef: String,
-        reason: String
+        reason: String,
+        nowOverride: Instant? = null
     ): StorageActionResult<StorageSanctionAuditRecord> {
         val cleanDest = destinationRef.trim()
         if (cleanDest.isBlank() || cleanDest.length > 128) {
@@ -761,10 +773,18 @@ class StorageService(
                 stmt.executeUpdate()
             }
 
-            if (container.accessState == StorageAccessState.WITHDRAW_ONLY &&
-                !hasOverflowSlotsTx(conn, containerUuid, container.maxSlots)
+            val now = nowOverride ?: conn.fetchDbNow()
+            val stillOverflow = hasOverflowSlotsTx(conn, containerUuid, container.maxSlots)
+            val effectiveAfter = container.effectiveAccessState(now, stillOverflow)
+            val targetState = when {
+                effectiveAfter == StorageAccessState.FROZEN -> StorageAccessState.FROZEN
+                stillOverflow -> StorageAccessState.WITHDRAW_ONLY
+                else -> StorageAccessState.ACTIVE
+            }
+            if (targetState != StorageAccessState.FROZEN &&
+                (container.accessState != targetState || container.freezeUntil != null)
             ) {
-                normalizeContainerAccessStateTx(conn, containerUuid, StorageAccessState.ACTIVE)
+                normalizeContainerAccessStateTx(conn, containerUuid, targetState)
             }
 
             val audit = insertSanctionAuditTx(
@@ -796,11 +816,16 @@ class StorageService(
         }
     }
 
-    suspend fun listSanctionAudits(containerUuid: UUID): List<StorageSanctionAuditRecord> = db.readOnlyJdbc { conn ->
+    suspend fun listSanctionAudits(
+        containerUuid: UUID,
+        limit: Int = 100
+    ): List<StorageSanctionAuditRecord> = db.readOnlyJdbc { conn ->
+        val safeLimit = limit.coerceIn(1, 500)
         conn.prepareStatement(
-            "SELECT * FROM storage_sanction_audit WHERE container_uuid = ? ORDER BY created_at DESC"
+            "SELECT * FROM storage_sanction_audit WHERE container_uuid = ? ORDER BY created_at DESC LIMIT ?"
         ).use { stmt ->
             stmt.setObject(1, containerUuid)
+            stmt.setInt(2, safeLimit)
             stmt.executeQuery().use { rs ->
                 buildList { while (rs.next()) add(rs.toSanctionAuditRecord()) }
             }
@@ -812,6 +837,17 @@ class StorageService(
             stmt.setObject(1, deliveryId)
             stmt.executeQuery().use { rs -> if (rs.next()) rs.toDeliveryRecord() else null }
         }
+    }
+
+    /**
+     * Read-only probe for a previously committed actor-scoped deposit idempotency record (`INV-STR-001`, `INV-CNC-005`).
+     * Allows coordinators to distinguish already-committed deposits from rolled-back attempts without re-mutating state.
+     */
+    suspend fun findDepositIdempotency(
+        actorUuid: UUID,
+        idempotencyKey: UUID
+    ): StorageDepositIdempotencyRecord? = db.readOnlyJdbc { conn ->
+        findDepositIdempotencyTx(conn, actorUuid, idempotencyKey)
     }
 
     // -------------------------------------------------------------------------
@@ -854,14 +890,33 @@ class StorageService(
         }
     }
 
-    private fun findDepositIdempotencyTx(conn: Connection, key: UUID): Pair<UUID, UUID>? =
+    private fun findDepositIdempotencyTx(
+        conn: Connection,
+        actorUuid: UUID,
+        key: UUID
+    ): StorageDepositIdempotencyRecord? =
         conn.prepareStatement(
-            "SELECT container_uuid, entry_id FROM storage_deposit_idempotency WHERE idempotency_key = ?"
+            """
+            SELECT actor_uuid, idempotency_key, container_uuid, entry_id, quantity, created_at
+            FROM storage_deposit_idempotency
+            WHERE actor_uuid = ? AND idempotency_key = ?
+            """.trimIndent()
         ).use { stmt ->
-            stmt.setObject(1, key)
+            stmt.setObject(1, actorUuid)
+            stmt.setObject(2, key)
             stmt.executeQuery().use { rs ->
-                if (rs.next()) rs.getObject("container_uuid", UUID::class.java) to rs.getObject("entry_id", UUID::class.java)
-                else null
+                if (rs.next()) {
+                    StorageDepositIdempotencyRecord(
+                        actorUuid = rs.getObject("actor_uuid", UUID::class.java),
+                        idempotencyKey = rs.getObject("idempotency_key", UUID::class.java),
+                        containerUuid = rs.getObject("container_uuid", UUID::class.java),
+                        entryId = rs.getObject("entry_id", UUID::class.java),
+                        quantity = rs.getInt("quantity"),
+                        createdAt = rs.getTimestamp("created_at").toInstant()
+                    )
+                } else {
+                    null
+                }
             }
         }
 

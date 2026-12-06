@@ -3,7 +3,7 @@
   "id": "suit-gametest",
   "version": "${version}",
   "name": "Suit Headless Server GameTest Suite",
-  "description": "Headless Minecraft 26.3 server GameTest and 25-Mixin regression verification harness (ADR-020 M2).",
+  "description": "Headless Minecraft 26.3 server GameTest and 27-Mixin regression verification harness (ADR-020 M2).",
   "authors": [
     "Suit Dev Team"
   ],
@@ -32,6 +32,8 @@
     "suit-vessel-core": "*",
     "suit-mothership": "*",
     "suit-research": "*",
+    "suit-news-quest": "*",
+    "suit-guild-ships": "*",
     "suit-exosuit": "*"
   }
 }

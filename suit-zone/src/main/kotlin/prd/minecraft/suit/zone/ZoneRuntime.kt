@@ -32,10 +32,21 @@ object ZoneRuntime {
 
     private val evictionHandlers = CopyOnWriteArrayList<ZoneEvictionHandler>()
 
+    const val ZONE_DISBAND_HOOK_KEY: String = "zone-protection"
+    const val ZONE_DISBAND_HOOK_PRIORITY: Int = 100
+
     init {
-        // H-05: Register zone-protection disband guard & post-commit cache sync into :social SPI
+        registerDisbandHooks()
+    }
+
+    /**
+     * Registers `:zone-protection`'s disband cleanup hook at [ZONE_DISBAND_HOOK_PRIORITY] (`100`)
+     * so all downstream validators (default priority `0`, e.g. `:suit-guild-ships`) run BEFORE
+     * `DELETE FROM zones` executes inside the disband transaction.
+     */
+    fun registerDisbandHooks() {
         SocialRuntime.registerGuildDisbandHooks(
-            key = "zone-protection",
+            key = ZONE_DISBAND_HOOK_KEY,
             guard = GuildDisbandGuard { jdbc, guildId ->
                 ZoneService.validateAndPrepareGuildDisband(jdbc, guildId)
             },
@@ -46,7 +57,8 @@ object ZoneRuntime {
                 } else {
                     snapshotCache.markDirty()
                 }
-            }
+            },
+            priority = ZONE_DISBAND_HOOK_PRIORITY
         )
     }
 

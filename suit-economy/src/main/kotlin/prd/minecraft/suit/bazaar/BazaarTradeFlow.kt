@@ -218,49 +218,18 @@ internal object BazaarTradeFlow {
 
         SuitCoreRuntime.ioScope.launch {
             try {
-                val activeItem = try {
-                    BazaarReadGuard.isActiveItemCached(service, itemId)
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: Exception) {
-                    SuitCoreRuntime.logger.error("Failed active-item precheck for instantSell {} ({})", playerUuid, itemId, ex)
-                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                        player.sendSystemMessage(Component.literal("[Bazaar] 품목 검증 중 오류가 발생했습니다. 잠시 후 다시 시도하세요."))
-                        onComplete()
-                    }
-                    return@launch
-                }
-                if (!activeItem) {
-                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                        player.sendSystemMessage(Component.literal("[Bazaar] 바자에 등록되지 않았거나 비활성화된 품목입니다: $itemId"))
-                        onComplete()
-                    }
-                    return@launch
-                }
-
-                // BUG-05: Withdraw items on server thread under structured await so top-level finally always releases lock.
-                val (validSession, removed) = BazaarCoordinator.awaitOnValidatedSession(
-                    server = server,
-                    playerUuid = playerUuid,
-                    expectedPlayer = player,
-                    onValidSession = { activePlayer ->
-                        if (SuitCoreRuntime.isShuttingDown) {
-                            activePlayer.sendSystemMessage(Component.literal("[Bazaar] 서버 종료 중이므로 즉시 판매할 수 없습니다."))
-                            false
-                        } else if (!InventoryDelivery.removeExact(activePlayer.inventory, template, requestedQuantity)) {
-                            val owned = InventoryDelivery.countMatching(activePlayer.inventory, template)
-                            activePlayer.sendSystemMessage(
-                                Component.literal("[Bazaar] 인벤토리에 아이템이 부족합니다. (요청: ${requestedQuantity}개, 보유: ${owned}개)")
-                            )
-                            onComplete()
-                            false
-                        } else {
-                            true
-                        }
-                    },
-                    onInvalidSession = { false }
-                )
-                if (!validSession || !removed) {
+                if (!BazaarCoordinator.prepareSellInventoryRemoval(
+                        server = server,
+                        service = service,
+                        player = player,
+                        playerUuid = playerUuid,
+                        itemId = itemId,
+                        template = template,
+                        quantity = requestedQuantity,
+                        actionLabel = "즉시 판매",
+                        onComplete = onComplete
+                    )
+                ) {
                     return@launch
                 }
 
@@ -315,77 +284,46 @@ internal object BazaarTradeFlow {
                     throw ex
                 } catch (ex: Exception) {
                     // C-04: Never blindly refund on ambiguous DB/JDBC exceptions — probe PostgreSQL by idempotencyKey first!
-                    when (val probe = BazaarCoordinator.probeSellErrorOutcome(service, playerUuid, idempotencyKey)) {
-                        is BazaarCoordinator.SellErrorProbeOutcome.AlreadyCommitted -> {
-                            val committed = probe.committed
-                            SuitCoreRuntime.logger.warn(
-                                "instantSell threw post-commit exception for {} ({}, key={}); DB commit confirmed (filled={}, earned={}, unfilled={}) — suppressing duplicate refund",
-                                playerUuid, itemId, idempotencyKey, committed.filledQuantity, committed.totalEarned, committed.unfilledQuantity, ex
-                            )
-                            val committedReturn = committed.returnReservation
-                            if (committed.unfilledQuantity > 0 && committedReturn != null) {
-                                BazaarSettlementDelivery.deliverReservedInstantSellReturn(
-                                    server = server,
-                                    service = service,
-                                    player = player,
-                                    playerUuid = playerUuid,
-                                    itemId = itemId,
-                                    template = template,
-                                    reservation = committedReturn,
-                                    filledQuantity = committed.filledQuantity,
-                                    totalEarned = committed.totalEarned,
-                                    minUnitPrice = minUnitPrice,
-                                    onComplete = onComplete
-                                )
-                            } else {
-                                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                                    player.sendSystemMessage(
-                                        Component.literal(
-                                            "[Bazaar] 즉시 판매가 DB에 정상 반영되었습니다: $itemId ${committed.filledQuantity}개 (+${committed.totalEarned} 코인)"
-                                        )
-                                    )
-                                    onComplete()
-                                }
-                            }
-                        }
-                        BazaarCoordinator.SellErrorProbeOutcome.ConfirmedRolledBack -> {
-                            SuitCoreRuntime.logger.error(
-                                "Instant sell failed and confirmed rolled back for {} ({}, key={}); safely returning {} items",
-                                playerUuid, itemId, idempotencyKey, requestedQuantity, ex
-                            )
-                            BazaarSettlementDelivery.deliverOrFallback(
+                    BazaarCoordinator.handleSellCommitException(
+                        server = server,
+                        service = service,
+                        player = player,
+                        playerUuid = playerUuid,
+                        itemId = itemId,
+                        template = template,
+                        quantity = requestedQuantity,
+                        idempotencyKey = idempotencyKey,
+                        fallbackReason = SettlementReason.INSTANT_SELL_RETURN,
+                        opName = "instantSell",
+                        failurePrefix = "판매 실패",
+                        indeterminateMessage = "데이터베이스 연결 불안정으로 판매 결과를 즉시 확인할 수 없습니다. 중복 방지를 위해 자동 환불을 보류했으니 관리자에게 문의하세요.",
+                        ex = ex,
+                        onComplete = onComplete
+                    ) { committed ->
+                        SuitCoreRuntime.logger.warn(
+                            "instantSell threw post-commit exception for {} ({}, key={}); DB commit confirmed (filled={}, earned={}, unfilled={}) — suppressing duplicate refund",
+                            playerUuid, itemId, idempotencyKey, committed.filledQuantity, committed.totalEarned, committed.unfilledQuantity, ex
+                        )
+                        val committedReturn = committed.returnReservation
+                        if (committed.unfilledQuantity > 0 && committedReturn != null) {
+                            BazaarSettlementDelivery.deliverReservedInstantSellReturn(
                                 server = server,
                                 service = service,
                                 player = player,
                                 playerUuid = playerUuid,
                                 itemId = itemId,
                                 template = template,
-                                quantity = requestedQuantity,
-                                fallbackReason = SettlementReason.INSTANT_SELL_RETURN,
-                                orderId = null,
-                                tradeId = null
-                            ) { _, remainder, fallbackSaved ->
-                                val suffix = when {
-                                    remainder <= 0 -> ""
-                                    fallbackSaved -> " (정산함에 ${remainder}개 보관)"
-                                    else -> " (경고: 미반환 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
-                                }
-                                player.sendSystemMessage(
-                                    Component.literal("[Bazaar] 판매 실패(${BazaarCoordinator.formatSafeOrderError(ex)}): 아이템을 반환했습니다.$suffix")
-                                )
-                                onComplete()
-                            }
-                        }
-                        is BazaarCoordinator.SellErrorProbeOutcome.IndeterminateDbUnreachable -> {
-                            // INV-CNC-005 / C-04: Do NOT auto-refund when DB reachability is lost; audit for manual reconciliation.
-                            SuitCoreRuntime.logger.error(
-                                "CRITICAL: instantSell failed with indeterminate commit state (DB unreachable on probe) for {} (itemId={}, qty={}, key={}) — manual audit required; auto-refund suppressed to prevent duplication",
-                                playerUuid, itemId, requestedQuantity, idempotencyKey, probe.probeError
+                                reservation = committedReturn,
+                                filledQuantity = committed.filledQuantity,
+                                totalEarned = committed.totalEarned,
+                                minUnitPrice = minUnitPrice,
+                                onComplete = onComplete
                             )
+                        } else {
                             BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                                 player.sendSystemMessage(
                                     Component.literal(
-                                        "[Bazaar] 데이터베이스 연결 불안정으로 판매 결과를 즉시 확인할 수 없습니다. 중복 방지를 위해 자동 환불을 보류했으니 관리자에게 문의하세요. (추적키: ${idempotencyKey.toString().take(8)})"
+                                        "[Bazaar] 즉시 판매가 DB에 정상 반영되었습니다: $itemId ${committed.filledQuantity}개 (+${committed.totalEarned} 코인)"
                                     )
                                 )
                                 onComplete()

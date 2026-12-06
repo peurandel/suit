@@ -1,6 +1,7 @@
 package prd.minecraft.suit.storage
 
 import net.minecraft.core.component.DataComponents
+import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
 import net.minecraft.world.item.ItemStack
@@ -21,6 +22,8 @@ object ItemComponentStorageCodec {
     const val MAX_SLOTS_KEY: String = "max_slots"
     const val MAX_NESTING_DEPTH: Int = 1
     const val MAX_PAYLOAD_BYTES: Int = 65_536
+    const val MIN_SLOTS: Int = 1
+    const val MAX_SLOTS: Int = 256
 
     data class StoredItemEntry(
         val slotIndex: Int,
@@ -43,6 +46,13 @@ object ItemComponentStorageCodec {
 
     private fun entrySerializedBytes(resourceKey: String, payloadByteLength: Int): Long =
         payloadByteLength.toLong() + resourceKey.toByteArray(Charsets.UTF_8).size.toLong() + ENTRY_OVERHEAD_BYTES
+
+    private fun validateMaxSlots(maxSlots: Int): ValidationResult =
+        if (maxSlots in MIN_SLOTS..MAX_SLOTS) {
+            ValidationResult.OK
+        } else {
+            ValidationResult.reject("유효하지 않은 최대 슬롯 수($maxSlots)입니다 (허용: $MIN_SLOTS..$MAX_SLOTS).")
+        }
 
     /**
      * Returns `true` if [stack] itself carries an internal storage component (Suit backpack/suit storage,
@@ -70,6 +80,8 @@ object ItemComponentStorageCodec {
     ): ValidationResult {
         if (containerStack.isEmpty) return ValidationResult.reject("대상 보관 아이템이 비어 있습니다.")
         if (candidate.isEmpty) return ValidationResult.reject("비어 있는 아이템은 수납할 수 없습니다.")
+        val slotsCheck = validateMaxSlots(maxSlots)
+        if (!slotsCheck.allowed) return slotsCheck
         if (targetSlot !in 0 until maxSlots) return ValidationResult.reject("유효하지 않은 슬롯 범위입니다.")
         if (isNestedStorageItem(candidate)) {
             return ValidationResult.reject("보관함 내부에 다른 가방·슈트 창고·셜커 상자를 중첩 수납할 수 없습니다 (INV-STR-003).")
@@ -77,11 +89,12 @@ object ItemComponentStorageCodec {
         if (serializedCandidateBytes < 0 || serializedCandidateBytes > MAX_PAYLOAD_BYTES) {
             return ValidationResult.reject("아이템 페이로드 크기가 허용 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다 (INV-STR-003).")
         }
+        val candidateResourceKey = BuiltInRegistries.ITEM.getKey(candidate.item).toString()
         val existingBytes = readEntries(containerStack)?.second
             ?.filter { it.slotIndex != targetSlot }
             ?.fold(0L) { acc, e -> acc + entrySerializedBytes(e.resourceKey, e.payloadBytes.size) }
             ?: 0L
-        val candidateTotal = existingBytes + serializedCandidateBytes.toLong() + ENTRY_OVERHEAD_BYTES
+        val candidateTotal = existingBytes + entrySerializedBytes(candidateResourceKey, serializedCandidateBytes)
         if (candidateTotal > MAX_PAYLOAD_BYTES.toLong()) {
             return ValidationResult.reject("내부 저장소 총 페이로드가 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다 (INV-STR-003).")
         }
@@ -105,7 +118,8 @@ object ItemComponentStorageCodec {
     }
 
     fun encodeRootTag(maxSlots: Int, entries: List<StoredItemEntry>): Pair<ValidationResult, CompoundTag?> {
-        require(maxSlots in 1..256) { "maxSlots must be in 1..256" }
+        val slotsCheck = validateMaxSlots(maxSlots)
+        if (!slotsCheck.allowed) return slotsCheck to null
         var totalBytes = 0L
         val seenSlots = HashSet<Int>(entries.size)
         val list = ListTag()

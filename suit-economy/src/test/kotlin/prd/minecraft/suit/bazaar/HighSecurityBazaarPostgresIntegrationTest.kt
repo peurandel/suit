@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
+import prd.minecraft.suit.database.jdbcConnection
 import java.sql.DriverManager
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -191,5 +192,36 @@ class HighSecurityBazaarPostgresIntegrationTest {
             assertEquals(SettlementStatus.AVAILABLE, childRow.status)
             assertEquals(expectedRemainder, childRow.itemAmount)
         }
+    }
+
+    @Test
+    fun `claimAllAvailableCoinSettlements respects batchLimit and drains remaining rows on subsequent calls`() = runBlocking {
+        val owner = UUID.randomUUID()
+        users.upsertOnJoin(owner, "CoinBatchOwner")
+
+        handle!!.dbQuery {
+            val conn = jdbcConnection()
+            conn.prepareStatement(
+                """
+                INSERT INTO bazaar_settlements (owner_uuid, kind, coin_amount, status, reason)
+                VALUES (?, 'COIN', 100, 'AVAILABLE', 'MAKER_SELL_PROCEEDS')
+                """.trimIndent()
+            ).use { stmt ->
+                repeat(3) {
+                    stmt.setObject(1, owner)
+                    stmt.executeUpdate()
+                }
+            }
+        }
+
+        val (count1, coins1) = bazaar.claimAllAvailableCoinSettlements(owner, batchLimit = 2)
+        assertEquals(2, count1)
+        assertEquals(200L, coins1)
+
+        val (count2, coins2) = bazaar.claimAllAvailableCoinSettlements(owner, batchLimit = 2)
+        assertEquals(1, count2)
+        assertEquals(100L, coins2)
+
+        assertEquals(300L, requireNotNull(users.findByUuid(owner)).balance)
     }
 }

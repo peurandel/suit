@@ -297,6 +297,44 @@ class SuitArmoryPostgresConcurrencyIntegrationTest {
         assertEquals(1, available.size, "Exactly one salvage delivery row must be persisted (0 duplication)")
     }
 
+    @Test
+    fun `purchaseCoreAndReserve concurrent retries with same idempotencyKey debit once and insert one core`() = runBlocking {
+        val db = requireNotNull(handle)
+        val users = UserRepository(db)
+        val armory = SuitArmoryService(db)
+
+        val buyer = UUID.randomUUID()
+        users.upsertOnJoin(buyer, "IdempotentCoreBuyer")
+        setBalance(db, buyer, 20_000L) // Enough for 4 cores; only 1 debit (5,000) should happen
+
+        val idemKey = UUID.randomUUID()
+        val gate = CountDownLatch(1)
+        val tasks = (1..8).map {
+            async(Dispatchers.IO) {
+                gate.await()
+                armory.purchaseCoreAndReserve(
+                    buyerUuid = buyer,
+                    corePartId = SuitPartCatalog.CORE_STANDARD_MK1_ID,
+                    idempotencyKey = idemKey
+                )
+            }
+        }
+        gate.countDown()
+        val results = tasks.awaitAll().filterNotNull()
+
+        assertEquals(8, results.size, "All idempotent retries must return the reservation")
+        assertEquals(1, results.map { it.core.coreUuid }.distinct().size, "Exactly one coreUuid must be created")
+        assertEquals(1, results.map { it.delivery.deliveryId }.distinct().size, "Exactly one deliveryId must be created")
+
+        val finalBalance = db.readOnlyJdbc { conn ->
+            conn.prepareStatement("SELECT balance FROM users WHERE uuid = ?").use { stmt ->
+                stmt.setObject(1, buyer)
+                stmt.executeQuery().use { rs -> rs.next(); rs.getLong("balance") }
+            }
+        }
+        assertEquals(15_000L, finalBalance, "Balance must be debited exactly once (5,000 coins)")
+    }
+
     private suspend fun setBalance(db: DatabaseHandle, userUuid: UUID, amount: Long) {
         db.dbQuery {
             val conn = connection.connection as java.sql.Connection

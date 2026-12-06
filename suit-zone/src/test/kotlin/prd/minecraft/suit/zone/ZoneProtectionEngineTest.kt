@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertInstanceOf
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import prd.minecraft.suit.social.ActiveMercenaryWindow
 import prd.minecraft.suit.social.CanonicalUuidPair
 import prd.minecraft.suit.social.DiplomacyStatus
 import prd.minecraft.suit.social.GuildMemberSnapshot
@@ -712,5 +713,351 @@ class ZoneProtectionEngineTest {
             now = now
         )
         assertFalse(crossZoneAttack.allowed, "Trespasser mark from Zone A must never permit PvP inside Zone B")
+    }
+
+    @Test
+    fun `VirtualMothershipFallback protects non-hostile entities by default`() {
+        val iff = SocialIffResolver(PartyManager(), SocialSnapshotCache())
+        val zoneCache = ZoneSnapshotCache()
+        val evaluator = ZonePolicyEvaluator(zoneCache, iff)
+        val fallback = VirtualMothershipFallback(
+            enabled = true,
+            dimensionId = "minecraft:overworld",
+            centerX = 0.0,
+            centerZ = 0.0,
+            radius = 64.0,
+            protectBlocks = true
+        )
+        zoneCache.setVirtualMothershipProvider { fallback }
+        zoneCache.publish(ZoneSnapshot())
+
+        val snap = zoneCache.snapshot()
+        val virtualZone = evaluator.primaryZoneAt("minecraft:overworld", 10.0, 70.0, 10.0)!!
+        assertTrue(virtualZone.isVirtualFallback)
+        assertEquals(FlagValue.ALLOW, snap.flagOf(virtualZone, ZoneFlag.NON_HOSTILE_ENTITY_PROTECT, fallback))
+        assertTrue(evaluator.resolveFlag(virtualZone, ZoneFlag.NON_HOSTILE_ENTITY_PROTECT, snap))
+
+        val player = UUID.randomUUID()
+        val decision = evaluator.evaluateEntityDamage(
+            attackerUuid = player,
+            victimUuid = null,
+            attackerDim = "minecraft:overworld",
+            attackerX = 8.0,
+            attackerY = 70.0,
+            attackerZ = 8.0,
+            victimDim = "minecraft:overworld",
+            victimX = 10.0,
+            victimY = 70.0,
+            victimZ = 10.0,
+            isVictimPlayer = false,
+            isVictimNonHostile = true,
+            isAdminBypass = false
+        )
+        assertFalse(decision.allowed, "Non-OP player must not kill villagers/pets/armor stands in virtual Mothership")
+    }
+
+    @Test
+    fun `INV-ZONE-005 DUEL-collapsed BREACHED never unlocks exclusive leases, looting, hoppers, or non-hostile entities`() {
+        val now = Instant.parse("2026-12-06T12:00:00Z")
+        val guildId = UUID.randomUUID()
+        val landlord = UUID.randomUUID()
+        val tenantActive = UUID.randomUUID()
+        val tenantGrace = UUID.randomUUID()
+        val outsider = UUID.randomUUID()
+
+        val socialCache = SocialSnapshotCache()
+        socialCache.publish(
+            SocialSnapshot(
+                guildMemberByUser = mapOf(
+                    landlord to GuildMemberSnapshot(landlord, guildId, UUID.randomUUID(), GuildPermission.ALL_MASK, isLeader = true)
+                )
+            )
+        )
+        val iff = SocialIffResolver(PartyManager(), socialCache)
+        val zoneCache = ZoneSnapshotCache()
+        val evaluator = ZonePolicyEvaluator(zoneCache, iff)
+
+        val duelShipId = UUID.randomUUID()
+        val activeCabinId = UUID.randomUUID()
+        val graceCabinId = UUID.randomUUID()
+        val duelModuleBayId = UUID.randomUUID()
+        val siegeShipId = UUID.randomUUID()
+        val siegeCabinId = UUID.randomUUID()
+
+        val duelShip = ZoneRecord(
+            zoneId = duelShipId, zoneKey = "duel_ship", displayName = "Duel Ship",
+            zoneType = ZoneType.GUILD_SHIP, subzoneRole = null, parentZoneId = null,
+            ownerGuildId = guildId, ownerUserUuid = null, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 0, 0, 100, 100, 100), priority = 20,
+            operationalState = ZoneOperationalState.BREACHED, stateReason = ZoneStateReason.DUEL,
+            stateExpiresAt = now.plusSeconds(1800), trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0, evictionPoint = null
+        )
+        val activeCabin = ZoneRecord(
+            zoneId = activeCabinId, zoneKey = "duel_cabin_active", displayName = "Active Cabin",
+            zoneType = ZoneType.GUILD_SUBZONE, subzoneRole = SubzoneRole.CABIN, parentZoneId = duelShipId,
+            ownerGuildId = guildId, ownerUserUuid = null, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(10, 10, 10, 20, 20, 20), priority = 30,
+            operationalState = ZoneOperationalState.SAFE_HARBOR, stateReason = null,
+            stateExpiresAt = null, trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0, evictionPoint = null
+        )
+        val graceCabin = ZoneRecord(
+            zoneId = graceCabinId, zoneKey = "duel_cabin_grace", displayName = "Grace Cabin",
+            zoneType = ZoneType.GUILD_SUBZONE, subzoneRole = SubzoneRole.CABIN, parentZoneId = duelShipId,
+            ownerGuildId = guildId, ownerUserUuid = null, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(30, 10, 30, 40, 20, 40), priority = 30,
+            operationalState = ZoneOperationalState.SAFE_HARBOR, stateReason = null,
+            stateExpiresAt = null, trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0, evictionPoint = null
+        )
+        val duelModuleBay = ZoneRecord(
+            zoneId = duelModuleBayId, zoneKey = "duel_module_bay", displayName = "Duel Module Bay",
+            zoneType = ZoneType.GUILD_SUBZONE, subzoneRole = SubzoneRole.MODULE_BAY, parentZoneId = duelShipId,
+            ownerGuildId = guildId, ownerUserUuid = null, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(60, 10, 60, 70, 20, 70), priority = 30,
+            operationalState = ZoneOperationalState.SAFE_HARBOR, stateReason = null,
+            stateExpiresAt = null, trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0, evictionPoint = null
+        )
+        val siegeShip = duelShip.copy(
+            zoneId = siegeShipId, zoneKey = "siege_ship", displayName = "Siege Ship",
+            bounds = ZoneBounds.Aabb3D(200, 0, 200, 300, 100, 300),
+            stateReason = ZoneStateReason.WAR_SHIELD_TIMER
+        )
+        val siegeCabin = activeCabin.copy(
+            zoneId = siegeCabinId, zoneKey = "siege_cabin", parentZoneId = siegeShipId,
+            bounds = ZoneBounds.Aabb3D(210, 10, 210, 220, 20, 220)
+        )
+
+        val activeLease = ZoneLeaseRecord(
+            leaseId = UUID.randomUUID(), zoneId = activeCabinId, tenantUuid = tenantActive,
+            leaseType = LeaseType.CABIN_LEASE, permissionsMask = ZonePermission.CABIN_LEASE_DEFAULT_MASK,
+            grantedBy = landlord, createdAt = now.minusSeconds(3600), expiresAt = now.plusSeconds(3600),
+            graceEndsAt = now.plusSeconds(7200), revokedAt = null, evictionDispatchedAt = null
+        )
+        val graceLease = ZoneLeaseRecord(
+            leaseId = UUID.randomUUID(), zoneId = graceCabinId, tenantUuid = tenantGrace,
+            leaseType = LeaseType.CABIN_LEASE, permissionsMask = ZonePermission.CABIN_LEASE_DEFAULT_MASK,
+            grantedBy = landlord, createdAt = now.minusSeconds(7200), expiresAt = now.minusSeconds(60),
+            graceEndsAt = now.plusSeconds(3600), revokedAt = null, evictionDispatchedAt = null
+        )
+        val siegeLease = activeLease.copy(leaseId = UUID.randomUUID(), zoneId = siegeCabinId)
+
+        val snap = ZoneSnapshot.buildFromRecords(
+            zones = listOf(duelShip, activeCabin, graceCabin, duelModuleBay, siegeShip, siegeCabin),
+            leasesByZone = mapOf(
+                activeCabinId to listOf(activeLease),
+                graceCabinId to listOf(graceLease),
+                siegeCabinId to listOf(siegeLease)
+            )
+        )
+        zoneCache.publish(snap)
+
+        assertFalse(evaluator.isTrueSiegeBreached(activeCabin, snap, now))
+        assertTrue(evaluator.isTrueSiegeBreached(siegeCabin, snap, now))
+
+        // Landlord & outsider MUST remain blocked across active & grace exclusive cabins during DUEL-collapsed BREACHED
+        for (actor in listOf(landlord, outsider)) {
+            assertFalse(evaluator.evaluateBlockBreak(actor, "minecraft:overworld", 15, 15, 15, isBreachableBlock = true, now = now).allowed)
+            assertFalse(evaluator.evaluateBlockBreak(actor, "minecraft:overworld", 35, 15, 35, isBreachableBlock = true, now = now).allowed)
+            assertFalse(evaluator.evaluateBlockPlace(actor, "minecraft:overworld", 15, 15, 15, now = now).allowed)
+            assertFalse(evaluator.evaluateInteract(actor, "minecraft:overworld", 15, 15, 15, now = now).allowed)
+            assertFalse(evaluator.evaluateInteract(actor, "minecraft:overworld", 35, 15, 35, now = now).allowed)
+            assertFalse(evaluator.evaluateItemPickupDrop(actor, "minecraft:overworld", 15.5, 15.5, 15.5, now = now).allowed)
+            assertFalse(evaluator.evaluateItemPickupDrop(actor, "minecraft:overworld", 35.5, 15.5, 35.5, now = now).allowed)
+            assertInstanceOf(ContainerAccessDecision.Deny::class.java, evaluator.evaluateContainerAccess(actor, "minecraft:overworld", 15, 15, 15, now = now))
+            assertInstanceOf(ContainerAccessDecision.Deny::class.java, evaluator.evaluateContainerAccess(actor, "minecraft:overworld", 35, 15, 35, now = now))
+            assertFalse(
+                evaluator.evaluateEntityDamage(
+                    attackerUuid = actor, victimUuid = null,
+                    attackerDim = "minecraft:overworld", attackerX = 14.0, attackerY = 15.0, attackerZ = 14.0,
+                    victimDim = "minecraft:overworld", victimX = 15.0, victimY = 15.0, victimZ = 15.0,
+                    isVictimPlayer = false, isVictimNonHostile = true, now = now
+                ).allowed
+            )
+        }
+
+        // Hoppers, minecart hoppers, pistons, dispensers, fire, fluid, and explosions MUST remain blocked on active & grace cabins
+        for (kind in listOf(
+            BoundaryActionKind.HOPPER_TRANSFER,
+            BoundaryActionKind.PISTON,
+            BoundaryActionKind.DISPENSER,
+            BoundaryActionKind.EXPLOSION_BLOCK,
+            BoundaryActionKind.EXPLOSION_ENTITY,
+            BoundaryActionKind.FIRE_SPREAD,
+            BoundaryActionKind.FLUID_FLOW
+        )) {
+            assertFalse(evaluator.evaluateBoundaryCross("minecraft:overworld", 14.5, 15.5, 14.5, 15.5, 15.5, 15.5, kind, now).allowed, "Active cabin must block $kind during DUEL BREACHED")
+            assertFalse(evaluator.evaluateBoundaryCross("minecraft:overworld", 34.5, 15.5, 34.5, 35.5, 15.5, 35.5, kind, now).allowed, "Grace cabin must block $kind during DUEL BREACHED")
+        }
+        assertFalse(evaluator.evaluateHopperMinecartSuck("minecraft:overworld", 14.0, 14.0, 14.0, 16.0, 16.0, 16.0, 15.0, 15.0, 15.0, now).allowed)
+        assertFalse(evaluator.evaluateHopperMinecartSuck("minecraft:overworld", 34.0, 14.0, 34.0, 36.0, 16.0, 36.0, 35.0, 15.0, 35.0, now).allowed)
+
+        // MODULE_BAY remains attackable by duelists (block break), while non-siege env/mob grief stays blocked
+        assertTrue(evaluator.evaluateBlockBreak(outsider, "minecraft:overworld", 65, 15, 65, now = now).allowed)
+        assertFalse(evaluator.evaluateEnvironmentBlockModify("minecraft:overworld", 65.5, 15.5, 65.5, now).allowed)
+
+        // Contrast: genuine WAR_SHIELD_TIMER siege BREACHED still allows container raiding & item pickup
+        assertInstanceOf(ContainerAccessDecision.AllowFull::class.java, evaluator.evaluateContainerAccess(outsider, "minecraft:overworld", 215, 15, 215, now = now))
+        assertTrue(evaluator.evaluateItemPickupDrop(outsider, "minecraft:overworld", 215.5, 15.5, 215.5, now = now).allowed)
+    }
+
+    @Test
+    fun `ZoneShieldCombatEngine prevents stale same-epoch heals, recharge double-subtraction, and out-of-order HP loss`() {
+        val now = Instant.parse("2026-12-06T12:00:00Z")
+        val iff = SocialIffResolver(PartyManager(), SocialSnapshotCache())
+        val zoneCache = ZoneSnapshotCache()
+        val engine = ZoneShieldCombatEngine(zoneCache)
+        val evaluator = ZonePolicyEvaluator(zoneCache, iff)
+
+        val zoneId = UUID.randomUUID()
+        val ship = ZoneRecord(
+            zoneId = zoneId, zoneKey = "shield_race_ship", displayName = "Shield Race Ship",
+            zoneType = ZoneType.GUILD_SHIP, subzoneRole = null, parentZoneId = null,
+            ownerGuildId = UUID.randomUUID(), ownerUserUuid = null, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 0, 0, 50, 50, 50), priority = 20,
+            operationalState = ZoneOperationalState.SHIELD_ENGAGED, stateReason = ZoneStateReason.WAR_SHIELD_TIMER,
+            stateExpiresAt = now.plusSeconds(1800), trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0, evictionPoint = null
+        )
+        fun schedule(hp: Long, epoch: Long, maxHp: Long = 10_000L) = ZoneShieldScheduleRecord(
+            zoneId = zoneId, activeDayMask = 127, activeStartMinuteUtc = 0, activeDurationMinutes = 60,
+            pendingDayMask = null, pendingStartMinuteUtc = null, pendingDurationMinutes = null,
+            pendingEffectiveAt = null, warGraceHours = 24,
+            shieldHp = hp, shieldMaxHp = maxHp, shieldInvulnerable = false,
+            shieldRebootLockedUntil = null, shieldEpoch = epoch
+        )
+
+        val snap1 = ZoneSnapshot.buildFromRecords(listOf(ship), shieldSchedules = mapOf(zoneId to schedule(10_000L, 1L)))
+        zoneCache.publish(snap1)
+        engine.syncFromSnapshot(snap1)
+
+        // Scenario A: Combat deals 6,000 dmg -> drain starts in-flight checkpoint -> stale same-epoch snapshot MUST NOT heal back to 10,000
+        engine.absorbHostileHit(ship, rawDamage = 2_400.0, kind = ZoneShieldDamageKind.SIEGE_EXPLOSION, evaluator = evaluator, now = now)
+        assertEquals(4_000L, engine.currentHp(zoneId))
+        val drained = engine.drainDirtyCheckpointsWithEpoch()
+        assertEquals(4_000L, drained[zoneId]?.hp)
+
+        // Stale same-epoch snapshot while checkpoint is in flight
+        engine.syncFromSnapshot(snap1)
+        assertEquals(4_000L, engine.currentHp(zoneId), "In-flight checkpoint must block same-epoch snapshot heal")
+
+        // Failed DB checkpoint restores dirty and retries cleanly
+        engine.restoreDirtyCheckpoints(drained)
+        assertEquals(4_000L, engine.drainDirtyCheckpointsWithEpoch()[zoneId]?.hp)
+        engine.markCheckpointsPersisted(drained)
+        // Even after markCheckpointsPersisted, stale snapshot with higher DB HP at same epoch must never increase live HP
+        engine.syncFromSnapshot(snap1)
+        assertEquals(4_000L, engine.currentHp(zoneId), "Same-epoch snapshot must use minOf(live, db) and never heal")
+
+        // Scenario B: Uncheckpointed combat damage + paid recharge -> concurrent syncFromSnapshot before applyRechargeDelta must NOT double-subtract!
+        engine.absorbHostileHit(ship, rawDamage = 1_200.0, kind = ZoneShieldDamageKind.SIEGE_EXPLOSION, evaluator = evaluator, now = now) // 3,000 more dmg -> live 1,000, total 9,000
+        assertEquals(1_000L, engine.currentHp(zoneId))
+        val capturedAtRecharge = engine.readLiveState(zoneId)!!
+        assertEquals(9_000L, capturedAtRecharge.totalDamageDealt)
+
+        // Simulate recharge tx committing DB (1,000 + 2,000 = 3,000, epoch = 2) with watermark recorded before commit
+        engine.recordEpochDamageWatermark(zoneId, epoch = 2L, totalDamageDealt = capturedAtRecharge.totalDamageDealt)
+        // Extra 500 dmg hits while tx is committing (totalDamageDealt = 9,500)
+        engine.absorbHostileHit(ship, rawDamage = 200.0, kind = ZoneShieldDamageKind.SIEGE_EXPLOSION, evaluator = evaluator, now = now)
+        val snap2 = ZoneSnapshot.buildFromRecords(listOf(ship), shieldSchedules = mapOf(zoneId to schedule(3_000L, 2L)))
+        zoneCache.publish(snap2)
+        engine.syncFromSnapshot(snap2)
+
+        // Only the 500 dmg accrued AFTER capture is subtracted: 3,000 - 500 = 2,500 (NOT 3,000 - 3,500 = 0!)
+        assertEquals(2_500L, engine.currentHp(zoneId))
+        assertTrue(engine.claimStuckZeroHpCollapseZones(evaluator, now).isEmpty())
+
+        // Late applyRechargeDelta for epoch=2 is idempotently ignored
+        engine.applyRechargeDelta(zoneId, addedHp = 2_000L, maxHp = 10_000L, newEpoch = 2L, committedDbHp = 3_000L, capturedDamage = capturedAtRecharge.totalDamageDealt)
+        assertEquals(2_500L, engine.currentHp(zoneId))
+        assertEquals(2_500L, engine.drainDirtyCheckpointsWithEpoch()[zoneId]?.hp)
+
+        // Scenario C: Out-of-order concurrent recharges (epoch 4 arrives before epoch 3) under uncheckpointed damage preserve exact paid HP
+        engine.absorbHostileHit(ship, rawDamage = 600.0, kind = ZoneShieldDamageKind.SIEGE_EXPLOSION, evaluator = evaluator, now = now) // 1,500 dmg -> live 1,000, total 11,000
+        assertEquals(1_000L, engine.currentHp(zoneId))
+        val capC = engine.readLiveState(zoneId)!!.totalDamageDealt // 11,000
+        engine.recordEpochDamageWatermark(zoneId, epoch = 3L, totalDamageDealt = capC)
+        engine.recordEpochDamageWatermark(zoneId, epoch = 4L, totalDamageDealt = capC)
+        // Epoch 4 (+1,000 -> DB 3,000) callback runs BEFORE Epoch 3 (+1,000 -> DB 2,000)
+        engine.applyRechargeDelta(zoneId, addedHp = 1_000L, maxHp = 10_000L, newEpoch = 4L, committedDbHp = 3_000L, capturedDamage = capC)
+        engine.applyRechargeDelta(zoneId, addedHp = 1_000L, maxHp = 10_000L, newEpoch = 3L, committedDbHp = 2_000L, capturedDamage = capC)
+        assertEquals(3_000L, engine.currentHp(zoneId))
+        assertTrue(engine.drainDirtyCheckpointsWithEpoch().isEmpty(), "No phantom dirty checkpoint should roll back paid epoch=4 HP")
+    }
+
+    @Test
+    fun `SAFE_HARBOR attacker cannot drain SHIELD_ENGAGED shield and isFriendlyToShieldRoot honors owner and guildless ally-merc`() {
+        val now = Instant.parse("2026-12-06T06:00:00Z")
+        val socialCache = SocialSnapshotCache()
+        val partyManager = PartyManager()
+        val iff = SocialIffResolver(partyManager, socialCache)
+        val zoneCache = ZoneSnapshotCache()
+        val evaluator = ZonePolicyEvaluator(zoneCache, iff)
+
+        val ownerUuid = UUID.randomUUID()
+        val defenderUuid = UUID.randomUUID()
+        val safeHarborAttacker = UUID.randomUUID()
+        val allyMercUuid = UUID.randomUUID()
+        val warringPriorMercUuid = UUID.randomUUID()
+        val ownerGuildId = UUID.randomUUID()
+        val allyGuildId = UUID.randomUUID()
+        val enemyGuildId = UUID.randomUUID()
+        val roleId = UUID.randomUUID()
+
+        socialCache.publish(
+            SocialSnapshot(
+                guildMemberByUser = mapOf(
+                    defenderUuid to GuildMemberSnapshot(defenderUuid, ownerGuildId, roleId, GuildPermission.DEFAULT_MEMBER_MASK, isLeader = false),
+                    warringPriorMercUuid to GuildMemberSnapshot(warringPriorMercUuid, enemyGuildId, roleId, GuildPermission.DEFAULT_MEMBER_MASK, isLeader = false)
+                ),
+                diplomacyByPair = mapOf(
+                    CanonicalUuidPair.of(ownerGuildId, allyGuildId) to DiplomacyStatus.ALLY,
+                    CanonicalUuidPair.of(ownerGuildId, enemyGuildId) to DiplomacyStatus.WAR
+                ),
+                mercenaryByUser = mapOf(
+                    allyMercUuid to listOf(ActiveMercenaryWindow(allyGuildId, now.plusSeconds(3600))),
+                    warringPriorMercUuid to listOf(ActiveMercenaryWindow(ownerGuildId, now.plusSeconds(3600)))
+                ),
+                loadedAt = now
+            )
+        )
+
+        val safeHarbor = ZoneRecord(
+            zoneId = UUID.randomUUID(), zoneKey = "safe_harbor_1", displayName = "Safe Harbor",
+            zoneType = ZoneType.ADMIN_PUBLIC, subzoneRole = null, parentZoneId = null,
+            ownerGuildId = null, ownerUserUuid = null, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 0, 0, 20, 100, 20), priority = 10,
+            operationalState = ZoneOperationalState.SAFE_HARBOR, stateReason = null,
+            stateExpiresAt = null, trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0, evictionPoint = null
+        )
+        val shieldShip = ZoneRecord(
+            zoneId = UUID.randomUUID(), zoneKey = "shield_ship_1", displayName = "Shield Ship",
+            zoneType = ZoneType.GUILD_SHIP, subzoneRole = null, parentZoneId = null,
+            ownerGuildId = ownerGuildId, ownerUserUuid = ownerUuid, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(100, 0, 100, 150, 100, 150), priority = 10,
+            operationalState = ZoneOperationalState.SHIELD_ENGAGED, stateReason = ZoneStateReason.WAR_SHIELD_TIMER,
+            stateExpiresAt = now.plusSeconds(1800), trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0, evictionPoint = null
+        )
+        zoneCache.publish(ZoneSnapshot.buildFromRecords(listOf(safeHarbor, shieldShip)))
+
+        val decision = evaluator.evaluateEntityDamage(
+            attackerUuid = safeHarborAttacker,
+            victimUuid = defenderUuid,
+            attackerDim = "minecraft:overworld", attackerX = 10.0, attackerY = 64.0, attackerZ = 10.0,
+            victimDim = "minecraft:overworld", victimX = 120.0, victimY = 64.0, victimZ = 120.0,
+            isVictimPlayer = true,
+            isVictimNonHostile = false,
+            now = now
+        )
+        assertFalse(decision.allowed)
+        assertTrue(decision.reason != "shield_absorbed", "SAFE_HARBOR attacker must be denied before shield_absorbed, got: ${decision.reason}")
+
+        assertTrue(evaluator.isFriendlyToShieldRoot(ownerUuid, shieldShip, now))
+        assertTrue(evaluator.isFriendlyToShieldRoot(allyMercUuid, shieldShip, now))
+        assertFalse(evaluator.isFriendlyToShieldRoot(warringPriorMercUuid, shieldShip, now))
     }
 }

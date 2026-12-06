@@ -17,7 +17,11 @@ case "$cmd" in
   status)
     echo "=== Suit Headless Environment Status ==="
     echo "Repo: $REPO_ROOT"
-    echo "Java: $(java -version 2>&1 | head -n 1)"
+    if command -v java >/dev/null 2>&1; then
+      echo "Java: $(java -version 2>&1 | head -n 1)"
+    else
+      echo "Java: NOT FOUND"
+    fi
     if command -v pg_isready >/dev/null 2>&1 && pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then
       echo "PostgreSQL: UP (127.0.0.1:5432)"
     else

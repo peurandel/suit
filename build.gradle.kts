@@ -95,6 +95,9 @@ subprojects {
 
         tasks.withType<Test>().configureEach {
             useJUnitPlatform()
+            findProperty("suit.bench.strict")?.toString()?.let {
+                systemProperty("suit.bench.strict", it)
+            }
         }
     }
 }

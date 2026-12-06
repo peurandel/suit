@@ -364,6 +364,10 @@ object SuitCombatModeController {
     }
 
     private fun handleUnequipAction(player: ServerPlayer, chestStack: ItemStack, carrier: SuitCarrierData) {
+        if (!SuitDeploymentController.checkEquipOrUnequipForPlayer(player, carrier, notify = true)) {
+            sendSingleVirtualHotbarSlot(player, carrier, player.inventory.selectedSlot)
+            return
+        }
         if (!SuitFlightController.checkUnequipAllowed(player, notify = true)) {
             sendSingleVirtualHotbarSlot(player, carrier, player.inventory.selectedSlot)
             return
@@ -376,6 +380,21 @@ object SuitCombatModeController {
             return
         }
         val toStore = chestStack.copy()
+        var nanoNotice = ""
+        if (carrier.deploymentMode == SuitDeploymentMode.NANO_DEPLOY &&
+            carrier.nanoState?.deployed == true &&
+            carrier.loadout?.resolvePart(carrier.loadout.corePartId)?.usesNanoparticles == true
+        ) {
+            val retract = SuitNanoparticleEngine.retractNanoArmor(
+                state = carrier.nanoState,
+                usesNanoparticles = true,
+                remainingDurabilityRatios = NanoArmorPiece.entries.associateWith { 1.0 }
+            )
+            if (retract.success) {
+                SuitCarrierCodec.updateNanoState(toStore, retract.nextState)
+                nanoNotice = " · 나노입자 +${retract.refundedNano} 회수"
+            }
+        }
         SuitCarrierCodec.clearAuthorizedWearerUuid(toStore)
         player.setItemSlot(EquipmentSlot.CHEST, ItemStack.EMPTY)
         InventoryDelivery.insertUpTo(player.inventory, toStore, 1)
@@ -383,7 +402,8 @@ object SuitCombatModeController {
         SuitFlightController.onSuitUnequipped(player)
         exitCombatMode(player, notify = false)
         player.sendOverlayMessage(
-            Component.literal("[Suit] ${carrier.identity.displayName} 해제 완료 (인벤토리 보관)").withStyle(ChatFormatting.YELLOW)
+            Component.literal("[Suit] ${carrier.identity.displayName} 해제 완료 (${carrier.deploymentMode.displayName}$nanoNotice)")
+                .withStyle(ChatFormatting.YELLOW)
         )
     }
 
