@@ -256,6 +256,62 @@ def _resolve_pack_asset(root: Path, namespace: str, category: str, sub_path: str
     return safe_resolve(root, f"assets/{namespace}/{category}/{sub_path}{ext}")
 
 
+def build_item_texture_map(root: Path) -> dict[str, str]:
+    """Map resourcepack `<ns>:<item_path>` definitions (items JSON -> model JSON -> texture PNG) and direct PNG fallbacks."""
+    mapping: dict[str, str] = {}
+    assets_dir = root / "assets"
+    if not assets_dir.is_dir():
+        return mapping
+
+    for ns_dir in sorted(p for p in assets_dir.iterdir() if p.is_dir()):
+        ns = ns_dir.name
+        items_dir = ns_dir / "items"
+        if items_dir.is_dir():
+            for item_file in sorted(items_dir.rglob("*.json")):
+                if not item_file.is_file():
+                    continue
+                try:
+                    item_data = json.loads(item_file.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                item_id = f"{ns}:{item_file.relative_to(items_dir).with_suffix('').as_posix()}"
+                for m_ref in _iter_model_refs(item_data):
+                    m_ns, m_path = _split_resource_loc(m_ref, "minecraft")
+                    if m_ns == "minecraft":
+                        continue
+                    try:
+                        model_file = _resolve_pack_asset(root, m_ns, "models", m_path, ".json")
+                        model_data = json.loads(model_file.read_text(encoding="utf-8"))
+                    except Exception:
+                        continue
+                    textures = model_data.get("textures") if isinstance(model_data, dict) else None
+                    if not isinstance(textures, dict):
+                        continue
+                    for val in textures.values():
+                        if not isinstance(val, str) or val.startswith("#"):
+                            continue
+                        t_ns, t_path = _split_resource_loc(val, "minecraft")
+                        if t_ns == "minecraft":
+                            continue
+                        try:
+                            tex_file = _resolve_pack_asset(root, t_ns, "textures", t_path, ".png")
+                        except ValueError:
+                            continue
+                        if tex_file.is_file():
+                            mapping.setdefault(item_id, tex_file.relative_to(root).as_posix())
+                            break
+                    if item_id in mapping:
+                        break
+
+        tex_item_dir = ns_dir / "textures" / "item"
+        if tex_item_dir.is_dir():
+            for png in sorted(tex_item_dir.rglob("*.png")):
+                if png.is_file():
+                    fallback_id = f"{ns}:{png.relative_to(tex_item_dir).with_suffix('').as_posix()}"
+                    mapping.setdefault(fallback_id, png.relative_to(root).as_posix())
+    return mapping
+
+
 def validate_pack(root: Path) -> dict:
     errors = []
     checked = 0
@@ -469,6 +525,10 @@ class SuitStudioHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/pack/files":
             self._send_json(200, {"files": list_pack_files(RESOURCEPACK_DIR)})
+            return
+
+        if parsed.path == "/api/pack/item-textures":
+            self._send_json(200, {"textures": build_item_texture_map(RESOURCEPACK_DIR)})
             return
 
         if parsed.path == "/api/pack/validate":

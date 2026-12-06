@@ -349,6 +349,27 @@ class SuitStudioHttpTest(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertFalse(data["postgresUp"])
 
+    def test_item_textures_endpoint_maps_items_and_direct_pngs(self):
+        (self.pack_root / "assets/suit/items").mkdir(parents=True)
+        (self.pack_root / "assets/suit/models/item").mkdir(parents=True)
+        (self.pack_root / "assets/suit/textures/item").mkdir(parents=True)
+        (self.pack_root / "assets/suit/items/titanium_core.json").write_text(
+            json.dumps({"model": {"type": "minecraft:model", "model": "suit:item/core_model"}}),
+            encoding="utf-8",
+        )
+        (self.pack_root / "assets/suit/models/item/core_model.json").write_text(
+            json.dumps({"textures": {"layer0": "suit:item/core_tex"}}),
+            encoding="utf-8",
+        )
+        (self.pack_root / "assets/suit/textures/item/core_tex.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (self.pack_root / "assets/suit/textures/item/plasma_cell.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+        st, _, body = self._req("GET", "/api/pack/item-textures")
+        self.assertEqual(st, 200)
+        textures = json.loads(body.decode("utf-8"))["textures"]
+        self.assertEqual(textures.get("suit:titanium_core"), "assets/suit/textures/item/core_tex.png")
+        self.assertEqual(textures.get("suit:plasma_cell"), "assets/suit/textures/item/plasma_cell.png")
+
 
 if __name__ == "__main__":
     unittest.main()

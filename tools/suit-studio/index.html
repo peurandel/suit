@@ -77,7 +77,7 @@
   button.btn.danger { border-color: #ef4444; color: #f87171; }
   button.btn.active { background: rgba(56, 189, 248, 0.2); border-color: var(--accent); color: var(--accent); }
 
-  /* Minecraft 9x6 Chest GUI */
+  /* Minecraft 9x6 Chest + 36-Slot Inventory + Hotbar GUI */
   .mc-window {
     background: var(--mc-bg);
     border-top: 3px solid var(--mc-border-light); border-left: 3px solid var(--mc-border-light);
@@ -87,9 +87,13 @@
   }
   .mc-title { color: #3f3f3f; font-size: 14px; font-weight: 700; margin-bottom: 8px; font-family: monospace; }
   .mc-grid {
-    display: grid; grid-template-columns: repeat(9, 44px); grid-template-rows: repeat(6, 44px);
+    display: grid; grid-template-columns: repeat(9, 44px);
     gap: 2px; background: #9e9e9e; padding: 2px;
   }
+  .mc-grid.chest { grid-template-rows: repeat(6, 44px); }
+  .mc-grid.inv-main { grid-template-rows: repeat(3, 44px); margin-bottom: 6px; }
+  .mc-grid.inv-hotbar { grid-template-rows: 44px; }
+  .mc-inv-label { color: #3f3f3f; font-size: 11px; font-weight: 700; margin: 10px 0 4px 0; font-family: monospace; }
   .mc-slot {
     width: 44px; height: 44px; background: var(--mc-slot);
     border-top: 2px solid var(--mc-slot-dark); border-left: 2px solid var(--mc-slot-dark);
@@ -98,6 +102,7 @@
   }
   .mc-slot:hover { background: #a5a5a5; outline: 2px solid rgba(255,255,255,0.65); outline-offset: -2px; }
   .mc-slot.selected { outline: 2px solid #38bdf8; outline-offset: -2px; }
+  .mc-slot.navigable { box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.55); }
   .mc-slot .slot-num { position: absolute; top: 1px; left: 2px; font-size: 9px; color: rgba(255,255,255,0.45); font-family: monospace; pointer-events: none; }
   .mc-slot .slot-qty { position: absolute; bottom: 1px; right: 3px; font-size: 11px; font-weight: 700; color: #fff; text-shadow: 1px 1px 0 #222; font-family: monospace; pointer-events: none; }
   .mc-slot img.custom-tex { width: 32px; height: 32px; image-rendering: pixelated; }
@@ -175,13 +180,23 @@
       <button class="btn" data-gui="bazaar_catalog">BazaarMarketGui (카탈로그)</button>
       <button class="btn" data-gui="bazaar_detail">BazaarMarketGui (즉시거래)</button>
       <button class="btn" data-gui="bazaar_settlement">BazaarSettlementGui (정산함)</button>
+      <button class="btn" data-gui="combat_hotbar">SuitCombatMode (전투 핫바)</button>
+      <label class="kv" style="display:inline-flex; align-items:center; gap:5px; margin-left:auto; cursor:pointer;">
+        <input id="toggle-player-inv" type="checkbox" checked />
+        플레이어 인벤토리 (36칸)
+      </label>
     </div>
 
     <div class="grid-2">
       <div>
         <div class="mc-window">
           <div id="mc-gui-title" class="mc-title">Suit 무기고 워크벤치 (Armory Station)</div>
-          <div id="mc-grid" class="mc-grid"></div>
+          <div id="mc-grid" class="mc-grid chest"></div>
+          <div id="mc-inv-wrap">
+            <div class="mc-inv-label">보관함 (Player Inventory · 클릭 투입/선택)</div>
+            <div id="mc-inv-main" class="mc-grid inv-main"></div>
+            <div id="mc-inv-hotbar" class="mc-grid inv-hotbar"></div>
+          </div>
         </div>
       </div>
 
@@ -356,10 +371,10 @@ const GUI_PRESETS = {
     title: 'Suit Bazaar - 마켓 (페이지 1/1)',
     source: 'suit-economy/.../BazaarMarketGui.kt',
     slots: {
-      0: { icon: '💎', item: 'DIAMOND', name: '정제 티타늄 코어', color: 'c-aqua', lore: [['ID: suit:titanium_core', 'c-dgray'], ['카테고리: EXOSUIT_PARTS', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
-      1: { icon: '🔋', item: 'REDSTONE', name: '고밀도 플라즈마 셀', color: 'c-aqua', lore: [['ID: suit:plasma_cell', 'c-dgray'], ['카테고리: AMMO_FUEL', 'c-gray'], ['최저 매도가 (즉시구매): 85 코인 (120개)', 'c-green'], ['최고 매수가 (즉시판매): 78 코인 (64개)', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
-      2: { icon: '🔩', item: 'IRON_INGOT', name: '나노복합 장갑판', color: 'c-aqua', lore: [['ID: suit:nano_plate', 'c-dgray'], ['카테고리: MATERIALS', 'c-gray'], ['최저 매도가 (즉시구매): 120 코인 (40개)', 'c-green'], ['최고 매수가 (즉시판매): 주문 없음', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
-      48: { icon: '🧰', item: 'CHEST', name: '정산함 / 거래 내역 열기', color: 'c-aqua', lore: [['/bazaar history', 'c-gray']] },
+      0: { icon: '💎', item: 'DIAMOND', suitItemId: 'suit:titanium_core', name: '정제 티타늄 코어', color: 'c-aqua', linkGui: 'bazaar_detail', lore: [['ID: suit:titanium_core', 'c-dgray'], ['카테고리: EXOSUIT_PARTS', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
+      1: { icon: '🔋', item: 'REDSTONE', suitItemId: 'suit:plasma_cell', name: '고밀도 플라즈마 셀', color: 'c-aqua', linkGui: 'bazaar_detail', lore: [['ID: suit:plasma_cell', 'c-dgray'], ['카테고리: AMMO_FUEL', 'c-gray'], ['최저 매도가 (즉시구매): 85 코인 (120개)', 'c-green'], ['최고 매수가 (즉시판매): 78 코인 (64개)', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
+      2: { icon: '🔩', item: 'IRON_INGOT', suitItemId: 'suit:nano_plate', name: '나노복합 장갑판', color: 'c-aqua', linkGui: 'bazaar_detail', lore: [['ID: suit:nano_plate', 'c-dgray'], ['카테고리: MATERIALS', 'c-gray'], ['최저 매도가 (즉시구매): 120 코인 (40개)', 'c-green'], ['최고 매수가 (즉시판매): 주문 없음', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
+      48: { icon: '🧰', item: 'CHEST', name: '정산함 / 거래 내역 열기', color: 'c-aqua', linkGui: 'bazaar_settlement', lore: [['/bazaar history', 'c-gray']] },
       49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-green', lore: [['최신 오더북 스냅샷 조회', 'c-gray']] },
       50: { icon: '⛔', item: 'BARRIER', name: '닫기', color: 'c-red', lore: [] }
     }
@@ -368,15 +383,15 @@ const GUI_PRESETS = {
     title: 'Suit Bazaar - 정제 티타늄 코어',
     source: 'suit-economy/.../BazaarMarketGui.kt',
     slots: {
-      13: { icon: '💎', item: 'DIAMOND', name: '정제 티타늄 코어', color: 'c-aqua', lore: [['ID: suit:titanium_core', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold'], ['지정가 주문: /bazaar order buy|sell ...', 'c-dgray']] },
+      13: { icon: '💎', item: 'DIAMOND', suitItemId: 'suit:titanium_core', name: '정제 티타늄 코어', color: 'c-aqua', lore: [['ID: suit:titanium_core', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold'], ['지정가 주문: /bazaar order buy|sell ...', 'c-dgray']] },
       20: { icon: '💚', qty: 1, item: 'EMERALD', name: '즉시 구매 x1', color: 'c-green', lore: [['최저 매도가: 450 코인', 'c-gray'], ['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow'], ['36칸 인벤토리 수용량 사전 검사 적용', 'c-dgray']] },
       21: { icon: '💚', qty: 16, item: 'EMERALD', name: '즉시 구매 x16', color: 'c-green', lore: [['최저 매도가: 450 코인', 'c-gray'], ['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow']] },
       22: { icon: '💚', qty: 64, item: 'EMERALD', name: '즉시 구매 x64', color: 'c-green', lore: [['최저 매도가: 450 코인', 'c-gray'], ['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow']] },
       29: { icon: '🪙', qty: 1, item: 'GOLD_INGOT', name: '즉시 판매 x1', color: 'c-gold', lore: [['최고 매수가: 410 코인', 'c-gray'], ['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
       30: { icon: '🪙', qty: 16, item: 'GOLD_INGOT', name: '즉시 판매 x16', color: 'c-gold', lore: [['최고 매수가: 410 코인', 'c-gray'], ['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
       31: { icon: '🪙', qty: 64, item: 'GOLD_INGOT', name: '즉시 판매 x64', color: 'c-gold', lore: [['최고 매수가: 410 코인', 'c-gray'], ['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
-      45: { icon: '⬅️', item: 'ARROW', name: '목록으로 돌아가기', color: 'c-yellow', lore: [] },
-      48: { icon: '🧰', item: 'CHEST', name: '정산함 / 거래 내역 열기', color: 'c-aqua', lore: [['/bazaar history', 'c-gray']] },
+      45: { icon: '⬅️', item: 'ARROW', name: '목록으로 돌아가기', color: 'c-yellow', linkGui: 'bazaar_catalog', lore: [] },
+      48: { icon: '🧰', item: 'CHEST', name: '정산함 / 거래 내역 열기', color: 'c-aqua', linkGui: 'bazaar_settlement', lore: [['/bazaar history', 'c-gray']] },
       49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-green', lore: [] },
       50: { icon: '⛔', item: 'BARRIER', name: '닫기', color: 'c-red', lore: [] }
     }
@@ -386,18 +401,45 @@ const GUI_PRESETS = {
     source: 'suit-economy/.../BazaarSettlementGui.kt',
     slots: {
       0: { icon: '🪙', item: 'GOLD_INGOT', name: '#1042 코인 +4,100', color: 'c-green', lore: [['상태: AVAILABLE (클릭하여 수령)', 'c-green'], ['사유: 매도 주문 체결 대금', 'c-gray']] },
-      1: { icon: '💎', qty: 16, item: 'DIAMOND', name: '#1041 정제 티타늄 코어 x16', color: 'c-green', lore: [['상태: AVAILABLE (클릭하여 수령)', 'c-green'], ['사유: 즉시 구매 잔여분 정산', 'c-gray']] },
+      1: { icon: '💎', qty: 16, item: 'DIAMOND', suitItemId: 'suit:titanium_core', name: '#1041 정제 티타늄 코어 x16', color: 'c-green', lore: [['상태: AVAILABLE (클릭하여 수령)', 'c-green'], ['사유: 즉시 구매 잔여분 정산', 'c-gray']] },
       2: { icon: '🪙', item: 'GOLD_INGOT', name: '#1038 코인 +850', color: 'c-gray', lore: [['상태: DELIVERED (수령 완료)', 'c-gray'], ['기록 보존 중', 'c-dgray']] },
       47: { icon: '🟩', item: 'EMERALD_BLOCK', name: '모두 수령 (2건)', color: 'c-green', lore: [['현재 수령 가능한 모든 코인·아이템 정산을 수령합니다.', 'c-gray']] },
       49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-yellow', lore: [] },
-      51: { icon: '🧭', item: 'COMPASS', name: '마켓으로 이동', color: 'c-aqua', lore: [] }
+      51: { icon: '🧭', item: 'COMPASS', name: '마켓으로 이동', color: 'c-aqua', linkGui: 'bazaar_catalog', lore: [] }
+    }
+  },
+  combat_hotbar: {
+    title: 'Suit 가상 전투 핫바 (웅크리기 + F)',
+    source: 'suit-exosuit/.../SuitCombatModeController.kt',
+    hotbarOnly: true,
+    slots: {
+      0: { icon: '🏹', item: 'CROSSBOW', suitItemId: 'suit:muzzle_railgun', name: '[1] 포구: 레일건 가속 총구 (우클릭 사격)', color: 'c-red', lore: [['좌클릭 ADS / 우클릭 사격', 'c-gray'], ['야생 인벤토리 0..8 슬롯 무변경 (패킷 투영)', 'c-aqua']] },
+      1: { icon: '⚡', item: 'AMETHYST_SHARD', suitItemId: 'suit:tac_overdrive', name: '[2] 모듈: 오버드라이브 부스터 (우클릭 발동)', color: 'c-lpurple', lore: [['전술 액티브 슬롯 #1', 'c-gray']] },
+      2: { icon: '📡', item: 'AMETHYST_SHARD', suitItemId: 'suit:tac_ore_scanner', name: '[3] 모듈: 광맥 스캐너 (우클릭 발동)', color: 'c-lpurple', lore: [['전술 액티브 슬롯 #2', 'c-gray']] },
+      3: { icon: '⬜', item: 'GLASS_PANE', name: '[4] 빈 슈트 슬롯', color: 'c-dgray', lore: [] },
+      4: { icon: '⬜', item: 'GLASS_PANE', name: '[5] 빈 슈트 슬롯', color: 'c-dgray', lore: [] },
+      5: { icon: '⬜', item: 'GLASS_PANE', name: '[6] 빈 슈트 슬롯', color: 'c-dgray', lore: [] },
+      6: { icon: '⬜', item: 'GLASS_PANE', name: '[7] 빈 슈트 슬롯', color: 'c-dgray', lore: [] },
+      7: { icon: '⬜', item: 'GLASS_PANE', name: '[8] 빈 슈트 슬롯', color: 'c-dgray', lore: [] },
+      8: { icon: '📦', item: 'CHEST_MINECART', name: '[9] 슈트 해제 / 도킹 (표준 전투형)', color: 'c-yellow', lore: [['ARMOR_STAND_DOCK: 갑옷 거치대', 'c-gray'], ['NANO_DEPLOY: 나노 수납 / ARMORY_GANTRY: 무기고 전용', 'c-gray']] }
     }
   }
 };
 
+const PLAYER_INV_SAMPLES = {
+  54: { icon: '💠', item: 'NETHER_STAR', suitItemId: 'suit:core_mk2', name: 'MK-II 물리 코어 (inv[9])', color: 'c-gold', lore: [['무기고에서 클릭 시 4번 중앙 슬롯 투입', 'c-gray']] },
+  55: { icon: '🛡️', item: 'IRON_CHESTPLATE', suitItemId: 'suit:part_armor', name: '반응형 세라믹 장갑판 (inv[10])', color: 'c-aqua', lore: [['무기고에서 클릭 시 10번 슬롯 투입', 'c-gray']] },
+  56: { icon: '🚀', item: 'FIREWORK_ROCKET', suitItemId: 'suit:part_propulsion', name: '플라즈마 벡터 추진기 (inv[11])', color: 'c-aqua', lore: [['무기고에서 클릭 시 12번 슬롯 투입', 'c-gray']] },
+  57: { icon: '🔑', item: 'TRIPWIRE_HOOK', suitItemId: 'suit:cipher_key', name: '물리 암호화 키 (inv[12])', color: 'c-yellow', lore: [['암호화 슈트 재튜닝·운용 인증', 'c-gray']] },
+  81: { icon: '🪖', item: 'NETHERITE_HELMET', name: '네더라이트 투구 (핫바 0)', color: 'c-aqua', lore: [['무기고에서 클릭 시 0번 실물 갑옷 투입', 'c-gray']] },
+  82: { icon: '🦺', item: 'NETHERITE_CHESTPLATE', name: '네더라이트 흉갑 (핫바 1)', color: 'c-aqua', lore: [['무기고에서 클릭 시 1번 실물 갑옷 투입', 'c-gray']] }
+};
+
 let currentGuiKey = 'armory_empty';
 let selectedSlotIdx = 4;
+let showPlayerInv = true;
 const customSlotTextures = {}; // `${guiKey}:${slotIdx}` -> imageUrl
+let autoItemTextures = {}; // `<ns>:<item>` -> `assets/...png`
 
 // --- TAB SWITCHING ---
 document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -411,67 +453,167 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 
 // --- TAB 1: GUI PREVIEWER ---
 const tooltip = document.getElementById('mc-tooltip');
+function resolveAutoTexture(data) {
+  if (!data) return null;
+  if (data.suitItemId && autoItemTextures[data.suitItemId]) return autoItemTextures[data.suitItemId];
+  if (data.item) {
+    const lc = 'suit:' + data.item.toLowerCase();
+    if (autoItemTextures[lc]) return autoItemTextures[lc];
+  }
+  return null;
+}
+
+function createSlotCell(i, data, displayNum, guiKeyForTex, onActivate) {
+  const cell = document.createElement('div');
+  const texKey = `${guiKeyForTex}:${i}`;
+  const manualTex = customSlotTextures[texKey];
+  const autoTexPath = !manualTex ? resolveAutoTexture(data) : null;
+  const imgSrc = manualTex || (autoTexPath ? '/api/pack/file?path=' + encodeURIComponent(autoTexPath) : null);
+
+  cell.className = 'mc-slot' + (i === selectedSlotIdx ? ' selected' : '') + (data && data.linkGui ? ' navigable' : '');
+  const slotNum = document.createElement('span');
+  slotNum.className = 'slot-num';
+  slotNum.textContent = displayNum;
+  cell.appendChild(slotNum);
+
+  if (imgSrc) {
+    const img = document.createElement('img');
+    img.src = imgSrc;
+    img.className = 'custom-tex';
+    cell.appendChild(img);
+  } else if (data) {
+    const sp = document.createElement('span');
+    sp.textContent = data.icon;
+    cell.appendChild(sp);
+  }
+  if (data && data.qty && data.qty > 1) {
+    const q = document.createElement('span');
+    q.className = 'slot-qty';
+    q.textContent = data.qty;
+    cell.appendChild(q);
+  }
+
+  cell.addEventListener('mouseenter', (e) => {
+    if (!data && !imgSrc) return;
+    tooltip.textContent = '';
+    if (data) {
+      const titleDiv = document.createElement('div');
+      titleDiv.className = data.color;
+      titleDiv.style.fontWeight = 'bold';
+      titleDiv.textContent = data.name;
+      tooltip.appendChild(titleDiv);
+      for (const [line, cls] of data.lore) {
+        const d = document.createElement('div');
+        d.className = cls;
+        d.textContent = line;
+        tooltip.appendChild(d);
+      }
+    } else {
+      const d = document.createElement('div');
+      d.className = 'c-aqua';
+      d.textContent = `리소스팩 텍스처 테스트 (Slot #${i})`;
+      tooltip.appendChild(d);
+    }
+    tooltip.style.display = 'block';
+    moveTooltip(e);
+  });
+  cell.addEventListener('mousemove', moveTooltip);
+  cell.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; });
+  cell.addEventListener('click', () => {
+    if (data && data.linkGui) {
+      selectGuiPreset(data.linkGui);
+      return;
+    }
+    if (onActivate) onActivate();
+  });
+  return cell;
+}
+
+function selectGuiPreset(guiKey) {
+  currentGuiKey = guiKey;
+  document.querySelectorAll('[data-gui]').forEach(b => b.classList.toggle('active', b.dataset.gui === guiKey));
+  const def = GUI_PRESETS[guiKey];
+  if (def && def.hotbarOnly && selectedSlotIdx > 8) selectedSlotIdx = 0;
+  renderGui();
+}
+
 function renderGui() {
   const def = GUI_PRESETS[currentGuiKey];
   document.getElementById('mc-gui-title').textContent = def.title;
   const grid = document.getElementById('mc-grid');
-  grid.innerHTML = '';
-  for (let i = 0; i < 54; i++) {
-    const cell = document.createElement('div');
-    cell.className = 'mc-slot' + (i === selectedSlotIdx ? ' selected' : '');
-    const slotNum = document.createElement('span');
-    slotNum.className = 'slot-num';
-    slotNum.textContent = i;
-    cell.appendChild(slotNum);
-
-    const data = def.slots[i];
-    const texKey = `${currentGuiKey}:${i}`;
-    if (customSlotTextures[texKey]) {
-      const img = document.createElement('img');
-      img.src = customSlotTextures[texKey];
-      img.className = 'custom-tex';
-      cell.appendChild(img);
-    } else if (data) {
-      const sp = document.createElement('span');
-      sp.textContent = data.icon;
-      cell.appendChild(sp);
-    }
-    if (data && data.qty && data.qty > 1) {
-      const q = document.createElement('span');
-      q.className = 'slot-qty';
-      q.textContent = data.qty;
-      cell.appendChild(q);
-    }
-
-    cell.addEventListener('mouseenter', (e) => {
-      if (!data && !customSlotTextures[texKey]) return;
-      let html = data
-        ? `<div class="${data.color}" style="font-weight:bold;">${data.name}</div>` +
-          data.lore.map(([line, cls]) => `<div class="${cls}">${line}</div>`).join('')
-        : `<div class="c-aqua">리소스팩 텍스처 테스트 (Slot #${i})</div>`;
-      tooltip.innerHTML = html;
-      tooltip.style.display = 'block';
-      moveTooltip(e);
-    });
-    cell.addEventListener('mousemove', moveTooltip);
-    cell.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; });
-    cell.addEventListener('click', () => { selectedSlotIdx = i; renderGui(); });
-    grid.appendChild(cell);
+  grid.textContent = '';
+  grid.className = 'mc-grid ' + (def.hotbarOnly ? 'inv-hotbar' : 'chest');
+  const topCount = def.hotbarOnly ? 9 : 54;
+  for (let i = 0; i < topCount; i++) {
+    grid.appendChild(createSlotCell(i, def.slots[i], i, currentGuiKey, () => {
+      selectedSlotIdx = i;
+      renderGui();
+    }));
   }
-  const data = def.slots[selectedSlotIdx];
-  document.getElementById('slot-inspector').innerHTML = data
-    ? `<b>Slot #${selectedSlotIdx}</b> — <span class="${data.color}">${data.name}</span><br/>기본 아이템: <code>${data.item}</code><br/>소스: <code>${def.source}</code>`
-    : `<b>Slot #${selectedSlotIdx}</b> (빈 슬롯)<br/>소스: <code>${def.source}</code>`;
+
+  const invWrap = document.getElementById('mc-inv-wrap');
+  const invMain = document.getElementById('mc-inv-main');
+  const invHotbar = document.getElementById('mc-inv-hotbar');
+  invMain.textContent = '';
+  invHotbar.textContent = '';
+  invWrap.style.display = (!def.hotbarOnly && showPlayerInv) ? 'block' : 'none';
+  if (!def.hotbarOnly && showPlayerInv) {
+    for (let s = 54; s < 81; s++) {
+      invMain.appendChild(createSlotCell(s, PLAYER_INV_SAMPLES[s], s, currentGuiKey, () => {
+        selectedSlotIdx = s;
+        renderGui();
+      }));
+    }
+    for (let s = 81; s < 90; s++) {
+      invHotbar.appendChild(createSlotCell(s, PLAYER_INV_SAMPLES[s], s, currentGuiKey, () => {
+        selectedSlotIdx = s;
+        renderGui();
+      }));
+    }
+  }
+
+  const data = (selectedSlotIdx >= 54 ? PLAYER_INV_SAMPLES[selectedSlotIdx] : def.slots[selectedSlotIdx]);
+  const inspector = document.getElementById('slot-inspector');
+  inspector.textContent = '';
+  const bSlot = document.createElement('b');
+  bSlot.textContent = `Slot #${selectedSlotIdx}`;
+  inspector.appendChild(bSlot);
+  if (data) {
+    inspector.append(' — ');
+    const sp = document.createElement('span');
+    sp.className = data.color;
+    sp.textContent = data.name;
+    inspector.appendChild(sp);
+    inspector.appendChild(document.createElement('br'));
+    inspector.append('기본 아이템: ');
+    const codeItem = document.createElement('code');
+    codeItem.textContent = data.suitItemId ? `${data.item} (${data.suitItemId})` : data.item;
+    inspector.appendChild(codeItem);
+  } else {
+    inspector.append(' (빈 슬롯)');
+  }
+  const autoTex = resolveAutoTexture(data);
+  if (customSlotTextures[`${currentGuiKey}:${selectedSlotIdx}`] || autoTex) {
+    inspector.appendChild(document.createElement('br'));
+    inspector.append(customSlotTextures[`${currentGuiKey}:${selectedSlotIdx}`] ? '적용 텍스처(수동): ' : '적용 텍스처(리소스팩 자동): ');
+    const codeTex = document.createElement('code');
+    codeTex.textContent = customSlotTextures[`${currentGuiKey}:${selectedSlotIdx}`] ? '수동 오버라이드' : autoTex;
+    inspector.appendChild(codeTex);
+  }
+  inspector.appendChild(document.createElement('br'));
+  inspector.append('소스: ');
+  const codeSrc = document.createElement('code');
+  codeSrc.textContent = def.source;
+  inspector.appendChild(codeSrc);
 }
 function moveTooltip(e) { tooltip.style.left = (e.clientX + 14) + 'px'; tooltip.style.top = (e.clientY + 14) + 'px'; }
 
 document.querySelectorAll('[data-gui]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('[data-gui]').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    currentGuiKey = btn.dataset.gui;
-    renderGui();
-  });
+  btn.addEventListener('click', () => selectGuiPreset(btn.dataset.gui));
+});
+document.getElementById('toggle-player-inv').addEventListener('change', (e) => {
+  showPlayerInv = Boolean(e.target.checked);
+  renderGui();
 });
 
 document.getElementById('btn-apply-pack-tex').addEventListener('click', () => {
@@ -491,6 +633,13 @@ const STUDIO_JSON_HEADERS = { 'Content-Type': 'application/json', 'X-Suit-Studio
 
 let packFiles = [];
 let activePackFile = null;
+let openReqId = 0;
+
+async function readJsonError(res) {
+  let msg = `HTTP ${res.status}`;
+  try { msg = (await res.json()).error || msg; } catch (_) {}
+  return msg;
+}
 
 function setEditorStatus(message, cls) {
   const st = document.getElementById('editor-status');
@@ -553,9 +702,17 @@ async function refreshPackFiles() {
     }
   }
   if (prevTex) texSelect.value = prevTex;
+  try {
+    const texRes = await fetch('/api/pack/item-textures');
+    if (texRes.ok) {
+      autoItemTextures = (await texRes.json()).textures || {};
+      renderGui();
+    }
+  } catch (_) {}
 }
 
 async function openPackFile(f) {
+  const reqId = ++openReqId;
   activePackFile = f;
   updateActivePackHighlight();
   document.getElementById('editor-title').textContent = f.path;
@@ -571,15 +728,16 @@ async function openPackFile(f) {
 
   if (f.kind === 'json' || f.kind === 'text') {
     const res = await fetch(url);
+    if (reqId !== openReqId) return;
     if (!res.ok) {
-      let msg = `HTTP ${res.status}`;
-      try { msg = (await res.json()).error || msg; } catch (_) {}
+      const msg = await readJsonError(res);
       body.textContent = '';
       setEditorStatus(`열기 실패: ${msg}`, 'c-red');
       btnDel.style.display = 'none';
       return;
     }
     const text = await res.text();
+    if (reqId !== openReqId) return;
     body.textContent = '';
     const ta = document.createElement('textarea');
     ta.id = 'code-editor';
@@ -825,6 +983,9 @@ async function pollRunnerLogs() {
     } else {
       badge.textContent = 'IDLE'; badge.style.color = ''; badge.style.borderColor = '';
     }
+    if (data.nextSeq < runnerSeq) {
+      runnerSeq = 0;
+    }
     if (data.lines && data.lines.length && data.nextSeq > runnerSeq) {
       runnerLogLines.push(...data.lines);
       if (runnerLogLines.length > 800) runnerLogLines = runnerLogLines.slice(-800);
@@ -862,7 +1023,14 @@ document.querySelectorAll('[data-run]').forEach(btn => {
 });
 
 document.getElementById('btn-runner-stop').addEventListener('click', async () => {
-  await fetch('/api/runner/stop', { method: 'POST', headers: STUDIO_HEADERS });
+  const res = await fetch('/api/runner/stop', { method: 'POST', headers: STUDIO_HEADERS });
+  if (!res.ok) {
+    const msg = await readJsonError(res);
+    runnerLogLines.push(`[Suit Studio] 중지 오류: ${msg}`);
+    const box = document.getElementById('runner-logs');
+    box.textContent = runnerLogLines.join('\n');
+    box.scrollTop = box.scrollHeight;
+  }
   pollRunnerLogs();
 });
 document.getElementById('btn-runner-clear').addEventListener('click', () => {
