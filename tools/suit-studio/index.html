@@ -110,7 +110,7 @@
   }
   .c-aqua { color: #55ffff; } .c-gold { color: #ffaa00; } .c-green { color: #55ff55; }
   .c-yellow { color: #ffff55; } .c-red { color: #ff5555; } .c-white { color: #ffffff; }
-  .c-gray { color: #aaaaaa; } .c-dgray { color: #555555; }
+  .c-gray { color: #aaaaaa; } .c-dgray { color: #555555; } .c-lpurple { color: #ff55ff; } .c-blue { color: #5555ff; }
 
   /* Resource Pack Hub */
   .dropzone {
@@ -303,21 +303,21 @@ const GUI_PRESETS = {
       2: { icon: '👖', item: 'IRON_LEGGINGS', name: '실물 갑옷: 각반 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷을 클릭 투입', 'c-gray']] },
       3: { icon: '🥾', item: 'IRON_BOOTS', name: '실물 갑옷: 부츠 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷을 클릭 투입', 'c-gray']] },
       4: { icon: '🟨', item: 'GOLD_BLOCK', name: '중앙 슬롯: 물리 코어 또는 기존 슈트', color: 'c-gold', lore: [['인벤토리에서 물리 코어(신규) 또는 비봉인 슈트(재튜닝)를 클릭 투입', 'c-gray']] },
-      8: { icon: '📖', item: 'WRITTEN_BOOK', name: '무기고 사용 가이드', color: 'c-aqua', lore: [['필수 4부품 + 코어를 넣고 49번 모루로 확정', 'c-gray']] },
+      8: { icon: '📖', item: 'BOOK', name: '무기고 사용 안내', color: 'c-aqua', lore: [['1. 하단 인벤토리에서 코어(또는 기존 슈트), 갑옷, 부품을 클릭해 투입', 'c-gray'], ['2. 상단 슬롯을 다시 클릭하면 회수 가능', 'c-gray'], ['3. GUI를 닫으면 미확정 아이템은 100% 안전 반환(만석 시 /suit claim 보관).', 'c-green']] },
       10: { icon: '🛡️', item: 'IRON_CHESTPLATE', name: '방어구 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 방어구 부품을 클릭 투입', 'c-gray']] },
       12: { icon: '🚀', item: 'FIREWORK_ROCKET', name: '추진체 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 추진체 부품을 클릭 투입', 'c-gray']] },
       14: { icon: '⚙️', item: 'PISTON', name: '프레임 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 프레임 부품을 클릭 투입', 'c-gray']] },
       16: { icon: '🏹', item: 'CROSSBOW', name: '총구 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 총구 부품을 클릭 투입', 'c-gray']] },
-      19: { icon: '🟦', item: 'LIGHT_BLUE_STAINED_GLASS_PANE', name: '전술 액티브 슬롯 #1 (비어 있음)', color: 'c-aqua', lore: [['전술 부품 투입 가능', 'c-gray']] },
-      20: { icon: '🟦', item: 'LIGHT_BLUE_STAINED_GLASS_PANE', name: '전술 액티브 슬롯 #2 (비어 있음)', color: 'c-aqua', lore: [['전술 부품 투입 가능', 'c-gray']] },
-      21: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '전술 슬롯 #3 (잠김)', color: 'c-dgray', lore: [['프레임/코어 등급이 부족합니다.', 'c-gray']] },
-      22: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '전술 슬롯 #4 (잠김)', color: 'c-dgray', lore: [['프레임/코어 등급이 부족합니다.', 'c-gray']] },
-      23: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '전술 슬롯 #5 (잠김)', color: 'c-dgray', lore: [['프레임/코어 등급이 부족합니다.', 'c-gray']] },
-      24: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '전술 슬롯 #6 (잠김)', color: 'c-dgray', lore: [['프레임/코어 등급이 부족합니다.', 'c-gray']] },
-      28: { icon: '🟪', item: 'PURPLE_STAINED_GLASS_PANE', name: '소프트웨어 칩 #1 (비어 있음)', color: 'c-aqua', lore: [['소프트웨어 칩 투입 가능', 'c-gray']] },
-      29: { icon: '🟪', item: 'PURPLE_STAINED_GLASS_PANE', name: '소프트웨어 칩 #2 (비어 있음)', color: 'c-aqua', lore: [['소프트웨어 칩 투입 가능', 'c-gray']] },
-      30: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '소프트웨어 칩 #3 (잠김)', color: 'c-dgray', lore: [['코어 등급 부족', 'c-gray']] },
-      31: { icon: '⬛', item: 'GRAY_STAINED_GLASS_PANE', name: '소프트웨어 칩 #4 (잠김)', color: 'c-dgray', lore: [['코어 등급 부족', 'c-gray']] },
+      19: { icon: '⬜', item: 'GLASS_PANE', name: '전술 슬롯 #1 (비어 있음)', color: 'c-lpurple', lore: [['인벤토리에서 전술/유틸 부품 클릭 투입', 'c-gray']] },
+      20: { icon: '⬜', item: 'GLASS_PANE', name: '전술 슬롯 #2 (비어 있음)', color: 'c-lpurple', lore: [['인벤토리에서 전술/유틸 부품 클릭 투입', 'c-gray']] },
+      21: { icon: '⛓️', item: 'IRON_BARS', name: '전술 슬롯 #3 (코어 미지원)', color: 'c-dgray', lore: [] },
+      22: { icon: '⛓️', item: 'IRON_BARS', name: '전술 슬롯 #4 (코어 미지원)', color: 'c-dgray', lore: [] },
+      23: { icon: '⛓️', item: 'IRON_BARS', name: '전술 슬롯 #5 (코어 미지원)', color: 'c-dgray', lore: [] },
+      24: { icon: '⛓️', item: 'IRON_BARS', name: '전술 슬롯 #6 (코어 미지원)', color: 'c-dgray', lore: [] },
+      28: { icon: '⬜', item: 'GLASS_PANE', name: '소프트웨어 슬롯 #1 (비어 있음)', color: 'c-blue', lore: [['인벤토리에서 소프트웨어 칩 클릭 투입', 'c-gray']] },
+      29: { icon: '⬜', item: 'GLASS_PANE', name: '소프트웨어 슬롯 #2 (비어 있음)', color: 'c-blue', lore: [['인벤토리에서 소프트웨어 칩 클릭 투입', 'c-gray']] },
+      30: { icon: '⛓️', item: 'IRON_BARS', name: '소프트웨어 #3 (코어 미지원)', color: 'c-dgray', lore: [] },
+      31: { icon: '⛓️', item: 'IRON_BARS', name: '소프트웨어 #4 (코어 미지원)', color: 'c-dgray', lore: [] },
       33: { icon: '🪶', item: 'FEATHER', name: '프리셋: 기동형 (Mobility)', color: 'c-aqua', lore: [['고추력 경량 프레임 권장 조합', 'c-gray']] },
       34: { icon: '⬛', item: 'NETHERITE_CHESTPLATE', name: '프리셋: 중장갑형 (Heavy)', color: 'c-gold', lore: [['실탄/폭발 방호 특화 권장 조합', 'c-gray']] },
       35: { icon: '🛡️', item: 'SHIELD', name: '프리셋: 지원형 (Support)', color: 'c-green', lore: [['나노입자/전자전 보조 권장 조합', 'c-gray']] },
@@ -333,7 +333,7 @@ const GUI_PRESETS = {
       0: { icon: '🪖', item: 'NETHERITE_HELMET', name: '네더라이트 투구 [보호 IV]', color: 'c-aqua', lore: [['클릭하여 인벤토리로 회수', 'c-gray']] },
       1: { icon: '🦺', item: 'NETHERITE_CHESTPLATE', name: '네더라이트 흉갑 [보호 IV]', color: 'c-aqua', lore: [['클릭하여 인벤토리로 회수', 'c-gray']] },
       4: { icon: '💠', item: 'NETHER_STAR', name: 'MK-II 물리 코어', color: 'c-gold', lore: [['신규 조립 코어 장착됨', 'c-gray']] },
-      8: { icon: '📖', item: 'WRITTEN_BOOK', name: '무기고 사용 가이드', color: 'c-aqua', lore: [['필수 4부품 + 코어 장착 완료', 'c-gray']] },
+      8: { icon: '📖', item: 'BOOK', name: '무기고 사용 안내', color: 'c-aqua', lore: [['필수 4부품 + 코어 장착 완료', 'c-gray']] },
       10: { icon: '🛡️', item: 'IRON_CHESTPLATE', name: '반응형 세라믹 장갑판', color: 'c-aqua', lore: [['방어구 부품 장착됨', 'c-gray']] },
       12: { icon: '🚀', item: 'FIREWORK_ROCKET', name: '플라즈마 벡터 추진기', color: 'c-aqua', lore: [['추진체 부품 장착됨', 'c-gray']] },
       14: { icon: '⚙️', item: 'PISTON', name: '티타늄 외골격 프레임', color: 'c-aqua', lore: [['프레임 부품 장착됨', 'c-gray']] },
@@ -486,8 +486,28 @@ document.getElementById('btn-clear-slot-tex').addEventListener('click', () => {
 });
 
 // --- TAB 2: RESOURCE PACK HUB ---
+const STUDIO_HEADERS = { 'X-Suit-Studio': '1' };
+const STUDIO_JSON_HEADERS = { 'Content-Type': 'application/json', 'X-Suit-Studio': '1' };
+
 let packFiles = [];
 let activePackFile = null;
+
+function setEditorStatus(message, cls) {
+  const st = document.getElementById('editor-status');
+  st.textContent = '';
+  if (!message) return;
+  const sp = document.createElement('span');
+  sp.className = cls;
+  sp.textContent = message;
+  st.appendChild(sp);
+}
+
+function updateActivePackHighlight() {
+  const activePath = activePackFile ? activePackFile.path : null;
+  document.querySelectorAll('#pack-file-list .file-item').forEach(el => {
+    el.classList.toggle('active', el.dataset.path === activePath);
+  });
+}
 
 async function refreshPackFiles() {
   const res = await fetch('/api/pack/files');
@@ -496,18 +516,33 @@ async function refreshPackFiles() {
   document.getElementById('pack-count').textContent = `${packFiles.length} files`;
 
   const listEl = document.getElementById('pack-file-list');
-  listEl.innerHTML = '';
+  listEl.textContent = '';
   const texSelect = document.getElementById('slot-tex-select');
   const prevTex = texSelect.value;
-  texSelect.innerHTML = '<option value="">resourcepack 내 PNG 선택...</option>';
+  texSelect.textContent = '';
+  const defaultOpt = document.createElement('option');
+  defaultOpt.value = '';
+  defaultOpt.textContent = 'resourcepack 내 PNG 선택...';
+  texSelect.appendChild(defaultOpt);
 
   if (!packFiles.length) {
-    listEl.innerHTML = '<div class="kv">파일이 없습니다.</div>';
+    const empty = document.createElement('div');
+    empty.className = 'kv';
+    empty.textContent = '파일이 없습니다.';
+    listEl.appendChild(empty);
   }
   for (const f of packFiles) {
     const row = document.createElement('div');
     row.className = 'file-item' + (activePackFile && activePackFile.path === f.path ? ' active' : '');
-    row.innerHTML = `<span class="file-path" title="${f.path}">${f.path}</span><span class="file-meta">${f.kind} · ${f.size}B</span>`;
+    row.dataset.path = f.path;
+    const pathSpan = document.createElement('span');
+    pathSpan.className = 'file-path';
+    pathSpan.title = f.path;
+    pathSpan.textContent = f.path;
+    const metaSpan = document.createElement('span');
+    metaSpan.className = 'file-meta';
+    metaSpan.textContent = `${f.kind} · ${f.size}B`;
+    row.append(pathSpan, metaSpan);
     row.addEventListener('click', () => openPackFile(f));
     listEl.appendChild(row);
     if (f.kind === 'image') {
@@ -522,8 +557,9 @@ async function refreshPackFiles() {
 
 async function openPackFile(f) {
   activePackFile = f;
+  updateActivePackHighlight();
   document.getElementById('editor-title').textContent = f.path;
-  document.getElementById('editor-status').textContent = '';
+  setEditorStatus('', '');
   const btnSave = document.getElementById('btn-save-file');
   const btnUseGui = document.getElementById('btn-use-in-gui');
   const btnDel = document.getElementById('btn-delete-file');
@@ -534,8 +570,17 @@ async function openPackFile(f) {
   const url = '/api/pack/file?path=' + encodeURIComponent(f.path) + '&t=' + Date.now();
 
   if (f.kind === 'json' || f.kind === 'text') {
-    const text = await (await fetch(url)).text();
-    body.innerHTML = '';
+    const res = await fetch(url);
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      try { msg = (await res.json()).error || msg; } catch (_) {}
+      body.textContent = '';
+      setEditorStatus(`열기 실패: ${msg}`, 'c-red');
+      btnDel.style.display = 'none';
+      return;
+    }
+    const text = await res.text();
+    body.textContent = '';
     const ta = document.createElement('textarea');
     ta.id = 'code-editor';
     ta.className = 'code-editor';
@@ -543,28 +588,56 @@ async function openPackFile(f) {
     body.appendChild(ta);
     btnSave.style.display = 'inline-flex';
   } else if (f.kind === 'image') {
-    body.innerHTML = `<div class="img-preview-box"><img src="${url}" alt="${f.path}" /><span class="kv">${f.path} (${f.size} bytes)</span></div>`;
+    body.textContent = '';
+    const box = document.createElement('div');
+    box.className = 'img-preview-box';
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = f.path;
+    const cap = document.createElement('span');
+    cap.className = 'kv';
+    cap.textContent = `${f.path} (${f.size} bytes)`;
+    box.append(img, cap);
+    body.appendChild(box);
     btnUseGui.style.display = 'inline-flex';
   } else if (f.kind === 'audio') {
-    body.innerHTML = `<audio controls src="${url}" style="width:100%;"></audio>`;
+    body.textContent = '';
+    const audio = document.createElement('audio');
+    audio.controls = true;
+    audio.src = url;
+    audio.style.width = '100%';
+    body.appendChild(audio);
   } else {
-    body.innerHTML = `<div class="kv">바이너리 파일 (${f.size} bytes) — <a class="btn" href="${url}" download>다운로드</a></div>`;
+    body.textContent = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'kv';
+    wrap.append(`바이너리 파일 (${f.size} bytes) — `);
+    const a = document.createElement('a');
+    a.className = 'btn';
+    a.href = url;
+    a.download = f.path.split('/').pop() || 'download';
+    a.textContent = '다운로드';
+    wrap.appendChild(a);
+    body.appendChild(wrap);
   }
-  refreshPackFiles();
 }
 
 document.getElementById('btn-save-file').addEventListener('click', async () => {
   if (!activePackFile) return;
   const text = document.getElementById('code-editor').value;
-  const st = document.getElementById('editor-status');
   const res = await fetch('/api/pack/file', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: STUDIO_JSON_HEADERS,
     body: JSON.stringify({ path: activePackFile.path, text })
   });
   const out = await res.json();
-  st.innerHTML = res.ok ? `<span class="c-green">저장 완료 (${out.path})</span>` : `<span class="c-red">저장 실패: ${out.error}</span>`;
-  if (res.ok) { refreshPackFiles(); refreshStatus(); }
+  if (res.ok) {
+    setEditorStatus(`저장 완료 (${out.path})`, 'c-green');
+    refreshPackFiles();
+    refreshStatus();
+  } else {
+    setEditorStatus(`저장 실패: ${out.error}`, 'c-red');
+  }
 });
 
 document.getElementById('btn-use-in-gui').addEventListener('click', () => {
@@ -576,16 +649,24 @@ document.getElementById('btn-use-in-gui').addEventListener('click', () => {
 
 document.getElementById('btn-delete-file').addEventListener('click', async () => {
   if (!activePackFile || !confirm(`삭제할까요?\n${activePackFile.path}`)) return;
-  const res = await fetch('/api/pack/file?path=' + encodeURIComponent(activePackFile.path), { method: 'DELETE' });
+  const res = await fetch('/api/pack/file?path=' + encodeURIComponent(activePackFile.path), {
+    method: 'DELETE',
+    headers: STUDIO_HEADERS
+  });
   if (res.ok) {
     activePackFile = null;
     document.getElementById('editor-title').textContent = '파일을 선택하세요';
     document.getElementById('editor-body').textContent = '파일이 삭제되었습니다.';
+    setEditorStatus('', '');
     document.getElementById('btn-save-file').style.display = 'none';
     document.getElementById('btn-use-in-gui').style.display = 'none';
     document.getElementById('btn-delete-file').style.display = 'none';
     refreshPackFiles();
     refreshStatus();
+  } else {
+    let msg = `HTTP ${res.status}`;
+    try { msg = (await res.json()).error || msg; } catch (_) {}
+    setEditorStatus(`삭제 실패: ${msg}`, 'c-red');
   }
 });
 
@@ -593,11 +674,12 @@ document.getElementById('btn-new-file').addEventListener('click', async () => {
   const input = document.getElementById('new-file-path');
   const rel = input.value.trim();
   if (!rel) return;
-  const initialText = rel.endsWith('.json') || rel.endsWith('.mcmeta') ? '{\n  \n}\n' : '';
+  const lowerRel = rel.toLowerCase();
+  const initialText = lowerRel.endsWith('.json') || lowerRel.endsWith('.mcmeta') ? '{\n  \n}\n' : '';
   const res = await fetch('/api/pack/file', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: rel, text: initialText })
+    headers: STUDIO_JSON_HEADERS,
+    body: JSON.stringify({ path: rel, text: initialText, createOnly: true })
   });
   const out = await res.json();
   if (!res.ok) { alert(out.error); return; }
@@ -611,7 +693,7 @@ async function importZipFile(file) {
   const buf = await file.arrayBuffer();
   const res = await fetch('/api/pack/import-zip', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/zip' },
+    headers: { 'Content-Type': 'application/zip', ...STUDIO_HEADERS },
     body: buf
   });
   const out = await res.json();
@@ -639,25 +721,48 @@ dropzone.addEventListener('drop', async (e) => {
   e.preventDefault();
   dropzone.classList.remove('over');
   const files = Array.from(e.dataTransfer.files || []);
+  const errors = [];
+  let uploaded = 0;
   for (const file of files) {
-    if (file.name.toLowerCase().endsWith('.zip')) {
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith('.zip')) {
       await importZipFile(file);
       continue;
     }
     const baseDir = document.getElementById('new-file-path').value.trim().replace(/\/+$/, '');
-    const defaultDir = file.name.endsWith('.png') ? 'assets/suit/textures/item'
-      : file.name.endsWith('.ogg') ? 'assets/suit/sounds' : 'assets/suit/models/item';
+    const defaultDir = lowerName.endsWith('.png') ? 'assets/suit/textures/item'
+      : lowerName.endsWith('.ogg') ? 'assets/suit/sounds' : 'assets/suit/models/item';
     const targetPath = (baseDir && !baseDir.includes('.') ? baseDir : defaultDir) + '/' + file.name;
-    const b64 = await new Promise((resolve) => {
-      const r = new FileReader();
-      r.onload = () => resolve(String(r.result).split(',')[1]);
-      r.readAsDataURL(file);
-    });
-    await fetch('/api/pack/file', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: targetPath, dataBase64: b64 })
-    });
+    try {
+      const b64 = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result).split(',')[1] || '');
+        r.onerror = () => reject(r.error || new Error('파일 읽기 실패'));
+        r.readAsDataURL(file);
+      });
+      const res = await fetch('/api/pack/file', {
+        method: 'POST',
+        headers: STUDIO_JSON_HEADERS,
+        body: JSON.stringify({ path: targetPath, dataBase64: b64 })
+      });
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try { msg = (await res.json()).error || msg; } catch (_) {}
+        errors.push(`${file.name}: ${msg}`);
+      } else {
+        uploaded += 1;
+      }
+    } catch (err) {
+      errors.push(`${file.name}: ${err.message || err}`);
+    }
+  }
+  const box = document.getElementById('pack-val-box');
+  if (errors.length) {
+    box.className = 'val-box err';
+    box.textContent = `업로드 오류 ${errors.length}건:\n- ` + errors.join('\n- ');
+  } else if (uploaded > 0) {
+    box.className = 'val-box ok';
+    box.textContent = `파일 업로드 완료: ${uploaded}개 반영`;
   }
   refreshPackFiles();
   refreshStatus();
@@ -667,12 +772,13 @@ document.getElementById('btn-validate-pack').addEventListener('click', async () 
   const res = await fetch('/api/pack/validate');
   const out = await res.json();
   const box = document.getElementById('pack-val-box');
-  if (out.ok) {
+  if (res.ok && out.ok) {
     box.className = 'val-box ok';
     box.textContent = `정상: JSON/MCMETA ${out.checkedFiles}건 검증 통과 (깨진 참조 0건)`;
   } else {
+    const errs = Array.isArray(out.errors) ? out.errors : [out.error || `HTTP ${res.status}`];
     box.className = 'val-box err';
-    box.textContent = `오류 ${out.errors.length}건:\n- ` + out.errors.join('\n- ');
+    box.textContent = `오류 ${errs.length}건:\n- ` + errs.join('\n- ');
   }
 });
 
@@ -682,10 +788,15 @@ async function refreshStatus() {
     const data = await (await fetch('/api/status')).json();
     document.getElementById('pg-dot').classList.toggle('ok', Boolean(data.postgresUp));
     document.getElementById('pg-label').textContent = data.postgresUp ? 'PostgreSQL 16 UP' : 'PostgreSQL DOWN';
-    document.getElementById('headless-status').innerHTML = `
-      저장소: <code>${data.repo}</code> · PostgreSQL 16: <b>${data.postgresUp ? 'UP' : 'DOWN'}</b> ·
-      리소스팩 파일: <b>${data.fileCount}개</b> (이미지 ${data.pngCount}개)
-    `;
+    const statusEl = document.getElementById('headless-status');
+    statusEl.textContent = '';
+    const repoCode = document.createElement('code');
+    repoCode.textContent = data.repo;
+    const pgBold = document.createElement('b');
+    pgBold.textContent = data.postgresUp ? 'UP' : 'DOWN';
+    const fileBold = document.createElement('b');
+    fileBold.textContent = `${data.fileCount}개`;
+    statusEl.append('저장소: ', repoCode, ' · PostgreSQL 16: ', pgBold, ' · 리소스팩 파일: ', fileBold, ` (이미지 ${data.pngCount}개)`);
   } catch (e) {
     document.getElementById('pg-label').textContent = '서버 연결 실패';
   }
@@ -732,19 +843,26 @@ async function pollRunnerLogs() {
 document.querySelectorAll('[data-run]').forEach(btn => {
   btn.addEventListener('click', async () => {
     const action = btn.dataset.run;
-    runnerSeq = 0; runnerLogLines = [];
-    document.getElementById('runner-logs').textContent = `[Suit Studio] Starting '${action}'...\n`;
     const res = await fetch('/api/runner/start', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action })
+      method: 'POST', headers: STUDIO_JSON_HEADERS, body: JSON.stringify({ action })
     });
     const out = await res.json();
-    if (!res.ok) document.getElementById('runner-logs').textContent += `\n[Error] ${out.error}`;
-    pollRunnerLogs();
+    const box = document.getElementById('runner-logs');
+    if (res.ok) {
+      runnerSeq = 0;
+      runnerLogLines = [];
+      box.textContent = `[Suit Studio] Starting '${action}'...\n`;
+      pollRunnerLogs();
+    } else {
+      runnerLogLines.push(`[Error] ${out.error}`);
+      box.textContent = runnerLogLines.join('\n');
+      box.scrollTop = box.scrollHeight;
+    }
   });
 });
 
 document.getElementById('btn-runner-stop').addEventListener('click', async () => {
-  await fetch('/api/runner/stop', { method: 'POST' });
+  await fetch('/api/runner/stop', { method: 'POST', headers: STUDIO_HEADERS });
   pollRunnerLogs();
 });
 document.getElementById('btn-runner-clear').addEventListener('click', () => {
@@ -762,7 +880,7 @@ async function sendRunnerCommand() {
   input.value = '';
   try {
     const res = await fetch('/api/runner/input', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command: cmd })
+      method: 'POST', headers: STUDIO_JSON_HEADERS, body: JSON.stringify({ command: cmd })
     });
     const out = await res.json();
     if (!res.ok) {

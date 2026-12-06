@@ -43,6 +43,9 @@ jobs:
       - name: Check git whitespace and conflict markers
         run: git diff --check
 
+      - name: Run Suit Studio Python unit tests
+        run: python3 -m unittest discover -s tools/suit-studio -v
+
       - name: Set up JDK 25
         uses: actions/setup-java@v6
         with:

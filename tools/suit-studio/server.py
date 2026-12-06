@@ -7,11 +7,12 @@ import json
 import mimetypes
 import os
 import signal
+import socket
 import subprocess
 import threading
 import zipfile
 from collections import deque
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -19,6 +20,7 @@ STUDIO_DIR = Path(__file__).resolve().parent
 REPO_ROOT = STUDIO_DIR.parent.parent
 RESOURCEPACK_DIR = (REPO_ROOT / "resourcepack").resolve()
 ALLOWED_ACTIONS = {"status", "gametest", "verify", "server"}
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 JSON_EXTS = {".json", ".mcmeta"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
@@ -28,32 +30,91 @@ TEXT_EXTS = {".txt", ".md", ".fsh", ".vsh", ".glsl", ".properties", ".cfg"}
 RESOURCEPACK_DIR.mkdir(parents=True, exist_ok=True)
 
 
+def extract_hostname(raw: str) -> str:
+    value = raw.strip()
+    if not value or any(c in value for c in ("/", "\\", "@", " ", "\t")):
+        return ""
+    try:
+        return (urlparse(f"http://{value}").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def is_allowed_host(host: str, allowed_env: str | None = None) -> bool:
+    if not host:
+        return False
+    if host in LOOPBACK_HOSTS:
+        return True
+    extra = os.environ.get("SUIT_STUDIO_ALLOWED_HOSTS", "") if allowed_env is None else allowed_env
+    for raw_entry in extra.split(","):
+        entry = raw_entry.strip().lower()
+        if not entry:
+            continue
+        if entry.startswith("."):
+            if host.endswith(entry) and len(host) > len(entry):
+                return True
+        elif host == entry:
+            return True
+    return False
+
+
+def check_postgres_up(host: str = "127.0.0.1", port: int = 5432) -> bool:
+    try:
+        return subprocess.run(
+            ["pg_isready", "-h", host, "-p", str(port)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        ).returncode == 0
+    except FileNotFoundError:
+        try:
+            with socket.create_connection((host, port), timeout=1):
+                return True
+        except OSError:
+            return False
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+
+
 class RunnerManager:
     def __init__(self):
         self._lock = threading.Lock()
+        self._stdin_lock = threading.Lock()
         self._proc = None
         self._action = None
         self._exit_code = None
         self._lines = deque(maxlen=800)
         self._seq = 0
 
-    def _append_line(self, text: str):
+    def _append_line(self, proc: subprocess.Popen, text: str):
         with self._lock:
-            self._seq += 1
-            self._lines.append((self._seq, text.rstrip("\r\n")))
+            if self._proc is proc:
+                self._seq += 1
+                self._lines.append((self._seq, text.rstrip("\r\n")))
 
     def _reader_loop(self, proc: subprocess.Popen):
         try:
             if proc.stdout is not None:
                 for line in proc.stdout:
-                    self._append_line(line)
+                    self._append_line(proc, line)
         finally:
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
             code = proc.wait()
+            if proc.stdin is not None:
+                with self._stdin_lock:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
             with self._lock:
-                self._exit_code = code
-                self._seq += 1
-                self._lines.append((self._seq, f"[Suit Studio] Process exited with code {code}"))
                 if self._proc is proc:
+                    self._exit_code = code
+                    self._seq += 1
+                    self._lines.append((self._seq, f"[Suit Studio] Process exited with code {code}"))
                     self._proc = None
 
     def start(self, action: str) -> dict:
@@ -89,11 +150,16 @@ class RunnerManager:
             proc = self._proc
             if proc is None or proc.poll() is not None or proc.stdin is None:
                 raise RuntimeError("No running process accepting input")
-            proc.stdin.write(cmd + "\n")
-            proc.stdin.flush()
-            self._seq += 1
-            self._lines.append((self._seq, f"> {cmd}"))
-            return {"ok": True, "sent": cmd}
+            stdin = proc.stdin
+        # Write outside self._lock so a full child pipe cannot freeze /logs or /stop.
+        with self._stdin_lock:
+            try:
+                stdin.write(cmd + "\n")
+                stdin.flush()
+            except (BrokenPipeError, ValueError, OSError) as exc:
+                raise RuntimeError(f"Process stdin unavailable: {exc}") from exc
+        self._append_line(proc, f"> {cmd}")
+        return {"ok": True, "sent": cmd}
 
     def stop(self) -> dict:
         with self._lock:
@@ -101,8 +167,8 @@ class RunnerManager:
             if proc is None or proc.poll() is not None:
                 return {"ok": True, "stopped": False, "message": "No active process"}
             try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-            except ProcessLookupError:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
                 pass
             self._seq += 1
             self._lines.append((self._seq, "[Suit Studio] Sent SIGTERM to process group"))
@@ -182,9 +248,16 @@ def _iter_model_refs(node):
             yield from _iter_model_refs(item)
 
 
+def _resolve_pack_asset(root: Path, namespace: str, category: str, sub_path: str, ext: str) -> Path:
+    if not namespace or any(c in namespace for c in ("/", "\\", "..")):
+        raise ValueError(f"Invalid resource namespace: {namespace}")
+    if not sub_path or sub_path.startswith("/") or "\\" in sub_path:
+        raise ValueError(f"Invalid resource path: {sub_path}")
+    return safe_resolve(root, f"assets/{namespace}/{category}/{sub_path}{ext}")
+
+
 def validate_pack(root: Path) -> dict:
     errors = []
-    warnings = []
     checked = 0
 
     mcmeta = root / "pack.mcmeta"
@@ -208,10 +281,14 @@ def validate_pack(root: Path) -> dict:
         parts = Path(rel).parts
         if rel == "pack.mcmeta":
             pack = data.get("pack") if isinstance(data, dict) else None
-            if not isinstance(pack, dict) or not any(k in pack for k in ("pack_format", "min_format")):
-                errors.append("pack.mcmeta: 'pack.pack_format' 또는 'pack.min_format' 필드가 필요합니다.")
+            has_legacy = isinstance(pack, dict) and "pack_format" in pack
+            has_min = isinstance(pack, dict) and "min_format" in pack
+            has_max = isinstance(pack, dict) and "max_format" in pack
+            if not isinstance(pack, dict) or (not has_legacy and not (has_min and has_max)):
+                errors.append("pack.mcmeta: 'pack.pack_format' 또는 'pack.min_format'+'pack.max_format' 필드가 필요합니다.")
+            elif has_min and not has_max:
+                errors.append("pack.mcmeta: 'pack.min_format' 사용 시 'pack.max_format'도 필요합니다.")
         elif len(parts) >= 4 and parts[0] == "assets" and parts[2] == "models" and isinstance(data, dict):
-            ns = parts[1]
             textures = data.get("textures")
             if isinstance(textures, dict):
                 for key, val in textures.items():
@@ -220,55 +297,93 @@ def validate_pack(root: Path) -> dict:
                     t_ns, t_path = _split_resource_loc(val, "minecraft")
                     if t_ns == "minecraft":
                         continue
-                    expected = root / "assets" / t_ns / "textures" / f"{t_path}.png"
+                    try:
+                        expected = _resolve_pack_asset(root, t_ns, "textures", t_path, ".png")
+                    except ValueError:
+                        errors.append(f"{rel}: textures.{key} -> '{val}' 잘못된 리소스 경로")
+                        continue
                     if not expected.is_file():
                         errors.append(f"{rel}: textures.{key} -> '{val}' 대상 PNG 없음 ({expected.relative_to(root).as_posix()})")
         elif len(parts) >= 4 and parts[0] == "assets" and parts[2] == "items":
-            ns = parts[1]
             for m_ref in _iter_model_refs(data):
                 m_ns, m_path = _split_resource_loc(m_ref, "minecraft")
                 if m_ns == "minecraft":
                     continue
-                expected = root / "assets" / m_ns / "models" / f"{m_path}.json"
+                try:
+                    expected = _resolve_pack_asset(root, m_ns, "models", m_path, ".json")
+                except ValueError:
+                    errors.append(f"{rel}: model '{m_ref}' 잘못된 리소스 경로")
+                    continue
                 if not expected.is_file():
                     errors.append(f"{rel}: model '{m_ref}' 대상 JSON 없음 ({expected.relative_to(root).as_posix()})")
 
-    return {"ok": len(errors) == 0, "checkedFiles": checked, "errors": errors, "warnings": warnings}
+    return {"ok": len(errors) == 0, "checkedFiles": checked, "errors": errors}
 
 
 def import_pack_zip(root: Path, zip_bytes: bytes) -> list[str]:
     if len(zip_bytes) > MAX_UPLOAD_BYTES:
         raise ValueError("ZIP file exceeds 50 MiB limit")
-    imported = []
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
         infos = [i for i in zf.infolist() if not i.is_dir() and not i.filename.startswith("__MACOSX/")]
         total_uncompressed = sum(i.file_size for i in infos)
         if total_uncompressed > MAX_UPLOAD_BYTES:
             raise ValueError("Uncompressed ZIP content exceeds 50 MiB limit")
 
-        # Strip single top-level wrapper folder when pack.mcmeta lives inside `<folder>/pack.mcmeta`.
+        # Strip single top-level wrapper folder when every entry shares `<folder>/` and `<folder>/pack.mcmeta` exists.
         prefix = ""
         names = [i.filename.replace("\\", "/") for i in infos]
-        if "pack.mcmeta" not in names:
-            top_dirs = {n.split("/", 1)[0] for n in names if "/" in n}
+        if names and "pack.mcmeta" not in names and all("/" in n for n in names):
+            top_dirs = {n.split("/", 1)[0] for n in names}
             if len(top_dirs) == 1:
-                candidate = next(iter(top_dirs)) + "/"
-                if (candidate + "pack.mcmeta") in names:
-                    prefix = candidate
+                top_dir = next(iter(top_dirs))
+                if top_dir not in ("", ".", "..") and (top_dir + "/pack.mcmeta") in names:
+                    prefix = top_dir + "/"
 
+        # Validate and stage every entry before touching disk so rejected ZIPs leave root intact.
+        staged: dict[Path, bytes] = {}
+        planned_dirs: set[Path] = set()
+        actual_total = 0
         for info in infos:
             mode = (info.external_attr >> 16) & 0o170000
             if mode == 0o120000:
                 raise ValueError(f"Symlinks are not allowed in ZIP: {info.filename}")
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise ValueError(f"Unsupported ZIP compression method ({info.compress_type}): {info.filename}")
             rel = info.filename.replace("\\", "/")
             if prefix and rel.startswith(prefix):
                 rel = rel[len(prefix):]
-            if not rel:
+            if not rel or rel.endswith("/"):
                 continue
             target = safe_resolve(root, rel)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(zf.read(info))
-            imported.append(target.relative_to(root).as_posix())
+            if target.is_dir() or target in planned_dirs:
+                raise ValueError(f"ZIP entry collides with directory: {rel}")
+            parent = target.parent
+            while parent != root:
+                if parent.is_file() or parent in staged:
+                    raise ValueError(f"ZIP entry parent collides with file: {rel}")
+                planned_dirs.add(parent)
+                parent = parent.parent
+            remaining = MAX_UPLOAD_BYTES - actual_total
+            chunks = []
+            entry_size = 0
+            with zf.open(info, "r") as fp:
+                while True:
+                    to_read = min(65536, remaining - entry_size + 1)
+                    chunk = fp.read(to_read)
+                    if not chunk:
+                        break
+                    entry_size += len(chunk)
+                    if entry_size > remaining:
+                        raise ValueError("Uncompressed ZIP content exceeds 50 MiB limit")
+                    chunks.append(chunk)
+            actual_total += entry_size
+            staged[target] = b"".join(chunks)
+
+    imported = []
+    for target, data in staged.items():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        imported.append(target.relative_to(root).as_posix())
     return imported
 
 
@@ -281,10 +396,7 @@ def export_pack_zip(root: Path) -> bytes:
     return buf.getvalue()
 
 
-class SuitStudioHandler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(STUDIO_DIR), **kwargs)
-
+class SuitStudioHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
@@ -297,27 +409,59 @@ class SuitStudioHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _check_host(self) -> str | None:
+        host = extract_hostname(self.headers.get("Host", ""))
+        if not is_allowed_host(host):
+            self._send_json(403, {
+                "error": f"Disallowed Host '{host}'. Set SUIT_STUDIO_ALLOWED_HOSTS if accessing via proxy."
+            })
+            return None
+        return host
+
+    def _check_mutation_csrf(self, req_host: str) -> bool:
+        if self.headers.get("X-Suit-Studio") != "1":
+            self._send_json(403, {"error": "Missing required X-Suit-Studio header"})
+            return False
+        if self.headers.get("Sec-Fetch-Site", "").strip().lower() == "cross-site":
+            self._send_json(403, {"error": "Cross-site request blocked"})
+            return False
+        origin = self.headers.get("Origin", "").strip()
+        if origin:
+            try:
+                origin_host = (urlparse(origin).hostname or "").lower()
+            except ValueError:
+                origin_host = ""
+            if not origin_host or (origin_host != req_host and not is_allowed_host(origin_host)):
+                self._send_json(403, {
+                    "error": f"Origin '{origin}' is not allowed. Set SUIT_STUDIO_ALLOWED_HOSTS if accessing via proxy."
+                })
+                return False
+        return True
+
     def _read_body(self) -> bytes:
-        length = int(self.headers.get("Content-Length", "0"))
+        raw_len = self.headers.get("Content-Length", "0").strip()
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise ValueError("Invalid Content-Length header") from exc
+        if length < 0:
+            raise ValueError("Invalid Content-Length header")
         if length > MAX_UPLOAD_BYTES:
-            raise ValueError("Request body exceeds 50 MiB limit")
+            raise OverflowError("Request body exceeds 50 MiB limit")
         return self.rfile.read(length) if length > 0 else b""
 
     def do_GET(self):
+        if self._check_host() is None:
+            return
         parsed = urlparse(self.path)
         qs = parse_qs(parsed.query)
 
         if parsed.path == "/api/status":
-            pg_ok = subprocess.run(
-                ["pg_isready", "-h", "localhost", "-p", "5432"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            ).returncode == 0
             files = list_pack_files(RESOURCEPACK_DIR)
             self._send_json(200, {
                 "ok": True,
                 "repo": str(REPO_ROOT),
-                "postgresUp": pg_ok,
+                "postgresUp": check_postgres_up(),
                 "fileCount": len(files),
                 "pngCount": sum(1 for f in files if f["kind"] == "image"),
             })
@@ -359,9 +503,11 @@ class SuitStudioHandler(SimpleHTTPRequestHandler):
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "sandbox")
                 self.end_headers()
                 self.wfile.write(data)
-            except ValueError as exc:
+            except (ValueError, OSError) as exc:
                 self._send_json(400, {"error": str(exc)})
             return
 
@@ -373,16 +519,30 @@ class SuitStudioHandler(SimpleHTTPRequestHandler):
             self._send_json(200, RUNNER.logs(since))
             return
 
-        if parsed.path == "/":
-            self.path = "/index.html"
-        return super().do_GET()
+        if parsed.path in ("/", "/index.html"):
+            data = (STUDIO_DIR / "index.html").read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
+        self._send_json(404, {"error": "Not found"})
 
     def do_POST(self):
+        req_host = self._check_host()
+        if req_host is None or not self._check_mutation_csrf(req_host):
+            return
         parsed = urlparse(self.path)
         try:
             raw = self._read_body()
-        except ValueError as exc:
+        except OverflowError as exc:
             self._send_json(413, {"error": str(exc)})
+            return
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
             return
 
         if parsed.path == "/api/runner/start":
@@ -414,6 +574,9 @@ class SuitStudioHandler(SimpleHTTPRequestHandler):
                 body = json.loads(raw.decode("utf-8"))
                 rel = str(body.get("path", "")).strip()
                 target = safe_resolve(RESOURCEPACK_DIR, rel)
+                if body.get("createOnly") and target.exists():
+                    self._send_json(409, {"error": f"File already exists: {rel}"})
+                    return
                 if "text" in body:
                     text = str(body["text"])
                     if target.suffix.lower() in JSON_EXTS:
@@ -442,6 +605,9 @@ class SuitStudioHandler(SimpleHTTPRequestHandler):
         self._send_json(404, {"error": "Unknown endpoint"})
 
     def do_DELETE(self):
+        req_host = self._check_host()
+        if req_host is None or not self._check_mutation_csrf(req_host):
+            return
         parsed = urlparse(self.path)
         if parsed.path == "/api/pack/file":
             rel = (parse_qs(parsed.query).get("path") or [""])[0]
@@ -461,8 +627,19 @@ class SuitStudioHandler(SimpleHTTPRequestHandler):
 def main():
     port = int(os.environ.get("SUIT_STUDIO_PORT", "4173"))
     server = ThreadingHTTPServer(("127.0.0.1", port), SuitStudioHandler)
+
+    def _handle_sigterm(_signum, _frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
     print(f"Suit Studio listening on http://127.0.0.1:{port}", flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    except (KeyboardInterrupt, SystemExit):
+        pass
+    finally:
+        RUNNER.stop()
+        server.server_close()
 
 
 if __name__ == "__main__":
