@@ -555,6 +555,155 @@ class SuitMixinRegressionGameTest {
         }
     }
 
+    @GameTest(maxTicks = 40)
+    fun nbtStorageShulkerDropPlaceAndLockTest(helper: GameTestHelper) {
+        val relPos = BlockPos(2, 2, 2)
+        val absPos = helper.absolutePos(relPos)
+        helper.setBlock(relPos, prd.minecraft.suit.storage.NbtStorageItems.NBT_STORAGE_BLOCK)
+        val be = helper.level.getBlockEntity(absPos) as? prd.minecraft.suit.storage.NbtStorageBlockEntity
+            ?: return helper.fail(Component.literal("Expected NbtStorageBlockEntity at $absPos"))
+
+        val lookup = helper.level.registryAccess()
+        // 1. Reject nested storage items (INV-STR-003): Shulker Box, Bundle, and another NbtStorageBlockItem
+        val shulker = ItemStack(Items.SHULKER_BOX, 1)
+        shulker.set(
+            net.minecraft.core.component.DataComponents.CONTAINER,
+            net.minecraft.world.item.component.ItemContainerContents.fromItems(listOf(ItemStack(Items.STONE, 1)))
+        )
+        if (be.tryDeposit(shulker, lookup).first.allowed) {
+            helper.fail(Component.literal("INV-STR-003 failed: shulker box accepted into NbtStorageBlockEntity"))
+        }
+        val nestedStorage = ItemStack(prd.minecraft.suit.storage.NbtStorageItems.NBT_STORAGE_ITEM, 1)
+        if (be.tryDeposit(nestedStorage, lookup).first.allowed) {
+            helper.fail(Component.literal("INV-STR-003 failed: nested NbtStorageBlockItem accepted"))
+        }
+
+        // 1b. Reject oversized >64 KiB custom data payload (INV-STR-003)
+        val huge = ItemStack(Items.PAPER, 1)
+        val bigTag = net.minecraft.nbt.CompoundTag().apply { putString("blob", "A".repeat(70_000)) }
+        huge.set(net.minecraft.core.component.DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(bigTag))
+        if (be.tryDeposit(huge, lookup).first.allowed) {
+            helper.fail(Component.literal("INV-STR-003 failed: >64 KiB stack accepted into NbtStorageBlockEntity"))
+        }
+
+        // 2. Deposit normal items & verify 2-player single-editor lock
+        val (depRes, moved) = be.tryDeposit(ItemStack(Items.DIAMOND, 12), lookup)
+        if (!depRes.allowed || moved != 12) {
+            helper.fail(Component.literal("Deposit failed: ${depRes.reason}, moved=$moved"))
+        }
+        val p1 = mockConnectedServerPlayer(helper)
+        val p2 = mockConnectedServerPlayer(helper)
+        if (!prd.minecraft.suit.storage.NbtStorageGui.open(p1, be, helper.level.dimension(), absPos)) {
+            helper.fail(Component.literal("Player 1 failed to open NbtStorageGui"))
+        }
+        if (prd.minecraft.suit.storage.NbtStorageGui.open(p2, be, helper.level.dimension(), absPos)) {
+            helper.fail(Component.literal("Single-editor lock failed: Player 2 opened while Player 1 active"))
+        }
+
+        // 3. Break block while GUI open -> single sealed shulker-style drop with MAX_STACK_SIZE=1, zero dupes
+        helper.level.destroyBlock(absPos, false, p1)
+        val searchBox = net.minecraft.world.phys.AABB(absPos).inflate(2.0)
+        val drops = helper.level.getEntitiesOfClass(net.minecraft.world.entity.item.ItemEntity::class.java, searchBox)
+            .filter { it.item.item is prd.minecraft.suit.storage.NbtStorageBlockItem }
+        if (drops.size != 1) {
+            helper.fail(Component.literal("Expected exactly 1 sealed drop on break, found ${drops.size}"))
+        }
+        val sealedStack = drops.single().item.copy()
+        drops.single().discard()
+        if (sealedStack.maxStackSize != 1) {
+            helper.fail(Component.literal("Sealed non-empty Storage item must have maxStackSize=1, got ${sealedStack.maxStackSize}"))
+        }
+
+        // 4. Re-place sealed item & confirm contents restored
+        val relPos2 = BlockPos(3, 2, 2)
+        val absPos2 = helper.absolutePos(relPos2)
+        helper.setBlock(relPos2, prd.minecraft.suit.storage.NbtStorageItems.NBT_STORAGE_BLOCK)
+        prd.minecraft.suit.storage.NbtStorageItems.NBT_STORAGE_BLOCK.setPlacedBy(
+            helper.level, absPos2, helper.level.getBlockState(absPos2), p1, sealedStack
+        )
+        val be2 = helper.level.getBlockEntity(absPos2) as? prd.minecraft.suit.storage.NbtStorageBlockEntity
+            ?: return helper.fail(Component.literal("Expected restored NbtStorageBlockEntity"))
+        val restored = be2.snapshotSlot(0)
+        if (restored.item != Items.DIAMOND || restored.count != 12) {
+            helper.fail(Component.literal("Shulker roundtrip failed: expected 12 diamonds, got ${restored.count}x ${restored.item}"))
+        }
+
+        // 5. Empty block drops clean stackable item (no suit_storage tag)
+        val relEmpty = BlockPos(4, 2, 2)
+        val absEmpty = helper.absolutePos(relEmpty)
+        helper.setBlock(relEmpty, prd.minecraft.suit.storage.NbtStorageItems.NBT_STORAGE_BLOCK)
+        helper.level.destroyBlock(absEmpty, false, p1)
+        val emptyDrops = helper.level.getEntitiesOfClass(
+            net.minecraft.world.entity.item.ItemEntity::class.java,
+            net.minecraft.world.phys.AABB(absEmpty).inflate(1.5)
+        ).filter { it.item.item is prd.minecraft.suit.storage.NbtStorageBlockItem }
+        if (emptyDrops.size != 1 || prd.minecraft.suit.storage.NbtStorageCodec.readSealedSlotCount(emptyDrops.single().item) != 0) {
+            helper.fail(Component.literal("Expected 1 clean empty NbtStorage drop, got ${emptyDrops.size}"))
+        }
+        helper.succeed()
+    }
+
+    @GameTest(maxTicks = 40)
+    fun armoryStationPersistentWorkspaceAndDropOnBreak(helper: GameTestHelper) {
+        val relPos = BlockPos(2, 2, 2)
+        val absPos = helper.absolutePos(relPos)
+        helper.setBlock(relPos, prd.minecraft.suit.exosuit.SuitItems.ARMORY_STATION_BLOCK)
+        val be = helper.level.getBlockEntity(absPos) as? prd.minecraft.suit.exosuit.ArmoryStationBlockEntity
+            ?: return helper.fail(Component.literal("Expected ArmoryStationBlockEntity at $absPos"))
+
+        val helmet = ItemStack(Items.IRON_HELMET, 1)
+        val boots = ItemStack(Items.IRON_BOOTS, 1)
+        val saved = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace(
+            armorBySlot = mapOf(
+                net.minecraft.world.entity.EquipmentSlot.HEAD to helmet,
+                net.minecraft.world.entity.EquipmentSlot.FEET to boots
+            )
+        )
+        // Verify NBT roundtrip of workspace
+        val tag = saved.toCompoundTag(helper.level.registryAccess())
+        val roundtrip = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace.fromCompoundTag(tag, helper.level.registryAccess())
+        if (roundtrip.allPhysicalStacks().size != 2) {
+            helper.fail(Component.literal("Armory workspace NBT roundtrip failed: expected 2 items, got ${roundtrip.allPhysicalStacks().size}"))
+        }
+        be.storeWorkspace(roundtrip)
+
+        // Open by Player 1 -> items move atomically BE -> Session (BE becomes empty!)
+        val p1 = mockConnectedServerPlayer(helper)
+        val p2 = mockConnectedServerPlayer(helper)
+        prd.minecraft.suit.exosuit.gui.SuitArmoryGui.open(p1, stationPos = absPos, stationLevelKey = helper.level.dimension())
+        if (!be.isEmpty()) {
+            helper.fail(Component.literal("1-place conservation violated: BE still holds items while session open"))
+        }
+        // Player 2 cannot open while Player 1 holds lock
+        prd.minecraft.suit.exosuit.gui.SuitArmoryGui.open(p2, stationPos = absPos, stationLevelKey = helper.level.dimension())
+        if (be.editorLock.activeEditorUuid != p1.uuid) {
+            helper.fail(Component.literal("Armory single-editor lock failed: holder became ${be.editorLock.activeEditorUuid}"))
+        }
+        // Normal close persists items back into BE & releases lock
+        p1.closeContainer()
+        if (be.isEmpty() || be.editorLock.activeEditorUuid != null) {
+            helper.fail(Component.literal("Normal close failed to persist workspace back to BE or release lock"))
+        }
+        // Reopen by Player 2 now succeeds and takes workspace into session
+        prd.minecraft.suit.exosuit.gui.SuitArmoryGui.open(p2, stationPos = absPos, stationLevelKey = helper.level.dimension())
+        if (!be.isEmpty() || be.editorLock.activeEditorUuid != p2.uuid) {
+            helper.fail(Component.literal("Reopen by Player 2 failed to restore workspace"))
+        }
+
+        // Break station while Player 2 has GUI open -> drops stored parts ONCE on ground (no dupe!)
+        helper.level.destroyBlock(absPos, false, p1)
+        val drops = helper.level.getEntitiesOfClass(
+            net.minecraft.world.entity.item.ItemEntity::class.java,
+            net.minecraft.world.phys.AABB(absPos).inflate(2.0)
+        ).map { it.item }
+        val helmCount = drops.count { it.item == Items.IRON_HELMET }
+        val bootCount = drops.count { it.item == Items.IRON_BOOTS }
+        if (helmCount != 1 || bootCount != 1) {
+            helper.fail(Component.literal("Expected 1 helmet & 1 boots dropped on Armory break while open, got helm=$helmCount boots=$bootCount"))
+        }
+        helper.succeed()
+    }
+
     @Suppress("DEPRECATION") // MC 26.3 makeMockServerPlayer(GameType) leaves connection=null; makeMockServerPlayerInLevel attaches mock ServerGamePacketListenerImpl.
     private fun mockConnectedServerPlayer(helper: GameTestHelper): ServerPlayer =
         helper.makeMockServerPlayerInLevel()
