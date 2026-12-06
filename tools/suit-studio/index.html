@@ -152,6 +152,21 @@
   .val-box { margin-top: 12px; padding: 10px 12px; border-radius: 8px; font-size: 12px; font-family: monospace; display: none; }
   .val-box.ok { display: block; background: rgba(34, 197, 94, 0.12); border: 1px solid #22c55e; color: #86efac; }
   .val-box.err { display: block; background: rgba(239, 68, 68, 0.12); border: 1px solid #ef4444; color: #fca5a5; }
+  /* SignGui (SuitInputGui) Simulator */
+  #sign-modal {
+    position: fixed; inset: 0; z-index: 10000; display: none;
+    align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.65);
+  }
+  #sign-modal.open { display: flex; }
+  .mc-sign {
+    width: 320px; background: #9c7b4b; border: 4px solid #594326; border-radius: 4px;
+    padding: 16px 14px; box-shadow: 0 20px 44px rgba(0,0,0,0.65); font-family: monospace; text-align: center;
+  }
+  .mc-sign input {
+    width: 100%; background: rgba(0,0,0,0.22); border: 1px solid #4a371e; color: #fff;
+    font-family: monospace; font-size: 14px; font-weight: 700; text-align: center; padding: 6px; border-radius: 3px;
+  }
+  .mc-sign-hint { color: #261b0e; font-size: 12px; font-weight: 700; margin-top: 6px; line-height: 1.5; white-space: pre-line; }
 </style>
 </head>
 <body>
@@ -175,12 +190,13 @@
   <!-- TAB 1: GUI PREVIEWER -->
   <section id="tab-gui" class="view active">
     <div class="sub-controls">
-      <button class="btn active" data-gui="armory_empty">SuitArmoryGui (빈 슬롯)</button>
-      <button class="btn" data-gui="armory_ready">SuitArmoryGui (조립 완료)</button>
-      <button class="btn" data-gui="bazaar_catalog">BazaarMarketGui (카탈로그)</button>
-      <button class="btn" data-gui="bazaar_detail">BazaarMarketGui (즉시거래)</button>
-      <button class="btn" data-gui="bazaar_settlement">BazaarSettlementGui (정산함)</button>
-      <button class="btn" data-gui="combat_hotbar">SuitCombatMode (전투 핫바)</button>
+      <button class="btn active" data-gui="armory_v2">Armory v2 (메인)</button>
+      <button class="btn" data-gui="armory_software">소프트웨어 베이 (27칸)</button>
+      <button class="btn" data-gui="armory_blueprints">설계 청사진 (공유)</button>
+      <button class="btn" data-gui="bazaar_v2_catalog">바자 v2 (카테고리)</button>
+      <button class="btn" data-gui="bazaar_v2_detail">바자 상세 (128/256/표지판)</button>
+      <button class="btn" data-gui="bazaar_settlement">정산함</button>
+      <button class="btn" data-gui="combat_hotbar">전투 핫바 (다중무장)</button>
       <label class="kv" style="display:inline-flex; align-items:center; gap:5px; margin-left:auto; cursor:pointer;">
         <input id="toggle-player-inv" type="checkbox" checked />
         플레이어 인벤토리 (36칸)
@@ -305,92 +321,147 @@
 </main>
 
 <div id="mc-tooltip"></div>
+<div id="sign-modal" role="dialog" aria-modal="true">
+  <div class="mc-sign">
+    <div style="color:#261b0e; font-size:11px; font-weight:700; margin-bottom:8px;">SuitInputGui (SignGui)</div>
+    <input id="sign-input" type="text" maxlength="16" placeholder="값 입력..." />
+    <div id="sign-hints" class="mc-sign-hint"></div>
+    <div style="display:flex; justify-content:center; gap:8px; margin-top:12px;">
+      <button id="btn-sign-ok" class="btn primary">완료</button>
+      <button id="btn-sign-cancel" class="btn">취소</button>
+    </div>
+  </div>
+</div>
 
 <script>
-// --- GUI DEFINITIONS (Synced with SuitArmoryGui.kt, BazaarMarketGui.kt, BazaarSettlementGui.kt) ---
+// --- GUI DEFINITIONS (Synced with .agent/plans/gui_redesign_plan.md & sgui classes) ---
+const BAZAAR_CATEGORIES = [
+  { id: 'ALL', slot: 0, icon: '🌐', item: 'NETHER_STAR', name: '전체 품목 (ALL)' },
+  { id: 'EXOSUIT_PARTS', slot: 9, icon: '🦾', item: 'NETHERITE_CHESTPLATE', name: '외골격 부품 (EXOSUIT_PARTS)' },
+  { id: 'AMMO_FUEL', slot: 18, icon: '🔋', item: 'REDSTONE', name: '무장 · 탄약 · 연료 (AMMO_FUEL)' },
+  { id: 'MATERIALS', slot: 27, icon: '🔩', item: 'IRON_INGOT', name: '원자재 · 합금 (MATERIALS)' },
+  { id: 'GENERAL', slot: 36, icon: '📦', item: 'CHEST', name: '일반 · 기타 (GENERAL)' }
+];
+
+const BAZAAR_ITEMS_SAMPLE = [
+  { id: 'suit:titanium_core', cat: 'EXOSUIT_PARTS', icon: '💎', item: 'DIAMOND', name: '정제 티타늄 코어', sell: '450 코인 (18개)', buy: '410 코인 (32개)' },
+  { id: 'suit:ceramic_armor', cat: 'EXOSUIT_PARTS', icon: '🛡️', item: 'IRON_CHESTPLATE', name: '반응형 세라믹 장갑판', sell: '320 코인 (24개)', buy: '290 코인 (15개)' },
+  { id: 'suit:plasma_cell', cat: 'AMMO_FUEL', icon: '🔋', item: 'REDSTONE', name: '고밀도 플라즈마 셀', sell: '85 코인 (120개)', buy: '78 코인 (64개)' },
+  { id: 'suit:rail_slug', cat: 'AMMO_FUEL', icon: '⚡', item: 'ARROW', name: '텅스텐 레일 슬러그', sell: '40 코인 (512개)', buy: '36 코인 (320개)' },
+  { id: 'suit:nano_plate', cat: 'MATERIALS', icon: '🔩', item: 'IRON_INGOT', name: '나노복합 장갑판', sell: '120 코인 (40개)', buy: '주문 없음' },
+  { id: 'suit:nano_cartridge', cat: 'GENERAL', icon: '🧪', item: 'AMETHYST_SHARD', name: '나노입자 카트리지', sell: '210 코인 (55개)', buy: '195 코인 (40개)' }
+];
+
+function buildSoftwareBaySlots() {
+  const s = {
+    4: { icon: '💻', item: 'COMPARATOR', name: '소프트웨어 베이 (코어 용량 6 / 27칸)', color: 'c-aqua', lore: [['코어가 지원하는 슬롯만큼 해금됩니다 (최대 27칸)', 'c-gray'], ['동일 칩(partId) 중복 장착 금지', 'c-yellow']] },
+    45: { icon: '⬅️', item: 'ARROW', name: '무기고 메인으로 돌아가기', color: 'c-yellow', linkGui: 'armory_v2', lore: [['에스크로 세션을 유지한 채 복귀합니다', 'c-gray']] },
+    49: { icon: '📊', item: 'BOOK', name: '장착 칩 스탯 요약 (2/6)', color: 'c-green', lore: [['자동 냉각 제어 칩 v2: 냉각 +2.5°C/s', 'c-gray'], ['탄도 안정화 칩: 반동 -25%', 'c-gray']] }
+  };
+  for (let i = 0; i < 27; i++) {
+    const slot = 9 + i;
+    if (i === 0) {
+      s[slot] = { icon: '💾', item: 'COMPARATOR', suitItemId: 'suit:sw_cooling_v2', name: '자동 냉각 제어 칩 v2', color: 'c-green', lore: [['클릭하여 인벤토리로 회수', 'c-gray']] };
+    } else if (i === 1) {
+      s[slot] = { icon: '🎯', item: 'REPEATER', suitItemId: 'suit:sw_recoil_damp', name: '탄도 안정화 칩', color: 'c-green', lore: [['클릭하여 인벤토리로 회수', 'c-gray']] };
+    } else if (i < 6) {
+      s[slot] = { icon: '⬜', item: 'GLASS_PANE', name: `소프트웨어 슬롯 #${i + 1} (비어 있음)`, color: 'c-blue', lore: [['하단 인벤토리에서 칩을 클릭해 투입', 'c-gray']] };
+    } else {
+      s[slot] = { icon: '⛓️', item: 'IRON_BARS', name: `소프트웨어 슬롯 #${i + 1} (코어 미지원)`, color: 'c-dgray', lore: [['상위 코어로 교체 시 해금 (최대 27칸)', 'c-gray']] };
+    }
+  }
+  return s;
+}
+
+function buildBlueprintSlots() {
+  const s = {
+    0: { icon: '🪶', item: 'FEATHER', name: '공식 프리셋: 기동형 (Mobility)', color: 'c-aqua', lore: [['보유 중인 실물 부품만 자동 배치', 'c-yellow'], ['[보유] 경량 프레임 · [부족] MK-II 코어', 'c-gray']] },
+    1: { icon: '⬛', item: 'NETHERITE_CHESTPLATE', name: '공식 프리셋: 중장갑형 (Heavy)', color: 'c-gold', lore: [['다중 무장 하드포인트(3) 권장 조합', 'c-gray']] },
+    2: { icon: '⛏️', item: 'DIAMOND_PICKAXE', name: '공식 프리셋: 비무장 채굴형 (Miner)', color: 'c-green', lore: [['무장 0개 · 광맥 스캐너 + 채굴 레이저', 'c-gray']] },
+    45: { icon: '⬅️', item: 'ARROW', name: '무기고 메인으로 돌아가기', color: 'c-yellow', linkGui: 'armory_v2', lore: [] },
+    48: { icon: '💾', item: 'WRITABLE_BOOK', name: '현재 배치를 내 청사진으로 저장', color: 'c-green', signPrompt: { mode: 'blueprint_name', hints: '^^^^^^^^^^^^^^^\n청사진 이름 입력\n(최대 16자, 빈칸 취소)' }, lore: [['표지판 GUI로 이름을 입력해 개인 DB 슬롯(최대 18개)에 저장', 'c-gray']] },
+    49: { icon: '📜', item: 'PAPER', name: '물리 청사진 종이 발급 (공유/거래용)', color: 'c-aqua', lore: [['종이 1장을 소모해 거래 가능한 설계 청사진 아이템 발급', 'c-gray'], ['무료 부품 생성 불가 · 적용 시 보유 실물 부품만 배치', 'c-yellow']] },
+    50: { icon: '📋', item: 'NAME_TAG', name: 'SLB1: 공유 코드 내보내기', color: 'c-yellow', lore: [['채팅창 클릭 복사 코드 출력 (가져오기: /suit blueprint import)', 'c-gray']] }
+  };
+  for (let i = 0; i < 18; i++) {
+    const slot = 9 + i;
+    if (i === 0) {
+      s[slot] = { icon: '📘', item: 'FILLED_MAP', name: '내 청사진 #1: 성채 공성 MK-II', color: 'c-aqua', lore: [['무장 2/3 · 전술 3 · 칩 2', 'c-gray'], ['좌클릭: 보유 실물 부품 자동 배치 | 우클릭: 삭제', 'c-yellow']] };
+    } else if (i === 1) {
+      s[slot] = { icon: '📘', item: 'FILLED_MAP', name: '내 청사진 #2: 심우주 광부', color: 'c-green', lore: [['무장 0/1 · 채굴 레이저 + 정밀 호버', 'c-gray'], ['좌클릭: 보유 실물 부품 자동 배치 | 우클릭: 삭제', 'c-yellow']] };
+    } else {
+      s[slot] = { icon: '⬜', item: 'GLASS_PANE', name: `개인 청사진 슬롯 #${i + 1} (비어 있음)`, color: 'c-dgray', lore: [['48번 버튼으로 현재 무기고 배치를 저장하세요', 'c-gray']] };
+    }
+  }
+  return s;
+}
+
 const GUI_PRESETS = {
-  armory_empty: {
-    title: 'Suit 무기고 워크벤치 (Armory Station)',
-    source: 'suit-exosuit/.../SuitArmoryGui.kt',
+  armory_v2: {
+    title: 'Suit 무기고 v2 (필수 3골격 · 통합 핫바 1~8)',
+    source: '.agent/plans/gui_redesign_plan.md → SuitArmoryGui.kt',
     slots: {
-      0: { icon: '🪖', item: 'IRON_HELMET', name: '실물 갑옷: 투구 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷(염색/트림/인챈트 유지)을 클릭 투입', 'c-gray']] },
-      1: { icon: '🦺', item: 'IRON_CHESTPLATE', name: '실물 갑옷: 흉갑 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷을 클릭 투입', 'c-gray']] },
-      2: { icon: '👖', item: 'IRON_LEGGINGS', name: '실물 갑옷: 각반 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷을 클릭 투입', 'c-gray']] },
-      3: { icon: '🥾', item: 'IRON_BOOTS', name: '실물 갑옷: 부츠 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷을 클릭 투입', 'c-gray']] },
-      4: { icon: '🟨', item: 'GOLD_BLOCK', name: '중앙 슬롯: 물리 코어 또는 기존 슈트', color: 'c-gold', lore: [['인벤토리에서 물리 코어(신규) 또는 비봉인 슈트(재튜닝)를 클릭 투입', 'c-gray']] },
-      8: { icon: '📖', item: 'BOOK', name: '무기고 사용 안내', color: 'c-aqua', lore: [['1. 하단 인벤토리에서 코어(또는 기존 슈트), 갑옷, 부품을 클릭해 투입', 'c-gray'], ['2. 상단 슬롯을 다시 클릭하면 회수 가능', 'c-gray'], ['3. GUI를 닫으면 미확정 아이템은 100% 안전 반환(만석 시 /suit claim 보관).', 'c-green']] },
-      10: { icon: '🛡️', item: 'IRON_CHESTPLATE', name: '방어구 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 방어구 부품을 클릭 투입', 'c-gray']] },
-      12: { icon: '🚀', item: 'FIREWORK_ROCKET', name: '추진체 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 추진체 부품을 클릭 투입', 'c-gray']] },
-      14: { icon: '⚙️', item: 'PISTON', name: '프레임 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 프레임 부품을 클릭 투입', 'c-gray']] },
-      16: { icon: '🏹', item: 'CROSSBOW', name: '총구 슬롯 (필수)', color: 'c-aqua', lore: [['인벤토리에서 물리 총구 부품을 클릭 투입', 'c-gray']] },
-      19: { icon: '⬜', item: 'GLASS_PANE', name: '전술 슬롯 #1 (비어 있음)', color: 'c-lpurple', lore: [['인벤토리에서 전술/유틸 부품 클릭 투입', 'c-gray']] },
-      20: { icon: '⬜', item: 'GLASS_PANE', name: '전술 슬롯 #2 (비어 있음)', color: 'c-lpurple', lore: [['인벤토리에서 전술/유틸 부품 클릭 투입', 'c-gray']] },
-      21: { icon: '⛓️', item: 'IRON_BARS', name: '전술 슬롯 #3 (코어 미지원)', color: 'c-dgray', lore: [] },
-      22: { icon: '⛓️', item: 'IRON_BARS', name: '전술 슬롯 #4 (코어 미지원)', color: 'c-dgray', lore: [] },
-      23: { icon: '⛓️', item: 'IRON_BARS', name: '전술 슬롯 #5 (코어 미지원)', color: 'c-dgray', lore: [] },
-      24: { icon: '⛓️', item: 'IRON_BARS', name: '전술 슬롯 #6 (코어 미지원)', color: 'c-dgray', lore: [] },
-      28: { icon: '⬜', item: 'GLASS_PANE', name: '소프트웨어 슬롯 #1 (비어 있음)', color: 'c-blue', lore: [['인벤토리에서 소프트웨어 칩 클릭 투입', 'c-gray']] },
-      29: { icon: '⬜', item: 'GLASS_PANE', name: '소프트웨어 슬롯 #2 (비어 있음)', color: 'c-blue', lore: [['인벤토리에서 소프트웨어 칩 클릭 투입', 'c-gray']] },
-      30: { icon: '⛓️', item: 'IRON_BARS', name: '소프트웨어 #3 (코어 미지원)', color: 'c-dgray', lore: [] },
-      31: { icon: '⛓️', item: 'IRON_BARS', name: '소프트웨어 #4 (코어 미지원)', color: 'c-dgray', lore: [] },
-      33: { icon: '🪶', item: 'FEATHER', name: '프리셋: 기동형 (Mobility)', color: 'c-aqua', lore: [['고추력 경량 프레임 권장 조합', 'c-gray']] },
-      34: { icon: '⬛', item: 'NETHERITE_CHESTPLATE', name: '프리셋: 중장갑형 (Heavy)', color: 'c-gold', lore: [['실탄/폭발 방호 특화 권장 조합', 'c-gray']] },
-      35: { icon: '🛡️', item: 'SHIELD', name: '프리셋: 지원형 (Support)', color: 'c-green', lore: [['나노입자/전자전 보조 권장 조합', 'c-gray']] },
-      40: { icon: '⬜', item: 'GLASS_PANE', name: '조립 조건 미충족', color: 'c-yellow', lore: [['필수 부품을 모두 투입하세요.', 'c-gray']] },
-      45: { icon: '🟥', item: 'REDSTONE_BLOCK', name: '취소 및 투입 아이템 전체 반환', color: 'c-red', lore: [['클릭 시 에스크로 아이템 반환 후 닫기', 'c-gray']] },
-      49: { icon: '⛔', item: 'BARRIER', name: '슈트 조립 출하 확정', color: 'c-dgray', lore: [['필수 슬롯을 채워주세요.', 'c-gray']] }
+      0: { icon: '🪖', item: 'NETHERITE_HELMET', name: '실물 갑옷: 투구 [보호 IV]', color: 'c-aqua', lore: [['인벤토리에서 실제 갑옷 클릭 투입/회수', 'c-gray']] },
+      1: { icon: '🦺', item: 'NETHERITE_CHESTPLATE', name: '실물 갑옷: 흉갑 [보호 IV]', color: 'c-aqua', lore: [['염색·트림·인챈트 100% 보존', 'c-gray']] },
+      2: { icon: '👖', item: 'IRON_LEGGINGS', name: '실물 갑옷: 각반 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷 클릭 투입', 'c-gray']] },
+      3: { icon: '🥾', item: 'IRON_BOOTS', name: '실물 갑옷: 부츠 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷 클릭 투입', 'c-gray']] },
+      4: { icon: '💠', item: 'NETHER_STAR', suitItemId: 'suit:core_mk2', name: '중앙 슬롯: MK-II 물리 코어', color: 'c-gold', lore: [['핫바 활성 슬롯: 6/8칸 해금', 'c-aqua'], ['소프트웨어 베이: 6/27칸 해금', 'c-blue']] },
+      8: { icon: '📖', item: 'BOOK', name: '무기고 v2 안내', color: 'c-aqua', lore: [['1. 필수: 코어 + 장갑판 + 추진체 + 프레임 (무장은 선택 0~N개)', 'c-gray'], ['2. Row 2가 전투 핫바 1~8번과 1:1 매핑됩니다', 'c-green'], ['3. 소프트웨어·청사진 창 전환 시 에스크로 100% 유지', 'c-yellow']] },
+      10: { icon: '🛡️', item: 'IRON_CHESTPLATE', suitItemId: 'suit:part_armor', name: '장갑판 (필수) — 반응형 세라믹', color: 'c-aqua', lore: [['외장 무기 하드포인트 보정: +1', 'c-gold'], ['실탄 -32% / 폭발 -25%', 'c-gray']] },
+      13: { icon: '🚀', item: 'FIREWORK_ROCKET', suitItemId: 'suit:part_propulsion', name: '추진체 (필수) — 플라즈마 벡터', color: 'c-aqua', lore: [['추력 1.45 · 도약 스택 3', 'c-gray']] },
+      16: { icon: '⚙️', item: 'PISTON', suitItemId: 'suit:part_frame', name: '프레임 (필수) — 중장 외골격 프레임', color: 'c-aqua', lore: [['기본 무기 하드포인트: 2 (장갑 보정 합산 최대 3무장)', 'c-gold']] },
+      18: { icon: '🏹', item: 'CROSSBOW', suitItemId: 'suit:muzzle_railgun', name: '[핫바 1] 무장: 레일건 가속 총구', color: 'c-red', lore: [['무기 장착 1 / 3 (프레임 2 + 장갑 +1)', 'c-gold'], ['원하는 핫바 1~8번 칸 어디든 자유 배치', 'c-gray']] },
+      19: { icon: '🔫', item: 'CROSSBOW', suitItemId: 'suit:muzzle_rotary', name: '[핫바 2] 무장: 로터리 벤투리 포구', color: 'c-red', lore: [['무기 장착 2 / 3 (다중 무장 지원)', 'c-gold'], ['클릭하여 회수 또는 다른 칸으로 재배치', 'c-gray']] },
+      20: { icon: '⚡', item: 'AMETHYST_SHARD', suitItemId: 'suit:tac_overdrive', name: '[핫바 3] 전술: 오버드라이브 부스터', color: 'c-lpurple', lore: [['전술 액티브 모듈 (핫바 3번 직접 바인딩)', 'c-gray']] },
+      21: { icon: '📡', item: 'AMETHYST_SHARD', suitItemId: 'suit:tac_ore_scanner', name: '[핫바 4] 유틸: 광맥 스캐너', color: 'c-lpurple', lore: [['전술/유틸 모듈 (핫바 4번 직접 바인딩)', 'c-gray']] },
+      22: { icon: '⬜', item: 'GLASS_PANE', name: '[핫바 5] 빈 활성 슬롯 (무장 또는 전술 투입)', color: 'c-aqua', lore: [['무기(잔여 1) 또는 전술/유틸 부품 배치 가능', 'c-gray']] },
+      23: { icon: '⬜', item: 'GLASS_PANE', name: '[핫바 6] 빈 활성 슬롯 (무장 또는 전술 투입)', color: 'c-aqua', lore: [['무기(잔여 1) 또는 전술/유틸 부품 배치 가능', 'c-gray']] },
+      24: { icon: '⛓️', item: 'IRON_BARS', name: '[핫바 7] 잠김 (코어 미지원)', color: 'c-dgray', lore: [['상위 코어 장착 시 해금', 'c-gray']] },
+      25: { icon: '⛓️', item: 'IRON_BARS', name: '[핫바 8] 잠김 (코어 미지원)', color: 'c-dgray', lore: [['상위 코어 장착 시 해금', 'c-gray']] },
+      26: { icon: '📦', item: 'CHEST_MINECART', name: '[핫바 9] 슈트 해제 / 도킹 (고정)', color: 'c-yellow', lore: [['전투 모드 9번 슬롯 고정 미리보기', 'c-gray']] },
+      39: { icon: '📜', item: 'FILLED_MAP', name: '설계 청사진 창 열기 (공식 3 + 내 저장 18)', color: 'c-aqua', linkGui: 'armory_blueprints', lore: [['클릭하여 청사진 저장·공유·자동 배치 창 열기', 'c-yellow']] },
+      40: { icon: '🌟', item: 'NETHER_STAR', name: '조립/튜닝 예상 스펙', color: 'c-aqua', lore: [['무장: 2/3 | 활성 핫바: 4/6 | 칩: 2/6', 'c-yellow'], ['연료: 1200 | 발열: 100°C | 냉각: 17.0°C/s', 'c-gray'], ['신규 조립 출하 (수수료 0 코인)', 'c-green']] },
+      41: { icon: '💻', item: 'COMPARATOR', name: '소프트웨어 베이 열기 (2 / 6 칩 장착됨)', color: 'c-blue', linkGui: 'armory_software', lore: [['클릭하여 별도 소프트웨어 칩 창(최대 27칸) 열기', 'c-yellow']] },
+      45: { icon: '🟥', item: 'REDSTONE_BLOCK', name: '취소 및 투입 아이템 전체 반환', color: 'c-red', lore: [['클릭 시 에스크로 아이템 100% 반환', 'c-gray']] },
+      49: { icon: '🔨', item: 'ANVIL', name: '슈트 조립 출하 확정', color: 'c-green', lore: [['필수 3골격+코어 충족 (무장 0개도 조립 가능)', 'c-gray']] }
     }
   },
-  armory_ready: {
-    title: 'Suit 무기고 워크벤치 (Armory Station) — 조립 가능',
-    source: 'suit-exosuit/.../SuitArmoryGui.kt',
-    slots: {
-      0: { icon: '🪖', item: 'NETHERITE_HELMET', name: '네더라이트 투구 [보호 IV]', color: 'c-aqua', lore: [['클릭하여 인벤토리로 회수', 'c-gray']] },
-      1: { icon: '🦺', item: 'NETHERITE_CHESTPLATE', name: '네더라이트 흉갑 [보호 IV]', color: 'c-aqua', lore: [['클릭하여 인벤토리로 회수', 'c-gray']] },
-      4: { icon: '💠', item: 'NETHER_STAR', name: 'MK-II 물리 코어', color: 'c-gold', lore: [['신규 조립 코어 장착됨', 'c-gray']] },
-      8: { icon: '📖', item: 'BOOK', name: '무기고 사용 안내', color: 'c-aqua', lore: [['필수 4부품 + 코어 장착 완료', 'c-gray']] },
-      10: { icon: '🛡️', item: 'IRON_CHESTPLATE', name: '반응형 세라믹 장갑판', color: 'c-aqua', lore: [['방어구 부품 장착됨', 'c-gray']] },
-      12: { icon: '🚀', item: 'FIREWORK_ROCKET', name: '플라즈마 벡터 추진기', color: 'c-aqua', lore: [['추진체 부품 장착됨', 'c-gray']] },
-      14: { icon: '⚙️', item: 'PISTON', name: '티타늄 외골격 프레임', color: 'c-aqua', lore: [['프레임 부품 장착됨', 'c-gray']] },
-      16: { icon: '🏹', item: 'CROSSBOW', name: '레일건 가속 총구', color: 'c-aqua', lore: [['총구 부품 장착됨', 'c-gray']] },
-      19: { icon: '⚡', item: 'BLAZE_POWDER', name: '오버드라이브 부스터', color: 'c-yellow', lore: [['전술 액티브 #1 장착됨', 'c-gray']] },
-      28: { icon: '💾', item: 'COMPARATOR', name: '자동 냉각 제어 칩 v2', color: 'c-green', lore: [['소프트웨어 칩 #1 장착됨', 'c-gray']] },
-      40: { icon: '🌟', item: 'NETHER_STAR', name: '조립/튜닝 예상 스펙', color: 'c-aqua', lore: [
-        ['연료: 1200 (도약 80)', 'c-gray'],
-        ['발열: 100°C | 냉각: 14.5°C/s', 'c-gray'],
-        ['추력: 1.45 | 스택: 3', 'c-gray'],
-        ['체적(Scale): x1.05 | 실탄 -32% / 폭발 -25%', 'c-yellow'],
-        ['전개 모드: 표준 전투형 | 재튜닝 가능', 'c-gold'],
-        ['신규 조립 출하 (수수료 0 코인)', 'c-green']
-      ] },
-      45: { icon: '🟥', item: 'REDSTONE_BLOCK', name: '취소 및 투입 아이템 전체 반환', color: 'c-red', lore: [['클릭 시 반환', 'c-gray']] },
-      49: { icon: '🔨', item: 'ANVIL', name: '슈트 조립 출하 확정', color: 'c-green', lore: [['클릭 시 PostgreSQL 단일 트랜잭션으로 확정 및 출하합니다.', 'c-gray']] }
-    }
+  armory_software: {
+    title: '무기고 — 소프트웨어 베이 (최대 27칸 · 세션 유지)',
+    source: '.agent/plans/gui_redesign_plan.md → ArmorySoftwareGui.kt',
+    slots: buildSoftwareBaySlots()
   },
-  bazaar_catalog: {
-    title: 'Suit Bazaar - 마켓 (페이지 1/1)',
-    source: 'suit-economy/.../BazaarMarketGui.kt',
-    slots: {
-      0: { icon: '💎', item: 'DIAMOND', suitItemId: 'suit:titanium_core', name: '정제 티타늄 코어', color: 'c-aqua', linkGui: 'bazaar_detail', lore: [['ID: suit:titanium_core', 'c-dgray'], ['카테고리: EXOSUIT_PARTS', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
-      1: { icon: '🔋', item: 'REDSTONE', suitItemId: 'suit:plasma_cell', name: '고밀도 플라즈마 셀', color: 'c-aqua', linkGui: 'bazaar_detail', lore: [['ID: suit:plasma_cell', 'c-dgray'], ['카테고리: AMMO_FUEL', 'c-gray'], ['최저 매도가 (즉시구매): 85 코인 (120개)', 'c-green'], ['최고 매수가 (즉시판매): 78 코인 (64개)', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
-      2: { icon: '🔩', item: 'IRON_INGOT', suitItemId: 'suit:nano_plate', name: '나노복합 장갑판', color: 'c-aqua', linkGui: 'bazaar_detail', lore: [['ID: suit:nano_plate', 'c-dgray'], ['카테고리: MATERIALS', 'c-gray'], ['최저 매도가 (즉시구매): 120 코인 (40개)', 'c-green'], ['최고 매수가 (즉시판매): 주문 없음', 'c-gold'], ['클릭하여 빠른 거래 열기', 'c-yellow']] },
-      48: { icon: '🧰', item: 'CHEST', name: '정산함 / 거래 내역 열기', color: 'c-aqua', linkGui: 'bazaar_settlement', lore: [['/bazaar history', 'c-gray']] },
-      49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-green', lore: [['최신 오더북 스냅샷 조회', 'c-gray']] },
-      50: { icon: '⛔', item: 'BARRIER', name: '닫기', color: 'c-red', lore: [] }
-    }
+  armory_blueprints: {
+    title: '무기고 — 설계 청사진 (공식 3 · 내 저장 18 · 공유)',
+    source: '.agent/plans/gui_redesign_plan.md → ArmoryBlueprintGui.kt',
+    slots: buildBlueprintSlots()
   },
-  bazaar_detail: {
-    title: 'Suit Bazaar - 정제 티타늄 코어',
-    source: 'suit-economy/.../BazaarMarketGui.kt',
+  bazaar_v2_catalog: {
+    title: 'Suit Bazaar v2 — 카테고리 마켓',
+    source: '.agent/plans/gui_redesign_plan.md → BazaarMarketGui.kt',
+    dynamicBazaar: true,
+    slots: {}
+  },
+  bazaar_v2_detail: {
+    title: 'Suit Bazaar v2 — 정제 티타늄 코어',
+    source: '.agent/plans/gui_redesign_plan.md → BazaarMarketGui.kt',
     slots: {
-      13: { icon: '💎', item: 'DIAMOND', suitItemId: 'suit:titanium_core', name: '정제 티타늄 코어', color: 'c-aqua', lore: [['ID: suit:titanium_core', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold'], ['지정가 주문: /bazaar order buy|sell ...', 'c-dgray']] },
-      20: { icon: '💚', qty: 1, item: 'EMERALD', name: '즉시 구매 x1', color: 'c-green', lore: [['최저 매도가: 450 코인', 'c-gray'], ['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow'], ['36칸 인벤토리 수용량 사전 검사 적용', 'c-dgray']] },
-      21: { icon: '💚', qty: 16, item: 'EMERALD', name: '즉시 구매 x16', color: 'c-green', lore: [['최저 매도가: 450 코인', 'c-gray'], ['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow']] },
-      22: { icon: '💚', qty: 64, item: 'EMERALD', name: '즉시 구매 x64', color: 'c-green', lore: [['최저 매도가: 450 코인', 'c-gray'], ['슬리피지 보호 상한: 최대 473 코인/개 (+5%)', 'c-yellow']] },
-      29: { icon: '🪙', qty: 1, item: 'GOLD_INGOT', name: '즉시 판매 x1', color: 'c-gold', lore: [['최고 매수가: 410 코인', 'c-gray'], ['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
-      30: { icon: '🪙', qty: 16, item: 'GOLD_INGOT', name: '즉시 판매 x16', color: 'c-gold', lore: [['최고 매수가: 410 코인', 'c-gray'], ['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
-      31: { icon: '🪙', qty: 64, item: 'GOLD_INGOT', name: '즉시 판매 x64', color: 'c-gold', lore: [['최고 매수가: 410 코인', 'c-gray'], ['슬리피지 보호 하한: 최소 389 코인/개 (-5%)', 'c-yellow']] },
-      45: { icon: '⬅️', item: 'ARROW', name: '목록으로 돌아가기', color: 'c-yellow', linkGui: 'bazaar_catalog', lore: [] },
+      13: { icon: '💎', item: 'DIAMOND', suitItemId: 'suit:titanium_core', name: '정제 티타늄 코어', color: 'c-aqua', lore: [['ID: suit:titanium_core | 카테고리: EXOSUIT_PARTS', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold']] },
+      19: { icon: '💚', qty: 1, item: 'EMERALD', name: '즉시 구매 x1', color: 'c-green', lore: [['예상 최대 473 코인 (+5% 슬리피지 보호)', 'c-yellow']] },
+      20: { icon: '💚', qty: 16, item: 'EMERALD', name: '즉시 구매 x16', color: 'c-green', lore: [['36칸 인벤토리 수용량 사전 검사 적용', 'c-gray']] },
+      21: { icon: '💚', qty: 64, item: 'EMERALD', name: '즉시 구매 x64 (1스택)', color: 'c-green', lore: [['36칸 인벤토리 수용량 사전 검사 적용', 'c-gray']] },
+      22: { icon: '💚', qty: 128, item: 'EMERALD_BLOCK', name: '즉시 구매 x128 (2스택)', color: 'c-green', lore: [['64스택 품목 기준 메인 인벤 2칸 필요 (INV-INST-001)', 'c-yellow']] },
+      23: { icon: '💚', qty: 256, item: 'EMERALD_BLOCK', name: '즉시 구매 x256 (4스택)', color: 'c-green', lore: [['64스택 품목 기준 메인 인벤 4칸 필요 (INV-INST-001)', 'c-yellow']] },
+      24: { icon: '🪧', item: 'OAK_SIGN', name: '즉시 구매 — 원하는 수량 직접 입력', color: 'c-aqua', signPrompt: { mode: 'buy_qty', hints: '^^^^^^^^^^^^^^^\n구매 수량 입력\n(1 ~ 2304, 빈칸 취소)' }, lore: [['클릭 시 공용 표지판 입력 GUI(SuitInputGui) 열기', 'c-yellow']] },
+      28: { icon: '🪙', qty: 1, item: 'GOLD_INGOT', name: '즉시 판매 x1', color: 'c-gold', lore: [['예상 최소 389 코인 (-5% 슬리피지 보호)', 'c-yellow']] },
+      29: { icon: '🪙', qty: 16, item: 'GOLD_INGOT', name: '즉시 판매 x16', color: 'c-gold', lore: [['체결분만 소비, 미체결분 즉시 반환', 'c-gray']] },
+      30: { icon: '🪙', qty: 64, item: 'GOLD_INGOT', name: '즉시 판매 x64', color: 'c-gold', lore: [['체결분만 소비, 미체결분 즉시 반환', 'c-gray']] },
+      31: { icon: '🪙', qty: 128, item: 'GOLD_BLOCK', name: '즉시 판매 x128', color: 'c-gold', lore: [['체결분만 소비, 미체결분 즉시 반환', 'c-gray']] },
+      32: { icon: '🪙', qty: 256, item: 'GOLD_BLOCK', name: '즉시 판매 x256', color: 'c-gold', lore: [['체결분만 소비, 미체결분 즉시 반환', 'c-gray']] },
+      33: { icon: '🪧', item: 'OAK_SIGN', name: '즉시 판매 — 원하는 수량 직접 입력', color: 'c-gold', signPrompt: { mode: 'sell_qty', hints: '^^^^^^^^^^^^^^^\n판매 수량 입력\n(1 ~ 2304, 빈칸 취소)' }, lore: [['클릭 시 공용 표지판 입력 GUI(SuitInputGui) 열기', 'c-yellow']] },
+      39: { icon: '📥', item: 'HOPPER', name: '지정가 매수 주문 등록 (표지판 2단계)', color: 'c-green', signPrompt: { mode: 'limit_buy', hints: '^^^^^^^^^^^^^^^\n지정가 매수 수량\n(다음: 개당 단가)' }, lore: [['1단계 수량 → 2단계 단가 입력 후 BUY 에스크로 예치', 'c-gray']] },
+      41: { icon: '📤', item: 'DISPENSER', name: '지정가 매도 주문 등록 (표지판 2단계)', color: 'c-gold', signPrompt: { mode: 'limit_sell', hints: '^^^^^^^^^^^^^^^\n지정가 매도 수량\n(다음: 개당 단가)' }, lore: [['1단계 수량 → 2단계 단가 입력 후 SELL 에스크로 예치', 'c-gray']] },
+      45: { icon: '⬅️', item: 'ARROW', name: '카테고리 목록으로 돌아가기', color: 'c-yellow', linkGui: 'bazaar_v2_catalog', lore: [] },
       48: { icon: '🧰', item: 'CHEST', name: '정산함 / 거래 내역 열기', color: 'c-aqua', linkGui: 'bazaar_settlement', lore: [['/bazaar history', 'c-gray']] },
       49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-green', lore: [] },
       50: { icon: '⛔', item: 'BARRIER', name: '닫기', color: 'c-red', lore: [] }
@@ -405,41 +476,144 @@ const GUI_PRESETS = {
       2: { icon: '🪙', item: 'GOLD_INGOT', name: '#1038 코인 +850', color: 'c-gray', lore: [['상태: DELIVERED (수령 완료)', 'c-gray'], ['기록 보존 중', 'c-dgray']] },
       47: { icon: '🟩', item: 'EMERALD_BLOCK', name: '모두 수령 (2건)', color: 'c-green', lore: [['현재 수령 가능한 모든 코인·아이템 정산을 수령합니다.', 'c-gray']] },
       49: { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-yellow', lore: [] },
-      51: { icon: '🧭', item: 'COMPASS', name: '마켓으로 이동', color: 'c-aqua', linkGui: 'bazaar_catalog', lore: [] }
+      51: { icon: '🧭', item: 'COMPASS', name: '마켓으로 이동', color: 'c-aqua', linkGui: 'bazaar_v2_catalog', lore: [] }
     }
   },
   combat_hotbar: {
-    title: 'Suit 가상 전투 핫바 (웅크리기 + F)',
-    source: 'suit-exosuit/.../SuitCombatModeController.kt',
+    title: 'Suit 가상 전투 핫바 (웅크리기 + F · 다중무장)',
+    source: '.agent/plans/gui_redesign_plan.md → SuitCombatModeController.kt',
     hotbarOnly: true,
     slots: {
-      0: { icon: '🏹', item: 'CROSSBOW', suitItemId: 'suit:muzzle_railgun', name: '[1] 포구: 레일건 가속 총구 (우클릭 사격)', color: 'c-red', lore: [['좌클릭 ADS / 우클릭 사격', 'c-gray'], ['야생 인벤토리 0..8 슬롯 무변경 (패킷 투영)', 'c-aqua']] },
-      1: { icon: '⚡', item: 'AMETHYST_SHARD', suitItemId: 'suit:tac_overdrive', name: '[2] 모듈: 오버드라이브 부스터 (우클릭 발동)', color: 'c-lpurple', lore: [['전술 액티브 슬롯 #1', 'c-gray']] },
-      2: { icon: '📡', item: 'AMETHYST_SHARD', suitItemId: 'suit:tac_ore_scanner', name: '[3] 모듈: 광맥 스캐너 (우클릭 발동)', color: 'c-lpurple', lore: [['전술 액티브 슬롯 #2', 'c-gray']] },
-      3: { icon: '⬜', item: 'GLASS_PANE', name: '[4] 빈 슈트 슬롯', color: 'c-dgray', lore: [] },
-      4: { icon: '⬜', item: 'GLASS_PANE', name: '[5] 빈 슈트 슬롯', color: 'c-dgray', lore: [] },
-      5: { icon: '⬜', item: 'GLASS_PANE', name: '[6] 빈 슈트 슬롯', color: 'c-dgray', lore: [] },
-      6: { icon: '⬜', item: 'GLASS_PANE', name: '[7] 빈 슈트 슬롯', color: 'c-dgray', lore: [] },
-      7: { icon: '⬜', item: 'GLASS_PANE', name: '[8] 빈 슈트 슬롯', color: 'c-dgray', lore: [] },
-      8: { icon: '📦', item: 'CHEST_MINECART', name: '[9] 슈트 해제 / 도킹 (표준 전투형)', color: 'c-yellow', lore: [['ARMOR_STAND_DOCK: 갑옷 거치대', 'c-gray'], ['NANO_DEPLOY: 나노 수납 / ARMORY_GANTRY: 무기고 전용', 'c-gray']] }
+      0: { icon: '🏹', item: 'CROSSBOW', suitItemId: 'suit:muzzle_railgun', name: '[1] 무장: 레일건 가속 총구 (우클릭 사격)', color: 'c-red', lore: [['무기고 Row 2 슬롯 18과 1:1 동기화', 'c-aqua']] },
+      1: { icon: '🔫', item: 'CROSSBOW', suitItemId: 'suit:muzzle_rotary', name: '[2] 무장: 로터리 벤투리 포구 (우클릭 사격)', color: 'c-red', lore: [['다중 무장 지원 (프레임+장갑 하드포인트 한도 내)', 'c-gold']] },
+      2: { icon: '⚡', item: 'AMETHYST_SHARD', suitItemId: 'suit:tac_overdrive', name: '[3] 전술: 오버드라이브 부스터 (우클릭 발동)', color: 'c-lpurple', lore: [['무기고 Row 2 슬롯 20과 1:1 동기화', 'c-gray']] },
+      3: { icon: '📡', item: 'AMETHYST_SHARD', suitItemId: 'suit:tac_ore_scanner', name: '[4] 유틸: 광맥 스캐너 (우클릭 발동)', color: 'c-lpurple', lore: [['무기고 Row 2 슬롯 21과 1:1 동기화', 'c-gray']] },
+      4: { icon: '⬜', item: 'GLASS_PANE', name: '[5] 빈 활성 슬롯', color: 'c-dgray', lore: [] },
+      5: { icon: '⬜', item: 'GLASS_PANE', name: '[6] 빈 활성 슬롯', color: 'c-dgray', lore: [] },
+      6: { icon: '⛓️', item: 'IRON_BARS', name: '[7] 잠김 (코어 미지원)', color: 'c-dgray', lore: [] },
+      7: { icon: '⛓️', item: 'IRON_BARS', name: '[8] 잠김 (코어 미지원)', color: 'c-dgray', lore: [] },
+      8: { icon: '📦', item: 'CHEST_MINECART', name: '[9] 슈트 해제 / 도킹 (고정)', color: 'c-yellow', lore: [['ARMOR_STAND_DOCK / NANO_DEPLOY / ARMORY_GANTRY', 'c-gray']] }
     }
   }
 };
 
+let currentBazaarCategory = 'ALL';
+let currentBazaarSearch = '';
+let lastSignFeedback = '';
+let activeSignContext = null;
+
+function buildDynamicBazaarCatalogSlots() {
+  const slots = {};
+  for (const cat of BAZAAR_CATEGORIES) {
+    const active = cat.id === currentBazaarCategory;
+    slots[cat.slot] = {
+      icon: cat.icon,
+      item: cat.item,
+      name: (active ? '▶ ' : '') + cat.name,
+      color: active ? 'c-yellow' : 'c-aqua',
+      selectBazaarCat: cat.id,
+      lore: [[active ? '현재 선택된 카테고리' : '클릭하여 이 카테고리 필터 보기', active ? 'c-green' : 'c-gray']]
+    };
+  }
+  for (const sep of [1, 10, 19, 28, 37]) {
+    slots[sep] = { icon: '▫️', item: 'GRAY_STAINED_GLASS_PANE', name: '카테고리 구분선', color: 'c-dgray', lore: [] };
+  }
+  const q = currentBazaarSearch.trim().toLowerCase();
+  const filtered = BAZAAR_ITEMS_SAMPLE.filter(it =>
+    (currentBazaarCategory === 'ALL' || it.cat === currentBazaarCategory) &&
+    (!q || it.name.toLowerCase().includes(q) || it.id.toLowerCase().includes(q))
+  );
+  const gridSlots = [];
+  for (let r = 0; r < 4; r++) {
+    for (let c = 2; c < 9; c++) gridSlots.push(r * 9 + c);
+  }
+  filtered.forEach((it, idx) => {
+    if (idx >= gridSlots.length) return;
+    slots[gridSlots[idx]] = {
+      icon: it.icon,
+      item: it.item,
+      suitItemId: it.id,
+      name: it.name,
+      color: 'c-aqua',
+      linkGui: 'bazaar_v2_detail',
+      lore: [
+        [`ID: ${it.id}`, 'c-dgray'],
+        [`카테고리: ${it.cat}`, 'c-gray'],
+        [`최저 매도가 (즉시구매): ${it.sell}`, 'c-green'],
+        [`최고 매수가 (즉시판매): ${it.buy}`, 'c-gold'],
+        ['클릭하여 즉시거래 · 지정가 주문 열기', 'c-yellow']
+      ]
+    };
+  });
+  slots[46] = {
+    icon: '🪧',
+    item: 'OAK_SIGN',
+    name: currentBazaarSearch ? `품목 검색: "${currentBazaarSearch}" (클릭 재검색)` : '품목 검색 (표지판 입력)',
+    color: 'c-yellow',
+    signPrompt: { mode: 'bazaar_search', hints: '^^^^^^^^^^^^^^^\n검색어 입력\n(빈칸 시 초기화)' },
+    lore: [['SuitInputGui(SignGui)로 이름/ID 검색', 'c-gray']]
+  };
+  slots[48] = { icon: '🧰', item: 'CHEST', name: '정산함 / 거래 내역 열기', color: 'c-aqua', linkGui: 'bazaar_settlement', lore: [['/bazaar history', 'c-gray']] };
+  slots[49] = { icon: '🌻', item: 'SUNFLOWER', name: '새로고침', color: 'c-green', lore: [['최신 오더북 스냅샷 조회', 'c-gray']] };
+  slots[50] = { icon: '⛔', item: 'BARRIER', name: '닫기', color: 'c-red', lore: [] };
+  return slots;
+}
+
 const PLAYER_INV_SAMPLES = {
   54: { icon: '💠', item: 'NETHER_STAR', suitItemId: 'suit:core_mk2', name: 'MK-II 물리 코어 (inv[9])', color: 'c-gold', lore: [['무기고에서 클릭 시 4번 중앙 슬롯 투입', 'c-gray']] },
   55: { icon: '🛡️', item: 'IRON_CHESTPLATE', suitItemId: 'suit:part_armor', name: '반응형 세라믹 장갑판 (inv[10])', color: 'c-aqua', lore: [['무기고에서 클릭 시 10번 슬롯 투입', 'c-gray']] },
-  56: { icon: '🚀', item: 'FIREWORK_ROCKET', suitItemId: 'suit:part_propulsion', name: '플라즈마 벡터 추진기 (inv[11])', color: 'c-aqua', lore: [['무기고에서 클릭 시 12번 슬롯 투입', 'c-gray']] },
+  56: { icon: '🚀', item: 'FIREWORK_ROCKET', suitItemId: 'suit:part_propulsion', name: '플라즈마 벡터 추진기 (inv[11])', color: 'c-aqua', lore: [['무기고에서 클릭 시 13번 슬롯 투입', 'c-gray']] },
   57: { icon: '🔑', item: 'TRIPWIRE_HOOK', suitItemId: 'suit:cipher_key', name: '물리 암호화 키 (inv[12])', color: 'c-yellow', lore: [['암호화 슈트 재튜닝·운용 인증', 'c-gray']] },
+  58: { icon: '📜', item: 'PAPER', name: '설계 청사진 종이: 성채 공성 MK-II (inv[13])', color: 'c-aqua', lore: [['청사진 창에서 보유 부품 원클릭 배치', 'c-gray']] },
   81: { icon: '🪖', item: 'NETHERITE_HELMET', name: '네더라이트 투구 (핫바 0)', color: 'c-aqua', lore: [['무기고에서 클릭 시 0번 실물 갑옷 투입', 'c-gray']] },
   82: { icon: '🦺', item: 'NETHERITE_CHESTPLATE', name: '네더라이트 흉갑 (핫바 1)', color: 'c-aqua', lore: [['무기고에서 클릭 시 1번 실물 갑옷 투입', 'c-gray']] }
 };
 
-let currentGuiKey = 'armory_empty';
-let selectedSlotIdx = 4;
+let currentGuiKey = 'armory_v2';
+let selectedSlotIdx = 18;
 let showPlayerInv = true;
 const customSlotTextures = {}; // `${guiKey}:${slotIdx}` -> imageUrl
 let autoItemTextures = {}; // `<ns>:<item>` -> `assets/...png`
+
+function openSignPrompt(promptCfg) {
+  activeSignContext = promptCfg;
+  const input = document.getElementById('sign-input');
+  input.value = promptCfg.mode === 'bazaar_search' ? currentBazaarSearch : '';
+  document.getElementById('sign-hints').textContent = promptCfg.hints;
+  document.getElementById('sign-modal').classList.add('open');
+  input.focus();
+}
+
+function closeSignPrompt() {
+  activeSignContext = null;
+  document.getElementById('sign-modal').classList.remove('open');
+}
+
+document.getElementById('btn-sign-cancel').addEventListener('click', closeSignPrompt);
+document.getElementById('btn-sign-ok').addEventListener('click', () => {
+  if (!activeSignContext) return;
+  const val = document.getElementById('sign-input').value.trim();
+  const mode = activeSignContext.mode;
+  closeSignPrompt();
+  if (mode === 'bazaar_search') {
+    currentBazaarSearch = val;
+    lastSignFeedback = val ? `검색 필터 적용: "${val}"` : '검색 필터 초기화됨';
+  } else if (!val) {
+    lastSignFeedback = '표지판 입력 취소 (빈 입력 → 부모 GUI 복귀)';
+  } else if (mode === 'buy_qty' || mode === 'sell_qty' || mode === 'limit_buy' || mode === 'limit_sell') {
+    const n = /^\d+$/.test(val) ? Number.parseInt(val, 10) : NaN;
+    lastSignFeedback = (Number.isInteger(n) && n > 0 && n <= 2304)
+      ? `SuitInputGui 검증 통과 → ${mode}: ${n}개`
+      : `SuitInputGui 오류: "${val}" (1~2304 양의 정수만 허용)`;
+  } else {
+    lastSignFeedback = `SuitInputGui 반환 → "${val}"`;
+  }
+  renderGui();
+});
+document.getElementById('sign-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) document.getElementById('btn-sign-ok').click();
+  if (e.key === 'Escape') closeSignPrompt();
+});
 
 // --- TAB SWITCHING ---
 document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -470,7 +644,7 @@ function createSlotCell(i, data, displayNum, guiKeyForTex, onActivate) {
   const autoTexPath = !manualTex ? resolveAutoTexture(data) : null;
   const imgSrc = manualTex || (autoTexPath ? '/api/pack/file?path=' + encodeURIComponent(autoTexPath) : null);
 
-  cell.className = 'mc-slot' + (i === selectedSlotIdx ? ' selected' : '') + (data && data.linkGui ? ' navigable' : '');
+  cell.className = 'mc-slot' + (i === selectedSlotIdx ? ' selected' : '') + (data && (data.linkGui || data.signPrompt || data.selectBazaarCat) ? ' navigable' : '');
   const slotNum = document.createElement('span');
   slotNum.className = 'slot-num';
   slotNum.textContent = displayNum;
@@ -520,6 +694,18 @@ function createSlotCell(i, data, displayNum, guiKeyForTex, onActivate) {
   cell.addEventListener('mousemove', moveTooltip);
   cell.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; });
   cell.addEventListener('click', () => {
+    if (data && data.selectBazaarCat) {
+      currentBazaarCategory = data.selectBazaarCat;
+      selectedSlotIdx = i;
+      renderGui();
+      return;
+    }
+    if (data && data.signPrompt) {
+      selectedSlotIdx = i;
+      renderGui();
+      openSignPrompt(data.signPrompt);
+      return;
+    }
     if (data && data.linkGui) {
       selectGuiPreset(data.linkGui);
       return;
@@ -531,6 +717,7 @@ function createSlotCell(i, data, displayNum, guiKeyForTex, onActivate) {
 
 function selectGuiPreset(guiKey) {
   currentGuiKey = guiKey;
+  lastSignFeedback = '';
   document.querySelectorAll('[data-gui]').forEach(b => b.classList.toggle('active', b.dataset.gui === guiKey));
   const def = GUI_PRESETS[guiKey];
   if (def && def.hotbarOnly && selectedSlotIdx > 8) selectedSlotIdx = 0;
@@ -539,13 +726,16 @@ function selectGuiPreset(guiKey) {
 
 function renderGui() {
   const def = GUI_PRESETS[currentGuiKey];
-  document.getElementById('mc-gui-title').textContent = def.title;
+  const slotsMap = def.dynamicBazaar ? buildDynamicBazaarCatalogSlots() : def.slots;
+  document.getElementById('mc-gui-title').textContent = def.dynamicBazaar
+    ? `${def.title} [${currentBazaarCategory}${currentBazaarSearch ? ' · "' + currentBazaarSearch + '"' : ''}]`
+    : def.title;
   const grid = document.getElementById('mc-grid');
   grid.textContent = '';
   grid.className = 'mc-grid ' + (def.hotbarOnly ? 'inv-hotbar' : 'chest');
   const topCount = def.hotbarOnly ? 9 : 54;
   for (let i = 0; i < topCount; i++) {
-    grid.appendChild(createSlotCell(i, def.slots[i], i, currentGuiKey, () => {
+    grid.appendChild(createSlotCell(i, slotsMap[i], i, currentGuiKey, () => {
       selectedSlotIdx = i;
       renderGui();
     }));
@@ -572,7 +762,7 @@ function renderGui() {
     }
   }
 
-  const data = (selectedSlotIdx >= 54 ? PLAYER_INV_SAMPLES[selectedSlotIdx] : def.slots[selectedSlotIdx]);
+  const data = (selectedSlotIdx >= 54 ? PLAYER_INV_SAMPLES[selectedSlotIdx] : slotsMap[selectedSlotIdx]);
   const inspector = document.getElementById('slot-inspector');
   inspector.textContent = '';
   const bSlot = document.createElement('b');
@@ -599,6 +789,13 @@ function renderGui() {
     const codeTex = document.createElement('code');
     codeTex.textContent = customSlotTextures[`${currentGuiKey}:${selectedSlotIdx}`] ? '수동 오버라이드' : autoTex;
     inspector.appendChild(codeTex);
+  }
+  if (lastSignFeedback) {
+    inspector.appendChild(document.createElement('br'));
+    const fb = document.createElement('span');
+    fb.className = lastSignFeedback.includes('오류') ? 'c-red' : 'c-green';
+    fb.textContent = lastSignFeedback;
+    inspector.appendChild(fb);
   }
   inspector.appendChild(document.createElement('br'));
   inspector.append('소스: ');
