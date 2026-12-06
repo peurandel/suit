@@ -104,6 +104,6 @@ bash scripts/dev-headless-server.sh {status|gametest|verify|server}
 - **불변조건·검증**: `.agent/invariants.md` (53개 `INV-*` 추적표) · `.agent/testing.md`
 - **전수 감사 기준선**: `.agent/audit/2026-12-06-full-codebase-audit.md` (`#1~#20` 전건 해결) · `.agent/audit/2026-12-05-full-codebase-audit.md` (12모듈 69/69 해결) · `.agent/audit/2026-12-03-full-codebase-audit.md` (57/57 해결)
 - **활성 계획서**: `.agent/plans/zanzibar_ops_events_discord_plan.md` · `.agent/plans/platform_foundation_plan.md` · `.agent/plans/phase3a_redesign_plan.md` · `.agent/plans/gui_redesign_plan.md`
-- **아키텍처·확장 기능 스펙 (`ADR-017 ~ ADR-022`)**: `.agent/specs/zanzibar_ops_events_discord_spec.md` · `.agent/specs/modular_jar_architecture_spec.md` · `.agent/specs/expansion_systems_spec.md` · `.agent/memory/decisions.md`
+- **아키텍처·확장 기능 스펙 (`ADR-017 ~ ADR-023`)**: `.agent/specs/gun_physics_v2_spec.md` · `.agent/specs/design_language_spec.md` · `.agent/specs/command_system_v2_spec.md` · `.agent/specs/factory_logic_spec.md` · `.agent/specs/zanzibar_ops_events_discord_spec.md` · `.agent/specs/modular_jar_architecture_spec.md` · `.agent/specs/expansion_systems_spec.md` · `.agent/memory/decisions.md`
 - **Git 규칙**: `.agent/git/workflow.md` (`main`/`develop` 직접 커밋 금지)
 - **아카이브 (필요 시만)**: `.agent/history/phases.md` · `.agent/history/decisions_archive.md` · `.agent/history/plans/`
