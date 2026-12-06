@@ -30,6 +30,7 @@ val productionModuleNames = listOf(
     "suit-mothership",
     "suit-research",
     "suit-news-quest",
+    "suit-ops",
     "suit-exosuit",
     "suit-guild-ships"
 )
@@ -222,6 +223,7 @@ val verifyModuleJars = tasks.register("verifyModuleJars") {
                     "suit-mothership" to setOf("suit-core", "suit-social", "suit-zone", "suit-vessel-core"),
                     "suit-research" to setOf("suit-core", "suit-mothership"),
                     "suit-news-quest" to setOf("suit-core"),
+                    "suit-ops" to setOf("suit-core"),
                     "suit-exosuit" to setOf("suit-core", "suit-social", "suit-zone", "suit-combat"),
                     "suit-guild-ships" to setOf("suit-core", "suit-social", "suit-zone", "suit-vessel-core")
                 )

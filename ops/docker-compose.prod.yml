@@ -61,8 +61,9 @@ services:
       ONLINE_MODE: "TRUE"
       ENABLE_RCON: "TRUE"
       RCON_PASSWORD: ${RCON_PASSWORD:?RCON_PASSWORD is required}
-      # Audit AUD-02: Provide required external Fabric mods (fabric-api, fabric-language-kotlin) alongside
-      # the 12 Suit standalone JARs staged into writable /data/mods via COPY_MODS_SRC.
+      # Audit AUD-02 & ADR-021: Required external Fabric mods (fabric-api, fabric-language-kotlin) plus
+      # optional standard ops mods (spark, ledger, chunky — governed by :suit-core fabric-permissions-api-v0)
+      # alongside the standalone Suit JARs staged into writable /data/mods via COPY_MODS_SRC.
       MODRINTH_PROJECTS: ${SUIT_EXTERNAL_MODRINTH_MODS:-fabric-api,fabric-language-kotlin}
       COPY_MODS_SRC: /suit-modules
       REMOVE_OLD_MODS: "TRUE"
@@ -71,6 +72,8 @@ services:
       SUIT_DB_USER: ${SUIT_DB_USER:-suit}
       SUIT_DB_PASSWORD: ${SUIT_DB_PASSWORD:?SUIT_DB_PASSWORD is required}
       SUIT_DB_MAX_POOL_SIZE: ${SUIT_DB_MAX_POOL_SIZE:-16}
+      # Loopback-only Prometheus metrics endpoint (127.0.0.1:${SUIT_METRICS_PORT}/metrics, unset=disabled)
+      SUIT_METRICS_PORT: ${SUIT_METRICS_PORT:-}
     volumes:
       - mc_data:/data
       - ../build/distributions/modules:/suit-modules:ro

@@ -13,6 +13,7 @@ import prd.minecraft.suit.exosuit.ExosuitModule
 import prd.minecraft.suit.guildships.GuildShipsModule
 import prd.minecraft.suit.mothership.MothershipModule
 import prd.minecraft.suit.newsquest.NewsQuestModule
+import prd.minecraft.suit.ops.OpsModule
 import prd.minecraft.suit.research.ResearchModule
 import prd.minecraft.suit.social.SocialModule
 import prd.minecraft.suit.storage.StorageModule
@@ -41,6 +42,7 @@ class MultiModuleBoundaryTest {
                 MothershipModule.MODULE_ID,
                 ResearchModule.MODULE_ID,
                 NewsQuestModule.MODULE_ID,
+                OpsModule.MODULE_ID,
                 ExosuitModule.MODULE_ID,
                 GuildShipsModule.MODULE_ID
             ),

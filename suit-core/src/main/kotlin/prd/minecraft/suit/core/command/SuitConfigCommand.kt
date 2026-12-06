@@ -5,6 +5,7 @@ import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import me.lucko.fabric.api.permissions.v0.Permissions as FabricPermissions
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
@@ -28,6 +29,7 @@ object SuitConfigCommand {
         dispatcher.register(
             Commands.literal("suitcore")
                 .then(buildSubcommand())
+                .then(SuitCorePermCommand.buildSubcommand())
         )
     }
 
@@ -99,11 +101,13 @@ object SuitConfigCommand {
             )
 
     private fun hasOperatorPermission(source: CommandSourceStack): Boolean =
-        source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
+        FabricPermissions.getPermissionValue(source, "suitcore.config").orElse(false) ||
+            source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
             source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
 
     private fun hasFullAdminPermission(source: CommandSourceStack): Boolean =
-        source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
+        FabricPermissions.getPermissionValue(source, "suitcore.config.admin").orElse(false) ||
+            source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
 
     private fun listParameters(source: CommandSourceStack, categoryFilter: String?): Int {
         val showDevDebug = hasFullAdminPermission(source)

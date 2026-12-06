@@ -51,6 +51,7 @@ import prd.minecraft.suit.mothership.MothershipModule
 import prd.minecraft.suit.mothership.MothershipModuleBootstrap
 import prd.minecraft.suit.newsquest.NewsQuestModule
 import prd.minecraft.suit.newsquest.NewsQuestModuleBootstrap
+import prd.minecraft.suit.ops.OpsModuleBootstrap
 import prd.minecraft.suit.research.ResearchModule
 import prd.minecraft.suit.research.ResearchModuleBootstrap
 import prd.minecraft.suit.social.SocialModule
@@ -137,6 +138,7 @@ class ModularJarArchitectureIntegrationTest {
             ResearchModuleBootstrap(),
             MothershipModuleBootstrap(),
             NewsQuestModuleBootstrap(),
+            OpsModuleBootstrap(),
             StorageModuleBootstrap(),
             EconomyModuleBootstrap(),
             CombatModuleBootstrap(),
@@ -182,8 +184,8 @@ class ModularJarArchitectureIntegrationTest {
         // 3. Full 12-module stack sorts cleanly and wires all core/service/feature SPI capabilities (AUD-45).
         val (_, fullCtx) = createIsolatedContext()
         val sortedFull = full12ModuleBootstraps()
-        assertEquals(12, sortedFull.size)
-        assertEquals(12, sortedFull.mapNotNull { it.migrationSpec }.size)
+        assertEquals(13, sortedFull.size)
+        assertEquals(13, sortedFull.mapNotNull { it.migrationSpec }.size)
         SocialModuleBootstrap().onInitialize(fullCtx)
         ZoneModuleBootstrap().onInitialize(fullCtx)
         EconomyModuleBootstrap().onInitialize(fullCtx)
@@ -551,7 +553,20 @@ class ModularJarArchitectureIntegrationTest {
                 """.trimIndent()
             )
             execute("CREATE TABLE \"$minPoolSchema\".users (uuid UUID PRIMARY KEY)")
-            execute("CREATE TABLE \"$minPoolSchema\".system_parameters (param_key VARCHAR(128) PRIMARY KEY)")
+            execute(
+                """
+                CREATE TABLE "$minPoolSchema".system_parameters (
+                    param_key VARCHAR(128) PRIMARY KEY,
+                    category VARCHAR(32) NOT NULL DEFAULT '',
+                    access_tier VARCHAR(16) NOT NULL DEFAULT 'DEV_DEBUG',
+                    value_type VARCHAR(16) NOT NULL DEFAULT 'BOOLEAN',
+                    param_value TEXT NOT NULL DEFAULT 'false',
+                    min_value TEXT NULL,
+                    max_value TEXT NULL,
+                    description TEXT NOT NULL DEFAULT ''
+                )
+                """.trimIndent()
+            )
             execute("CREATE TABLE \"$minPoolSchema\".parameter_audit_log (id BIGSERIAL PRIMARY KEY)")
         }
         DatabaseHandle.connect(
@@ -607,7 +622,7 @@ class ModularJarArchitectureIntegrationTest {
 
         val sortedModules = full12ModuleBootstraps()
         val all12Specs = sortedModules.mapNotNull { it.migrationSpec }
-        assertEquals(12, all12Specs.size)
+        assertEquals(13, all12Specs.size)
 
         // Reverse-version rollback resource paths per module (including storage V3 and news_quest V2)
         val rollbackResourcesByModule = mapOf(
@@ -624,6 +639,9 @@ class ModularJarArchitectureIntegrationTest {
             "suit-news-quest" to listOf(
                 "db/rollback/news_quest/V2__rollback.sql",
                 "db/rollback/news_quest/V1__rollback_create_quest_contracts_and_claims.sql"
+            ),
+            "suit-ops" to listOf(
+                "db/rollback/ops/V1__rollback.sql"
             ),
             "suit-research" to listOf(
                 "db/rollback/research/V1__rollback.sql"
@@ -657,10 +675,11 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/social/V1__rollback_social_tables.sql"
             ),
             "suit-core" to listOf(
+                "db/rollback/core/V2__rollback.sql",
                 "db/rollback/core/V1__rollback_core_users_and_parameters.sql"
             )
         )
-        assertEquals(24, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 24 rollback SQL scripts across 12 modules")
+        assertEquals(26, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 26 rollback SQL scripts across 13 modules")
 
         fun countAppliedMigrations(): Int {
             var total = 0
@@ -682,7 +701,7 @@ class ModularJarArchitectureIntegrationTest {
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all12Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(24, countAppliedMigrations(), "All 24 migrations across 12 modules must apply cleanly on UP")
+        assertEquals(26, countAppliedMigrations(), "All 26 migrations across 13 modules must apply cleanly on UP")
 
         // 2. DOWN: Execute all 24 rollback scripts in reverse module dependency & reverse version order
         val cl = this::class.java.classLoader
@@ -723,10 +742,10 @@ class ModularJarArchitectureIntegrationTest {
             }
         }
 
-        // 3. RE-UP: Re-apply all 24 migrations on the rolled-back schema
+        // 3. RE-UP: Re-apply all 26 migrations on the rolled-back schema
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all12Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(24, countAppliedMigrations(), "All 24 migrations across 12 modules must re-apply cleanly on RE-UP")
+        assertEquals(26, countAppliedMigrations(), "All 26 migrations across 13 modules must re-apply cleanly on RE-UP")
     }
 }
