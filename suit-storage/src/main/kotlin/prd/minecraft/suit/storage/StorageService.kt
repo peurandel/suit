@@ -1,6 +1,7 @@
 package prd.minecraft.suit.storage
 
 import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.fetchDbNow
@@ -264,6 +265,9 @@ class StorageService(
         isZoneBreached: Boolean = false,
         nowOverride: Instant? = null
     ): StorageActionResult<StorageReservation> {
+        if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_STORAGE_WITHDRAW)) {
+            return StorageActionResult.fail("스토리지 인출이 긴급 동결(TRIPPED) 상태입니다.")
+        }
         if (requestedQuantity <= 0) return StorageActionResult.fail("인출 수량은 1 이상이어야 합니다.")
 
         return db.dbQuery {

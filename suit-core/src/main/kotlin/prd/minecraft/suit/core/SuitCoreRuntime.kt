@@ -2,6 +2,7 @@ package prd.minecraft.suit.core
 
 import com.mojang.brigadier.CommandDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,11 +17,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 import net.fabricmc.api.ModInitializer
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.server.MinecraftServer
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.config.DynamicParameterRegistry
+import prd.minecraft.suit.core.authz.FabricPermissionsBridge
+import prd.minecraft.suit.core.authz.SuitAuthzApi
+import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.combat.CombatTagTracker
 import prd.minecraft.suit.core.command.BalanceCommand
 import prd.minecraft.suit.core.command.SuitConfigCommand
@@ -33,6 +38,7 @@ import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.SuitModuleRegistry
+import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.persistence.StaleDeliveryMonitor
 import prd.minecraft.suit.core.registry.SuitContentRegistry
 import prd.minecraft.suit.database.DatabaseConfig
@@ -40,6 +46,7 @@ import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.database.SuitEnvironmentMode
 import prd.minecraft.suit.thread.ServerSessionGuard
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface SuitBootstrapOutcome {
     data object Ready : SuitBootstrapOutcome
@@ -56,9 +63,36 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
     override val requiredModules: List<String> = emptyList()
     override val migrationSpec: ModuleMigrationSpec = MIGRATION_SPEC
     override val failClosedInProdOnPreloadFailure: Boolean = true
+    private val authzReconcileInFlight = AtomicBoolean(false)
 
     override fun onInitialize(context: SuitModuleContext) {
+        SuitAuthzEngine.registerCoreNamespaces()
+        context.capabilities.registerCapability<SuitAuthzApi>(SuitAuthzEngine)
+        FabricPermissionsBridge.register()
         CorePlayerJoinListener.register()
+
+        var authzTick = 0
+        ServerTickEvents.END_SERVER_TICK.register {
+            authzTick++
+            if (authzTick >= 20) {
+                authzTick = 0
+                reconcileAuthzSnapshotIfDirty()
+            }
+        }
+    }
+
+    private fun reconcileAuthzSnapshotIfDirty() {
+        if (SuitCoreRuntime.isShuttingDown) return
+        if (!SuitAuthzEngine.snapshotCache.isDirty()) return
+        val handle = DatabaseManager.handleOrNull() ?: return
+        if (!authzReconcileInFlight.compareAndSet(false, true)) return
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                SuitAuthzEngine.snapshotCache.reconcileIfDirty(handle)
+            } finally {
+                authzReconcileInFlight.set(false)
+            }
+        }
     }
 
     override fun onRegisterCommands(
@@ -71,6 +105,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
 
     override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {
         DynamicParameterRegistry.loadFromDatabase(handle)
+        SuitAuthzEngine.preloadFromDatabase(handle)
     }
 
     override fun onServerStarted(server: MinecraftServer, context: SuitModuleContext) {
@@ -83,6 +118,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
 
     override fun onServerStoppingAfterDrain(server: MinecraftServer, context: SuitModuleContext) {
         CombatTagTracker.clearAll()
+        SuitAuthzEngine.snapshotCache.clearForTest()
     }
 
     companion object {

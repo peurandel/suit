@@ -5,6 +5,7 @@ import net.minecraft.commands.CommandSourceStack
 import net.minecraft.server.MinecraftServer
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.module.ModuleMigrationSpec
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
@@ -12,6 +13,7 @@ import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.permission.SuitOwnershipApi
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.social.GuildPermission
 import prd.minecraft.suit.social.SocialModule
 import prd.minecraft.suit.zone.command.ZoneCommand
 import prd.minecraft.suit.zone.world.ZoneEnforcementController
@@ -43,6 +45,47 @@ object ZoneProtectionModule {
             "zone_audit_events"
         )
     )
+
+    fun registerZanzibarNamespaces(
+        snapshotProvider: () -> ZoneSnapshot = { ZoneRuntime.snapshotCache.snapshot() },
+        evaluatorProvider: () -> ZonePolicyEvaluator = { ZoneRuntime.policyEvaluator }
+    ) {
+        SuitAuthzEngine.registerSchema {
+            namespace("zone") {
+                relation("banned") { set(thisUserset()) }
+                relation("owner") { set(thisUserset()) }
+                for (perm in ZonePermission.entries) {
+                    val key = perm.name.lowercase()
+                    relation(key) {
+                        set(exclusion(thisUserset(), union(computed("banned"), fixed("server", "global", "banned"))))
+                    }
+                }
+            }
+        }
+        SuitAuthzEngine.registerExternalResolver("zone") { subject, objectId, relation, now ->
+            if (subject.namespace != "user" || subject.relation != null) return@registerExternalResolver false
+            val userUuid = runCatching { UUID.fromString(subject.id) }.getOrNull() ?: return@registerExternalResolver false
+            val zoneId = runCatching { UUID.fromString(objectId) }.getOrNull() ?: return@registerExternalResolver false
+            val snap = snapshotProvider()
+            val zone = snap.zonesById[zoneId] ?: return@registerExternalResolver false
+            val evaluator = evaluatorProvider()
+            when (relation) {
+                "banned" -> evaluator.isBannedInHierarchy(userUuid, zone, snap, now) != null
+                "owner" -> evaluator.isZoneOwner(userUuid, zone)
+                else -> {
+                    val perm = ZonePermission.entries.firstOrNull { it.name.equals(relation, ignoreCase = true) }
+                        ?: return@registerExternalResolver false
+                    val requiredGuildPerm = when (perm) {
+                        ZonePermission.ENTRY, ZonePermission.COMBAT_BYPASS -> null
+                        ZonePermission.BUILD, ZonePermission.ARMORY -> GuildPermission.ZONE_BUILD
+                        ZonePermission.CONTAINER, ZonePermission.INTERACT -> GuildPermission.ZONE_CONTAINER
+                        ZonePermission.MANAGE -> GuildPermission.ZONE_MANAGE
+                    }
+                    evaluator.hasZonePermission(userUuid, zone, perm, requiredGuildPerm, snap, now)
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -56,6 +99,7 @@ class ZoneModuleBootstrap : SuitModuleBootstrap {
     override val failClosedInProdOnPreloadFailure: Boolean = true
 
     override fun onInitialize(context: SuitModuleContext) {
+        ZoneProtectionModule.registerZanzibarNamespaces()
         ZoneRuntime.registerDisbandHooks()
         ZoneRuntime.shieldBatteryCostProvider = ShieldBatteryCostProvider { _, hp ->
             val perHp = DynamicParameterRegistry.snapshot().shieldCoinPerHp.coerceAtLeast(0L)

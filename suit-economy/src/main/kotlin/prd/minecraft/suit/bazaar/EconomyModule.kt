@@ -11,9 +11,13 @@ import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.StaleDeliveryAdminPort
 import prd.minecraft.suit.core.persistence.StaleDeliveryAuditor
 import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
+import prd.minecraft.suit.core.persistence.StaleResolutionAction
+import prd.minecraft.suit.core.persistence.StaleResolutionOutcome
 import prd.minecraft.suit.database.DatabaseHandle
+import java.util.UUID
 
 /**
  * Marker metadata for the `:suit-economy` Service JAR module (`ADR-017`).
@@ -62,6 +66,25 @@ class EconomyModuleBootstrap : SuitModuleBootstrap {
             ): List<StaleDeliveryEntry> = BazaarService(handle)
                 .findStaleDeliveries(staleThresholdMinutes)
                 .map { StaleDeliveryEntry(domainName, EconomyModule.formatStaleSummary(it)) }
+        })
+
+        context.capabilities.registerCapability<StaleDeliveryAdminPort>(object : StaleDeliveryAdminPort {
+            override val domainName: String = "bazaar-settlement"
+
+            override suspend fun resolveStale(
+                handle: DatabaseHandle,
+                recordId: String,
+                action: StaleResolutionAction,
+                actorUuid: UUID?,
+                reason: String,
+                minAgeMinutes: Long
+            ): StaleResolutionOutcome {
+                val id = recordId.toLongOrNull()
+                    ?: return StaleResolutionOutcome(false, "잘못된 바자 정산 ID입니다: $recordId")
+                val ok = BazaarService(handle).resolveStaleDelivery(id, action, minAgeMinutes)
+                return if (ok) StaleResolutionOutcome(true, "바자 정산 #$id -> ${action.name} 처리 완료")
+                else StaleResolutionOutcome(false, "조건(DELIVERING + 최소 경과 ${minAgeMinutes}분)을 만족하는 바자 정산 #$id 가 없습니다.")
+            }
         })
 
         context.events.subscribeSync<PlayerDisconnectedEvent> { ev ->

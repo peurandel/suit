@@ -12,8 +12,11 @@ import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.StaleDeliveryAdminPort
 import prd.minecraft.suit.core.persistence.StaleDeliveryAuditor
 import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
+import prd.minecraft.suit.core.persistence.StaleResolutionAction
+import prd.minecraft.suit.core.persistence.StaleResolutionOutcome
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.exosuit.command.SuitCommand
 import prd.minecraft.suit.exosuit.gui.SuitArmoryGui
@@ -117,6 +120,44 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
             ): List<StaleDeliveryEntry> = SuitArmoryService(handle)
                 .findStaleArmoryDeliveries(staleThresholdMinutes)
                 .map { StaleDeliveryEntry(domainName, ExosuitModule.formatStaleArmorySummary(it)) }
+        })
+
+        context.capabilities.registerCapability<StaleDeliveryAdminPort>(object : StaleDeliveryAdminPort {
+            override val domainName: String = "exosuit-delivery"
+
+            override suspend fun resolveStale(
+                handle: DatabaseHandle,
+                recordId: String,
+                action: StaleResolutionAction,
+                actorUuid: UUID?,
+                reason: String,
+                minAgeMinutes: Long
+            ): StaleResolutionOutcome {
+                val id = runCatching { UUID.fromString(recordId) }.getOrNull()
+                    ?: return StaleResolutionOutcome(false, "잘못된 슈트 UUID입니다: $recordId")
+                val ok = SuitService(handle).resolveStaleSuitDelivery(id, action, minAgeMinutes, actorUuid)
+                return if (ok) StaleResolutionOutcome(true, "슈트 지급 $id -> ${action.name} 처리 완료")
+                else StaleResolutionOutcome(false, "조건(DELIVERING + 최소 경과 ${minAgeMinutes}분)을 만족하는 슈트 $id 가 없습니다.")
+            }
+        })
+
+        context.capabilities.registerCapability<StaleDeliveryAdminPort>(object : StaleDeliveryAdminPort {
+            override val domainName: String = "armory-delivery"
+
+            override suspend fun resolveStale(
+                handle: DatabaseHandle,
+                recordId: String,
+                action: StaleResolutionAction,
+                actorUuid: UUID?,
+                reason: String,
+                minAgeMinutes: Long
+            ): StaleResolutionOutcome {
+                val id = runCatching { UUID.fromString(recordId) }.getOrNull()
+                    ?: return StaleResolutionOutcome(false, "잘못된 아머리 지급 UUID입니다: $recordId")
+                val ok = SuitArmoryService(handle).resolveStaleArmoryDelivery(id, action, minAgeMinutes)
+                return if (ok) StaleResolutionOutcome(true, "아머리 지급 $id -> ${action.name} 처리 완료")
+                else StaleResolutionOutcome(false, "조건(DELIVERING + 최소 경과 ${minAgeMinutes}분)을 만족하는 아머리 지급 $id 가 없습니다.")
+            }
         })
 
         SuitDeathListener.register()

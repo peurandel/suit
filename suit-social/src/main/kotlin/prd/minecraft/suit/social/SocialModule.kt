@@ -4,6 +4,7 @@ import kotlinx.coroutines.launch
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.event.PlayerDisconnectedEvent
 import prd.minecraft.suit.core.event.PlayerJoinedEvent
 import prd.minecraft.suit.core.module.ModuleMigrationSpec
@@ -42,6 +43,36 @@ object SocialModule {
             "social_blocks"
         )
     )
+
+    fun registerZanzibarNamespaces(snapshotProvider: () -> SocialSnapshot = { SocialRuntime.snapshotCache.snapshot() }) {
+        SuitAuthzEngine.registerSchema {
+            namespace("guild") {
+                relation("leader") { set(thisUserset()) }
+                relation("member") { set(thisUserset()) }
+                for (perm in GuildPermission.entries) {
+                    relation(perm.name.lowercase()) {
+                        set(exclusion(union(thisUserset(), computed("leader")), fixed("server", "global", "banned")))
+                    }
+                }
+            }
+        }
+        SuitAuthzEngine.registerExternalResolver("guild") { subject, objectId, relation, _ ->
+            if (subject.namespace != "user" || subject.relation != null) return@registerExternalResolver false
+            val userUuid = runCatching { UUID.fromString(subject.id) }.getOrNull() ?: return@registerExternalResolver false
+            val guildId = runCatching { UUID.fromString(objectId) }.getOrNull() ?: return@registerExternalResolver false
+            val member = snapshotProvider().memberOf(userUuid) ?: return@registerExternalResolver false
+            if (member.guildId != guildId) return@registerExternalResolver false
+            when (relation) {
+                "leader" -> member.isLeader
+                "member" -> true
+                else -> {
+                    val perm = GuildPermission.entries.firstOrNull { it.name.equals(relation, ignoreCase = true) }
+                        ?: return@registerExternalResolver false
+                    member.hasPermission(perm)
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -57,6 +88,7 @@ class SocialModuleBootstrap : SuitModuleBootstrap {
     private val snapshotReconcileInFlight = AtomicBoolean(false)
 
     override fun onInitialize(context: SuitModuleContext) {
+        SocialModule.registerZanzibarNamespaces()
         context.capabilities.registerCapability<SuitPermissionApi>(object : SuitPermissionApi {
             override fun areCombatAllies(actorUuid: UUID, targetUuid: UUID): Boolean =
                 SocialRuntime.iffResolver.resolve(actorUuid, targetUuid, IffContext.COMBAT_DAMAGE).friendlyFireBlocked

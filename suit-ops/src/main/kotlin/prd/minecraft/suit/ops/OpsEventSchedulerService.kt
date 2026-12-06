@@ -1,0 +1,442 @@
+package prd.minecraft.suit.ops
+
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import prd.minecraft.suit.core.authz.AuthzSubject
+import prd.minecraft.suit.core.authz.SuitAuthzEngine
+import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.persistence.EventEscrowBudgetPort
+import prd.minecraft.suit.core.persistence.EventQuestCampaignPort
+import prd.minecraft.suit.core.persistence.MothershipTreasuryPort
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
+import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.jdbcConnection
+import java.sql.Timestamp
+import java.time.Instant
+import java.util.UUID
+
+enum class EventHostTier {
+    SYSTEM_ADMIN,
+    COUNCIL,
+    KEY_FIGURE
+}
+
+enum class EventFundingSource {
+    PERSONAL_ESCROW,
+    TREASURY_ESCROW,
+    SYSTEM_FAUCET
+}
+
+enum class ScheduledEventStatus {
+    DRAFT,
+    SCHEDULED,
+    ANNOUNCED,
+    ACTIVE,
+    SETTLING,
+    CONCLUDED,
+    CANCELLED
+}
+
+data class ScheduledEventRecord(
+    val eventId: UUID,
+    val hostTier: EventHostTier,
+    val hostUuid: UUID,
+    val fundingSource: EventFundingSource,
+    val escrowedCoins: Long,
+    val refundedCoins: Long,
+    val status: ScheduledEventStatus,
+    val title: String,
+    val description: String,
+    val targetZoneId: UUID?,
+    val campaignMode: String?,
+    val startsAt: Instant,
+    val endsAt: Instant
+)
+
+/**
+ * 3-tier governance event scheduler with strict funding guardrails and crash-idempotent lifecycle recovery
+ * (`REQ-EVT-001 ~ 002`, `INV-EVT-001`).
+ */
+class OpsEventSchedulerService(
+    private val db: DatabaseHandle,
+    private val treasuryPort: MothershipTreasuryPort? = null,
+    private val campaignPort: EventQuestCampaignPort? = null,
+    private val circuitBreakers: OpsCircuitBreakerGate = OpsRuntime.circuitBreakers,
+    private val dailySystemFaucetCap: Long = 1_000_000L,
+    private val perEventSystemFaucetCap: Long = 250_000L
+) : EventEscrowBudgetPort {
+    private val lifecycleMutex = Mutex()
+
+    override suspend fun escrowedBudgetForEvent(eventId: UUID): Long? = db.readOnlyJdbc { conn ->
+        conn.prepareStatement(
+            """
+            SELECT escrowed_coins
+            FROM ops_scheduled_events
+            WHERE event_id = ? AND status NOT IN ('CONCLUDED', 'CANCELLED')
+            """.trimIndent()
+        ).use { st ->
+            st.setObject(1, eventId)
+            st.executeQuery().use { rs -> if (rs.next()) rs.getLong("escrowed_coins") else null }
+        }
+    }
+
+    suspend fun scheduleEvent(
+        hostUuid: UUID,
+        hostTier: EventHostTier,
+        title: String,
+        description: String,
+        escrowedCoins: Long,
+        startsAt: Instant,
+        endsAt: Instant,
+        targetZoneId: UUID? = null,
+        campaignMode: String? = null
+    ): OpsActionResult<ScheduledEventRecord> {
+        if (circuitBreakers.isTripped(OpsCircuitBreakerGate.GATE_EVENT_SCHEDULER)) {
+            return OpsActionResult.fail("이벤트 스케줄러가 긴급 동결(TRIPPED) 상태입니다.")
+        }
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty() || cleanTitle.length > 120) {
+            return OpsActionResult.fail("이벤트 제목은 1~120자여야 합니다.")
+        }
+        if (!endsAt.isAfter(startsAt)) {
+            return OpsActionResult.fail("종료 시각은 시작 시각보다 이후여야 합니다.")
+        }
+        if (escrowedCoins < 0L) {
+            return OpsActionResult.fail("보상 예치금은 0 이상이어야 합니다.")
+        }
+
+        // Strict 3-tier Zanzibar authorization check
+        val subj = AuthzSubject.user(hostUuid)
+        if (SuitAuthzEngine.check(subj, "server", "global", "banned")) {
+            return OpsActionResult.fail("제재 상태에서는 이벤트를 편성할 수 없습니다.")
+        }
+        val authorized = when (hostTier) {
+            EventHostTier.SYSTEM_ADMIN -> SuitAuthzEngine.check(subj, "server", "global", "staff_admin")
+            EventHostTier.COUNCIL -> SuitAuthzEngine.check(subj, "mothership", "main", "council_member")
+            EventHostTier.KEY_FIGURE -> SuitAuthzEngine.check(subj, "server", "global", "key_figure")
+        }
+        if (!authorized) {
+            return OpsActionResult.fail("${hostTier.name} 이벤트 편성 권한이 없습니다 (REQ-EVT-001).")
+        }
+
+        // KEY_FIGURE targeting a specific zone must hold zone#manage via Zanzibar ExternalRelationResolver
+        if (hostTier == EventHostTier.KEY_FIGURE && targetZoneId != null) {
+            if (!SuitAuthzEngine.check(subj, "zone", targetZoneId.toString(), "manage")) {
+                return OpsActionResult.fail("핵심인물 집결 구역 지정은 본인 관할 구역(zone#manage)만 가능합니다.")
+            }
+        }
+
+        val eventId = UUID.randomUUID()
+        val fundingSource = when (hostTier) {
+            EventHostTier.KEY_FIGURE -> EventFundingSource.PERSONAL_ESCROW
+            EventHostTier.COUNCIL -> EventFundingSource.TREASURY_ESCROW
+            EventHostTier.SYSTEM_ADMIN -> EventFundingSource.SYSTEM_FAUCET
+        }
+
+        if (fundingSource == EventFundingSource.TREASURY_ESCROW && escrowedCoins > 0L && treasuryPort == null) {
+            return OpsActionResult.fail("모선 국고 서비스(MothershipTreasuryPort)가 초기화되지 않았습니다.")
+        }
+
+        return db.dbQuery {
+            val jdbc = jdbcConnection()
+            SuitEconomyApi.ensureUserRow(jdbc, hostUuid)
+            SuitEconomyApi.lockUserForNoKeyUpdate(jdbc, hostUuid)
+
+            when (fundingSource) {
+                EventFundingSource.PERSONAL_ESCROW -> {
+                    if (escrowedCoins > 0L && SuitEconomyApi.tryDebitLocked(jdbc, hostUuid, escrowedCoins) == null) {
+                        return@dbQuery OpsActionResult.fail("핵심인물 개인 잔고가 부족해 100% 선에스크로 예치에 실패했습니다.")
+                    }
+                }
+                EventFundingSource.TREASURY_ESCROW -> {
+                    if (escrowedCoins > 0L) {
+                        val debited = treasuryPort!!.escrowForEventInConnection(
+                            jdbc, escrowedCoins, hostUuid, eventId, "council event: $cleanTitle"
+                        )
+                        if (!debited) {
+                            return@dbQuery OpsActionResult.fail("모선 국고 잔고가 부족합니다 (요청=${escrowedCoins}).")
+                        }
+                    }
+                }
+                EventFundingSource.SYSTEM_FAUCET -> {
+                    if (escrowedCoins > perEventSystemFaucetCap) {
+                        return@dbQuery OpsActionResult.fail("시스템 Faucet 건별 상한(${perEventSystemFaucetCap})을 초과했습니다.")
+                    }
+                    if (escrowedCoins > 0L) {
+                        // Serialize concurrent daily cap checks across transactions.
+                        jdbc.prepareStatement("SELECT pg_advisory_xact_lock(hashtext('ops_system_faucet_daily_cap'))").use { st ->
+                            st.executeQuery().use { }
+                        }
+                        val usedToday = jdbc.prepareStatement(
+                            "SELECT COALESCE(SUM(amount), 0) FROM ops_system_faucet_ledger WHERE created_at >= DATE_TRUNC('day', NOW())"
+                        ).use { st ->
+                            st.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+                        }
+                        if (Math.addExact(usedToday, escrowedCoins) > dailySystemFaucetCap) {
+                            return@dbQuery OpsActionResult.fail("시스템 Faucet 일일 상한(${dailySystemFaucetCap})을 초과했습니다.")
+                        }
+                    }
+                }
+            }
+
+            jdbc.prepareStatement(
+                """
+                INSERT INTO ops_scheduled_events (
+                    event_id, host_tier, host_uuid, funding_source, escrowed_coins, refunded_coins,
+                    status, title, description, target_zone_id, campaign_mode, starts_at, ends_at
+                ) VALUES (?, ?, ?, ?, ?, 0, 'SCHEDULED', ?, ?, ?, ?, ?, ?)
+                """.trimIndent()
+            ).use { st ->
+                st.setObject(1, eventId)
+                st.setString(2, hostTier.name)
+                st.setObject(3, hostUuid)
+                st.setString(4, fundingSource.name)
+                st.setLong(5, escrowedCoins)
+                st.setString(6, cleanTitle)
+                st.setString(7, description.take(2000))
+                st.setObject(8, targetZoneId)
+                st.setString(9, campaignMode)
+                st.setTimestamp(10, Timestamp.from(startsAt))
+                st.setTimestamp(11, Timestamp.from(endsAt))
+                st.executeUpdate()
+            }
+
+            if (fundingSource == EventFundingSource.SYSTEM_FAUCET && escrowedCoins > 0L) {
+                jdbc.prepareStatement(
+                    "INSERT INTO ops_system_faucet_ledger (event_id, actor_uuid, amount, reason) VALUES (?, ?, ?, ?)"
+                ).use { st ->
+                    st.setObject(1, eventId)
+                    st.setObject(2, hostUuid)
+                    st.setLong(3, escrowedCoins)
+                    st.setString(4, "scheduled event: $cleanTitle")
+                    st.executeUpdate()
+                }
+            }
+
+            OpsActionResult.ok(
+                "이벤트 '$cleanTitle'이(가) 예약되었습니다.",
+                ScheduledEventRecord(
+                    eventId = eventId,
+                    hostTier = hostTier,
+                    hostUuid = hostUuid,
+                    fundingSource = fundingSource,
+                    escrowedCoins = escrowedCoins,
+                    refundedCoins = 0L,
+                    status = ScheduledEventStatus.SCHEDULED,
+                    title = cleanTitle,
+                    description = description,
+                    targetZoneId = targetZoneId,
+                    campaignMode = campaignMode,
+                    startsAt = startsAt,
+                    endsAt = endsAt
+                )
+            )
+        }
+    }
+
+    /**
+     * Cancels a not-yet-started event and refunds 100% of escrowed principal back to the origin account (`INV-EVT-001`).
+     */
+    suspend fun cancelEvent(actorUuid: UUID, eventId: UUID, reason: String): OpsActionResult<Long> {
+        data class RefundOrder(val funding: EventFundingSource, val amount: Long)
+        val outcome = db.dbQuery {
+            val jdbc = jdbcConnection()
+            // Read host first to lock user before ops_scheduled_events (global lock DAG)
+            val preHost = jdbc.prepareStatement(
+                "SELECT host_uuid FROM ops_scheduled_events WHERE event_id = ?"
+            ).use { st ->
+                st.setObject(1, eventId)
+                st.executeQuery().use { rs -> if (rs.next()) rs.getObject("host_uuid", UUID::class.java) else null }
+            } ?: return@dbQuery OpsActionResult.fail<RefundOrder>("이벤트를 찾을 수 없습니다.")
+
+            val isAdmin = SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin")
+            if (actorUuid != preHost && !isAdmin) {
+                return@dbQuery OpsActionResult.fail<RefundOrder>("이벤트 주최자 또는 staff_admin만 취소할 수 있습니다.")
+            }
+
+            SuitEconomyApi.lockUserForNoKeyUpdate(jdbc, preHost)
+
+            val locked = jdbc.prepareStatement(
+                "SELECT status, funding_source, escrowed_coins, refunded_coins FROM ops_scheduled_events WHERE event_id = ? FOR UPDATE"
+            ).use { st ->
+                st.setObject(1, eventId)
+                st.executeQuery().use { rs ->
+                    if (!rs.next()) null else Triple(
+                        ScheduledEventStatus.valueOf(rs.getString("status")),
+                        EventFundingSource.valueOf(rs.getString("funding_source")),
+                        rs.getLong("escrowed_coins") - rs.getLong("refunded_coins")
+                    )
+                }
+            } ?: return@dbQuery OpsActionResult.fail<RefundOrder>("이벤트를 찾을 수 없습니다.")
+
+            val (status, funding, remaining) = locked
+            if (status !in setOf(ScheduledEventStatus.DRAFT, ScheduledEventStatus.SCHEDULED, ScheduledEventStatus.ANNOUNCED)) {
+                return@dbQuery OpsActionResult.fail<RefundOrder>("이미 시작되었거나 종료된 이벤트는 취소할 수 없습니다 ($status).")
+            }
+
+            if (funding == EventFundingSource.PERSONAL_ESCROW && remaining > 0L) {
+                SuitEconomyApi.creditLocked(jdbc, preHost, remaining)
+            } else if (funding == EventFundingSource.TREASURY_ESCROW && remaining > 0L) {
+                val port = treasuryPort
+                    ?: return@dbQuery OpsActionResult.fail<RefundOrder>("모선 국고 서비스가 초기화되지 않아 환불할 수 없습니다.")
+                port.refundFromEventInConnection(jdbc, remaining, eventId, "event cancelled: $reason")
+            }
+            jdbc.prepareStatement(
+                "UPDATE ops_scheduled_events SET status = 'CANCELLED', refunded_coins = escrowed_coins, updated_at = NOW() WHERE event_id = ?"
+            ).use { st ->
+                st.setObject(1, eventId)
+                st.executeUpdate()
+            }
+            OpsActionResult.ok("이벤트를 취소하고 선에스크로 ${remaining} 코인을 환불 처리했습니다.", RefundOrder(funding, remaining))
+        }
+
+        return if (outcome.success) {
+            OpsActionResult.ok(outcome.message, outcome.data!!.amount)
+        } else {
+            OpsActionResult.fail(outcome.message)
+        }
+    }
+
+    /**
+     * Crash-idempotent lifecycle sweep (`SCHEDULED/ANNOUNCED -> ACTIVE -> SETTLING -> CONCLUDED`) (`REQ-EVT-002`).
+     * Picks up both newly ended `ACTIVE` events and previously interrupted `SETTLING` events.
+     */
+    suspend fun advanceLifecycle(now: Instant = Instant.now()): Pair<Int, Int> = lifecycleMutex.withLock {
+        val toActivate = db.dbQuery {
+            val jdbc = jdbcConnection()
+            jdbc.prepareStatement(
+                """
+                UPDATE ops_scheduled_events
+                SET status = 'ACTIVE', updated_at = NOW()
+                WHERE status IN ('SCHEDULED', 'ANNOUNCED') AND starts_at <= ?
+                RETURNING event_id
+                """.trimIndent()
+            ).use { st ->
+                st.setTimestamp(1, Timestamp.from(now))
+                st.executeQuery().use { rs ->
+                    buildList {
+                        while (rs.next()) add(rs.getObject("event_id", UUID::class.java))
+                    }
+                }
+            }
+        }
+        for (eid in toActivate) {
+            campaignPort?.activateEventCampaigns(eid)
+        }
+
+        data class EndingEvent(
+            val eventId: UUID,
+            val hostUuid: UUID,
+            val funding: EventFundingSource,
+            val escrowed: Long
+        )
+        val toSettle = db.dbQuery {
+            val jdbc = jdbcConnection()
+            val newlySettling = jdbc.prepareStatement(
+                """
+                UPDATE ops_scheduled_events
+                SET status = 'SETTLING', updated_at = NOW()
+                WHERE status = 'ACTIVE' AND ends_at <= ?
+                RETURNING event_id, host_uuid, funding_source, escrowed_coins
+                """.trimIndent()
+            ).use { st ->
+                st.setTimestamp(1, Timestamp.from(now))
+                st.executeQuery().use { rs ->
+                    buildList {
+                        while (rs.next()) {
+                            add(
+                                EndingEvent(
+                                    rs.getObject("event_id", UUID::class.java),
+                                    rs.getObject("host_uuid", UUID::class.java),
+                                    EventFundingSource.valueOf(rs.getString("funding_source")),
+                                    rs.getLong("escrowed_coins")
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            val alreadyIds = newlySettling.mapTo(HashSet()) { it.eventId }
+            val stuckSettling = jdbc.prepareStatement(
+                """
+                SELECT event_id, host_uuid, funding_source, escrowed_coins
+                FROM ops_scheduled_events
+                WHERE status = 'SETTLING'
+                ORDER BY ends_at ASC
+                """.trimIndent()
+            ).use { st ->
+                st.executeQuery().use { rs ->
+                    buildList {
+                        while (rs.next()) {
+                            val eid = rs.getObject("event_id", UUID::class.java)
+                            if (eid !in alreadyIds) {
+                                add(
+                                    EndingEvent(
+                                        eid,
+                                        rs.getObject("host_uuid", UUID::class.java),
+                                        EventFundingSource.valueOf(rs.getString("funding_source")),
+                                        rs.getLong("escrowed_coins")
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            newlySettling + stuckSettling
+        }
+
+        var concludedCount = 0
+        for (ev in toSettle) {
+            val summary = campaignPort?.settleEventCampaigns(ev.eventId)
+            val cumulativePaid = summary?.cumulativeEventPaidCoins ?: 0L
+            val expectedTotalRefund = (ev.escrowed - cumulativePaid).coerceIn(0L, ev.escrowed)
+
+            val concluded = db.dbQuery {
+                val jdbc = jdbcConnection()
+                if (ev.funding == EventFundingSource.PERSONAL_ESCROW) {
+                    SuitEconomyApi.lockUserForNoKeyUpdate(jdbc, ev.hostUuid)
+                }
+                val current = jdbc.prepareStatement(
+                    "SELECT status, refunded_coins FROM ops_scheduled_events WHERE event_id = ? FOR UPDATE"
+                ).use { st ->
+                    st.setObject(1, ev.eventId)
+                    st.executeQuery().use { rs ->
+                        if (!rs.next()) null else rs.getString("status") to rs.getLong("refunded_coins")
+                    }
+                } ?: return@dbQuery false
+
+                if (current.first != "SETTLING") return@dbQuery false
+                val deltaRefund = (expectedTotalRefund - current.second).coerceAtLeast(0L)
+                if (deltaRefund > 0L) {
+                    when (ev.funding) {
+                        EventFundingSource.PERSONAL_ESCROW -> {
+                            SuitEconomyApi.creditLocked(jdbc, ev.hostUuid, deltaRefund)
+                        }
+                        EventFundingSource.TREASURY_ESCROW -> {
+                            treasuryPort?.refundFromEventInConnection(
+                                jdbc, deltaRefund, ev.eventId, "campaign settlement remainder"
+                            )
+                        }
+                        EventFundingSource.SYSTEM_FAUCET -> Unit
+                    }
+                }
+                val finalRefunded = if (ev.funding == EventFundingSource.SYSTEM_FAUCET) {
+                    current.second
+                } else {
+                    (current.second + deltaRefund).coerceAtMost(ev.escrowed)
+                }
+                jdbc.prepareStatement(
+                    "UPDATE ops_scheduled_events SET status = 'CONCLUDED', refunded_coins = ?, updated_at = NOW() WHERE event_id = ?"
+                ).use { st ->
+                    st.setLong(1, finalRefunded)
+                    st.setObject(2, ev.eventId)
+                    st.executeUpdate()
+                }
+                true
+            }
+            if (concluded) concludedCount++
+        }
+        toActivate.size to concludedCount
+    }
+}

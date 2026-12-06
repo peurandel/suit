@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-ops",
+  "version": "${version}",
+  "name": "Suit Live Operations",
+  "description": "2-track judicial sanctions, 4-domain stale DELIVERING recovery, circuit breakers, read-only staff inspector/vanish, Prometheus exporter, and 3-tier event scheduler (ADR-021).",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": {
+    "suit:module": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.ops.OpsModuleBootstrap"
+      }
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}",
+    "suit-core": "*"
+  },
+  "suggests": {
+    "suit-economy": "*",
+    "suit-mothership": "*",
+    "suit-news-quest": "*",
+    "suit-storage": "*",
+    "suit-zone": "*",
+    "suit-research": "*",
+    "suit-exosuit": "*"
+  }
+}

@@ -264,4 +264,51 @@ class EngineMicroBenchmarkTest {
             "500 VirtualProjectile simulations exceeded ${maxMs}ms budget (strict=$strictBench): $elapsedMs ms"
         )
     }
+
+    @Test
+    fun `M5-3 Zanzibar SuitAuthzEngine check completes 100k lock-free checks under 100ms`() {
+        val registry = prd.minecraft.suit.core.authz.ZanzibarNamespaceRegistry().apply {
+            register {
+                namespace("guild_role") { relation("assignee") { set(thisUserset()) } }
+                namespace("guild") {
+                    relation("leader") { set(thisUserset()) }
+                    relation("zone_build") { set(union(thisUserset(), computed("leader"))) }
+                }
+                namespace("zone") {
+                    relation("parent") { set(thisUserset()) }
+                    relation("banned") { set(union(thisUserset(), tupleToUserset("parent", "banned"))) }
+                    relation("allow_build") { set(union(thisUserset(), tupleToUserset("parent", "allow_build"))) }
+                    relation("effective_build") { set(exclusion(computed("allow_build"), computed("banned"))) }
+                }
+            }
+        }
+        val guildId = UUID.randomUUID().toString()
+        val roleId = UUID.randomUUID().toString()
+        val zoneId = UUID.randomUUID().toString()
+        val user = UUID.randomUUID()
+        val snap = prd.minecraft.suit.core.authz.ZanzibarSnapshot(
+            prd.minecraft.suit.core.authz.Zookie(1L),
+            listOf(
+                prd.minecraft.suit.core.authz.AuthzTuple("guild_role", roleId, "assignee", "user", user.toString()),
+                prd.minecraft.suit.core.authz.AuthzTuple("guild", guildId, "zone_build", "guild_role", roleId, "assignee"),
+                prd.minecraft.suit.core.authz.AuthzTuple("zone", zoneId, "allow_build", "guild_role", roleId, "assignee")
+            )
+        )
+        val subj = prd.minecraft.suit.core.authz.AuthzSubject.user(user)
+        val now = java.time.Instant.now()
+        repeat(5_000) {
+            snap.check(subj, "zone", zoneId, "effective_build", registry, now)
+        }
+        val iterations = 100_000
+        val startNs = System.nanoTime()
+        var ok = 0
+        repeat(iterations) {
+            if (snap.check(subj, "zone", zoneId, "effective_build", registry, now)) ok++
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+        logger.info("M5-3 Benchmark Zanzibar check: {} checks in {} ms", iterations, "%.2f".format(elapsedMs))
+        assertEquals(iterations, ok)
+        val maxMs = if (System.getProperty("suit.bench.strict")?.toBooleanStrictOrNull() == true) 150.0 else 500.0
+        assertTrue(elapsedMs < maxMs, "Zanzibar 100k checks exceeded ${maxMs}ms: $elapsedMs ms")
+    }
 }

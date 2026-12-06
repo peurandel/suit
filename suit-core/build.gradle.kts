@@ -26,6 +26,7 @@ dependencies {
     val hikariVersion = providers.gradleProperty("hikari_version").get()
     val polymerVersion = providers.gradleProperty("polymer_version").get()
     val sguiVersion = providers.gradleProperty("sgui_version").get()
+    val fabricPermissionsApiVersion = providers.gradleProperty("fabric_permissions_api_version").get()
 
     // Core shared libraries exposed to all Service and Feature modules (ADR-017)
     api("org.jetbrains.exposed:exposed-core:$exposedVersion")
@@ -40,6 +41,7 @@ dependencies {
     api("com.zaxxer:HikariCP:$hikariVersion")
     api("eu.pb4:polymer-core:$polymerVersion")
     api("eu.pb4:sgui:$sguiVersion")
+    api("me.lucko:fabric-permissions-api:$fabricPermissionsApiVersion")
 
     // Bundle shared runtime dependencies via Fabric Jar-in-Jar inside suit-core so all
     // Service and Feature module JARs stay lean and independently deployable (ADR-017, C-03).
@@ -55,6 +57,7 @@ dependencies {
     include("com.zaxxer:HikariCP:$hikariVersion")
     include("eu.pb4:polymer-core:$polymerVersion")
     include("eu.pb4:sgui:$sguiVersion")
+    include("me.lucko:fabric-permissions-api:$fabricPermissionsApiVersion")
 }
 
 val verifyCoreJarInJar = tasks.register("verifyCoreJarInJar") {
@@ -82,7 +85,8 @@ val verifyCoreJarInJar = tasks.register("verifyCoreJarInJar") {
             "META-INF/jars/jackson-annotations-",
             "META-INF/jars/HikariCP-",
             "META-INF/jars/polymer-core-",
-            "META-INF/jars/sgui-"
+            "META-INF/jars/sgui-",
+            "META-INF/jars/fabric-permissions-api-"
         )
         val missing = requiredPrefixes.filter { prefix -> nestedJars.none { it.startsWith(prefix) } }
         if (missing.isNotEmpty()) {

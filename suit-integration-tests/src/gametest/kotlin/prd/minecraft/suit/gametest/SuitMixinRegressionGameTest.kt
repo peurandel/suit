@@ -141,6 +141,8 @@ class SuitMixinRegressionGameTest {
             "suit-mothership",
             "suit-research",
             "suit-news-quest",
+            "suit-ops",
+            "suit-discord",
             "suit-exosuit",
             "suit-guild-ships"
         )
