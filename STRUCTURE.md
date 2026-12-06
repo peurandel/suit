@@ -5,7 +5,7 @@
 
 ---
 
-## 1. 3계층 독립 Fabric JAR 모듈 DAG (`ADR-017 ~ ADR-020`, `2026-12-05` 12모듈 전수 감사 반영)
+## 1. 3계층 독립 Fabric JAR 모듈 DAG (`ADR-017 ~ ADR-021`, `2026-12-06` 반영)
 
 ```text
                        ┌─► :suit-economy
@@ -14,6 +14,7 @@
 :suit-core ────────────┼─► :suit-social ──► :suit-zone ──► :suit-combat ──► :suit-exosuit
   (7대 API+ResearchGate│                               ├──► :suit-vessel-core ──► :suit-mothership ──► :suit-research
    JiJ 12 JARs)        │                               └────────────────────────► :suit-guild-ships
+                       ├─► (M5-3 예정: :suit-core Zanzibar 단일 원장 + :suit-ops [운영/이벤트 스케줄러] + :suit-discord)
                        └─► (Phase 4 예정: :suit-industry, :suit-construction, :suit-robotics, :suit-planets)
 
 + 테스트 전용 크로스모듈 하네스: :suit-integration-tests (JAR 미배포, Headless GameTest 포함)
@@ -96,8 +97,8 @@ bash scripts/dev-headless-server.sh {status|gametest|verify|server}
 
 - **항상 먼저 읽기**: `.agent/memory/context.md` · `.agent/plans/roadmap.md` · `.agent/architecture.md`
 - **불변조건·검증**: `.agent/invariants.md` (53개 `INV-*` 추적표) · `.agent/testing.md`
-- **전수 감사 기준선**: `.agent/audit/2026-12-06-full-codebase-audit.md` (Must-Fix 10/10 해결 · Should-Fix `#11~#20` 대기) · `.agent/audit/2026-12-05-full-codebase-audit.md` (12모듈 69/69 해결) · `.agent/audit/2026-12-03-full-codebase-audit.md` (57/57 해결)
-- **활성 계획서**: `.agent/plans/platform_foundation_plan.md` · `.agent/plans/phase3a_redesign_plan.md`
-- **아키텍처·확장 기능 스펙 (`ADR-017 ~ ADR-020`)**: `.agent/specs/modular_jar_architecture_spec.md` · `.agent/specs/expansion_systems_spec.md` · `.agent/memory/decisions.md`
+- **전수 감사 기준선**: `.agent/audit/2026-12-06-full-codebase-audit.md` (`#1~#20` 전건 해결) · `.agent/audit/2026-12-05-full-codebase-audit.md` (12모듈 69/69 해결) · `.agent/audit/2026-12-03-full-codebase-audit.md` (57/57 해결)
+- **활성 계획서**: `.agent/plans/zanzibar_ops_events_discord_plan.md` · `.agent/plans/platform_foundation_plan.md` · `.agent/plans/phase3a_redesign_plan.md` · `.agent/plans/gui_redesign_plan.md`
+- **아키텍처·확장 기능 스펙 (`ADR-017 ~ ADR-021`)**: `.agent/specs/zanzibar_ops_events_discord_spec.md` · `.agent/specs/modular_jar_architecture_spec.md` · `.agent/specs/expansion_systems_spec.md` · `.agent/memory/decisions.md`
 - **Git 규칙**: `.agent/git/workflow.md` (`main`/`develop` 직접 커밋 금지)
 - **아카이브 (필요 시만)**: `.agent/history/phases.md` · `.agent/history/decisions_archive.md` · `.agent/history/plans/`
