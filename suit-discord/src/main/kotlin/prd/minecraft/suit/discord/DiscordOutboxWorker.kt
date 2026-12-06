@@ -39,23 +39,7 @@ class DiscordOutboxWorker(
         endpointPath: String,
         payloadJson: String = "{}",
         maxAttempts: Int = 5
-    ): Long = db.dbQuery {
-        val jdbc = jdbcConnection()
-        jdbc.prepareStatement(
-            """
-            INSERT INTO discord_outbox (route_bucket, http_method, endpoint_path, payload_json, status, max_attempts)
-            VALUES (?, ?, ?, ?, 'PENDING', ?)
-            RETURNING id
-            """.trimIndent()
-        ).use { st ->
-            st.setString(1, routeBucket.take(64))
-            st.setString(2, httpMethod.uppercase())
-            st.setString(3, endpointPath.take(255))
-            st.setString(4, payloadJson)
-            st.setInt(5, maxAttempts.coerceAtLeast(1))
-            st.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
-        }
-    }
+    ): Long = Companion.enqueue(db, routeBucket, httpMethod, endpointPath, payloadJson, maxAttempts)
 
     /**
      * Recovers rows stuck in `SENDING` across server crash/restart back to `PENDING`.
@@ -80,6 +64,7 @@ class DiscordOutboxWorker(
      * never send duplicate Discord requests (`INV-DSC-001`).
      */
     suspend fun drainBatch(batchSize: Int = 10, now: Instant = Instant.now()): OutboxDrainSummary {
+        routeBlockedUntil.entries.removeIf { !now.isBefore(it.value) }
         val claimed = db.dbQuery {
             val jdbc = jdbcConnection()
             val rows = jdbc.prepareStatement(
@@ -158,7 +143,8 @@ class DiscordOutboxWorker(
                 val nextAttempts = row.attemptCount + 1
                 val errorText = "HTTP ${resp.statusCode}: ${resp.body}".take(255)
                 if (resp.isRateLimited && resp.retryAfterSeconds != null) {
-                    val resumeAt = Instant.now().plusSeconds(resp.retryAfterSeconds)
+                    val clampedRetrySec = resp.retryAfterSeconds.coerceIn(1L, MAX_RETRY_AFTER_SECONDS)
+                    val resumeAt = Instant.now().plusSeconds(clampedRetrySec)
                     routeBlockedUntil[row.routeBucket] = resumeAt
                     if (nextAttempts >= row.maxAttempts) {
                         markDeadLetter(row.id, nextAttempts, errorText)
@@ -213,6 +199,38 @@ class DiscordOutboxWorker(
                 st.setString(2, error.take(255))
                 st.setLong(3, id)
                 st.executeUpdate()
+            }
+        }
+    }
+
+    companion object {
+        const val MAX_RETRY_AFTER_SECONDS: Long = 300L
+
+        /**
+         * Enqueues an outbound Discord REST request without allocating a [DiscordRestClient] or HTTP selector thread.
+         */
+        suspend fun enqueue(
+            db: DatabaseHandle,
+            routeBucket: String,
+            httpMethod: String,
+            endpointPath: String,
+            payloadJson: String = "{}",
+            maxAttempts: Int = 5
+        ): Long = db.dbQuery {
+            val jdbc = jdbcConnection()
+            jdbc.prepareStatement(
+                """
+                INSERT INTO discord_outbox (route_bucket, http_method, endpoint_path, payload_json, status, max_attempts)
+                VALUES (?, ?, ?, ?, 'PENDING', ?)
+                RETURNING id
+                """.trimIndent()
+            ).use { st ->
+                st.setString(1, routeBucket.take(64))
+                st.setString(2, httpMethod.uppercase())
+                st.setString(3, endpointPath.take(255))
+                st.setString(4, payloadJson)
+                st.setInt(5, maxAttempts.coerceAtLeast(1))
+                st.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
             }
         }
     }

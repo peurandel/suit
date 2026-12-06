@@ -1,5 +1,6 @@
 package prd.minecraft.suit.discord
 
+import com.fasterxml.jackson.databind.ObjectMapper
 import com.mojang.brigadier.CommandDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -52,15 +53,19 @@ object DiscordRuntime {
         val handle = DatabaseManager.handleOrNull() ?: return false
         val worker = DiscordOutboxWorker(handle, DiscordRestClient(token))
         val job = SuitCoreRuntime.ioScope.launch {
-            runCatching { worker.recoverStuckSending() }
+            var cycle = 0
             while (isActive && !SuitCoreRuntime.isShuttingDown) {
                 try {
+                    if (cycle % 30 == 0) {
+                        worker.recoverStuckSending()
+                    }
                     worker.drainBatch(10)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (ex: Exception) {
                     logger.warn("Discord outbox drain cycle error", ex)
                 }
+                cycle++
                 delay(2_000L)
             }
         }
@@ -156,6 +161,7 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
 
     override fun onInitialize(context: SuitModuleContext) {
         val alertChannelId = System.getenv("SUIT_DISCORD_STAFF_ALERT_CHANNEL_ID")?.trim()?.takeIf { it.isNotEmpty() }
+        val alertMapper = ObjectMapper()
         context.capabilities.registerCapability<StaleDeliveryAlertSink>(object : StaleDeliveryAlertSink {
             override suspend fun onStaleDeliveriesDetected(
                 domain: String,
@@ -164,11 +170,15 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
             ) {
                 val channel = alertChannelId ?: return
                 val handle = DatabaseManager.handleOrNull() ?: return
-                val outbox = DiscordOutboxWorker(handle, DiscordRestClient("unused-enqueue-only"))
-                val roleSync = DiscordRoleSyncService(handle, DiscordAccountLinkService(handle), outbox)
-                roleSync.enqueueChannelFeedMessage(
-                    channel,
-                    "[ALERT] Stale DELIVERING detected in `$domain` (>=${thresholdMinutes}m): ${entries.size} row(s)"
+                val payload = alertMapper.writeValueAsString(
+                    mapOf("content" to "[ALERT] Stale DELIVERING detected in `$domain` (>=${thresholdMinutes}m): ${entries.size} row(s)".take(1900))
+                )
+                DiscordOutboxWorker.enqueue(
+                    db = handle,
+                    routeBucket = "channel-msg:$channel",
+                    httpMethod = "POST",
+                    endpointPath = "/channels/$channel/messages",
+                    payloadJson = payload
                 )
             }
         })

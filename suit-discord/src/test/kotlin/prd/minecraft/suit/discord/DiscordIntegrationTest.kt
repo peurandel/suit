@@ -22,6 +22,7 @@ import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.core.persistence.StaleResolutionOutcome
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.DatabaseManager
 import java.net.InetSocketAddress
 import java.sql.DriverManager
 import java.time.Duration
@@ -140,14 +141,15 @@ class DiscordIntegrationTest {
 
             // 1. Issue OTP & complete 1:1 link
             val otp = linkSvc.issueOtpChallenge(adminUuid)
-            assertTrue(otp.success && otp.code != null)
-            assertTrue(linkSvc.completeLink(discordId, otp.code!!).first)
+            val otpCode = requireNotNull(otp.code)
+            assertTrue(otp.success)
+            assertTrue(linkSvc.completeLink(discordId, otpCode).first)
             // Reusing consumed OTP fails
-            assertFalse(linkSvc.completeLink("1111111", otp.code!!).first)
+            assertFalse(linkSvc.completeLink("1111111", otpCode).first)
             // Binding same Discord ID to second MC account fails (1:1 UNIQUE)
             val otp2 = linkSvc.issueOtpChallenge(otherUuid)
             assertTrue(otp2.success)
-            assertFalse(linkSvc.completeLink(discordId, otp2.code!!).first)
+            assertFalse(linkSvc.completeLink(discordId, requireNotNull(otp2.code)).first)
 
             // 2. Role mapping -> Zanzibar check -> outbox enqueue
             roleSync.upsertRoleMapping("server", "global", "staff_admin", "role_admin_1")
@@ -188,18 +190,27 @@ class DiscordIntegrationTest {
             assertTrue(okCmd.allowed, okCmd.message)
             assertTrue(circuitTripped)
 
-            // Revoke staff_admin -> refresh -> immediately rejected
-            val zRevoke = handle.dbQuery {
-                SuitAuthzEngine.writeTuplesInTx(
-                    this,
-                    listOf(TupleMutation.Delete(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(adminUuid))),
-                    null,
-                    "revoke admin"
+            // Revoke staff_admin directly in DB WITHOUT refreshing local snapshot cache!
+            // Audit #2: checkFresh must detect the newer DB zookie even with default minZookie and reject immediately.
+            DatabaseManager.publishHandle(handle, DatabaseConfig.fromTestEnv()!!)
+            try {
+                handle.dbQuery {
+                    SuitAuthzEngine.writeTuplesInTx(
+                        this,
+                        listOf(TupleMutation.Delete(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(adminUuid))),
+                        null,
+                        "revoke admin"
+                    )
+                }
+                val deniedAfterRevoke = dispatcher.dispatchOpsCommand(
+                    discordId,
+                    "circuit",
+                    mapOf("gate" to "BAZAAR_TRADING", "tripped" to "false")
                 )
+                assertFalse(deniedAfterRevoke.allowed, "Must reject immediately via DB-fresh Zookie even when local cache is stale")
+            } finally {
+                DatabaseManager.shutdown()
             }
-            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
-            val deniedAfterRevoke = dispatcher.dispatchOpsCommand(discordId, "circuit", mapOf("gate" to "BAZAAR_TRADING", "tripped" to "false"), minZookie = zRevoke)
-            assertFalse(deniedAfterRevoke.allowed, "Must reject immediately after Zanzibar revocation at >= zRevoke")
         }
     }
 }

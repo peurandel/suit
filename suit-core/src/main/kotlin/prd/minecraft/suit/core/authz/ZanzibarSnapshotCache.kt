@@ -6,7 +6,6 @@ import org.slf4j.LoggerFactory
 import prd.minecraft.suit.core.persistence.SuitMetricsRegistry
 import prd.minecraft.suit.database.DatabaseHandle
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -207,27 +206,25 @@ class ZanzibarSnapshotCache {
     private val logger = LoggerFactory.getLogger(ZanzibarSnapshotCache::class.java)
     private val ref = AtomicReference(ZanzibarSnapshot.EMPTY)
     private val refreshMutex = Mutex()
-    private val dirty = AtomicBoolean(false)
     private val requestedVersion = AtomicLong(0L)
     private val loadedVersion = AtomicLong(0L)
 
     fun snapshot(): ZanzibarSnapshot = ref.get()
 
-    fun isDirty(): Boolean = dirty.get()
+    fun isDirty(): Boolean = loadedVersion.get() < requestedVersion.get()
 
     fun markDirty() {
         requestedVersion.incrementAndGet()
-        dirty.set(true)
     }
 
     fun replaceForTest(tuples: List<AuthzTuple>, zookie: Zookie = Zookie(1L)) {
+        val v = requestedVersion.incrementAndGet()
         ref.set(ZanzibarSnapshot(zookie, tuples))
-        dirty.set(false)
+        loadedVersion.set(v)
     }
 
     fun clearForTest() {
         ref.set(ZanzibarSnapshot.EMPTY)
-        dirty.set(false)
         requestedVersion.set(0L)
         loadedVersion.set(0L)
     }
@@ -235,10 +232,11 @@ class ZanzibarSnapshotCache {
     suspend fun refreshFromDatabase(handle: DatabaseHandle): ZanzibarSnapshot {
         val targetVersion = requestedVersion.incrementAndGet()
         return refreshMutex.withLock {
-            if (loadedVersion.get() >= targetVersion && !dirty.get()) {
+            if (loadedVersion.get() >= targetVersion) {
                 return@withLock ref.get()
             }
-            val startNs = System.nanoTime()
+            // Capture version before DB read so concurrent markDirty() leaves loadedVersion < requestedVersion.
+            val versionAtStart = requestedVersion.get()
             val snapshot = handle.readOnlyJdbc { conn ->
                 val maxSeq = conn.prepareStatement("SELECT COALESCE(MAX(zookie_seq), 0) FROM authz_changelog").use { st ->
                     st.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
@@ -271,8 +269,7 @@ class ZanzibarSnapshotCache {
                 ZanzibarSnapshot(Zookie(maxSeq), tuples)
             }
             ref.set(snapshot)
-            dirty.set(false)
-            loadedVersion.set(targetVersion)
+            loadedVersion.set(versionAtStart)
             SuitMetricsRegistry.recordSnapshotRefresh("zanzibar")
             logger.debug("Zanzibar snapshot refreshed (zookie={})", snapshot.zookie.seq)
             snapshot
@@ -280,9 +277,7 @@ class ZanzibarSnapshotCache {
     }
 
     suspend fun reconcileIfDirty(handle: DatabaseHandle): ZanzibarSnapshot? {
-        if (!dirty.get()) return null
+        if (!isDirty()) return null
         return refreshFromDatabase(handle)
     }
-
-    private fun tuplesCount(snap: ZanzibarSnapshot): Long = snap.zookie.seq
 }

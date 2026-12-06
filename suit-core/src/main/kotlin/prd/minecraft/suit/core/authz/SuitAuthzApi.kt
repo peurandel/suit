@@ -2,6 +2,7 @@ package prd.minecraft.suit.core.authz
 
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.database.jdbcConnection
@@ -44,6 +45,15 @@ interface SuitAuthzApi {
         namespace: String,
         objectId: String,
         relation: String,
+        now: Instant = Instant.now()
+    ): Boolean
+
+    suspend fun checkFresh(
+        subject: AuthzSubject,
+        namespace: String,
+        objectId: String,
+        relation: String,
+        minZookie: Zookie = Zookie.ZERO,
         now: Instant = Instant.now()
     ): Boolean
 
@@ -172,11 +182,39 @@ object SuitAuthzEngine : SuitAuthzApi {
         now: Instant
     ): Boolean {
         var snap = snapshotCache.snapshot()
-        if (snap.zookie < minZookie) {
+        if (snap.zookie < minZookie || snapshotCache.isDirty()) {
             val handle = DatabaseManager.handleOrNull()
             if (handle != null) {
                 snap = snapshotCache.refreshFromDatabase(handle)
             }
+        }
+        return snap.check(subject, namespace, objectId, relation, registry, now)
+    }
+
+    override suspend fun checkFresh(
+        subject: AuthzSubject,
+        namespace: String,
+        objectId: String,
+        relation: String,
+        minZookie: Zookie,
+        now: Instant
+    ): Boolean {
+        val handle = DatabaseManager.handleOrNull()
+        val snap = if (handle != null) {
+            val latestSeq = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT COALESCE(MAX(zookie_seq), 0) FROM authz_changelog").use { st ->
+                    st.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+                }
+            }
+            val requiredSeq = maxOf(latestSeq, minZookie.seq)
+            val cur = snapshotCache.snapshot()
+            if (cur.zookie.seq < requiredSeq || snapshotCache.isDirty()) {
+                snapshotCache.refreshFromDatabase(handle)
+            } else {
+                cur
+            }
+        } else {
+            snapshotCache.snapshot()
         }
         return snap.check(subject, namespace, objectId, relation, registry, now)
     }
@@ -195,6 +233,9 @@ object SuitAuthzEngine : SuitAuthzApi {
         reason: String
     ): Zookie {
         if (mutations.isEmpty()) return currentZookie()
+        if (actorUuid != null) {
+            SuitEconomyApi.ensureUserRow(conn, actorUuid)
+        }
         val sorted = mutations.sortedWith(
             compareBy<TupleMutation>({ it.namespace }, { it.objectId }, { it.relation })
         )

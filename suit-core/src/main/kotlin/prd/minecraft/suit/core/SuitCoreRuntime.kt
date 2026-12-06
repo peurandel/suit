@@ -46,6 +46,7 @@ import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.database.SuitEnvironmentMode
 import prd.minecraft.suit.thread.ServerSessionGuard
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface SuitBootstrapOutcome {
     data object Ready : SuitBootstrapOutcome
@@ -62,6 +63,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
     override val requiredModules: List<String> = emptyList()
     override val migrationSpec: ModuleMigrationSpec = MIGRATION_SPEC
     override val failClosedInProdOnPreloadFailure: Boolean = true
+    private val authzReconcileInFlight = AtomicBoolean(false)
 
     override fun onInitialize(context: SuitModuleContext) {
         SuitAuthzEngine.registerCoreNamespaces()
@@ -83,8 +85,13 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
         if (SuitCoreRuntime.isShuttingDown) return
         if (!SuitAuthzEngine.snapshotCache.isDirty()) return
         val handle = DatabaseManager.handleOrNull() ?: return
+        if (!authzReconcileInFlight.compareAndSet(false, true)) return
         SuitCoreRuntime.ioScope.launch {
-            SuitAuthzEngine.snapshotCache.reconcileIfDirty(handle)
+            try {
+                SuitAuthzEngine.snapshotCache.reconcileIfDirty(handle)
+            } finally {
+                authzReconcileInFlight.set(false)
+            }
         }
     }
 

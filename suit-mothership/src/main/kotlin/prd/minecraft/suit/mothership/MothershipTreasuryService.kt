@@ -9,6 +9,7 @@ import prd.minecraft.suit.core.persistence.MothershipTreasuryPort
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.database.jdbcConnection
+import java.sql.Connection
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -52,16 +53,26 @@ class MothershipTreasuryService(
     ): Boolean {
         if (amount <= 0L) return true
         return db.dbQuery {
-            val jdbc = jdbcConnection()
-            SuitEconomyApi.ensureUserRow(jdbc, actorUuid)
-            val current = lockMainTreasury(jdbc)
-            if (current < amount) {
-                return@dbQuery false
-            }
-            val next = current - amount
-            updateTreasuryAndLedger(jdbc, -amount, next, "EVENT_ESCROW", eventId, actorUuid, reason)
-            true
+            escrowForEventInConnection(jdbcConnection(), amount, actorUuid, eventId, reason)
         }
+    }
+
+    override fun escrowForEventInConnection(
+        conn: Connection,
+        amount: Long,
+        actorUuid: UUID,
+        eventId: UUID,
+        reason: String
+    ): Boolean {
+        if (amount <= 0L) return true
+        SuitEconomyApi.ensureUserRow(conn, actorUuid)
+        val current = lockMainTreasury(conn)
+        if (current < amount) {
+            return false
+        }
+        val next = current - amount
+        updateTreasuryAndLedger(conn, -amount, next, "EVENT_ESCROW", eventId, actorUuid, reason)
+        return true
     }
 
     override suspend fun refundFromEvent(
@@ -71,12 +82,21 @@ class MothershipTreasuryService(
     ): Long {
         if (amount <= 0L) return balance()
         return db.dbQuery {
-            val jdbc = jdbcConnection()
-            val current = lockMainTreasury(jdbc)
-            val next = Math.addExact(current, amount)
-            updateTreasuryAndLedger(jdbc, amount, next, "EVENT_REFUND", eventId, null, reason)
-            next
+            refundFromEventInConnection(jdbcConnection(), amount, eventId, reason)
         }
+    }
+
+    override fun refundFromEventInConnection(
+        conn: Connection,
+        amount: Long,
+        eventId: UUID,
+        reason: String
+    ): Long {
+        val current = lockMainTreasury(conn)
+        if (amount <= 0L) return current
+        val next = Math.addExact(current, amount)
+        updateTreasuryAndLedger(conn, amount, next, "EVENT_REFUND", eventId, null, reason)
+        return next
     }
 
     /**
@@ -180,6 +200,12 @@ internal object LazyMothershipTreasuryPort : MothershipTreasuryPort {
     override suspend fun escrowForEvent(amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean =
         svc().escrowForEvent(amount, actorUuid, eventId, reason)
 
+    override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean =
+        svc().escrowForEventInConnection(conn, amount, actorUuid, eventId, reason)
+
     override suspend fun refundFromEvent(amount: Long, eventId: UUID, reason: String): Long =
         svc().refundFromEvent(amount, eventId, reason)
+
+    override fun refundFromEventInConnection(conn: Connection, amount: Long, eventId: UUID, reason: String): Long =
+        svc().refundFromEventInConnection(conn, amount, eventId, reason)
 }

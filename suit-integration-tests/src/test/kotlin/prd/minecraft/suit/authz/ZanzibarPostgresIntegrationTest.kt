@@ -15,6 +15,8 @@ import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.authz.TupleMutation
 import prd.minecraft.suit.social.GuildPermission
+import prd.minecraft.suit.social.PartyManager
+import prd.minecraft.suit.social.SocialIffResolver
 import prd.minecraft.suit.social.SocialModule
 import prd.minecraft.suit.social.SocialService
 import prd.minecraft.suit.social.SocialSnapshotCache
@@ -22,6 +24,7 @@ import prd.minecraft.suit.zone.AclEffect
 import prd.minecraft.suit.zone.ZoneAclSubjectType
 import prd.minecraft.suit.zone.ZoneBounds
 import prd.minecraft.suit.zone.ZonePermission
+import prd.minecraft.suit.zone.ZonePolicyEvaluator
 import prd.minecraft.suit.zone.ZoneProtectionModule
 import prd.minecraft.suit.zone.ZoneService
 import prd.minecraft.suit.zone.ZoneSnapshotCache
@@ -66,10 +69,11 @@ class ZanzibarPostgresIntegrationTest {
             val social = SocialService(handle, socialCache)
             val zoneCache = ZoneSnapshotCache()
             val zoneSvc = ZoneService(handle, zoneCache)
+            val zoneEvaluator = ZonePolicyEvaluator(zoneCache, SocialIffResolver(PartyManager(), socialCache))
 
             SuitAuthzEngine.registerCoreNamespaces()
             SocialModule.registerZanzibarNamespaces { socialCache.snapshot() }
-            ZoneProtectionModule.registerZanzibarNamespaces { zoneCache.snapshot() }
+            ZoneProtectionModule.registerZanzibarNamespaces({ zoneCache.snapshot() }, { zoneEvaluator })
             SuitAuthzEngine.validateSchemasFailClosed()
 
             val guildRes = social.createGuild(leader, "Aegis", "AEG")
@@ -111,6 +115,27 @@ class ZanzibarPostgresIntegrationTest {
             assertTrue(zoneRes.success, zoneRes.message)
             val zoneId = zoneRes.data!!.zoneId
 
+            // Audit #6: Guild owner (leader + ZONE_MANAGE officer) resolves zone#manage & zone#owner live
+            assertTrue(SuitAuthzEngine.check(AuthzSubject.user(leader), "zone", zoneId.toString(), "manage"))
+            assertTrue(SuitAuthzEngine.check(AuthzSubject.user(officer), "zone", zoneId.toString(), "manage"))
+            assertTrue(SuitAuthzEngine.check(AuthzSubject.user(leader), "zone", zoneId.toString(), "owner"))
+            assertFalse(SuitAuthzEngine.check(AuthzSubject.user(outsider), "zone", zoneId.toString(), "manage"))
+
+            assertTrue(
+                zoneSvc.setAcl(
+                    actorUuid = officer,
+                    isAdmin = false,
+                    zoneId = zoneId,
+                    subjectType = ZoneAclSubjectType.EVERYONE,
+                    subjectId = null,
+                    subjectSubId = null,
+                    permissionsMask = ZonePermission.maskOf(ZonePermission.ENTRY, ZonePermission.BUILD),
+                    effect = AclEffect.ALLOW
+                ).success
+            )
+            assertTrue(SuitAuthzEngine.check(AuthzSubject.user(outsider), "zone", zoneId.toString(), "build"))
+
+            // Audit #6: Explicit player DENY ACL overrides EVERYONE ALLOW in ExternalRelationResolver
             assertTrue(
                 zoneSvc.setAcl(
                     actorUuid = officer,
@@ -119,15 +144,16 @@ class ZanzibarPostgresIntegrationTest {
                     subjectType = ZoneAclSubjectType.PLAYER,
                     subjectId = outsider,
                     subjectSubId = null,
-                    permissionsMask = ZonePermission.maskOf(ZonePermission.ENTRY, ZonePermission.BUILD),
-                    effect = AclEffect.ALLOW
+                    permissionsMask = ZonePermission.maskOf(ZonePermission.BUILD),
+                    effect = AclEffect.DENY
                 ).success
             )
-            assertTrue(SuitAuthzEngine.check(AuthzSubject.user(outsider), "zone", zoneId.toString(), "build"))
-
-            // Banning outsider on zone immediately blocks zone#build via exclusion
-            assertTrue(zoneSvc.banPlayer(officer, false, zoneId, outsider, "trespass", Duration.ofMinutes(10)).success)
             assertFalse(SuitAuthzEngine.check(AuthzSubject.user(outsider), "zone", zoneId.toString(), "build"))
+            assertTrue(SuitAuthzEngine.check(AuthzSubject.user(outsider), "zone", zoneId.toString(), "entry"))
+
+            // Banning outsider on zone immediately blocks zone#entry via exclusion
+            assertTrue(zoneSvc.banPlayer(officer, false, zoneId, outsider, "trespass", Duration.ofMinutes(10)).success)
+            assertFalse(SuitAuthzEngine.check(AuthzSubject.user(outsider), "zone", zoneId.toString(), "entry"))
 
             // Global server:global#banned exclusion overrides guild#zone_manage without touching guild tables!
             handle.dbQuery {
@@ -187,6 +213,13 @@ class ZanzibarPostgresIntegrationTest {
             }.awaitAll()
 
             assertTrue(results.all { !it }, "All concurrent readers must observe revocation at >= z2")
+
+            // Audit #1: markDirty() sets requestedVersion > loadedVersion; reconcileIfDirty refreshes cleanly
+            SuitAuthzEngine.snapshotCache.markDirty()
+            assertTrue(SuitAuthzEngine.snapshotCache.isDirty())
+            val reconciled = SuitAuthzEngine.snapshotCache.reconcileIfDirty(handle)
+            assertTrue(reconciled != null && reconciled.zookie >= z2)
+            assertFalse(SuitAuthzEngine.snapshotCache.isDirty())
         }
     }
 }

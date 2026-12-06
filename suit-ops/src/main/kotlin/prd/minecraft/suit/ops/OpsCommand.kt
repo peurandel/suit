@@ -16,6 +16,7 @@ import prd.minecraft.suit.core.persistence.StaleDeliveryMonitor
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.database.UserRepository
+import prd.minecraft.suit.thread.ServerSessionGuard
 import java.time.Duration
 import java.util.UUID
 
@@ -162,7 +163,7 @@ object OpsCommand {
             return 0
         }
         val isConsole = source.player == null
-        val actorUuid = source.player?.uuid ?: UUID(0L, 0L)
+        val actorUuid: UUID? = source.player?.uuid
         SuitCoreRuntime.ioScope.launch {
             try {
                 val res = OpsRuntime.circuitBreakers.setGate(handle, actorUuid, gateKey, tripped, reason, isConsole)
@@ -202,7 +203,7 @@ object OpsCommand {
             return 0
         }
         val isConsole = source.player == null
-        val actorUuid = source.player?.uuid ?: UUID(0L, 0L)
+        val actorUuid: UUID? = source.player?.uuid
         val duration = if (durationMinutes > 0L) Duration.ofMinutes(durationMinutes) else null
         SuitCoreRuntime.ioScope.launch {
             try {
@@ -267,7 +268,7 @@ object OpsCommand {
             return 0
         }
         val isConsole = source.player == null
-        val actorUuid = source.player?.uuid ?: UUID(0L, 0L)
+        val actorUuid: UUID? = source.player?.uuid
         val minAge = StaleDeliveryMonitor.DEFAULT_STALE_THRESHOLD_MINUTES
         SuitCoreRuntime.ioScope.launch {
             try {
@@ -318,24 +319,33 @@ object OpsCommand {
             )
             return 1
         }
+        val callerPlayer = source.player
+        val targetUuid = target.uuid
         SuitCoreRuntime.ioScope.launch {
             try {
-                val balance = UserRepository(handle).findByUuid(target.uuid)?.balance
-                val activeSanctions = OpsSanctionService(handle).listActiveSanctions(target.uuid).size
-                source.server.execute {
-                    source.sendSuccess(
-                        {
-                            Component.literal(
-                                "[Ops Inspect] ${invSnap.playerName} | 잔고=${balance ?: 0} | 활성제재=$activeSanctions | 인벤=${invSnap.mainInventorySummary.size}칸"
-                            ).withStyle(ChatFormatting.AQUA)
-                        },
-                        false
-                    )
+                val balance = UserRepository(handle).findByUuid(targetUuid)?.balance
+                val activeSanctions = OpsSanctionService(handle).listActiveSanctions(targetUuid).size
+                val report = Component.literal(
+                    "[Ops Inspect] ${invSnap.playerName} | 잔고=${balance ?: 0} | 활성제재=$activeSanctions | 인벤=${invSnap.mainInventorySummary.size}칸"
+                ).withStyle(ChatFormatting.AQUA)
+                if (callerPlayer != null) {
+                    ServerSessionGuard.runOnValidatedPlayer(source.server, callerPlayer.uuid, callerPlayer) {
+                        callerPlayer.sendSystemMessage(report)
+                    }
+                } else {
+                    source.server.execute { source.sendSuccess({ report }, false) }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
-                source.server.execute { source.sendFailure(Component.literal("[Ops] 조회 오류: ${ex.message}")) }
+                val err = Component.literal("[Ops] 조회 오류: ${ex.message}")
+                if (callerPlayer != null) {
+                    ServerSessionGuard.runOnValidatedPlayer(source.server, callerPlayer.uuid, callerPlayer) {
+                        callerPlayer.sendSystemMessage(err)
+                    }
+                } else {
+                    source.server.execute { source.sendFailure(err) }
+                }
             }
         }
         return 1

@@ -1,6 +1,9 @@
 package prd.minecraft.suit.bazaar
 
 import prd.minecraft.suit.config.BazaarPricingConfig
+import prd.minecraft.suit.core.authz.AuthzSubject
+import prd.minecraft.suit.core.authz.SuitAuthzEngine
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.jdbcConnection
 import java.math.BigDecimal
@@ -16,6 +19,16 @@ internal class BazaarOrderMatchingService(
     private val clock: Clock,
     private val sqlSupport: BazaarSqlSupport
 ) {
+    private fun enforceTradingAllowed(actorUuid: UUID) {
+        if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_BAZAAR_TRADING)) {
+            val reason = OpsCircuitBreakerGate.reasonGlobal(OpsCircuitBreakerGate.GATE_BAZAAR_TRADING).orEmpty()
+            throw IllegalStateException("바자 거래가 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}")
+        }
+        if (SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "trade_frozen")) {
+            throw IllegalStateException("거래 동결(TRADE_FREEZE) 제재 상태에서는 바자 거래를 이용할 수 없습니다.")
+        }
+    }
+
     /**
      * Places an ACTIVE BUY limit order backed by locked coin escrow (INV-CONS-002, INV-CNC-002).
      * Returns null when the user has insufficient balance.
@@ -25,7 +38,9 @@ internal class BazaarOrderMatchingService(
         itemId: String,
         quantity: Int,
         unitPrice: Long
-    ): BazaarOrderRecord? = db.dbQuery {
+    ): BazaarOrderRecord? {
+        enforceTradingAllowed(ownerUuid)
+        return db.dbQuery {
         require(quantity > 0) { "quantity must be positive" }
         require(unitPrice > 0L) { "unitPrice must be positive" }
         val totalEscrow = Math.multiplyExact(quantity.toLong(), unitPrice)
@@ -44,6 +59,7 @@ internal class BazaarOrderMatchingService(
 
         sqlSupport.updateUserBalance(conn, ownerUuid, balance - totalEscrow)
         sqlSupport.insertOrder(conn, ownerUuid, itemId, OrderSide.BUY, unitPrice, quantity)
+        }
     }
 
     /**
@@ -57,7 +73,9 @@ internal class BazaarOrderMatchingService(
         quantity: Int,
         unitPrice: Long,
         idempotencyKey: UUID? = null
-    ): BazaarOrderRecord = db.dbQuery {
+    ): BazaarOrderRecord {
+        enforceTradingAllowed(ownerUuid)
+        return db.dbQuery {
         require(quantity > 0) { "quantity must be positive" }
         require(unitPrice > 0L) { "unitPrice must be positive" }
         // M-8: Prevent notional value Long overflow on future match/trade recording.
@@ -104,6 +122,7 @@ internal class BazaarOrderMatchingService(
             )
         }
         order
+        }
     }
 
     /**
@@ -116,7 +135,9 @@ internal class BazaarOrderMatchingService(
         itemId: String,
         requestedQuantity: Int,
         maxUnitPrice: Long? = null
-    ): InstantBuyResult = db.dbQuery {
+    ): InstantBuyResult {
+        enforceTradingAllowed(takerUuid)
+        return db.dbQuery {
         require(requestedQuantity > 0) { "requestedQuantity must be positive" }
         val conn = jdbcConnection()
         sqlSupport.requireActiveItem(conn, itemId)
@@ -256,6 +277,7 @@ internal class BazaarOrderMatchingService(
             trades = trades,
             deliveryReservation = deliveryReservation
         )
+        }
     }
 
     /**
@@ -268,7 +290,9 @@ internal class BazaarOrderMatchingService(
         requestedQuantity: Int,
         minUnitPrice: Long? = null,
         idempotencyKey: UUID? = null
-    ): InstantSellResult = db.dbQuery {
+    ): InstantSellResult {
+        enforceTradingAllowed(takerUuid)
+        return db.dbQuery {
         require(requestedQuantity > 0) { "requestedQuantity must be positive" }
         val conn = jdbcConnection()
         sqlSupport.requireActiveItem(conn, itemId)
@@ -417,6 +441,7 @@ internal class BazaarOrderMatchingService(
             trades = trades,
             returnReservation = returnReservation
         )
+        }
     }
 
     /**

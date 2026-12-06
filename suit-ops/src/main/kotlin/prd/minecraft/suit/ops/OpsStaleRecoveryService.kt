@@ -38,7 +38,7 @@ class OpsStaleRecoveryService(
 
     suspend fun resolveStaleDelivery(
         handle: DatabaseHandle,
-        actorUuid: UUID,
+        actorUuid: UUID?,
         domain: String,
         recordId: String,
         action: StaleResolutionAction,
@@ -46,7 +46,7 @@ class OpsStaleRecoveryService(
         minAgeMinutes: Long,
         bypassAuthCheckForConsole: Boolean = false
     ): StaleResolutionOutcome {
-        if (!bypassAuthCheckForConsole && !SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin")) {
+        if (!bypassAuthCheckForConsole && (actorUuid == null || !SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin"))) {
             return StaleResolutionOutcome(false, "Stale DELIVERING 수동 복구는 staff_admin 이상만 가능합니다 (INV-OPS-001).")
         }
         val reason = rawReason.trim()

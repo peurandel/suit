@@ -1,6 +1,7 @@
 package prd.minecraft.suit.exosuit
 
 import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.core.persistence.staleCutoffTimestamp
 import prd.minecraft.suit.database.DatabaseHandle
@@ -220,6 +221,13 @@ class SuitArmoryService(
         AssembledSuitReservation(suit = pair.first, reservation = requireNotNull(pair.second))
     }
 
+    private fun enforceArmoryCommitOpen() {
+        if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_ARMORY_COMMIT)) {
+            val reason = OpsCircuitBreakerGate.reasonGlobal(OpsCircuitBreakerGate.GATE_ARMORY_COMMIT).orEmpty()
+            throw IllegalStateException("아머리 커밋이 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}")
+        }
+    }
+
     private fun assembleSuitCoreInternal(
         conn: Connection,
         assemblerUuid: UUID,
@@ -228,6 +236,7 @@ class SuitArmoryService(
         reserveImmediately: Boolean,
         idempotencyKey: UUID?
     ): Pair<SuitRecord, SuitDeliveryReservation?>? {
+        enforceArmoryCommitOpen()
         val lockedCorePartId = conn.prepareStatement(
             """
             SELECT core_part_id
@@ -410,6 +419,7 @@ class SuitArmoryService(
         idempotencyKey: UUID?,
         expectedTuningCount: Int?
     ): SuitTuneWithDeliveryResult {
+        enforceArmoryCommitOpen()
         require(tuningFeeCoins >= 0L) { "tuningFeeCoins must be non-negative" }
 
         // M-12: Global lock DAG requires locking users (FOR NO KEY UPDATE) BEFORE suits (FOR UPDATE).

@@ -56,7 +56,7 @@ class OpsCircuitBreakerRegistry : OpsCircuitBreakerGate {
 
     suspend fun setGate(
         db: DatabaseHandle,
-        actorUuid: UUID,
+        actorUuid: UUID?,
         rawGateKey: String,
         tripped: Boolean,
         rawReason: String,
@@ -66,7 +66,7 @@ class OpsCircuitBreakerRegistry : OpsCircuitBreakerGate {
         if (gateKey !in OpsCircuitBreakerGate.ALL_GATES) {
             return OpsActionResult.fail("알 수 없는 서킷 브레이커 키: $gateKey (허용: ${OpsCircuitBreakerGate.ALL_GATES.joinToString()})")
         }
-        if (!bypassAuthCheckForConsole && !SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin")) {
+        if (!bypassAuthCheckForConsole && (actorUuid == null || !SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin"))) {
             return OpsActionResult.fail("서킷 브레이커 제어는 staff_admin 이상만 가능합니다 (INV-OPS-001).")
         }
         val reason = rawReason.trim().take(255)
@@ -76,7 +76,7 @@ class OpsCircuitBreakerRegistry : OpsCircuitBreakerGate {
 
         db.dbQuery {
             val jdbc = jdbcConnection()
-            SuitEconomyApi.ensureUserRow(jdbc, actorUuid)
+            if (actorUuid != null) SuitEconomyApi.ensureUserRow(jdbc, actorUuid)
             jdbc.prepareStatement(
                 """
                 INSERT INTO ops_circuit_breakers (gate_key, is_tripped, reason, updated_by, updated_at)

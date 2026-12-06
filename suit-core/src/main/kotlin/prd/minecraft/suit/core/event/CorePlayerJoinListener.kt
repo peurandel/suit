@@ -2,9 +2,12 @@ package prd.minecraft.suit.core.event
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import net.fabricmc.fabric.api.message.v1.ServerMessageEvents
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.network.chat.Component
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.authz.AuthzSubject
+import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.database.UserRepository
 import prd.minecraft.suit.thread.ServerSessionGuard
@@ -20,6 +23,12 @@ object CorePlayerJoinListener {
             val player = handler.player
             val playerUuid = player.uuid
             val username = player.name.string
+
+            if (SuitAuthzEngine.check(AuthzSubject.user(playerUuid), "server", "global", "banned")) {
+                SuitCoreRuntime.logger.info("Blocking join for sanctioned player {} ({}) via server:global#banned", username, playerUuid)
+                handler.disconnect(Component.literal("[Suit] 시스템 제재(SYSTEM_BAN)로 인해 서버 접속이 차단되었습니다."))
+                return@register
+            }
 
             val handle = DatabaseManager.handleOrNull()
             if (handle == null) {
@@ -68,6 +77,15 @@ object CorePlayerJoinListener {
         ServerPlayConnectionEvents.DISCONNECT.register { handler, server ->
             val player = handler.player
             SuitCoreRuntime.events.postSync(PlayerDisconnectedEvent(server, player, player.uuid))
+        }
+
+        ServerMessageEvents.ALLOW_CHAT_MESSAGE.register { _, sender, _ ->
+            if (SuitAuthzEngine.check(AuthzSubject.user(sender.uuid), "server", "global", "muted")) {
+                sender.sendSystemMessage(Component.literal("[Suit] 채팅 제한(CHAT_MUTE) 상태에서는 채팅을 보낼 수 없습니다."))
+                false
+            } else {
+                true
+            }
         }
 
         // L-4 / INV-MOD-001: Clear PvP combat tag on confirmed death in suit-core so suit-zone works without suit-exosuit.

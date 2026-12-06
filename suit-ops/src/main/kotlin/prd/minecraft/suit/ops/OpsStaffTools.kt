@@ -25,6 +25,7 @@ data class ReadOnlyPlayerSnapshot(
 object OpsStaffTools {
     private val vanishedStaff = ConcurrentHashMap.newKeySet<UUID>()
 
+    // shortcut: server-side combat/interaction blocking is wired, while entity/tablist packet hiding is deferred until client packet layer is added.
     fun toggleVanish(staffUuid: UUID, bypassAuthForConsole: Boolean = false): OpsActionResult<Boolean> {
         if (!bypassAuthForConsole && !SuitAuthzEngine.check(AuthzSubject.user(staffUuid), "server", "global", "staff_moderator")) {
             return OpsActionResult.fail("Vanish 모드는 staff_moderator 이상만 사용할 수 있습니다.")

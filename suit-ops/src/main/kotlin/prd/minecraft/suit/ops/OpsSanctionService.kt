@@ -35,7 +35,7 @@ class OpsSanctionService(
     }
 
     suspend fun issueSanction(
-        issuerUuid: UUID,
+        issuerUuid: UUID?,
         targetUuid: UUID,
         type: SanctionType,
         duration: Duration?,
@@ -50,12 +50,12 @@ class OpsSanctionService(
         if (duration != null && (duration.isZero || duration.isNegative)) {
             return OpsActionResult.fail("제재 기간은 양수여야 합니다.")
         }
-        if (!bypassAuthCheckForConsole && !canOperateTrack(issuerUuid, type.track)) {
+        if (!bypassAuthCheckForConsole && (issuerUuid == null || !canOperateTrack(issuerUuid, type.track))) {
             return OpsActionResult.fail(
                 "${type.track.name} 트랙 제재(${type.name})를 집행할 권한이 없습니다 (INV-OPS-001)."
             )
         }
-        if (issuerUuid == targetUuid && !bypassAuthCheckForConsole) {
+        if (issuerUuid != null && issuerUuid == targetUuid && !bypassAuthCheckForConsole) {
             return OpsActionResult.fail("자기 자신에게 제재를 부과할 수 없습니다.")
         }
 
@@ -63,7 +63,7 @@ class OpsSanctionService(
         val result = db.dbQuery {
             val jdbc = jdbcConnection()
             // Global lock DAG: users (canonical FOR NO KEY UPDATE) -> authz_relation_tuples -> ops_sanctions
-            val lockOrder = listOf(issuerUuid, targetUuid).distinct().sorted()
+            val lockOrder = listOfNotNull(issuerUuid, targetUuid).distinct().sorted()
             for (u in lockOrder) {
                 SuitEconomyApi.ensureUserRow(jdbc, u)
             }
@@ -138,7 +138,7 @@ class OpsSanctionService(
     }
 
     suspend fun revokeSanction(
-        actorUuid: UUID,
+        actorUuid: UUID?,
         sanctionId: UUID,
         rawReason: String,
         bypassAuthCheckForConsole: Boolean = false
@@ -165,13 +165,13 @@ class OpsSanctionService(
                 }
             } ?: return@dbQuery OpsActionResult.fail("제재 기록을 찾을 수 없습니다.")
 
-            if (!bypassAuthCheckForConsole && !canOperateTrack(actorUuid, pre.track)) {
+            if (!bypassAuthCheckForConsole && (actorUuid == null || !canOperateTrack(actorUuid, pre.track))) {
                 return@dbQuery OpsActionResult.fail(
                     "${pre.track.name} 트랙 제재를 해제할 권한이 없습니다 (INV-OPS-001)."
                 )
             }
 
-            val lockOrder = listOf(actorUuid, pre.targetUuid).distinct().sorted()
+            val lockOrder = listOfNotNull(actorUuid, pre.targetUuid).distinct().sorted()
             for (u in lockOrder) {
                 SuitEconomyApi.ensureUserRow(jdbc, u)
             }

@@ -6,6 +6,7 @@ import prd.minecraft.suit.core.persistence.SuitMetricsRegistry
 import prd.minecraft.suit.core.persistence.SuitMetricsSink
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
@@ -17,6 +18,7 @@ class PrometheusMetricsExporter(
 ) : SuitMetricsSink {
     private val logger = LoggerFactory.getLogger(PrometheusMetricsExporter::class.java)
     private val serverRef = AtomicReference<HttpServer?>(null)
+    private val executorRef = AtomicReference<ExecutorService?>(null)
 
     fun startIfConfigured(portEnv: String? = System.getenv("SUIT_METRICS_PORT")): Int? {
         val port = portEnv?.trim()?.toIntOrNull() ?: return null
@@ -41,12 +43,14 @@ class PrometheusMetricsExporter(
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }
         }
-        http.executor = Executors.newSingleThreadExecutor { r ->
+        val executor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "suit-ops-prometheus").apply { isDaemon = true }
         }
+        http.executor = executor
         http.start()
         val prev = serverRef.getAndSet(http)
         prev?.stop(0)
+        executorRef.getAndSet(executor)?.shutdownNow()
         val boundPort = http.address.port
         logger.info("Suit Prometheus metrics exporter listening on http://127.0.0.1:{}/metrics", boundPort)
         return boundPort
@@ -54,6 +58,7 @@ class PrometheusMetricsExporter(
 
     fun stop() {
         serverRef.getAndSet(null)?.stop(0)
+        executorRef.getAndSet(null)?.shutdownNow()
     }
 
     fun renderMetricsText(): String {

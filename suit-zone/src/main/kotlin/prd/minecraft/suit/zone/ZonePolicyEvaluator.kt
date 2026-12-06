@@ -1139,7 +1139,7 @@ class ZonePolicyEvaluator(
         return resolveFlag(zone, ZoneFlag.PVP_DAMAGE, snapshot)
     }
 
-    private fun isBannedInHierarchy(
+    internal fun isBannedInHierarchy(
         userUuid: UUID,
         zone: ZoneRecord,
         snapshot: ZoneSnapshot,
@@ -1414,6 +1414,10 @@ class ZonePolicyEvaluator(
         }
         return false
     }
+
+    internal fun isZoneOwner(userUuid: UUID, zone: ZoneRecord): Boolean =
+        zone.ownerUserUuid == userUuid ||
+            (zone.ownerGuildId != null && iffResolver.hasGuildPermission(userUuid, zone.ownerGuildId, GuildPermission.ZONE_MANAGE))
 
     private fun matchesGuildRole(actorUuid: UUID, guildId: UUID, roleId: UUID): Boolean =
         iffResolver.hasGuildRole(actorUuid, guildId, roleId)

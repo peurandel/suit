@@ -1,6 +1,7 @@
 package prd.minecraft.suit.newsquest
 
 import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.fetchDbNow
 import prd.minecraft.suit.database.isPostgresUniqueViolation
@@ -46,6 +47,9 @@ class QuestContractService(private val db: DatabaseHandle) {
         idempotencyKey: UUID? = null,
         nowOverride: Instant? = null
     ): QuestActionResult<QuestContractRecord> {
+        if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_QUEST_PUBLISH)) {
+            return QuestActionResult.fail("퀘스트 계약 발행이 긴급 동결(TRIPPED) 상태입니다.")
+        }
         if (issuerType != QuestIssuerType.PLAYER && issuerType != QuestIssuerType.GUILD) {
             return QuestActionResult.fail("유저/길드 계약 발행에는 PLAYER 또는 GUILD 주체만 허용됩니다.")
         }

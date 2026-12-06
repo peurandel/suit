@@ -1,6 +1,7 @@
 package prd.minecraft.suit.vessel
 
 import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.fetchDbNow
 import prd.minecraft.suit.database.jdbcConnection
@@ -171,6 +172,9 @@ class VesselService(private val db: DatabaseHandle) {
         nowOverride: Instant? = null,
         isAuthorized: Boolean = false
     ): VesselActionResult<VesselWarpResult> {
+        if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_VESSEL_WARP)) {
+            return VesselActionResult.fail("함선 워프가 긴급 동결(TRIPPED) 상태입니다.")
+        }
         if (cooldown.isNegative) return VesselActionResult.fail("워프 쿨다운은 0 이상이어야 합니다.")
         if (waveTtl.isNegative || waveTtl.isZero) return VesselActionResult.fail("워프 잔향 TTL은 0보다 커야 합니다.")
         if (destination.dimensionId.isBlank() || destination.dimensionId.length > 128 ||

@@ -113,6 +113,18 @@ class OpsPostgresIntegrationTest {
             // 4. Ticket linked to sanction
             val ticket = svc.createTicket(targetUuid, TicketType.APPEAL, "Appeal exile", relatedSanctionId = civicRes.data!!.sanctionId)
             assertTrue(ticket.success, ticket.message)
+
+            // 5. Audit #8: Console sanction uses nullable issuerUuid and never inserts phantom UUID(0, 0) into users
+            val consoleBan = svc.issueSanction(null, targetUuid, SanctionType.CHAT_MUTE, Duration.ofMinutes(15), "console mute", bypassAuthCheckForConsole = true)
+            assertTrue(consoleBan.success, consoleBan.message)
+            assertEquals(null, consoleBan.data!!.issuerUuid)
+            val zeroUuidCount = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT COUNT(*) FROM users WHERE uuid = ?").use { st ->
+                    st.setObject(1, UUID(0L, 0L))
+                    st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+                }
+            }
+            assertEquals(0, zeroUuidCount, "Console sanction must never pollute users with phantom zero UUID")
         }
     }
 

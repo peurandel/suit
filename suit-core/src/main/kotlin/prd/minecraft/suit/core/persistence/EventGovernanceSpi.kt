@@ -1,5 +1,6 @@
 package prd.minecraft.suit.core.persistence
 
+import java.sql.Connection
 import java.util.UUID
 
 /**
@@ -23,18 +24,42 @@ interface MothershipTreasuryPort {
         reason: String
     ): Boolean
 
+    fun escrowForEventInConnection(
+        conn: Connection,
+        amount: Long,
+        actorUuid: UUID,
+        eventId: UUID,
+        reason: String
+    ): Boolean
+
     suspend fun refundFromEvent(
+        amount: Long,
+        eventId: UUID,
+        reason: String
+    ): Long
+
+    fun refundFromEventInConnection(
+        conn: Connection,
         amount: Long,
         eventId: UUID,
         reason: String
     ): Long
 }
 
+/**
+ * Cross-module SPI implemented by `:suit-ops` so `:suit-news-quest` validates campaign escrow
+ * against the parent event's real reserved budget (`INV-CONS-001`, `INV-EVT-001`).
+ */
+interface EventEscrowBudgetPort {
+    suspend fun escrowedBudgetForEvent(eventId: UUID): Long?
+}
+
 data class CampaignSettlementSummary(
     val eventId: UUID,
     val settledContracts: Int,
     val totalPaidCoins: Long,
-    val totalRefundCoins: Long
+    val totalRefundCoins: Long,
+    val cumulativeEventPaidCoins: Long = totalPaidCoins
 )
 
 /**

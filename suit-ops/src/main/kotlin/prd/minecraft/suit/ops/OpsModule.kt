@@ -1,8 +1,18 @@
 package prd.minecraft.suit.ops
 
 import com.mojang.brigadier.CommandDispatcher
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback
+import net.fabricmc.fabric.api.event.player.UseBlockCallback
+import net.fabricmc.fabric.api.event.player.UseEntityCallback
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.server.MinecraftServer
+import net.minecraft.world.InteractionResult
+import org.slf4j.LoggerFactory
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
@@ -11,7 +21,11 @@ import prd.minecraft.suit.core.module.ModuleMigrationSpec
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
+import prd.minecraft.suit.core.module.getCapability
 import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.EventEscrowBudgetPort
+import prd.minecraft.suit.core.persistence.EventQuestCampaignPort
+import prd.minecraft.suit.core.persistence.MothershipTreasuryPort
 import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.core.persistence.OpsControlPlanePort
 import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
@@ -23,6 +37,7 @@ import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 object OpsModule {
     const val MODULE_ID: String = "suit-ops"
@@ -47,12 +62,46 @@ object OpsModule {
 }
 
 object OpsRuntime {
+    private val logger = LoggerFactory.getLogger(OpsRuntime::class.java)
+    private val eventPollerJob = AtomicReference<Job?>(null)
     val circuitBreakers: OpsCircuitBreakerRegistry = OpsCircuitBreakerRegistry()
     val staleRecovery: OpsStaleRecoveryService = OpsStaleRecoveryService()
     val prometheusExporter: PrometheusMetricsExporter = PrometheusMetricsExporter(circuitBreakers)
 
     fun sanctionServiceOrNull(): OpsSanctionService? =
         DatabaseManager.handleOrNull()?.let { OpsSanctionService(it) }
+
+    fun eventSchedulerOrNull(): OpsEventSchedulerService? =
+        DatabaseManager.handleOrNull()?.let { handle ->
+            OpsEventSchedulerService(
+                db = handle,
+                treasuryPort = SuitCoreRuntime.capabilities.getCapability<MothershipTreasuryPort>(),
+                campaignPort = SuitCoreRuntime.capabilities.getCapability<EventQuestCampaignPort>(),
+                circuitBreakers = circuitBreakers
+            )
+        }
+
+    fun startEventSchedulerPoller(intervalMs: Long = 10_000L): Boolean {
+        val scheduler = eventSchedulerOrNull() ?: return false
+        val job = SuitCoreRuntime.ioScope.launch {
+            while (isActive && !SuitCoreRuntime.isShuttingDown) {
+                try {
+                    scheduler.advanceLifecycle()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (ex: Exception) {
+                    logger.warn("Ops event scheduler lifecycle sweep error", ex)
+                }
+                delay(intervalMs.coerceAtLeast(1_000L))
+            }
+        }
+        eventPollerJob.getAndSet(job)?.cancel()
+        return true
+    }
+
+    fun stopEventSchedulerPoller() {
+        eventPollerJob.getAndSet(null)?.cancel()
+    }
 
     val controlPlane: OpsControlPlanePort = object : OpsControlPlanePort {
         override suspend fun getHealthSummary(): Map<String, String> {
@@ -129,6 +178,7 @@ object OpsRuntime {
     }
 
     fun resetForShutdown() {
+        stopEventSchedulerPoller()
         prometheusExporter.stop()
         OpsStaffTools.clearAll()
         circuitBreakers.resetForTest()
@@ -147,8 +197,22 @@ class OpsModuleBootstrap : SuitModuleBootstrap {
         context.capabilities.registerCapability<OpsCircuitBreakerGate>(OpsRuntime.circuitBreakers)
         context.capabilities.registerCapability<OpsControlPlanePort>(OpsRuntime.controlPlane)
         context.capabilities.registerCapability<SuitMetricsSink>(OpsRuntime.prometheusExporter)
+        context.capabilities.registerCapability<EventEscrowBudgetPort>(object : EventEscrowBudgetPort {
+            override suspend fun escrowedBudgetForEvent(eventId: UUID): Long? =
+                OpsRuntime.eventSchedulerOrNull()?.escrowedBudgetForEvent(eventId)
+        })
         context.events.subscribeSync<PlayerDisconnectedEvent> { ev ->
             OpsStaffTools.clearOnDisconnect(ev.playerUuid)
+        }
+        // Block PvP/world mutations while a staff member is vanished (REQ-OPS-003).
+        AttackEntityCallback.EVENT.register { player, _, _, _, _ ->
+            if (OpsStaffTools.shouldBlockCombatOrInteraction(player.uuid)) InteractionResult.FAIL else InteractionResult.PASS
+        }
+        UseBlockCallback.EVENT.register { player, _, _, _ ->
+            if (OpsStaffTools.shouldBlockCombatOrInteraction(player.uuid)) InteractionResult.FAIL else InteractionResult.PASS
+        }
+        UseEntityCallback.EVENT.register { player, _, _, _, _ ->
+            if (OpsStaffTools.shouldBlockCombatOrInteraction(player.uuid)) InteractionResult.FAIL else InteractionResult.PASS
         }
     }
 
@@ -165,9 +229,11 @@ class OpsModuleBootstrap : SuitModuleBootstrap {
 
     override fun onServerStarted(server: MinecraftServer, context: SuitModuleContext) {
         OpsRuntime.prometheusExporter.startIfConfigured()
+        OpsRuntime.startEventSchedulerPoller()
     }
 
     override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {
+        OpsRuntime.stopEventSchedulerPoller()
         OpsRuntime.prometheusExporter.stop()
     }
 

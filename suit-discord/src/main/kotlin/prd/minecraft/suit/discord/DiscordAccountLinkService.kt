@@ -53,6 +53,13 @@ class DiscordAccountLinkService(
 
         val code = generateOtpCode()
         val expiresAt = now.plus(otpTtl)
+        // Opportunistically purge expired or already-consumed OTP rows.
+        jdbc.prepareStatement(
+            "DELETE FROM discord_link_challenges WHERE expires_at < ? OR consumed_at IS NOT NULL"
+        ).use { st ->
+            st.setTimestamp(1, Timestamp.from(now))
+            st.executeUpdate()
+        }
         jdbc.prepareStatement(
             "INSERT INTO discord_link_challenges (code, minecraft_uuid, created_at, expires_at) VALUES (?, ?, ?, ?)"
         ).use { st ->
@@ -75,6 +82,19 @@ class DiscordAccountLinkService(
             db.dbQuery {
                 val jdbc = jdbcConnection()
                 val now = jdbc.fetchDbNow()
+
+                // Read owner UUID unlocked first, then lock users -> discord_link_challenges -> discord_account_links (global lock DAG).
+                val preMcUuid = jdbc.prepareStatement(
+                    "SELECT minecraft_uuid FROM discord_link_challenges WHERE code = ?"
+                ).use { st ->
+                    st.setString(1, code)
+                    st.executeQuery().use { rs ->
+                        if (!rs.next()) null else rs.getObject("minecraft_uuid", UUID::class.java)
+                    }
+                } ?: return@dbQuery false to "존재하지 않는 인증 코드입니다."
+
+                SuitEconomyApi.ensureUserRow(jdbc, preMcUuid)
+                SuitEconomyApi.lockUserForNoKeyUpdate(jdbc, preMcUuid)
 
                 val challenge = jdbc.prepareStatement(
                     "SELECT minecraft_uuid, expires_at, consumed_at FROM discord_link_challenges WHERE code = ? FOR UPDATE"

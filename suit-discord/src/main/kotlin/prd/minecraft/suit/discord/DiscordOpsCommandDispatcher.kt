@@ -49,7 +49,7 @@ class DiscordOpsCommandDispatcher(
         discordUserId: String,
         subcommand: String,
         args: Map<String, String> = emptyMap(),
-        minZookie: Zookie = SuitAuthzEngine.currentZookie()
+        minZookie: Zookie = Zookie.ZERO
     ): DiscordCommandOutcome {
         val mcUuid = linkService.findMinecraftUuidByDiscordId(discordUserId)
             ?: return DiscordCommandOutcome(
@@ -63,12 +63,12 @@ class DiscordOpsCommandDispatcher(
             else -> return DiscordCommandOutcome(false, "지원하지 않는 /suitops 하위 명령입니다: $subcommand", mcUuid)
         }
 
-        val authorized = SuitAuthzEngine.checkAtLeast(
-            minZookie = minZookie,
+        val authorized = SuitAuthzEngine.checkFresh(
             subject = AuthzSubject.user(mcUuid),
             namespace = "server",
             objectId = "global",
-            relation = requiredRelation
+            relation = requiredRelation,
+            minZookie = minZookie
         )
         if (!authorized) {
             logger.warn(

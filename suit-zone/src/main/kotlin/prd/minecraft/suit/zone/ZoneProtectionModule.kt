@@ -13,6 +13,7 @@ import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.permission.SuitOwnershipApi
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.social.GuildPermission
 import prd.minecraft.suit.social.SocialModule
 import prd.minecraft.suit.zone.command.ZoneCommand
 import prd.minecraft.suit.zone.world.ZoneEnforcementController
@@ -45,7 +46,10 @@ object ZoneProtectionModule {
         )
     )
 
-    fun registerZanzibarNamespaces(snapshotProvider: () -> ZoneSnapshot = { ZoneRuntime.snapshotCache.snapshot() }) {
+    fun registerZanzibarNamespaces(
+        snapshotProvider: () -> ZoneSnapshot = { ZoneRuntime.snapshotCache.snapshot() },
+        evaluatorProvider: () -> ZonePolicyEvaluator = { ZoneRuntime.policyEvaluator }
+    ) {
         SuitAuthzEngine.registerSchema {
             namespace("zone") {
                 relation("banned") { set(thisUserset()) }
@@ -64,22 +68,20 @@ object ZoneProtectionModule {
             val zoneId = runCatching { UUID.fromString(objectId) }.getOrNull() ?: return@registerExternalResolver false
             val snap = snapshotProvider()
             val zone = snap.zonesById[zoneId] ?: return@registerExternalResolver false
+            val evaluator = evaluatorProvider()
             when (relation) {
-                "banned" -> snap.activeBan(zoneId, userUuid, now) != null
-                "owner" -> zone.ownerUserUuid == userUuid
+                "banned" -> evaluator.isBannedInHierarchy(userUuid, zone, snap, now) != null
+                "owner" -> evaluator.isZoneOwner(userUuid, zone)
                 else -> {
                     val perm = ZonePermission.entries.firstOrNull { it.name.equals(relation, ignoreCase = true) }
                         ?: return@registerExternalResolver false
-                    snap.leasesForZone(zoneId).any {
-                        it.tenantUuid == userUuid &&
-                            it.phaseAt(now) == LeasePhase.ACTIVE &&
-                            ZonePermission.hasPermission(it.permissionsMask, perm)
-                    } || snap.aclsByZone[zoneId].orEmpty().any {
-                        it.effect == AclEffect.ALLOW &&
-                            ZonePermission.hasPermission(it.permissionsMask, perm) &&
-                            (it.subjectType == ZoneAclSubjectType.EVERYONE ||
-                                (it.subjectType == ZoneAclSubjectType.PLAYER && it.subjectId == userUuid))
+                    val requiredGuildPerm = when (perm) {
+                        ZonePermission.ENTRY, ZonePermission.COMBAT_BYPASS -> null
+                        ZonePermission.BUILD, ZonePermission.ARMORY -> GuildPermission.ZONE_BUILD
+                        ZonePermission.CONTAINER, ZonePermission.INTERACT -> GuildPermission.ZONE_CONTAINER
+                        ZonePermission.MANAGE -> GuildPermission.ZONE_MANAGE
                     }
+                    evaluator.hasZonePermission(userUuid, zone, perm, requiredGuildPerm, snap, now)
                 }
             }
         }

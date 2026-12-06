@@ -1,8 +1,11 @@
 package prd.minecraft.suit.newsquest
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.module.getCapability
 import prd.minecraft.suit.core.persistence.CampaignSettlementSummary
+import prd.minecraft.suit.core.persistence.EventEscrowBudgetPort
 import prd.minecraft.suit.core.persistence.EventQuestCampaignPort
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
@@ -29,7 +32,10 @@ data class CampaignSettlementResult(
  * enforcing `sum(paid) + refunded == escrowed` (`news_quest V3`, `REQ-EVT-003`, `INV-EVT-001`).
  */
 class QuestCampaignService(
-    private val db: DatabaseHandle
+    private val db: DatabaseHandle,
+    private val budgetPortProvider: () -> EventEscrowBudgetPort? = {
+        SuitCoreRuntime.capabilities.getCapability<EventEscrowBudgetPort>()
+    }
 ) : EventQuestCampaignPort {
 
     private val mapper = ObjectMapper()
@@ -63,9 +69,33 @@ class QuestCampaignService(
             }
         }
 
+        val budgetPort = budgetPortProvider()
+            ?: throw IllegalStateException("EventEscrowBudgetPort is required to allocate event-backed campaign escrow (INV-CONS-001)")
+        val parentBudget = budgetPort.escrowedBudgetForEvent(parentEventId)
+            ?: throw IllegalStateException("Parent event $parentEventId not found or already closed")
+
         val rankJson = if (rankPayouts.isNotEmpty()) mapper.writeValueAsString(rankPayouts) else null
         return db.dbQuery {
             val jdbc = jdbcConnection()
+            jdbc.prepareStatement(
+                "SELECT pg_advisory_xact_lock(hashtext('quest_campaign_budget'), hashtext(?))"
+            ).use { st ->
+                st.setString(1, parentEventId.toString())
+                st.executeQuery().use { }
+            }
+            val alreadyAllocated = jdbc.prepareStatement(
+                """
+                SELECT COALESCE(SUM(escrowed_coins), 0)
+                FROM quest_contracts
+                WHERE parent_event_id = ? AND status NOT IN ('CANCELLED', 'EXPIRED')
+                """.trimIndent()
+            ).use { st ->
+                st.setObject(1, parentEventId)
+                st.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+            }
+            require(Math.addExact(alreadyAllocated, escrowedCoins) <= parentBudget) {
+                "Campaign escrow allocation (${alreadyAllocated + escrowedCoins}) exceeds parent event budget ($parentBudget) (INV-CONS-001)"
+            }
             if (issuerUuid != null) SuitEconomyApi.ensureUserRow(jdbc, issuerUuid)
             val contractId = UUID.randomUUID()
             jdbc.prepareStatement(
@@ -193,137 +223,163 @@ class QuestCampaignService(
      * Atomically settles a campaign contract, crediting verified winners under canonical `users FOR NO KEY UPDATE`
      * lock order and returning exact remainder (`escrowed - sum(paid)`) for origin refund (`INV-EVT-001`).
      */
-    suspend fun settleCampaign(contractId: UUID): CampaignSettlementResult = db.dbQuery {
-        val jdbc = jdbcConnection()
-
-        data class ContractRow(
-            val status: String,
-            val mode: CampaignMode,
-            val targetAmount: Long,
-            val remainingEscrow: Long,
-            val rankPayoutsJson: String?
-        )
-
-        // Lock contributors canonically BEFORE contract lock? Wait: we read contributor UUIDs first,
-        // then lock users canonically (FOR NO KEY UPDATE), then lock quest_contracts (FOR UPDATE) to preserve global lock DAG!
-        val candidateUsers = jdbc.prepareStatement(
-            "SELECT contributor_uuid FROM quest_campaign_contributions WHERE contract_id = ? AND settled = FALSE"
-        ).use { st ->
-            st.setObject(1, contractId)
-            st.executeQuery().use { rs ->
-                buildList {
-                    while (rs.next()) add(rs.getObject("contributor_uuid", UUID::class.java))
-                }
-            }
-        }.distinct().sorted()
-
-        if (candidateUsers.isNotEmpty()) {
-            SuitEconomyApi.lockUsersCanonical(jdbc, candidateUsers)
-        }
-
-        val row = jdbc.prepareStatement(
-            """
-            SELECT status, campaign_mode, target_amount, remaining_escrow_coins, rank_payouts_json
-            FROM quest_contracts WHERE contract_id = ? FOR UPDATE
-            """.trimIndent()
-        ).use { st ->
-            st.setObject(1, contractId)
-            st.executeQuery().use { rs ->
-                if (!rs.next()) error("Campaign contract not found: $contractId")
-                ContractRow(
-                    rs.getString("status"),
-                    CampaignMode.valueOf(rs.getString("campaign_mode")),
-                    rs.getLong("target_amount"),
-                    rs.getLong("remaining_escrow_coins"),
-                    rs.getString("rank_payouts_json")
-                )
-            }
-        }
-
-        if (row.remainingEscrow == 0L || row.status == "CANCELLED" || row.status == "EXPIRED") {
-            return@dbQuery CampaignSettlementResult(contractId, 0L, 0L, emptyMap())
-        }
-
-        val contributions = jdbc.prepareStatement(
-            """
-            SELECT contributor_uuid, contribution_amount
-            FROM quest_campaign_contributions
-            WHERE contract_id = ? AND settled = FALSE AND contribution_amount > 0
-            ORDER BY contribution_amount DESC, contributor_uuid ASC
-            """.trimIndent()
-        ).use { st ->
-            st.setObject(1, contractId)
-            st.executeQuery().use { rs ->
-                buildList {
-                    while (rs.next()) {
-                        add(rs.getObject("contributor_uuid", UUID::class.java) to rs.getLong("contribution_amount"))
-                    }
-                }
-            }
-        }
-
-        val payouts = LinkedHashMap<UUID, Long>()
-        when (row.mode) {
-            CampaignMode.GLOBAL_COOP, CampaignMode.PHASED_CAMPAIGN -> {
-                val totalContrib = contributions.fold(0L) { acc, (_, amt) -> acc + amt }
-                if (totalContrib > 0L) {
-                    val escrowedBi = BigInteger.valueOf(row.remainingEscrow)
-                    val totalBi = BigInteger.valueOf(totalContrib)
-                    for ((uid, amt) in contributions) {
-                        val share = escrowedBi.multiply(BigInteger.valueOf(amt)).divide(totalBi).toLong()
-                        if (share > 0L) payouts[uid] = share
-                    }
-                }
-            }
-            CampaignMode.COMPETITIVE_RANKED -> {
-                val rankTable: List<Long> = row.rankPayoutsJson?.let {
-                    mapper.readValue(it, Array<Long>::class.java).toList()
-                }.orEmpty()
-                for (i in contributions.indices) {
-                    if (i >= rankTable.size) break
-                    val prize = rankTable[i]
-                    if (prize > 0L) payouts[contributions[i].first] = prize
-                }
-            }
-            CampaignMode.INDIVIDUAL -> Unit
-        }
-
-        var totalPaid = 0L
-        for ((uid, prize) in payouts.entries.sortedBy { it.key }) {
-            SuitEconomyApi.creditLocked(jdbc, uid, prize)
+    suspend fun settleCampaign(contractId: UUID): CampaignSettlementResult {
+        // Phase 0: freeze OPEN/LOCKED_STAGE -> COMPLETED so no new contributor can enter while locking users.
+        db.dbQuery {
+            val jdbc = jdbcConnection()
             jdbc.prepareStatement(
                 """
-                UPDATE quest_campaign_contributions
-                SET payout_coins = ?, settled = TRUE, updated_at = NOW()
-                WHERE contract_id = ? AND contributor_uuid = ?
+                UPDATE quest_contracts
+                SET status = 'COMPLETED', updated_at = NOW()
+                WHERE contract_id = ? AND status IN ('OPEN', 'LOCKED_STAGE') AND remaining_escrow_coins > 0
                 """.trimIndent()
             ).use { st ->
-                st.setLong(1, prize)
-                st.setObject(2, contractId)
-                st.setObject(3, uid)
+                st.setObject(1, contractId)
                 st.executeUpdate()
             }
-            totalPaid = Math.addExact(totalPaid, prize)
-        }
-        // Mark zero-payout contributors settled as well
-        jdbc.prepareStatement(
-            "UPDATE quest_campaign_contributions SET settled = TRUE, updated_at = NOW() WHERE contract_id = ? AND settled = FALSE"
-        ).use { st ->
-            st.setObject(1, contractId)
-            st.executeUpdate()
         }
 
-        val refund = row.remainingEscrow - totalPaid
-        check(refund >= 0L) { "INV-EVT-001 violation: totalPaid ($totalPaid) exceeded escrow (${row.remainingEscrow})" }
+        // Phase 1: lock users canonically BEFORE quest_contracts (global lock DAG), retrying if any contributor slipped in.
+        repeat(3) {
+            val attemptResult: CampaignSettlementResult? = db.dbQuery {
+                val jdbc = jdbcConnection()
 
-        jdbc.prepareStatement(
-            "UPDATE quest_contracts SET remaining_escrow_coins = 0, status = 'COMPLETED', updated_at = NOW() WHERE contract_id = ?"
-        ).use { st ->
-            st.setObject(1, contractId)
-            st.executeUpdate()
+                data class ContractRow(
+                    val status: String,
+                    val mode: CampaignMode,
+                    val targetAmount: Long,
+                    val remainingEscrow: Long,
+                    val rankPayoutsJson: String?
+                )
+
+                val candidateUsers = jdbc.prepareStatement(
+                    "SELECT contributor_uuid FROM quest_campaign_contributions WHERE contract_id = ? AND settled = FALSE"
+                ).use { st ->
+                    st.setObject(1, contractId)
+                    st.executeQuery().use { rs ->
+                        buildList {
+                            while (rs.next()) add(rs.getObject("contributor_uuid", UUID::class.java))
+                        }
+                    }
+                }.distinct().sorted()
+
+                if (candidateUsers.isNotEmpty()) {
+                    SuitEconomyApi.lockUsersCanonical(jdbc, candidateUsers)
+                }
+
+                val row = jdbc.prepareStatement(
+                    """
+                    SELECT status, campaign_mode, target_amount, remaining_escrow_coins, rank_payouts_json
+                    FROM quest_contracts WHERE contract_id = ? FOR UPDATE
+                    """.trimIndent()
+                ).use { st ->
+                    st.setObject(1, contractId)
+                    st.executeQuery().use { rs ->
+                        if (!rs.next()) error("Campaign contract not found: $contractId")
+                        ContractRow(
+                            rs.getString("status"),
+                            CampaignMode.valueOf(rs.getString("campaign_mode")),
+                            rs.getLong("target_amount"),
+                            rs.getLong("remaining_escrow_coins"),
+                            rs.getString("rank_payouts_json")
+                        )
+                    }
+                }
+
+                if (row.remainingEscrow == 0L || row.status == "CANCELLED" || row.status == "EXPIRED") {
+                    return@dbQuery CampaignSettlementResult(contractId, 0L, 0L, emptyMap())
+                }
+
+                val contributions = jdbc.prepareStatement(
+                    """
+                    SELECT contributor_uuid, contribution_amount
+                    FROM quest_campaign_contributions
+                    WHERE contract_id = ? AND settled = FALSE AND contribution_amount > 0
+                    ORDER BY contribution_amount DESC, contributor_uuid ASC
+                    """.trimIndent()
+                ).use { st ->
+                    st.setObject(1, contractId)
+                    st.executeQuery().use { rs ->
+                        buildList {
+                            while (rs.next()) {
+                                add(rs.getObject("contributor_uuid", UUID::class.java) to rs.getLong("contribution_amount"))
+                            }
+                        }
+                    }
+                }
+
+                val lockedSet = candidateUsers.toHashSet()
+                if (contributions.any { it.first !in lockedSet }) {
+                    return@dbQuery null
+                }
+
+                val payouts = LinkedHashMap<UUID, Long>()
+                when (row.mode) {
+                    CampaignMode.GLOBAL_COOP, CampaignMode.PHASED_CAMPAIGN -> {
+                        val totalContrib = contributions.fold(0L) { acc, (_, amt) -> acc + amt }
+                        // Only disburse escrow when collective target is reached; otherwise 100% refunds to origin.
+                        if (totalContrib >= row.targetAmount && totalContrib > 0L) {
+                            val escrowedBi = BigInteger.valueOf(row.remainingEscrow)
+                            val totalBi = BigInteger.valueOf(totalContrib)
+                            for ((uid, amt) in contributions) {
+                                val share = escrowedBi.multiply(BigInteger.valueOf(amt)).divide(totalBi).toLong()
+                                if (share > 0L) payouts[uid] = share
+                            }
+                        }
+                    }
+                    CampaignMode.COMPETITIVE_RANKED -> {
+                        val rankTable: List<Long> = row.rankPayoutsJson?.let {
+                            mapper.readValue(it, Array<Long>::class.java).toList()
+                        }.orEmpty()
+                        for (i in contributions.indices) {
+                            if (i >= rankTable.size) break
+                            val prize = rankTable[i]
+                            if (prize > 0L) payouts[contributions[i].first] = prize
+                        }
+                    }
+                    CampaignMode.INDIVIDUAL -> Unit
+                }
+
+                var totalPaid = 0L
+                for ((uid, prize) in payouts.entries.sortedBy { it.key }) {
+                    SuitEconomyApi.creditLocked(jdbc, uid, prize)
+                    jdbc.prepareStatement(
+                        """
+                        UPDATE quest_campaign_contributions
+                        SET payout_coins = ?, settled = TRUE, updated_at = NOW()
+                        WHERE contract_id = ? AND contributor_uuid = ?
+                        """.trimIndent()
+                    ).use { st ->
+                        st.setLong(1, prize)
+                        st.setObject(2, contractId)
+                        st.setObject(3, uid)
+                        st.executeUpdate()
+                    }
+                    totalPaid = Math.addExact(totalPaid, prize)
+                }
+                // Mark zero-payout contributors settled as well
+                jdbc.prepareStatement(
+                    "UPDATE quest_campaign_contributions SET settled = TRUE, updated_at = NOW() WHERE contract_id = ? AND settled = FALSE"
+                ).use { st ->
+                    st.setObject(1, contractId)
+                    st.executeUpdate()
+                }
+
+                val refund = row.remainingEscrow - totalPaid
+                check(refund >= 0L) { "INV-EVT-001 violation: totalPaid ($totalPaid) exceeded escrow (${row.remainingEscrow})" }
+
+                jdbc.prepareStatement(
+                    "UPDATE quest_contracts SET remaining_escrow_coins = 0, status = 'COMPLETED', updated_at = NOW() WHERE contract_id = ?"
+                ).use { st ->
+                    st.setObject(1, contractId)
+                    st.executeUpdate()
+                }
+
+                CampaignSettlementResult(contractId, totalPaid, refund, payouts)
+            }
+            if (attemptResult != null) return attemptResult
         }
-
-        CampaignSettlementResult(contractId, totalPaid, refund, payouts)
+        error("Failed to settle campaign contract $contractId after concurrent contributor retries")
     }
 
     override suspend fun activateEventCampaigns(eventId: UUID): Int = db.dbQuery {
@@ -360,7 +416,20 @@ class QuestCampaignService(
             paid = Math.addExact(paid, res.totalPaidCoins)
             refunded = Math.addExact(refunded, res.refundCoins)
         }
-        return CampaignSettlementSummary(eventId, contractIds.size, paid, refunded)
+        val cumulativePaid = db.readOnlyJdbc { conn ->
+            conn.prepareStatement(
+                """
+                SELECT COALESCE(SUM(c.payout_coins), 0)
+                FROM quest_campaign_contributions c
+                JOIN quest_contracts q ON q.contract_id = c.contract_id
+                WHERE q.parent_event_id = ? AND c.settled = TRUE
+                """.trimIndent()
+            ).use { st ->
+                st.setObject(1, eventId)
+                st.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+            }
+        }
+        return CampaignSettlementSummary(eventId, contractIds.size, paid, refunded, cumulativePaid)
     }
 }
 

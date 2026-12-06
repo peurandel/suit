@@ -1,6 +1,6 @@
 # Suit Project Structure Map
 
-> 새 대화/에이전트 세션이 전체 트리를 헤매지 않고 **3계층 독립 Fabric JAR 12모듈 구조**·진입점·빌드/테스트 명령을 즉시 파악하기 위한 1장 요약 지도입니다.
+> 새 대화/에이전트 세션이 전체 트리를 헤매지 않고 **3계층 독립 Fabric JAR 14모듈 구조**·진입점·빌드/테스트 명령을 즉시 파악하기 위한 1장 요약 지도입니다.
 > 프로젝트 규칙 원본은 [AGENTS.md](AGENTS.md), 현재 활성 상태는 [.agent/memory/context.md](.agent/memory/context.md)를 참조합니다.
 
 ---
@@ -12,32 +12,35 @@
                        ├─► :suit-storage
                        ├─► :suit-news-quest
 :suit-core ────────────┼─► :suit-social ──► :suit-zone ──► :suit-combat ──► :suit-exosuit
-  (7대 API+ResearchGate│                               ├──► :suit-vessel-core ──► :suit-mothership ──► :suit-research
-   JiJ 12 JARs)        │                               └────────────────────────► :suit-guild-ships
-                       ├─► (M5-3 예정: :suit-core Zanzibar 단일 원장 + :suit-ops [운영/이벤트 스케줄러] + :suit-discord)
+  (7대 API+Zanzibar    │                               ├──► :suit-vessel-core ──► :suit-mothership ──► :suit-research
+   JiJ 13 JARs)        │                               └────────────────────────► :suit-guild-ships
+                       ├─► :suit-ops (운영 제어면·서킷브레이커·2트랙 제재·3계층 이벤트 스케줄러)
+                       ├─► :suit-discord (무의존 Java 25 Outbox·OTP 1:1 연동·Zookie 이중 검증)
                        └─► (Phase 4 예정: :suit-industry, :suit-construction, :suit-robotics, :suit-planets)
 
 + 테스트 전용 크로스모듈 하네스: :suit-integration-tests (JAR 미배포, Headless GameTest 포함)
 ```
 
-- **Zero Split Packages & Fabric 네이티브 독립 JAR**: 프로덕션 **12개 독립 JAR**(Core 1 + Service 9 + Feature 2)은 고유 `fabric.mod.json`(`entrypoints["suit:module"]`), `META-INF/services/prd.minecraft.suit.core.module.SuitModuleBootstrap`, 전용 패키지, 전용 Mixin JSON을 소유하며, `:suit-economy`/`:suit-storage`/`:suit-news-quest`와 `:suit-exosuit` 간 컴파일·런타임 의존성이 0건입니다(`INV-MOD-001`).
-- **모듈별 독립 Flyway 히스토리 (12도메인 · 24 마이그레이션 + 24 롤백)**: 각 DB 소유 모듈은 `db/migration/<domain>/` + `db/rollback/<domain>/` + 전용 `flyway_history_<domain>` 테이블을 독립 운영하며, 기존 레거시 `flyway_schema_history`(`V8.4`) DB는 `LegacyFlywayMigrationBridge`가 무손실 baseline 전환합니다(`INV-MOD-002`).
+- **Zero Split Packages & Fabric 네이티브 독립 JAR**: 프로덕션 **14개 독립 JAR**(Core 1 + Service 11 + Feature 2)은 고유 `fabric.mod.json`(`entrypoints["suit:module"]`), `META-INF/services/prd.minecraft.suit.core.module.SuitModuleBootstrap`, 전용 패키지, 전용 Mixin JSON을 소유하며, `:suit-economy`/`:suit-storage`/`:suit-news-quest`/`:suit-ops`/`:suit-discord`와 `:suit-exosuit` 간 컴파일·런타임 의존성이 0건입니다(`INV-MOD-001`).
+- **모듈별 독립 Flyway 히스토리 (14도메인 · 29 마이그레이션 + 29 롤백)**: 각 DB 소유 모듈은 `db/migration/<domain>/` + `db/rollback/<domain>/` + 전용 `flyway_history_<domain>` 테이블을 독립 운영하며, 기존 레거시 `flyway_schema_history`(`V8.4`) DB는 `LegacyFlywayMigrationBridge`가 무손실 baseline 전환합니다(`INV-MOD-002`).
 
 | 모듈 | 계층 | 상태 | 독립 Flyway (`flyway_history_*`) | Mixin | 핵심 파일 & 책임 |
 |---|---|---|---|---|---|
-| **`:suit-core`** | **Core** | 완료 | `core` `V1` (+rollback) | `suit-core.mixins.json` (`CoreCombatTagMixin` **1종**) | `SuitCoreRuntime`/`SuitCoreMod`, 7대 API + `ResearchGate`/`SuitResearchApi` + `SuitMetricsRegistry`/`StaleDeliveryAlertSink`, `SuitJdbcSupport`, `SuitEconomyApi`, `DynamicParameterRegistry`, `InventoryDelivery`, `CombatTagTracker`, `ServerSessionGuard`, `/balance`, `/suitcore config`, **JiJ 12 JAR 번들** |
+| **`:suit-core`** | **Core** | 완료 | `core` `V1~V2` (+rollback) | `suit-core.mixins.json` (`CoreCombatTagMixin` **1종**) | `SuitCoreRuntime`/`SuitCoreMod`, 7대 API + `SuitAuthzApi`/`SuitAuthzEngine`(Zanzibar · `FabricPermissionsBridge` · `/suitcore perm`) + `ResearchGate`/`SuitResearchApi` + `OpsCoreSpi`/`EventGovernanceSpi` + `SuitMetricsRegistry`, `SuitJdbcSupport`, `SuitEconomyApi`, `DynamicParameterRegistry`, `InventoryDelivery`, `CombatTagTracker`, `ServerSessionGuard`, `/balance`, `/suitcore config`, **JiJ 13 JAR 번들** |
 | **`:suit-social`** | **Service** | 완료 | `social` `V1~V3` (+rollback) | 없음 | `SocialModuleBootstrap`(자체 dirty snapshot 복구), `SocialModels`, `PartyManager`, `SocialSnapshotCache`, `SocialIffResolver`, `SocialService`(+4종 분리), `SocialRuntime` |
 | **`:suit-zone`** | **Service** | 완료 | `zone` `V1~V2` (+rollback) | `suit-zone.mixins.json` (`Zone*Mixin` **20종**) | `ZoneModuleBootstrap`, `ZoneModels`, `ZoneGeometry`, `ZoneShieldEvaluator`, `ZoneShieldCombatEngine`, `ZoneSnapshotCache`, `ZonePolicyEvaluator`, `ZoneService`(+4종 분리), `ZoneEnforcementController`(+`ZoneBoundaryGuard`/`ZoneEnforcementTicker`), `/zone` |
 | **`:suit-combat`** | **Service** | 완료 | `combat` `V1` (+rollback) | `suit-combat.mixins.json` (`CombatBallisticIframeMixin` **1종**) | `CombatModuleBootstrap`, `CombatDefinitionRegistry`, `VirtualProjectileEngine`, `WeaponStateMachine`, `LagCompensationBuffer`, `CombatResolutionPipeline`, `CombatFeelAdapter` (EULA SF 무장·탄약·5부착물·타깃 스코프 i-frame 우회 — `INV-CMB-001 ~ 005`) |
 | **`:suit-economy`** | **Service** | 완료 | `economy` `V1~V2` (+rollback) | 없음 | `EconomyModuleBootstrap`, `BazaarService`(+4종 분리), `BazaarCoordinator`, `BazaarItemResolver`, `BazaarReadGuard`, `LazyStorageFeeCalculator`, `ColdStartMarketMaker`(`INV-MM-001`), `/bazaar`, `sgui` |
 | **`:suit-storage`** | **Service** | 완료 | `storage` `V1~V3` (+rollback) | 없음 | `StorageModuleBootstrap`(`StaleDeliveryAuditor`), `StorageModels`, `StorageService`(2계층 Cargo 3단계 인출·행위자별 멱등키 `StorageDepositOutcome`·모선 개인 약탈 불가·제재 감사·길드 `BREACHED` 약탈 락), `ItemComponentStorageCodec`(깊이 1 & 64 KiB 가드 — `INV-STR-001 ~ 003`) |
 | **`:suit-vessel-core`** | **Service** | 완료 | `vessel` `V1` (+rollback) | 없음 | `VesselCoreBootstrap`, `VesselCoreModule`, `VesselService`(연료·워프·잔류 파동·오버플로 포화 — `INV-VSL-001`) |
-| **`:suit-mothership`** | **Service** | 완료 | `mothership` `V1~V2` (+rollback) | 없음 | `MothershipModuleBootstrap`, `MothershipSafezone`, `MothershipService`(1인 1표 의회·전역 락 DAG 조선소·구매자별 멱등키 — `INV-MSH-001`), `MothershipHubService` |
+| **`:suit-mothership`** | **Service** | 완료 | `mothership` `V1~V3` (+rollback) | 없음 | `MothershipModuleBootstrap`, `MothershipSafezone`, `MothershipService`(1인 1표 의회·전역 락 DAG 조선소·구매자별 멱등키 — `INV-MSH-001`), `MothershipTreasuryService`(공공 국고·의회 임명), `MothershipHubService` |
 | **`:suit-research`** | **Service** | 완료 | `research` `V1` (+rollback) | 없음 | `ResearchModuleBootstrap`(`ResearchGate` 구현), `ResearchModels`, `ResearchSnapshotCache`(단일비행 `Mutex`), `ResearchService`(Pacing Cap·멱등 영수증·단조 해금·영구 코스메틱 — `INV-RES-001`) |
-| **`:suit-news-quest`** | **Service** | 완료 | `news_quest` `V1~V2` (+rollback) | 없음 | `NewsQuestModuleBootstrap`, `QuestContractService`(100% 선에스크로·단일 정산·환불 보존·온보딩 NPC 3종 — `INV-QST-001`), `QuestVerificationEngine` |
+| **`:suit-news-quest`** | **Service** | 완료 | `news_quest` `V1~V3` (+rollback) | 없음 | `NewsQuestModuleBootstrap`, `QuestContractService`(100% 선에스크로·단일 정산·환불 보존·온보딩 NPC 3종 — `INV-QST-001`), `QuestCampaignService`(3대 캠페인 퀘스트), `QuestVerificationEngine` |
+| **`:suit-ops`** | **Service** | 완료 | `ops` `V1` (+rollback) | 없음 | `OpsModuleBootstrap`, `OpsSanctionService`(2트랙 제재+Zanzibar+티켓), `OpsCircuitBreakerRegistry`(6대 게이트), `OpsStaleRecoveryService`, `OpsStaffTools`, `OpsEventSchedulerService`(3계층 스케줄러·자동 폴러), `PrometheusMetricsExporter`, `/ops` |
+| **`:suit-discord`** | **Service** | 완료 | `discord` `V1` (+rollback) | 없음 | `DiscordModuleBootstrap`, `DiscordRestClient`(Java 25 무의존), `DiscordOutboxWorker`(`SKIP LOCKED`), `DiscordAccountLinkService`(5분 OTP 1:1), `DiscordRoleSyncService`, `DiscordOpsCommandDispatcher`(`MC UUID + DB-fresh Zookie`), `/discord` |
 | **`:suit-exosuit`** | **Feature** | 완료 | `exosuit` `V1~V4` (+rollback) | `suit-exosuit.mixins.json` (**5종**) | `ExosuitModuleBootstrap`, `SuitService`, `SuitArmoryService`, `ArmoryCommitCoordinator`, `SuitFlightController`+`SuitWornStateRegistry`, `SuitCombatModeController`, `SuitWeaponController`, `SuitUtilityController`, `SuitNanoparticleEngine`(`INV-NANO-001`), `SuitDockService`, `SuitDefenseMitigation`, `SuitDeathListener`, `SuitCarrierCodec`, `SuitCipherOperations`, `SuitArmoryGui`, `/suit` |
 | **`:suit-guild-ships`** | **Feature** | 완료 | `guild_ships` `V1~V2` (+rollback) | 없음 | `GuildShipsModuleBootstrap`(`failClosed`, `GuildDisbandGuard`, `ZoneRuntime.duelVerifier`), `GuildShipService`, `GuildShipDuelVerifier` |
-| **`:suit-integration-tests`** | **Test-Only** | 활성 | — (JAR 미배포) | — | 12모듈 크로스모듈 통합·동시성·락 DAG·보안 회귀 + `ModularJarArchitectureIntegrationTest` + `EngineMicroBenchmarkTest` + Headless GameTest(`SuitMixinRegressionGameTest`, **27종 Mixin** 전수 감사) |
+| **`:suit-integration-tests`** | **Test-Only** | 활성 | — (JAR 미배포) | — | 14모듈 크로스모듈 통합·동시성·락 DAG·보안 회귀 + `ModularJarArchitectureIntegrationTest` + `EngineMicroBenchmarkTest` + Headless GameTest(`SuitMixinRegressionGameTest`, **27종 Mixin** 전수 감사) |
 
 ---
 
@@ -54,7 +57,9 @@
 | `prd.minecraft.suit.vessel` | `:suit-vessel-core` | 공통 함선 코어·연료/워프/잔류 파동·가상 안전구역 브릿지 |
 | `prd.minecraft.suit.mothership` | `:suit-mothership` | 모선 안전구역·의회·조선소·공용 허브 마운트 |
 | `prd.minecraft.suit.research` | `:suit-research` | 모선 글로벌 연구 트리, Pacing Cap, 영구 코스메틱, `ResearchGate` 무잠금 스냅샷 |
-| `prd.minecraft.suit.newsquest` | `:suit-news-quest` | 계약 퀘스트 원장(선에스크로·단일 정산·온보딩 NPC 3종) 및 자동 검증 엔진 |
+| `prd.minecraft.suit.newsquest` | `:suit-news-quest` | 계약·캠페인 퀘스트 원장(선에스크로·단일 정산·3대 캠페인·온보딩 NPC 3종) 및 자동 검증 엔진 |
+| `prd.minecraft.suit.ops` | `:suit-ops` | 2트랙 제재, 6대 서킷 브레이커, Stale 수동 복구, Vanish/인스펙터, 3계층 이벤트 스케줄러, 루프백 Prometheus |
+| `prd.minecraft.suit.discord` | `:suit-discord` | Java 25 무의존 REST 클라이언트, PG Outbox(`SKIP LOCKED`), 5분 OTP 1:1 연동, 이중 인증 `/suitops` |
 | `prd.minecraft.suit.exosuit{,.command,.gui,.mixin}` | `:suit-exosuit` | 슈트 캐리어/코어/부품/무기고 워크벤치, 나노입자/도킹/유틸리티, 전투 핫바, 암호키, 사망 드롭, `/suit`, `SuitArmoryGui`, 5종 슈트 Mixin |
 | `prd.minecraft.suit.guildships` | `:suit-guild-ships` | 길드 함선 등록·상호 결투 계약·`ZoneDuelVerifier` 실구현체 |
 
