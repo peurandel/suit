@@ -36,7 +36,7 @@ object SuitAssemblyComposer {
         armor: SuitPartDefinition,
         propulsion: SuitPartDefinition,
         frame: SuitPartDefinition,
-        muzzle: SuitPartDefinition,
+        muzzle: SuitPartDefinition? = null,
         tacticals: List<SuitPartDefinition> = emptyList(),
         softwares: List<SuitPartDefinition> = emptyList(),
         armorPieces: Map<EquipmentSlot, ItemStack> = emptyMap(),
@@ -45,20 +45,60 @@ object SuitAssemblyComposer {
         customDisplayName: String? = null,
         projectionItemIdOverride: String? = null,
         tintRgb: Int? = null,
-        tuningCount: Int = 0
+        tuningCount: Int = 0,
+        activeSlots: Map<Int, SuitPartDefinition>? = null
     ): ComposedSuitAssembly {
         require(core.slot == SuitPartSlot.CORE) { "Part ${core.partId} has slot ${core.slot}, expected CORE" }
         require(armor.slot == SuitPartSlot.ARMOR) { "Part ${armor.partId} has slot ${armor.slot}, expected ARMOR" }
         require(propulsion.slot == SuitPartSlot.PROPULSION) { "Part ${propulsion.partId} has slot ${propulsion.slot}, expected PROPULSION" }
         require(frame.slot == SuitPartSlot.FRAME) { "Part ${frame.partId} has slot ${frame.slot}, expected FRAME" }
-        require(muzzle.slot == SuitPartSlot.MUZZLE) { "Part ${muzzle.partId} has slot ${muzzle.slot}, expected MUZZLE" }
+        muzzle?.let { require(it.slot == SuitPartSlot.MUZZLE) { "Part ${it.partId} has slot ${it.slot}, expected MUZZLE" } }
 
-        require(tacticals.size <= core.tacticalSlotCount) {
-            "Core ${core.partId} allows at most ${core.tacticalSlotCount} tactical modules, got ${tacticals.size}"
+        val activeCap = core.effectiveActiveSlotCount()
+        val maxWeapons = SuitSlotLimits.computeMaxWeapons(
+            frameHardpoints = frame.effectiveWeaponHardpointCount(),
+            armorModifier = armor.weaponHardpointModifier,
+            activeSlotCapacity = activeCap
+        )
+
+        val resolvedActiveSlots: Map<Int, SuitPartDefinition> = if (activeSlots != null) {
+            activeSlots
+        } else {
+            require(tacticals.all { it.slot == SuitPartSlot.TACTICAL }) { "All tactical parts must have slot TACTICAL" }
+            require(tacticals.size <= core.tacticalSlotCount) {
+                "Core ${core.partId} allows at most ${core.tacticalSlotCount} tactical modules, got ${tacticals.size}"
+            }
+            require(tacticals.map { it.partId }.distinct().size == tacticals.size) {
+                "Duplicate tactical modules are not allowed"
+            }
+            buildMap {
+                var idx = 0
+                if (muzzle != null) {
+                    put(0, muzzle)
+                    idx = 1
+                }
+                for (tac in tacticals) {
+                    put(idx++, tac)
+                }
+            }
         }
-        require(tacticals.all { it.slot == SuitPartSlot.TACTICAL }) { "All tactical parts must have slot TACTICAL" }
-        require(tacticals.map { it.partId }.distinct().size == tacticals.size) {
-            "Duplicate tactical modules are not allowed"
+
+        require(resolvedActiveSlots.keys.all { it in 0 until activeCap }) {
+            "Core ${core.partId} supports active hotbar slots 1..$activeCap, got slots ${resolvedActiveSlots.keys.map { it + 1 }}"
+        }
+        val seenTacticalIds = mutableSetOf<String>()
+        var weaponCount = 0
+        for ((slotIdx, def) in resolvedActiveSlots.entries.sortedBy { it.key }) {
+            when (def.slot) {
+                SuitPartSlot.MUZZLE -> weaponCount++
+                SuitPartSlot.TACTICAL -> require(seenTacticalIds.add(def.partId)) {
+                    "Duplicate tactical modules are not allowed: ${def.partId}"
+                }
+                else -> throw IllegalArgumentException("Active slot ${slotIdx + 1} rejects ${def.slot} (${def.partId})")
+            }
+        }
+        require(weaponCount <= maxWeapons) {
+            "Weapon count ($weaponCount) exceeds frame/armor hardpoint capacity ($maxWeapons)"
         }
 
         require(softwares.size <= core.softwareSlotCount) {
@@ -75,7 +115,8 @@ object SuitAssemblyComposer {
             require(validation.valid) { validation.reason ?: "Armor constraint violation" }
         }
 
-        val allParts = listOf(core, armor, propulsion, frame, muzzle) + tacticals + softwares
+        val orderedActiveDefs = resolvedActiveSlots.entries.sortedBy { it.key }.map { it.value }
+        val allParts = listOf(core, armor, propulsion, frame) + orderedActiveDefs + softwares
         val base = SuitAssemblyPolicy.BASE_SPEC
 
         val maxFuel = (base.maxFuel + allParts.sumOf { it.fuelDelta }).coerceAtLeast(SuitAssemblyPolicy.MIN_MAX_FUEL)
@@ -124,13 +165,24 @@ object SuitAssemblyComposer {
         val recoilReduction = allParts.sumOf { it.recoilReduction }.coerceIn(0.0, SuitAssemblyPolicy.MAX_RECOIL_REDUCTION)
 
         val bakedPartsMap = allParts.associateBy { it.partId }
+        val activeSlotIdMap = resolvedActiveSlots.mapValues { it.value.partId }
+        val activeSlotBakedMap = resolvedActiveSlots.filter { (_, def) -> bakedPartsMap[def.partId] != def }
+        val primaryMuzzleId = resolvedActiveSlots.entries
+            .sortedBy { it.key }
+            .firstOrNull { it.value.slot == SuitPartSlot.MUZZLE }
+            ?.value?.partId
+        val derivedTacticalIds = resolvedActiveSlots.entries
+            .sortedBy { it.key }
+            .filter { it.value.slot == SuitPartSlot.TACTICAL }
+            .map { it.value.partId }
+
         val loadout = SuitPartLoadout(
             corePartId = core.partId,
             armorPartId = armor.partId,
             propulsionPartId = propulsion.partId,
             framePartId = frame.partId,
-            muzzlePartId = muzzle.partId,
-            tacticalPartIds = tacticals.map { it.partId },
+            muzzlePartId = primaryMuzzleId,
+            tacticalPartIds = derivedTacticalIds,
             softwarePartIds = softwares.map { it.partId },
             tacticalSlotCapacity = core.tacticalSlotCount,
             softwareSlotCapacity = core.softwareSlotCount,
@@ -138,7 +190,11 @@ object SuitAssemblyComposer {
             ballisticMitigation = ballisticMitigation,
             explosionMitigation = explosionMitigation,
             recoilReduction = recoilReduction,
-            bakedParts = bakedPartsMap
+            bakedParts = bakedPartsMap,
+            activeSlots = activeSlotIdMap,
+            activeSlotCapacity = activeCap,
+            maxWeapons = maxWeapons,
+            activeSlotBakedParts = activeSlotBakedMap
         )
 
         val resolvedArmorSnapshot = armorSnapshotOverride
@@ -171,7 +227,7 @@ object SuitAssemblyComposer {
         armorPartId: String,
         propulsionPartId: String,
         framePartId: String,
-        muzzlePartId: String,
+        muzzlePartId: String? = null,
         tacticalPartIds: List<String> = emptyList(),
         softwarePartIds: List<String> = emptyList(),
         armorPieces: Map<EquipmentSlot, ItemStack> = emptyMap(),
@@ -179,13 +235,14 @@ object SuitAssemblyComposer {
         customDisplayName: String? = null,
         projectionItemIdOverride: String? = null,
         tintRgb: Int? = null,
-        tuningCount: Int = 0
+        tuningCount: Int = 0,
+        activeSlots: Map<Int, String>? = null
     ): ComposedSuitAssembly = composeFromDefinitions(
         core = requireSlot(corePartId, SuitPartSlot.CORE),
         armor = requireSlot(armorPartId, SuitPartSlot.ARMOR),
         propulsion = requireSlot(propulsionPartId, SuitPartSlot.PROPULSION),
         frame = requireSlot(framePartId, SuitPartSlot.FRAME),
-        muzzle = requireSlot(muzzlePartId, SuitPartSlot.MUZZLE),
+        muzzle = muzzlePartId?.let { requireSlot(it, SuitPartSlot.MUZZLE) },
         tacticals = tacticalPartIds.map { requireSlot(it, SuitPartSlot.TACTICAL) },
         softwares = softwarePartIds.map { requireSlot(it, SuitPartSlot.SOFTWARE) },
         armorPieces = armorPieces,
@@ -193,7 +250,14 @@ object SuitAssemblyComposer {
         customDisplayName = customDisplayName,
         projectionItemIdOverride = projectionItemIdOverride,
         tintRgb = tintRgb,
-        tuningCount = tuningCount
+        tuningCount = tuningCount,
+        activeSlots = activeSlots?.mapValues { (_, pid) ->
+            val part = requireNotNull(SuitPartRegistry.findPart(pid)) { "Unknown active partId: $pid" }
+            require(part.slot == SuitPartSlot.MUZZLE || part.slot == SuitPartSlot.TACTICAL) {
+                "Part $pid has slot ${part.slot}, expected MUZZLE or TACTICAL"
+            }
+            part
+        }
     )
 
     fun composePreset(preset: SuitArmoryPreset): ComposedSuitAssembly = compose(

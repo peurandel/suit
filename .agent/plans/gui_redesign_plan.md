@@ -1,7 +1,7 @@
-# GUI & Armory Loadout Redesign Plan (`ADR-021` 초안)
+# GUI & Armory Loadout Redesign Plan (`ADR-022` — 구현 완료)
 
 > **목표**: 무기고(Armory)·소프트웨어·설계 청사진·하이픽셀형 바자·공용 표지판 입력 GUI를 일관된 9×6 `sgui` + `SignGui` 체계로 재설계한다.
-> **착수 시점**: 기존 PR 2건(`fix/suit-studio-review-hardening`, `fix/audit-2026-12-06-must-fix`)이 `develop`에 병합된 뒤 신규 `feature/gui-redesign` 브랜치에서 Stage 1 → 4 순차 구현.
+> **구현 상태**: `feature/gui-redesign` 브랜치에서 Stage 1 → 4 및 `exosuit V5` 마이그레이션·롤백·동시성 통합 테스트까지 완료 (`ADR-022`).
 > **선행 합의 요약**: Ponytail 원칙에 따라 기존 DB/코어/전투 불변조건(`INV-*`)을 보존하면서 최소한의 새 스키마(`exosuit V5` 1종)와 공용 입력 컴포넌트(`:suit-core` `SuitInputGui`)로 전체 요구를 완결한다.
 
 ---

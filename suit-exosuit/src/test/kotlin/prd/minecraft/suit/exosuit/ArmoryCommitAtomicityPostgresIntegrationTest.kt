@@ -839,7 +839,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         }
         assertEquals("23503", crossLinkEx.sqlState)
 
-        // 6. suit_part_definitions CHECK rejects tactical_slot_count > 6 and software_slot_count > 4
+        // 6. suit_part_definitions CHECK rejects active_slot_count > 8, tactical_slot_count > 8, and software_slot_count > 27 (exosuit V5)
         val badSlotEx = assertThrows(SQLException::class.java) {
             runBlocking {
                 db.dbQuery {
@@ -847,7 +847,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
                     conn.prepareStatement(
                         """
                         INSERT INTO suit_part_definitions (part_id, revision, slot_type, display_name, detach_policy, spec_json)
-                        VALUES ('core_bad_slots', 1, 'CORE', '초과 슬롯 코어', 'RECOVERABLE', '{"tactical_slot_count": 7, "software_slot_count": 1}'::jsonb)
+                        VALUES ('core_bad_slots', 1, 'CORE', '초과 슬롯 코어', 'RECOVERABLE', '{"active_slot_count": 9, "software_slot_count": 28}'::jsonb)
                         """.trimIndent()
                     ).use { it.executeUpdate() }
                 }
@@ -863,18 +863,27 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         assertNotNull(destroyedCore1.assembledAt)
         assertNotNull(destroyedCore1.destroyedAt)
 
-        // 8. Explicit V6 rollback SQL + re-apply verification on a dedicated isolated schema
+        // 8. Explicit V5 -> V4 -> V3 rollback SQL + forward re-apply verification on a dedicated isolated schema
         val cfg = requireNotNull(baseConfig)
         val rollbackSchema = "suit_v6rb_${UUID.randomUUID().toString().replace("-", "").take(10)}"
         val rbHandle = DatabaseHandle.connect(cfg.copy(schema = rollbackSchema), runMigrations = true)
         try {
-            val rollbackSql = requireNotNull(Thread.currentThread().contextClassLoader.getResourceAsStream("db/rollback/exosuit/V3__rollback_harden_armory_integrity_and_deliveries.sql")).bufferedReader().use { it.readText() }
-            val forwardV6Sql = requireNotNull(Thread.currentThread().contextClassLoader.getResourceAsStream("db/migration/exosuit/V3__harden_armory_integrity_and_deliveries.sql")).bufferedReader().use { it.readText() }
+            val cl = Thread.currentThread().contextClassLoader
+            val rbV5 = requireNotNull(cl.getResourceAsStream("db/rollback/exosuit/V5__rollback_loadout_blueprints_and_expand_slots.sql")).bufferedReader().use { it.readText() }
+            val rbV4 = requireNotNull(cl.getResourceAsStream("db/rollback/exosuit/V4__rollback_phase3a2_nanoparticles_docks_and_utilities.sql")).bufferedReader().use { it.readText() }
+            val rbV3 = requireNotNull(cl.getResourceAsStream("db/rollback/exosuit/V3__rollback_harden_armory_integrity_and_deliveries.sql")).bufferedReader().use { it.readText() }
+            val fwV3 = requireNotNull(cl.getResourceAsStream("db/migration/exosuit/V3__harden_armory_integrity_and_deliveries.sql")).bufferedReader().use { it.readText() }
+            val fwV4 = requireNotNull(cl.getResourceAsStream("db/migration/exosuit/V4__phase3a2_nanoparticles_docks_and_utilities.sql")).bufferedReader().use { it.readText() }
+            val fwV5 = requireNotNull(cl.getResourceAsStream("db/migration/exosuit/V5__create_loadout_blueprints_and_expand_slots.sql")).bufferedReader().use { it.readText() }
             rbHandle.dbQuery {
                 val conn = connection.connection as java.sql.Connection
                 conn.createStatement().use { stmt ->
-                    stmt.execute(rollbackSql)
-                    stmt.execute(forwardV6Sql)
+                    stmt.execute(rbV5)
+                    stmt.execute(rbV4)
+                    stmt.execute(rbV3)
+                    stmt.execute(fwV3)
+                    stmt.execute(fwV4)
+                    stmt.execute(fwV5)
                 }
             }
         } finally {

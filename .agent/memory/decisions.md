@@ -28,6 +28,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-019 | 계약형 퀘스트 선에스크로 & 뉴스 광고(`suit-news-quest`)·청사진/이설 Cargo Unbind(`suit-construction`)·통합 터렛/스파이더 로봇/하우스 파티 프로토콜(`suit-robotics`) | Accepted (Design Baseline) | 본 문서 하단 |
 | ADR-020 | 전역 전 결정적 백엔드·CI 완결 전략(`M1~M5`) · MC `26.3` 버전 동결 · EULA SF 무장 일원화 · 전역 후 3단계 런칭 | Accepted | 본 문서 하단 |
 | ADR-021 | `:suit-core` 운영/거버넌스 Zanzibar SSOT + `ExternalRelationResolver` 위임(LuckPerms 대체) · `:suit-ops` 2트랙 운영/3계층 이벤트 스케줄러 · 캠페인 퀘스트/모선 국고 · 무의존 `:suit-discord` Outbox (`M5-3`) | Accepted & Implemented (`14 JARs`, `318/318`, `58/58 INV`) | 본 문서 하단 |
+| ADR-022 | GUI v2 & 무기고 로드아웃 재설계 — `:suit-core` `SuitInputGui`(표지판), 하이픽셀형 `BazaarMarketGui` v2, 통합 핫바 1~8(무장 0개 허용·동일 `MUZZLE` 중복 장착/쿨다운 공유), 27칸 소프트웨어 베이, `exosuit V5` 개인 청사진 18칸·종이·ID(`UUID`)·`SLB1:` | Accepted & Implemented (`14 JARs`, `335/335`, `30 migrations`) | 본 문서 하단 |
 
 ---
 
@@ -215,3 +216,15 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
   5. **무의존 `:suit-discord` + PostgreSQL Outbox & 메타게이밍 차단 (`INV-DSC-001`)**:
      - 외부 JDA 없이 **Java 25 표준 `java.net.http.HttpClient`(WebSocket/REST) + Jackson + PostgreSQL `discord_outbox`(`FOR UPDATE SKIP LOCKED`·레이트리밋 버킷)**으로 구현해 서버 틱 간섭 0과 무손실 전달을 보장한다.
      - OTP 1:1 계정 연동, Zanzibar 역할 자동 동기화, Discord Scheduled Events·뉴스/퀘스트/의회/연구 피드, `MC UUID + 최신 Zookie Zanzibar` 이중 검증 스태프 Slash 커맨드를 탑재하며, 인게임 일반 채팅·접속 레이더 미러링은 기본 비활성화(`discord.public_chat_bridge.enabled = false`)한다.
+
+---
+
+## ADR-022: GUI v2 & 무기고 로드아웃 재설계 (`SuitInputGui`, 하이픽셀형 바자 v2, 통합 핫바 1~8, 27칸 소프트웨어 베이, `exosuit V5` 개인 청사진)
+
+- **상태**: 채택 및 구현 완료 (`Accepted & Implemented` — `/grill-me` 5분기 합의 `2026-12-06`, 계획: [gui_redesign_plan.md](../plans/gui_redesign_plan.md))
+- **배경**: 기존 무기고는 단일 9×6 창에 전술 6칸·소프트웨어 4칸·필수 `MUZZLE` 1칸이 고정되어 비무장 유틸 슈트·다중 무장·확장 소프트웨어 칩·개인 청사진 공유를 수용하지 못했고, 바자 GUI는 카테고리 탭·검색·대량(128/256/직접입력)·지정가 주문 입력이 없었다.
+- **결정**:
+  1. **`:suit-core` 공용 입력 (`SuitInputGui`)**: `eu.pb4.sgui.api.gui.SignGui` 래퍼로 텍스트/양의 정수/양의 Long 입력과 `ServerSessionGuard` 세션 재검증을 일원화한다(`INV-THR-002`, `INV-THR-003`). 표지판 1행 한계를 넘는 `SLB1:` 코드는 물리 종이 또는 채팅 클릭 복사로 처리한다.
+  2. **`:suit-economy` 하이픽셀형 `BazaarMarketGui` v2**: DB 스키마 변경 0건으로 좌측 5개 카테고리 탭(`ALL`·`EXOSUIT_PARTS`·`AMMO_FUEL`·`MATERIALS`·`GENERAL` + 커스텀 카테고리 자동 수용), 7×4 카탈로그(28/페이지), `SuitInputGui` 검색, 즉시 구매/판매 `x1/x16/x64/x128/x256/직접입력`, 2단계 지정가 매수/매도 주문을 구현한다.
+  3. **`:suit-exosuit` 통합 핫바 1~8 & 역할별 용량 (`exosuit V5`)**: 필수 부품을 4종(`CORE`/`ARMOR`/`PROPULSION`/`FRAME`)으로 축소해 0무장 비무장 슈트를 허용한다. 코어 `active_slot_count`(`1..8`, 구형 폴백 `tactical_slot_count + 1`) + `software_slot_count`(`0..27`), 프레임 `weapon_hardpoint_count`, 장갑 `weapon_hardpoint_modifier`로 `maxWeapons`를 산출하며, `MUZZLE`에 한해 동일 `partId` 중복 장착을 허용하되 쿨다운은 `partId`별 공유한다(`TACTICAL`/`SOFTWARE` 중복 금지 유지, 슬롯별 빈티지 스냅샷 `activeSlotBakedParts` 보존).
+  4. **세션 공유 3화면 무기고 & 개인 청사진(`suit_loadout_blueprints`)**: `SuitArmoryGui` ↔ `ArmorySoftwareGui`(27칸) ↔ `ArmoryBlueprintGui`(공식 3 + 개인 DB 18칸) ↔ `SuitInputGui` 전환 시 동일 `ArmoryWorkbenchSession`과 `subGuiSwitching` 플래그로 조기 환불을 억제하고, 사망·로그아웃·종료 시에는 `forceSettle = true`로 100% 정산한다(`INV-PART-CONSERVATION`). 물리 청사진은 바닐라 `Items.PAPER`(순수 일반 종이만 소모) + `CUSTOM_DATA["suit_loadout_blueprint"]`로 발급(좌클릭 자동배치 / 우클릭 내 DB 저장)하며, **종이 없이도** 공유된 청사진 ID(`UUID`, 디스코드 등 공유)와 `SLB1:` 코드를 `/suit blueprint info <UUID>`(미리보기)·`/suit blueprint import <UUID|SLB1:>`(일반 플레이어 개인 복사본 저장, `SBP1:`은 OP 전용 유지)로 직접 이용할 수 있다.

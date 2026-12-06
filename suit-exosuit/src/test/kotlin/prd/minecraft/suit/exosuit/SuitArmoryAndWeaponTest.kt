@@ -254,7 +254,7 @@ class SuitArmoryAndWeaponTest {
 
         val actions = SuitCombatModeController.resolveAllActions(carrier)
         assertEquals(9, actions.size)
-        assertEquals(CombatHotbarAction.FireMuzzle, actions[0])
+        assertEquals(CombatHotbarAction.FireMuzzle(0), actions[0])
         assertEquals(CombatHotbarAction.ActivateTactical(1), actions[1])
         assertEquals(CombatHotbarAction.ActivateTactical(2), actions[2])
         assertEquals(CombatHotbarAction.ActivateTactical(3), actions[3])

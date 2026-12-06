@@ -123,18 +123,23 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
             ).withStyle(ChatFormatting.DARK_AQUA)
         )
         carrier.loadout?.let { loadout ->
-            val muzzleName = loadout.resolvePart(loadout.muzzlePartId)?.displayName ?: loadout.muzzlePartId
             val armorName = loadout.resolvePart(loadout.armorPartId)?.displayName ?: loadout.armorPartId
             tooltip.add(
                 Component.literal("장갑: $armorName (Scale x${String.format("%.2f", loadout.scaleModifier)})")
                     .withStyle(ChatFormatting.AQUA)
             )
-            tooltip.add(Component.literal("주무장: $muzzleName (전투모드 1번 우클릭)").withStyle(ChatFormatting.RED))
-            if (loadout.tacticalPartIds.isNotEmpty()) {
-                val tacNames = loadout.tacticalPartIds.mapIndexed { idx, id ->
-                    "${idx + 1}:${loadout.resolvePart(id)?.displayName ?: id}"
-                }.joinToString(", ")
-                tooltip.add(Component.literal("전술 슬롯(${loadout.tacticalPartIds.size}/${loadout.tacticalSlotCapacity}): $tacNames").withStyle(ChatFormatting.LIGHT_PURPLE))
+            val activeParts = loadout.installedActiveSlotParts()
+            val weapons = activeParts.filter { it.second.slot == SuitPartSlot.MUZZLE }
+            if (weapons.isEmpty()) {
+                tooltip.add(Component.literal("무장: 없음 (비무장 운용 | 한도 0/${loadout.maxWeapons})").withStyle(ChatFormatting.GRAY))
+            } else {
+                val weaponText = weapons.joinToString(", ") { (idx, def) -> "[${idx + 1}]${def.displayName}" }
+                tooltip.add(Component.literal("무장(${weapons.size}/${loadout.maxWeapons}): $weaponText").withStyle(ChatFormatting.RED))
+            }
+            val tacticals = activeParts.filter { it.second.slot == SuitPartSlot.TACTICAL }
+            if (tacticals.isNotEmpty()) {
+                val tacNames = tacticals.joinToString(", ") { (idx, def) -> "[${idx + 1}]${def.displayName}" }
+                tooltip.add(Component.literal("액티브(${activeParts.size}/${loadout.activeSlotCapacity}): $tacNames").withStyle(ChatFormatting.LIGHT_PURPLE))
             }
             if (loadout.softwarePartIds.isNotEmpty()) {
                 val swNames = loadout.softwarePartIds.map { loadout.resolvePart(it)?.displayName ?: it }.joinToString(", ")

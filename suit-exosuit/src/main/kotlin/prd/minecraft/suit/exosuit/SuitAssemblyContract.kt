@@ -11,26 +11,43 @@ package prd.minecraft.suit.exosuit
  *   `behavior_key` handlers ([SuitBehaviorRegistry]).
  */
 object SuitSlotLimits {
-    /** Maximum variable tactical active slots supported simultaneously by DB CHECK, Armory GUI, Combat Hotbar, and commands. */
-    const val MAX_TACTICAL_SLOTS: Int = 6
+    /** Maximum unified active hotbar slots (hotbar 1..8 = indices 0..7; slot 8 = unequip/dock). */
+    const val MAX_ACTIVE_SLOTS: Int = 8
 
-    /** Maximum variable software/passive chip slots supported simultaneously by DB CHECK and Armory GUI. */
-    const val MAX_SOFTWARE_SLOTS: Int = 4
+    /** Default unified active hotbar slot count when no core is inserted in the workbench. */
+    const val DEFAULT_ACTIVE_SLOTS: Int = 3
 
-    /** Default tactical slot count when no core is inserted in the workbench. */
+    /** Legacy alias kept for compatibility with tactical-only validators & tests. */
+    const val MAX_TACTICAL_SLOTS: Int = 8
+
+    /** Maximum variable software/passive chip slots supported simultaneously by DB CHECK and Software Bay GUI (9x3). */
+    const val MAX_SOFTWARE_SLOTS: Int = 27
+
+    /** Default legacy tactical slot count when not specified on a core definition. */
     const val DEFAULT_TACTICAL_SLOTS: Int = 2
 
     /** Default software slot count when no core is inserted in the workbench. */
     const val DEFAULT_SOFTWARE_SLOTS: Int = 1
 
-    /** Core 5 mandatory functional slots required to assemble any suit. */
+    /** Default weapon hardpoints for legacy/vintage FRAME parts that do not specify `weapon_hardpoint_count`. */
+    const val DEFAULT_WEAPON_HARDPOINTS: Int = 1
+
+    /** Upper bound for weapon hardpoints (bounded by active hotbar slots 1..8). */
+    const val MAX_WEAPON_HARDPOINTS: Int = MAX_ACTIVE_SLOTS
+
+    /** Core 4 mandatory structural slots required to assemble any suit (MUZZLE is optional for unarmed utility suits). */
     val REQUIRED_FUNCTIONAL_SLOTS: List<SuitPartSlot> = listOf(
         SuitPartSlot.CORE,
         SuitPartSlot.ARMOR,
         SuitPartSlot.PROPULSION,
-        SuitPartSlot.FRAME,
-        SuitPartSlot.MUZZLE
+        SuitPartSlot.FRAME
     )
+
+    fun computeMaxWeapons(
+        frameHardpoints: Int,
+        armorModifier: Int,
+        activeSlotCapacity: Int
+    ): Int = (frameHardpoints + armorModifier).coerceIn(0, activeSlotCapacity.coerceIn(1, MAX_ACTIVE_SLOTS))
 }
 
 /**

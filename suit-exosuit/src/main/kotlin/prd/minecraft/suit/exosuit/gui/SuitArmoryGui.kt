@@ -25,9 +25,9 @@ import net.minecraft.world.item.enchantment.EnchantmentEffectComponents
 import net.minecraft.world.item.enchantment.EnchantmentHelper
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.gamerules.GameRules
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.inventory.InventoryDelivery
-import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.exosuit.ArmorConstraintValidator
 import prd.minecraft.suit.exosuit.ArmoryCommitCoordinator
@@ -42,12 +42,11 @@ import prd.minecraft.suit.exosuit.EscrowDrainResult
 import prd.minecraft.suit.exosuit.ExosuitCarrierItem
 import prd.minecraft.suit.exosuit.PayloadInsertOutcome
 import prd.minecraft.suit.exosuit.SuitArmorSnapshot
-import prd.minecraft.suit.exosuit.SuitArmoryPreset
 import prd.minecraft.suit.exosuit.SuitArmoryService
 import prd.minecraft.suit.exosuit.SuitCombatModeController
 import prd.minecraft.suit.exosuit.SuitDeliveryReservation
-import prd.minecraft.suit.exosuit.SuitPartCatalog
-import prd.minecraft.suit.exosuit.SuitPartRegistry
+import prd.minecraft.suit.exosuit.SuitDeploymentMode
+import prd.minecraft.suit.exosuit.SuitPartItem
 import prd.minecraft.suit.exosuit.SuitPartSlot
 import prd.minecraft.suit.exosuit.SuitService
 import prd.minecraft.suit.exosuit.SuitSlotLimits
@@ -64,58 +63,57 @@ enum class ArmoryEscrowReturnTarget {
 }
 
 /**
- * Per-player transactional `sgui` Armory Workbench view (`REQ-3A1-005`, `REQ-3A1-006`, `INV-PART-CONSERVATION`).
- *
- * - Pure UI view & click router: all domain escrow/validation lives in [ArmoryWorkbenchSession]
- *   and all async DB/session/delivery orchestration lives in [ArmoryCommitCoordinator].
- * - While a commit is in-flight (`session.isCommitting`), `onRemoved()` NEVER drains or returns
- *   escrowed items (`REQ-HARD-03`); [ArmoryCommitCoordinator] finalizes either `COMMITTED`
- *   (output delivered or preserved as `AVAILABLE` for `/suit claim`) or `ABORTED` (safe return).
+ * Common session holder implemented by [SuitArmoryGui], [ArmorySoftwareGui], and [ArmoryBlueprintGui]
+ * so sub-GUI switching and SignGui prompts share one [ArmoryWorkbenchSession] and remain 100% covered
+ * by death, disconnect, and shutdown escrow settlement (`INV-PART-CONSERVATION`, C-5/C-6).
  */
-class SuitArmoryGui private constructor(
-    private val viewer: ServerPlayer,
-    private val stationPos: BlockPos? = null,
-    private val stationLevelKey: ResourceKey<Level>? = null
-) : SimpleGui(MenuType.GENERIC_9x6, viewer, false) {
+internal interface ArmorySessionView {
+    val viewer: ServerPlayer
+    val session: ArmoryWorkbenchSession
+    val stationPos: BlockPos?
+    val stationLevelKey: ResourceKey<Level>?
 
-    private val session = ArmoryWorkbenchSession(viewer.level().registryAccess())
+    fun settleEscrowOnClose(
+        isDeathHook: Boolean,
+        isDisconnectHook: Boolean,
+        synchronousDbFlush: Boolean,
+        forceSettle: Boolean = false
+    )
+}
+
+/**
+ * Per-player transactional `sgui` Armory Workbench v2 Main Screen (`ADR-022`, `INV-PART-CONSERVATION`).
+ *
+ * - Row 0 (`0..8`): 4 real armor slots (`0..3`) + Central Core/Suit (`4`) + Guide (`8`)
+ * - Row 1 (`9..17`): Mandatory 3 structural parts — ARMOR (`10`), PROPULSION (`13`), FRAME (`16`)
+ * - Row 2 (`18..26`): Unified Combat Hotbar 1..8 (`18..25`) + fixed `[9] 슈트 해제/도킹` preview (`26`)
+ * - Row 4 (`36..44`): Blueprints (`39`) + Composed Spec Preview (`40`) + Software Bay (`41`)
+ * - Row 5 (`45..53`): Cancel & Return (`45`) + Commit (`49`)
+ */
+class SuitArmoryGui internal constructor(
+    override val viewer: ServerPlayer,
+    override val session: ArmoryWorkbenchSession = ArmoryWorkbenchSession(viewer.level().registryAccess()),
+    override val stationPos: BlockPos? = null,
+    override val stationLevelKey: ResourceKey<Level>? = null
+) : SimpleGui(MenuType.GENERIC_9x6, viewer, false), ArmorySessionView {
+
+    /** Optional selected active hotbar index (`0..7`) for right-click slot move/swap. */
+    private var pendingSwapSlot: Int? = null
 
     init {
-        title = Component.literal("Suit 무기고 워크벤치 (Armory Station)")
+        title = Component.literal("Suit 무기고 v2 (필수 3골격 · 통합 핫바 1~8)")
         renderWorkbench()
     }
 
-    private fun isStationContextValid(): Boolean {
-        if (!ServerSessionGuard.isLivePlayer(viewer) || viewer.isSpectator) return false
-        val pos = stationPos ?: return true
-        val expectedDim = stationLevelKey ?: return true
-        val level = viewer.level()
-        if (level.dimension() != expectedDim) return false
-        val dx = viewer.x - (pos.x + 0.5)
-        val dy = viewer.y - (pos.y + 0.5)
-        val dz = viewer.z - (pos.z + 0.5)
-        if ((dx * dx + dy * dy + dz * dz) > MAX_STATION_DISTANCE_SQ) return false
-        if (level.getBlockState(pos).block !is ArmoryStationBlock) return false
-        val params = DynamicParameterRegistry.snapshot()
-        if (params.armoryRequireZone) {
-            val dimId = level.dimension().identifier().toString()
-            val policy = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateSuitPolicy(
-                playerUuid = viewer.uuid,
-                dimensionId = dimId,
-                x = pos.x + 0.5,
-                y = pos.y + 0.5,
-                z = pos.z + 0.5,
-                isAdminBypass = prd.minecraft.suit.zone.world.ZoneEnforcementController.isZoneAdmin(viewer)
-            )
-            if (!policy.armoryStationAllowed) return false
-        }
-        return true
+    override fun onOpen() {
+        super.onOpen()
+        session.finishSubGuiSwitch()
     }
 
     override fun onTick() {
         super.onTick()
         if (!isOpen) return
-        if (!isStationContextValid()) {
+        if (!isStationContextValid(viewer, stationPos, stationLevelKey)) {
             viewer.sendSystemMessage(
                 Component.literal("[Suit Armory] 무기고 설비에서 멀어지거나 설비가 제거되어 세션을 종료합니다.")
                     .withStyle(ChatFormatting.YELLOW)
@@ -126,10 +124,7 @@ class SuitArmoryGui private constructor(
 
     override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean {
         if (!session.escrow.isEditable) return false
-        // M-2: Filter out THROW (Q), SWAP (F/1-9), CLONE, PICKUP_ALL, and QUICK_CRAFT drags so
-        // accidental hovers or key presses never insert items or fire irreversible DB commits.
         if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return false
-        // Player inventory area starts at slot index 54 in GENERIC_9x6 (36 main slots: 54..89)
         if (index >= 54) {
             val invSlot = mapScreenPlayerSlotToInventoryIndex(index) ?: return false
             val stack = viewer.inventory.getItem(invSlot)
@@ -139,6 +134,7 @@ class SuitArmoryGui private constructor(
                 is WorkbenchInsertResult.Accepted -> {
                     stack.shrink(1)
                     viewer.inventory.setChanged()
+                    pendingSwapSlot = null
                     viewer.sendOverlayMessage(Component.literal("[Armory] ${res.description}").withStyle(ChatFormatting.GREEN))
                     renderWorkbench()
                 }
@@ -152,8 +148,6 @@ class SuitArmoryGui private constructor(
     }
 
     override fun onManualClose() {
-        // sgui$onDeath invokes close(true) -> onManualClose() without calling onRemoved() (C-6).
-        // Route through the same idempotent state-machine settlement so escrowed items NEVER vanish.
         settleEscrowOnClose(isDeathHook = false, isDisconnectHook = false, synchronousDbFlush = false)
         super.onManualClose()
     }
@@ -163,83 +157,22 @@ class SuitArmoryGui private constructor(
         super.onRemoved()
     }
 
-    internal fun settleEscrowOnClose(
+    override fun settleEscrowOnClose(
         isDeathHook: Boolean,
         isDisconnectHook: Boolean,
-        synchronousDbFlush: Boolean
+        synchronousDbFlush: Boolean,
+        forceSettle: Boolean
     ) {
-        openGuis.remove(viewer.uuid, this)
-        val keepInventory = if (isDeathHook) {
-            viewer.level().gameRules.get(GameRules.KEEP_INVENTORY)
-        } else {
-            false
-        }
-        // M-3: If player dies while COMMITTING on keepInventory=false, record death context so
-        // a definitive rollback drops uncommitted items at the death site instead of hiding PvP loot in DB.
-        if (isDeathHook && session.isCommitting) {
-            val deathLevel = viewer.level()
-            val deathPos = viewer.position()
-            session.escrow.recordDeathDuringCommit(
-                keepInventory = keepInventory,
-                dropCallback = { drained ->
-                    spawnDeathSiteDrops(deathLevel, deathPos.x, deathPos.y + 0.5, deathPos.z, drained.stacks, viewer.uuid)
-                }
-            )
-        }
-
-        // State-machine guarded: returns items ONLY if in EDITING; returns empty while COMMITTING/COMMITTED/ABORTED!
-        val drained = session.onGuiRemovedDetailed()
-        if (drained.isEmpty) return
-
-        val target = decideCloseReturnAction(
-            isAlive = viewer.isAlive,
-            isDeadOrDying = viewer.isDeadOrDying,
-            hasDisconnected = viewer.hasDisconnected() || isDisconnectHook,
-            isRemoved = viewer.isRemoved,
+        settleSessionViewOnClose(
+            view = this,
             isDeathHook = isDeathHook,
-            keepInventory = keepInventory
+            isDisconnectHook = isDisconnectHook,
+            synchronousDbFlush = synchronousDbFlush,
+            forceSettle = forceSettle
         )
-
-        when (target) {
-            ArmoryEscrowReturnTarget.INVENTORY_WITH_DB_OVERFLOW -> {
-                val overflow = insertIntoInventoryReturningOverflow(viewer, drained.stacks)
-                if (overflow.isEmpty()) {
-                    viewer.sendSystemMessage(
-                        Component.literal("[Suit Armory] 미적용 투입 아이템 ${drained.stacks.size}개를 인벤토리로 반환했습니다.")
-                            .withStyle(ChatFormatting.YELLOW)
-                    )
-                } else {
-                    // H-8: Only confirm safe storage AFTER PostgreSQL commit succeeds; otherwise fall back safely.
-                    persistOverflowOrDropLastResort(
-                        player = viewer,
-                        overflow = overflow,
-                        synchronous = synchronousDbFlush,
-                        notifyPlayerOnResult = true
-                    )
-                }
-            }
-
-            ArmoryEscrowReturnTarget.DROP_AT_DEATH_SITE -> {
-                // C-6 / M-3: Drop EDITING escrowed items at death site (respecting Curse of Vanishing).
-                val level = viewer.level()
-                val pos = viewer.position()
-                spawnDeathSiteDrops(level, pos.x, pos.y + 0.5, pos.z, drained.stacks, viewer.uuid)
-            }
-
-            ArmoryEscrowReturnTarget.DB_ROLLBACK_ESCROW_ONLY -> {
-                // C-5 / C-6: NEVER write to an already-saved disconnecting player or discarded corpse inventory.
-                persistOverflowOrDropLastResort(
-                    player = viewer,
-                    overflow = drained.stacks,
-                    prebuiltEntries = drained.entries,
-                    synchronous = synchronousDbFlush,
-                    allowGroundDropFallback = !isDisconnectHook && viewer.isAlive && !viewer.isRemoved
-                )
-            }
-        }
     }
 
-    private fun renderWorkbench() {
+    internal fun renderWorkbench() {
         for (slot in 0 until 54) clearSlot(slot)
 
         // Row 0: 4 Real Armor Slots (0..3) + Central Core/Suit Slot (4) + Guide (8)
@@ -250,64 +183,139 @@ class SuitArmoryGui private constructor(
         renderPrimarySlot(4)
         setSlot(8, GUIDE_BOOK_ELEMENT)
 
-        // Row 1: 4 Core Functional Part Slots (10, 12, 14, 16)
+        // Row 1: 3 Mandatory Structural Part Slots (10, 13, 16) — MUZZLE is optional
         renderFunctionalSlot(10, SuitPartSlot.ARMOR, Items.IRON_CHESTPLATE)
-        renderFunctionalSlot(12, SuitPartSlot.PROPULSION, Items.FIREWORK_ROCKET)
-        renderFunctionalSlot(14, SuitPartSlot.FRAME, Items.PISTON)
-        renderFunctionalSlot(16, SuitPartSlot.MUZZLE, Items.CROSSBOW)
+        renderFunctionalSlot(13, SuitPartSlot.PROPULSION, Items.FIREWORK_ROCKET)
+        renderFunctionalSlot(16, SuitPartSlot.FRAME, Items.PISTON)
 
-        // Row 2: Variable Tactical Active Slots (19..24, aligned with SuitSlotLimits.MAX_TACTICAL_SLOTS)
-        val tacCap = session.tacticalCapacity()
-        for (i in 0 until SuitSlotLimits.MAX_TACTICAL_SLOTS) {
-            val guiSlot = 19 + i
-            if (i >= tacCap) {
-                setSlot(guiSlot, LOCKED_TACTICAL_ELEMENTS[i])
+        // Row 2: Unified Combat Hotbar 1..8 (18..25) + fixed [9] Unequip/Dock preview (26)
+        val activeCap = session.activeCapacity()
+        val maxWeapons = session.maxWeaponCapacity()
+        val equippedWeapons = session.equippedWeaponCount()
+        if (pendingSwapSlot != null && pendingSwapSlot!! >= activeCap) {
+            pendingSwapSlot = null
+        }
+
+        for (i in 0 until SuitSlotLimits.MAX_ACTIVE_SLOTS) {
+            val guiSlot = 18 + i
+            val entry = session.activeSlotEntry(i)
+            val stack = session.activeSlotStack(i)
+            if (i >= activeCap && (stack.isEmpty || entry == null)) {
+                setSlot(guiSlot, LOCKED_ACTIVE_ELEMENTS[i])
             } else {
-                val stack = session.tacticalStack(i)
-                if (stack.isEmpty) {
-                    setSlot(guiSlot, EMPTY_TACTICAL_ELEMENTS[i])
+                val isOverCapacity = i >= activeCap
+                val isSwapOrigin = pendingSwapSlot == i
+                if (stack.isEmpty || entry == null) {
+                    val emptyBuilder = GuiElementBuilder(Items.GLASS_PANE)
+                        .setName(
+                            Component.literal(
+                                if (pendingSwapSlot != null) "[핫바 ${i + 1}] 클릭하여 여기로 이동"
+                                else "[핫바 ${i + 1}] 빈 활성 슬롯 (무장 또는 전술)"
+                            ).withStyle(if (pendingSwapSlot != null) ChatFormatting.GREEN else ChatFormatting.AQUA)
+                        )
+                    if (pendingSwapSlot != null) emptyBuilder.glow()
+                    emptyBuilder
+                        .addLoreLine(
+                            Component.literal("무장 한도: $equippedWeapons / $maxWeapons (프레임 + 장갑 보정)")
+                                .withStyle(ChatFormatting.GOLD)
+                        )
+                        .addLoreLine(Component.literal("하단 인벤토리에서 무장/전술 부품 클릭 투입").withStyle(ChatFormatting.GRAY))
+                        .setCallback(Runnable {
+                            val from = pendingSwapSlot
+                            if (from != null && session.swapActiveSlots(from, i)) {
+                                pendingSwapSlot = null
+                                viewer.sendOverlayMessage(
+                                    Component.literal("[Armory] 핫바 ${from + 1}번 → ${i + 1}번 이동 완료").withStyle(ChatFormatting.GREEN)
+                                )
+                                renderWorkbench()
+                            }
+                        })
+                    setSlot(guiSlot, emptyBuilder.build())
                 } else {
-                    setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
-                        tryRetrieveSingleSlotItem(
-                            itemLabel = "부품",
-                            peek = { session.peekPlayerRemovableTactical(i) },
-                            remove = { session.removeTactical(i) }
+                    val def = entry.partDef ?: SuitPartItem.readPartDefinition(stack)
+                    val slotTag = if (def?.slot == SuitPartSlot.MUZZLE) "무장" else "전술"
+                    val display = stack.copy()
+                    val builder = GuiElementBuilder.from(display)
+                        .addLoreLine(
+                            Component.literal("[핫바 ${i + 1}] $slotTag · 무장 $equippedWeapons/$maxWeapons")
+                                .withStyle(if (def?.slot == SuitPartSlot.MUZZLE) ChatFormatting.RED else ChatFormatting.LIGHT_PURPLE)
+                        )
+                    if (isOverCapacity) {
+                        builder.addLoreLine(
+                            Component.literal("코어 용량 초과 슬롯 — 클릭하여 회수하세요").withStyle(ChatFormatting.RED)
+                        )
+                    } else {
+                        builder.addLoreLine(
+                            Component.literal(
+                                if (isSwapOrigin) "▶ 이동 선택됨: 이동할 다른 핫바 칸을 클릭하세요 (재클릭 취소)"
+                                else "좌클릭: 회수 | 우클릭: 다른 핫바 칸으로 이동/스왑"
+                            ).withStyle(if (isSwapOrigin) ChatFormatting.GREEN else ChatFormatting.YELLOW)
                         )
                     }
+                    if (isSwapOrigin) builder.glow()
+                    builder.setCallback { _, clickType, _, _ ->
+                        val from = pendingSwapSlot
+                        if (!isOverCapacity && clickType.isRight) {
+                            pendingSwapSlot = if (from == i) null else i
+                            renderWorkbench()
+                        } else if (!isOverCapacity && from != null) {
+                            if (from == i) {
+                                pendingSwapSlot = null
+                            } else if (session.swapActiveSlots(from, i)) {
+                                pendingSwapSlot = null
+                                viewer.sendOverlayMessage(
+                                    Component.literal("[Armory] 핫바 ${from + 1}번 ↔ ${i + 1}번 위치 교환 완료").withStyle(ChatFormatting.GREEN)
+                                )
+                            }
+                            renderWorkbench()
+                        } else {
+                            tryRetrieveSingleSlotItem(
+                                itemLabel = "활성 부품",
+                                peek = { session.peekPlayerRemovableActiveSlot(i) },
+                                remove = { session.removeActiveSlot(i) }
+                            )
+                        }
+                    }
+                    setSlot(guiSlot, builder.build())
                 }
             }
         }
 
-        // Row 3: Variable Software Chip Slots (28..31, aligned with SuitSlotLimits.MAX_SOFTWARE_SLOTS) + 3 Presets (33..35)
-        val swCap = session.softwareCapacity()
-        for (i in 0 until SuitSlotLimits.MAX_SOFTWARE_SLOTS) {
-            val guiSlot = 28 + i
-            if (i >= swCap) {
-                setSlot(guiSlot, LOCKED_SOFTWARE_ELEMENTS[i])
-            } else {
-                val stack = session.softwareStack(i)
-                if (stack.isEmpty) {
-                    setSlot(guiSlot, EMPTY_SOFTWARE_ELEMENTS[i])
-                } else {
-                    setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
-                        tryRetrieveSingleSlotItem(
-                            itemLabel = "칩",
-                            peek = { session.peekPlayerRemovableSoftware(i) },
-                            remove = { session.removeSoftware(i) }
-                        )
-                    }
-                }
-            }
+        val deployMode = session.activeCoreDefinition()?.deploymentMode ?: SuitDeploymentMode.DIRECT_CHEST
+        val dockIcon = when (deployMode) {
+            SuitDeploymentMode.ARMOR_STAND_DOCK -> Items.ARMOR_STAND
+            SuitDeploymentMode.NANO_DEPLOY -> Items.AMETHYST_SHARD
+            else -> Items.CHEST_MINECART
         }
+        setSlot(
+            26,
+            GuiElementBuilder(dockIcon)
+                .setName(Component.literal("[핫바 9] 슈트 해제 / 도킹 (고정)").withStyle(ChatFormatting.YELLOW))
+                .addLoreLine(Component.literal("전개 모드: ${deployMode.displayName}").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("전투 모드 9번 슬롯 고정 미리보기").withStyle(ChatFormatting.DARK_GRAY))
+                .build()
+        )
 
-        renderPresetGuideSlot(33, SuitPartCatalog.PRESET_MOBILITY, Items.FEATHER)
-        renderPresetGuideSlot(34, SuitPartCatalog.PRESET_HEAVY, Items.NETHERITE_CHESTPLATE)
-        renderPresetGuideSlot(35, SuitPartCatalog.PRESET_SUPPORT, Items.SHIELD)
+        // Row 4: Blueprints (39), Live Composed Preview (40), Software Bay (41)
+        setSlot(
+            39,
+            GuiElementBuilder(Items.FILLED_MAP)
+                .setName(Component.literal("설계 청사진 창 열기 (공식 3 + 내 저장 18)").withStyle(ChatFormatting.AQUA))
+                .addLoreLine(Component.literal("청사진 저장 · 공유 코드(SLB1:) · 물리 종이 발급 · 자동 배치").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("에스크로 세션을 유지한 채 전환됩니다.").withStyle(ChatFormatting.YELLOW))
+                .setCallback(Runnable {
+                    if (session.escrow.isEditable) {
+                        switchToSubGui(this, ArmoryBlueprintGui(viewer, session, stationPos, stationLevelKey))
+                    }
+                })
+                .build()
+        )
 
-        // Row 4: Live Composed Preview (40)
         val defaultFee = DynamicParameterRegistry.snapshot().armoryDefaultTuningFeeCoins
         val planResult = session.buildCommitPlan(defaultFee)
         val plan = planResult.getOrNull()
+        val swInstalled = session.softwareInstalledCount()
+        val swCap = session.softwareCapacity()
         if (plan != null) {
             val composed = plan.assembly
             val sealLabel = if (composed.sealed) "출하 즉시 영구 봉인" else "재튜닝 가능"
@@ -320,6 +328,11 @@ class SuitArmoryGui private constructor(
                 40,
                 GuiElementBuilder(Items.NETHER_STAR)
                     .setName(Component.literal("조립/튜닝 예상 스펙").withStyle(ChatFormatting.AQUA))
+                    .addLoreLine(
+                        Component.literal(
+                            "무장: $equippedWeapons/$maxWeapons | 활성 핫바: ${composed.loadout.activeSlots.size}/$activeCap | 칩: $swInstalled/$swCap"
+                        ).withStyle(ChatFormatting.YELLOW)
+                    )
                     .addLoreLine(Component.literal("연료: ${composed.bakedSpec.maxFuel} (도약 ${composed.bakedSpec.impulseFuelCost})").withStyle(ChatFormatting.GRAY))
                     .addLoreLine(Component.literal("발열: ${composed.bakedSpec.maxHeat.toInt()}°C | 냉각: ${String.format("%.1f", composed.bakedSpec.passiveCoolingPerSecond)}°C/s").withStyle(ChatFormatting.GRAY))
                     .addLoreLine(Component.literal("추력: ${String.format("%.2f", composed.bakedSpec.baseThrustSpeed)} | 스택: ${composed.bakedSpec.maxImpulseCharges}").withStyle(ChatFormatting.GRAY))
@@ -333,10 +346,25 @@ class SuitArmoryGui private constructor(
                 40,
                 GuiElementBuilder(Items.GLASS_PANE)
                     .setName(Component.literal("조립 조건 미충족").withStyle(ChatFormatting.YELLOW))
-                    .addLoreLine(Component.literal(planResult.exceptionOrNull()?.message ?: "필수 부품을 모두 투입하세요.").withStyle(ChatFormatting.GRAY))
+                    .addLoreLine(Component.literal(planResult.exceptionOrNull()?.message ?: "필수 골격(코어+장갑+추진+프레임)을 투입하세요.").withStyle(ChatFormatting.GRAY))
+                    .addLoreLine(Component.literal("무장 0개 비무장 슈트도 조립 가능합니다.").withStyle(ChatFormatting.DARK_GRAY))
                     .build()
             )
         }
+
+        setSlot(
+            41,
+            GuiElementBuilder(Items.COMPARATOR)
+                .setName(Component.literal("소프트웨어 베이 열기 ($swInstalled / $swCap 칩)").withStyle(ChatFormatting.BLUE))
+                .addLoreLine(Component.literal("최대 27칸 전용 소프트웨어 칩 창을 엽니다.").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("에스크로 세션을 유지한 채 전환됩니다.").withStyle(ChatFormatting.YELLOW))
+                .setCallback(Runnable {
+                    if (session.escrow.isEditable) {
+                        switchToSubGui(this, ArmorySoftwareGui(viewer, session, stationPos, stationLevelKey))
+                    }
+                })
+                .build()
+        )
 
         // Row 5: Cancel (45) & Commit (49)
         setSlot(
@@ -385,12 +413,19 @@ class SuitArmoryGui private constructor(
                     .build()
             )
         } else {
-            setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
+            val coreDef = session.activeCoreDefinition()
+            val builder = GuiElementBuilder.from(stack.copy())
+            if (coreDef != null) {
+                builder.addLoreLine(
+                    Component.literal("핫바 활성 슬롯: ${coreDef.effectiveActiveSlotCount()}/${SuitSlotLimits.MAX_ACTIVE_SLOTS}칸 | 소프트웨어: ${coreDef.softwareSlotCount}/${SuitSlotLimits.MAX_SOFTWARE_SLOTS}칸")
+                        .withStyle(ChatFormatting.AQUA)
+                )
+            }
+            builder.setCallback(Runnable {
                 if (session.escrow.isEditable) {
                     val returned = session.removePrimary()
                     val overflow = insertIntoInventoryReturningOverflow(viewer, returned)
                     if (overflow.isNotEmpty()) {
-                        // H-8 / M-2: Confirm safe storage ONLY AFTER PostgreSQL commit succeeds.
                         persistOverflowOrDropLastResort(
                             player = viewer,
                             overflow = overflow,
@@ -398,9 +433,11 @@ class SuitArmoryGui private constructor(
                             notifyPlayerOnResult = true
                         )
                     }
+                    pendingSwapSlot = null
                     renderWorkbench()
                 }
-            }
+            })
+            setSlot(guiSlot, builder.build())
         }
     }
 
@@ -428,21 +465,42 @@ class SuitArmoryGui private constructor(
     private fun renderFunctionalSlot(guiSlot: Int, partSlot: SuitPartSlot, placeholder: Item) {
         val stack = session.partStack(partSlot)
         if (stack.isEmpty) {
+            val hint = when (partSlot) {
+                SuitPartSlot.FRAME -> "기본 무기 하드포인트 수를 결정합니다 (1~2+)"
+                SuitPartSlot.ARMOR -> "외장 무기 하드포인트 보정치를 부여합니다"
+                else -> "인벤토리에서 물리 ${partSlot.displayName} 부품을 클릭 투입"
+            }
             setSlot(
                 guiSlot,
                 GuiElementBuilder(placeholder)
                     .setName(Component.literal("${partSlot.displayName} 슬롯 (필수)").withStyle(ChatFormatting.AQUA))
-                    .addLoreLine(Component.literal("인벤토리에서 물리 ${partSlot.displayName} 부품을 클릭 투입").withStyle(ChatFormatting.GRAY))
+                    .addLoreLine(Component.literal(hint).withStyle(ChatFormatting.GRAY))
                     .build()
             )
         } else {
-            setSlot(guiSlot, stack.copy()) { _, _, _, _ ->
+            val def = SuitPartItem.readPartDefinition(stack)
+            val builder = GuiElementBuilder.from(stack.copy())
+            if (partSlot == SuitPartSlot.FRAME && def != null) {
+                builder.addLoreLine(
+                    Component.literal("기본 무기 하드포인트: ${def.effectiveWeaponHardpointCount()} (총 한도 ${session.maxWeaponCapacity()})")
+                        .withStyle(ChatFormatting.GOLD)
+                )
+            } else if (partSlot == SuitPartSlot.ARMOR && def != null) {
+                val mod = def.weaponHardpointModifier
+                val sign = if (mod >= 0) "+$mod" else "$mod"
+                builder.addLoreLine(
+                    Component.literal("외장 무기 하드포인트 보정: $sign (총 한도 ${session.maxWeaponCapacity()})")
+                        .withStyle(ChatFormatting.GOLD)
+                )
+            }
+            builder.setCallback(Runnable {
                 tryRetrieveSingleSlotItem(
                     itemLabel = "부품",
                     peek = { session.peekPlayerRemovableFunctionalPart(partSlot) },
                     remove = { session.removeFunctionalPart(partSlot) }
                 )
-            }
+            })
+            setSlot(guiSlot, builder.build())
         }
     }
 
@@ -474,41 +532,8 @@ class SuitArmoryGui private constructor(
         )
     }
 
-    private fun renderPresetGuideSlot(guiSlot: Int, preset: SuitArmoryPreset, icon: Item) {
-        val builder = GuiElementBuilder(icon)
-            .setName(Component.literal("프리셋 가이드: ${preset.displayName}").withStyle(ChatFormatting.GOLD))
-            .addLoreLine(Component.literal(preset.description).withStyle(ChatFormatting.GRAY))
-            .addLoreLine(Component.literal("클릭 시 보유 중인 실물 부품만 자동 배치 (무료 생성 불가)").withStyle(ChatFormatting.YELLOW))
-        for (reqId in listOf(preset.corePartId) + preset.requiredFunctionalPartIds()) {
-            val loaded = session.hasPartLoaded(reqId)
-            val name = SuitPartRegistry.findPart(reqId)?.displayName ?: reqId
-            builder.addLoreLine(
-                Component.literal("  ${if (loaded) "[투입됨]" else "[필요]"} $name")
-                    .withStyle(if (loaded) ChatFormatting.GREEN else ChatFormatting.GRAY)
-            )
-        }
-        builder.setCallback(Runnable {
-            if (!session.isCommitting) {
-                val report = session.applyPresetFromInventory(preset, viewer.inventory)
-                if (report.missingPartIds.isEmpty()) {
-                    viewer.sendOverlayMessage(
-                        Component.literal("[Armory] 프리셋 부품 자동 배치 완료 (${report.placedPartIds.size}개)").withStyle(ChatFormatting.GREEN)
-                    )
-                } else {
-                    viewer.sendOverlayMessage(
-                        Component.literal(
-                            "[Armory] ${report.placedPartIds.size}개 배치, 부족 부품 ${report.missingPartIds.size}개: ${report.missingPartIds.joinToString(", ")}"
-                        ).withStyle(ChatFormatting.YELLOW)
-                    )
-                }
-                renderWorkbench()
-            }
-        })
-        setSlot(guiSlot, builder.build())
-    }
-
     private fun submitCommit() {
-        if (!isStationContextValid()) {
+        if (!isStationContextValid(viewer, stationPos, stationLevelKey)) {
             viewer.sendSystemMessage(
                 Component.literal("[Suit Armory] 무기고 설비 검증에 실패하여 커밋할 수 없습니다.")
                     .withStyle(ChatFormatting.RED)
@@ -516,7 +541,6 @@ class SuitArmoryGui private constructor(
             close()
             return
         }
-        // M-2 / L-4: Recompute plan at click time with live dynamic tuning fee and re-verify CipherKey authorization.
         val existingCarrier = session.escrow.existingCarrierSnapshot()
         if (existingCarrier != null && existingCarrier.cipher.isEncrypted) {
             val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(viewer)
@@ -562,66 +586,179 @@ class SuitArmoryGui private constructor(
         }
     }
 
-    private fun mapScreenPlayerSlotToInventoryIndex(screenSlot: Int): Int? {
-        val relative = screenSlot - 54
-        if (relative !in 0 until 36) return null
-        // Container slots 54..80 -> main inventory 9..35; slots 81..89 -> hotbar 0..8
-        return if (relative < 27) relative + 9 else relative - 27
-    }
-
     companion object {
         private const val MAX_STATION_DISTANCE_SQ: Double = 64.0
-        private val openGuis = ConcurrentHashMap<UUID, SuitArmoryGui>()
+        private val openGuis = ConcurrentHashMap<UUID, ArmorySessionView>()
         private val committingSessions = ConcurrentHashMap<UUID, java.util.concurrent.CopyOnWriteArrayList<ArmoryWorkbenchSession>>()
 
         private val GUIDE_BOOK_ELEMENT by lazy {
             GuiElementBuilder(Items.BOOK)
-                .setName(Component.literal("무기고 사용 안내").withStyle(ChatFormatting.AQUA))
-                .addLoreLine(Component.literal("1. 하단 인벤토리에서 코어(또는 기존 슈트), 갑옷, 부품을 클릭해 투입").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("2. 상단 슬롯을 다시 클릭하면 회수 가능").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("3. GUI를 닫으면 미확정 아이템은 100% 안전 반환(만석 시 /suit claim 보관).").withStyle(ChatFormatting.GREEN))
+                .setName(Component.literal("무기고 v2 사용 안내").withStyle(ChatFormatting.AQUA))
+                .addLoreLine(Component.literal("1. 필수: 코어 + 장갑판 + 추진체 + 프레임 (무장 0개도 가능)").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("2. Row 2(18~25)가 전투 핫바 1~8번과 1:1 매핑됩니다.").withStyle(ChatFormatting.GREEN))
+                .addLoreLine(Component.literal("3. 핫바 슬롯 좌클릭=회수, 우클릭=위치 이동/스왑").withStyle(ChatFormatting.YELLOW))
+                .addLoreLine(Component.literal("4. 소프트웨어/청사진 창 전환 시 에스크로 100% 유지").withStyle(ChatFormatting.AQUA))
                 .build()
         }
 
-        private val LOCKED_TACTICAL_ELEMENTS by lazy {
-            Array(SuitSlotLimits.MAX_TACTICAL_SLOTS) { i ->
+        private val LOCKED_ACTIVE_ELEMENTS by lazy {
+            Array(SuitSlotLimits.MAX_ACTIVE_SLOTS) { i ->
                 GuiElementBuilder(Items.IRON_BARS)
-                    .setName(Component.literal("전술 슬롯 #${i + 1} (코어 미지원)").withStyle(ChatFormatting.DARK_GRAY))
+                    .setName(Component.literal("[핫바 ${i + 1}] 잠김 (코어 미지원)").withStyle(ChatFormatting.DARK_GRAY))
+                    .addLoreLine(Component.literal("상위 코어 장착 시 해금됩니다.").withStyle(ChatFormatting.GRAY))
                     .build()
             }
         }
 
-        private val EMPTY_TACTICAL_ELEMENTS by lazy {
-            Array(SuitSlotLimits.MAX_TACTICAL_SLOTS) { i ->
-                GuiElementBuilder(Items.GLASS_PANE)
-                    .setName(Component.literal("전술 슬롯 #${i + 1} (비어 있음)").withStyle(ChatFormatting.LIGHT_PURPLE))
-                    .addLoreLine(Component.literal("인벤토리에서 전술/유틸 부품 클릭 투입").withStyle(ChatFormatting.GRAY))
-                    .build()
-            }
+        internal fun mapScreenPlayerSlotToInventoryIndex(screenSlot: Int): Int? {
+            val relative = screenSlot - 54
+            if (relative !in 0 until 36) return null
+            // Container slots 54..80 -> main inventory 9..35; slots 81..89 -> hotbar 0..8
+            return if (relative < 27) relative + 9 else relative - 27
         }
 
-        private val LOCKED_SOFTWARE_ELEMENTS by lazy {
-            Array(SuitSlotLimits.MAX_SOFTWARE_SLOTS) { i ->
-                GuiElementBuilder(Items.IRON_BARS)
-                    .setName(Component.literal("소프트웨어 #${i + 1} (코어 미지원)").withStyle(ChatFormatting.DARK_GRAY))
-                    .build()
+        internal fun isStationContextValid(
+            viewer: ServerPlayer,
+            stationPos: BlockPos?,
+            stationLevelKey: ResourceKey<Level>?
+        ): Boolean {
+            if (!ServerSessionGuard.isLivePlayer(viewer) || viewer.isSpectator) return false
+            val pos = stationPos ?: return true
+            val expectedDim = stationLevelKey ?: return true
+            val level = viewer.level()
+            if (level.dimension() != expectedDim) return false
+            val dx = viewer.x - (pos.x + 0.5)
+            val dy = viewer.y - (pos.y + 0.5)
+            val dz = viewer.z - (pos.z + 0.5)
+            if ((dx * dx + dy * dy + dz * dz) > MAX_STATION_DISTANCE_SQ) return false
+            if (level.getBlockState(pos).block !is ArmoryStationBlock) return false
+            val params = DynamicParameterRegistry.snapshot()
+            if (params.armoryRequireZone) {
+                val dimId = level.dimension().identifier().toString()
+                val policy = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateSuitPolicy(
+                    playerUuid = viewer.uuid,
+                    dimensionId = dimId,
+                    x = pos.x + 0.5,
+                    y = pos.y + 0.5,
+                    z = pos.z + 0.5,
+                    isAdminBypass = prd.minecraft.suit.zone.world.ZoneEnforcementController.isZoneAdmin(viewer)
+                )
+                if (!policy.armoryStationAllowed) return false
             }
-        }
-
-        private val EMPTY_SOFTWARE_ELEMENTS by lazy {
-            Array(SuitSlotLimits.MAX_SOFTWARE_SLOTS) { i ->
-                GuiElementBuilder(Items.GLASS_PANE)
-                    .setName(Component.literal("소프트웨어 슬롯 #${i + 1} (비어 있음)").withStyle(ChatFormatting.BLUE))
-                    .addLoreLine(Component.literal("인벤토리에서 소프트웨어 칩 클릭 투입").withStyle(ChatFormatting.GRAY))
-                    .build()
-            }
+            return true
         }
 
         /**
-         * Unified single-slot Armory retrieval flow (`BUG-01`, `INV-PART-CONSERVATION`):
-         * Enforces `isEditable` + `peek` + capacity precheck, and guarantees any post-insert overflow
-         * is forwarded to [onOverflow] (DB rollback escrow or ground-drop last resort) rather than discarded.
+         * Transitions smoothly between Armory main screen and sub-screens while keeping the exact same
+         * [ArmoryWorkbenchSession] and registering the target screen in [openGuis] before opening.
          */
+        internal fun <T> switchToSubGui(current: ArmorySessionView, target: T)
+            where T : SimpleGui, T : ArmorySessionView {
+            val session = current.session
+            if (!session.escrow.isEditable) return
+            session.beginSubGuiSwitch()
+            openGuis[target.viewer.uuid] = target
+            val opened = target.open()
+            if (!opened) {
+                session.finishSubGuiSwitch()
+                openGuis.remove(target.viewer.uuid, target)
+                current.settleEscrowOnClose(
+                    isDeathHook = false,
+                    isDisconnectHook = false,
+                    synchronousDbFlush = false,
+                    forceSettle = true
+                )
+            }
+        }
+
+        internal fun reopenMain(current: ArmorySessionView) {
+            switchToSubGui(
+                current,
+                SuitArmoryGui(
+                    viewer = current.viewer,
+                    session = current.session,
+                    stationPos = current.stationPos,
+                    stationLevelKey = current.stationLevelKey
+                )
+            )
+        }
+
+        internal fun settleSessionViewOnClose(
+            view: ArmorySessionView,
+            isDeathHook: Boolean,
+            isDisconnectHook: Boolean,
+            synchronousDbFlush: Boolean,
+            forceSettle: Boolean = false
+        ) {
+            val viewer = view.viewer
+            val session = view.session
+            // Intentional sub-GUI / SignGui handoff: preserve escrow & keep active view registered until handoff completes.
+            if (!forceSettle && !isDeathHook && !isDisconnectHook && !synchronousDbFlush && session.escrow.subGuiSwitching) {
+                return
+            }
+            openGuis.remove(viewer.uuid, view)
+            val keepInventory = if (isDeathHook) {
+                viewer.level().gameRules.get(GameRules.KEEP_INVENTORY)
+            } else {
+                false
+            }
+            if (isDeathHook && session.isCommitting) {
+                val deathLevel = viewer.level()
+                val deathPos = viewer.position()
+                session.escrow.recordDeathDuringCommit(
+                    keepInventory = keepInventory,
+                    dropCallback = { drained ->
+                        spawnDeathSiteDrops(deathLevel, deathPos.x, deathPos.y + 0.5, deathPos.z, drained.stacks, viewer.uuid)
+                    }
+                )
+            }
+
+            val drained = session.onGuiRemovedDetailed(forceSettle = forceSettle || isDeathHook || isDisconnectHook || synchronousDbFlush)
+            if (drained.isEmpty) return
+
+            val target = decideCloseReturnAction(
+                isAlive = viewer.isAlive,
+                isDeadOrDying = viewer.isDeadOrDying,
+                hasDisconnected = viewer.hasDisconnected() || isDisconnectHook,
+                isRemoved = viewer.isRemoved,
+                isDeathHook = isDeathHook,
+                keepInventory = keepInventory
+            )
+
+            when (target) {
+                ArmoryEscrowReturnTarget.INVENTORY_WITH_DB_OVERFLOW -> {
+                    val overflow = insertIntoInventoryReturningOverflow(viewer, drained.stacks)
+                    if (overflow.isEmpty()) {
+                        viewer.sendSystemMessage(
+                            Component.literal("[Suit Armory] 미적용 투입 아이템 ${drained.stacks.size}개를 인벤토리로 반환했습니다.")
+                                .withStyle(ChatFormatting.YELLOW)
+                        )
+                    } else {
+                        persistOverflowOrDropLastResort(
+                            player = viewer,
+                            overflow = overflow,
+                            synchronous = synchronousDbFlush,
+                            notifyPlayerOnResult = true
+                        )
+                    }
+                }
+                ArmoryEscrowReturnTarget.DROP_AT_DEATH_SITE -> {
+                    val level = viewer.level()
+                    val pos = viewer.position()
+                    spawnDeathSiteDrops(level, pos.x, pos.y + 0.5, pos.z, drained.stacks, viewer.uuid)
+                }
+                ArmoryEscrowReturnTarget.DB_ROLLBACK_ESCROW_ONLY -> {
+                    persistOverflowOrDropLastResort(
+                        player = viewer,
+                        overflow = drained.stacks,
+                        prebuiltEntries = drained.entries,
+                        synchronous = synchronousDbFlush,
+                        allowGroundDropFallback = !isDisconnectHook && viewer.isAlive && !viewer.isRemoved
+                    )
+                }
+            }
+        }
+
         internal fun <T> executeSingleSlotRetrieval(
             isEditable: Boolean,
             peek: () -> T?,
@@ -680,9 +817,6 @@ class SuitArmoryGui private constructor(
             }
         }
 
-        /**
-         * Spawns uncommitted escrowed items at the death site while respecting Curse of Vanishing (`M-3`).
-         */
         internal fun spawnDeathSiteDrops(
             level: Level,
             x: Double,
@@ -708,14 +842,6 @@ class SuitArmoryGui private constructor(
             )
         }
 
-        /**
-         * Pure deterministic close-settlement policy (`C-5`, `C-6`, `INV-PART-CONSERVATION`):
-         * - Confirmed death: drop at death site when `keepInventory = false`, or persist to
-         *   `ROLLBACK_ESCROW` when `keepInventory = true`.
-         * - Disconnected / removed / dead-screen player: NEVER write to memory inventory (already saved
-         *   or about to be discarded); persist strictly to PostgreSQL `ROLLBACK_ESCROW`.
-         * - Live connected player: return to inventory and persist only overflow to `ROLLBACK_ESCROW`.
-         */
         fun decideCloseReturnAction(
             isAlive: Boolean,
             isDeadOrDying: Boolean,
@@ -758,21 +884,29 @@ class SuitArmoryGui private constructor(
                 SuitCombatModeController.exitCombatMode(player, notify = false)
             }
             openGuis.remove(player.uuid)?.let { previous ->
-                previous.settleEscrowOnClose(isDeathHook = false, isDisconnectHook = false, synchronousDbFlush = false)
+                previous.settleEscrowOnClose(
+                    isDeathHook = false,
+                    isDisconnectHook = false,
+                    synchronousDbFlush = false,
+                    forceSettle = true
+                )
             }
             val gui = SuitArmoryGui(player, stationPos = stationPos, stationLevelKey = stationLevelKey)
             openGuis[player.uuid] = gui
-            gui.open()
+            if (!gui.open()) {
+                openGuis.remove(player.uuid, gui)
+            }
         }
 
-        /**
-         * Invoked from `SuitDeathListener.onConfirmedPlayerDeath` BEFORE `dropAllDeathLoot` and `sgui$onDeath` (`C-6`, `M-10`).
-         */
         fun onPlayerConfirmedDeath(player: ServerPlayer) {
             val gui = openGuis.remove(player.uuid)
-            gui?.settleEscrowOnClose(isDeathHook = true, isDisconnectHook = false, synchronousDbFlush = false)
+            gui?.settleEscrowOnClose(
+                isDeathHook = true,
+                isDisconnectHook = false,
+                synchronousDbFlush = false,
+                forceSettle = true
+            )
 
-            // M-10: Also notify any COMMITTING workbench sessions whose GUI was already closed before death!
             val sessions = committingSessions[player.uuid] ?: return
             val keepInventory = player.level().gameRules.get(GameRules.KEEP_INVENTORY)
             val deathLevel = player.level()
@@ -791,23 +925,27 @@ class SuitArmoryGui private constructor(
             }
         }
 
-        /**
-         * Invoked on `ServerPlayConnectionEvents.DISCONNECT` (`C-5`).
-         */
         fun onPlayerDisconnect(player: ServerPlayer) {
             val gui = openGuis.remove(player.uuid) ?: return
-            gui.settleEscrowOnClose(isDeathHook = false, isDisconnectHook = true, synchronousDbFlush = false)
+            gui.settleEscrowOnClose(
+                isDeathHook = false,
+                isDisconnectHook = true,
+                synchronousDbFlush = false,
+                forceSettle = true
+            )
         }
 
-        /**
-         * Invoked on `SERVER_STOPPING` BEFORE `playerList.saveAll()`, `ioScope.cancel()`, and `DatabaseManager.shutdown()` (`C-5`).
-         */
         fun flushAllOpenGuisOnShutdown() {
             val snapshot = openGuis.values.toList()
             openGuis.clear()
             for (gui in snapshot) {
                 runCatching {
-                    gui.settleEscrowOnClose(isDeathHook = false, isDisconnectHook = false, synchronousDbFlush = true)
+                    gui.settleEscrowOnClose(
+                        isDeathHook = false,
+                        isDisconnectHook = false,
+                        synchronousDbFlush = true,
+                        forceSettle = true
+                    )
                 }.onFailure { ex ->
                     SuitCoreRuntime.logger.error("Failed to flush open Armory GUI for {} during shutdown", gui.viewer.uuid, ex)
                 }
@@ -895,7 +1033,7 @@ class SuitArmoryGui private constructor(
             }
         }
 
-        private fun persistOverflowOrDropLastResort(
+        internal fun persistOverflowOrDropLastResort(
             player: ServerPlayer,
             overflow: List<ItemStack>,
             prebuiltEntries: List<ArmoryDeliveryItemEntry> = emptyList(),
@@ -916,7 +1054,6 @@ class SuitArmoryGui private constructor(
 
             if (handle != null && payload.items.isNotEmpty()) {
                 if (synchronous) {
-                    // SERVER_STOPPING path: run on Dispatchers.IO so INV-THR-001 holds while guaranteeing persistence before DB close.
                     val persisted = runBlocking(Dispatchers.IO) {
                         withTimeoutOrNull(3_000L) {
                             runCatching {
@@ -974,7 +1111,6 @@ class SuitArmoryGui private constructor(
                                 }
                             }
                         } else if (allowGroundDropFallback && overflowCopies.isNotEmpty()) {
-                            // H-8: DB persistence failed while player is live — drop at feet rather than silently evaporating.
                             ServerSessionGuard.runOnValidatedPlayer(server, ownerUuid, player) {
                                 for (stack in overflowCopies) {
                                     if (!stack.isEmpty) {
@@ -1001,7 +1137,6 @@ class SuitArmoryGui private constructor(
                 return
             }
             if (allowGroundDropFallback) {
-                // Last resort only when DB is offline and player is live in-world
                 for (stack in overflow) {
                     if (!stack.isEmpty) {
                         player.spawnAtLocation(player.level(), stack)

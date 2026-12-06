@@ -39,7 +39,6 @@ object SuitBlueprintSubcommand {
             )
             .then(
                 Commands.literal("import")
-                    .requires(::hasAdminPermission)
                     .then(
                         Commands.argument("encoded", StringArgumentType.greedyString())
                             .executes { ctx ->
@@ -106,28 +105,93 @@ object SuitBlueprintSubcommand {
 
     private fun showBlueprintInfo(source: CommandSourceStack, blueprintId: String): Int {
         val bp = SuitBlueprintRegistry.resolve(blueprintId)
-        if (bp == null) {
+        if (bp != null) {
+            val status = if (bp.active) "활성" else "단종(기존 발급 슈트는 원형 유지)"
+            val spec = bp.bakedSpec
+            source.sendSuccess(
+                { Component.literal("[Suit Blueprint] ${bp.displayName} (${bp.blueprintId} rev.${bp.revision})").withStyle(ChatFormatting.AQUA) },
+                false
+            )
+            source.sendSuccess(
+                { Component.literal("  상태: $status | 외형: ${bp.projectionItemId}").withStyle(ChatFormatting.GRAY) },
+                false
+            )
+            source.sendSuccess(
+                {
+                    Component.literal(
+                        "  성능: 연료 ${spec.maxFuel} (소모 ${spec.impulseFuelCost}), 발열 상한 ${spec.maxHeat} (냉각 ${spec.passiveCoolingPerSecond}/s), 스택 ${spec.maxImpulseCharges} (${spec.chargeRegenMs}ms), 추진 ${spec.baseThrustSpeed}"
+                    ).withStyle(ChatFormatting.GRAY)
+                },
+                false
+            )
+            return 1
+        }
+
+        // Player-shared Armory loadout blueprint lookup by UUID (e.g. shared on Discord)
+        val sharedUuid = prd.minecraft.suit.exosuit.SuitLoadoutBlueprintCodec.parseUuidOrNull(blueprintId)
+        if (sharedUuid == null) {
             source.sendFailure(Component.literal("[Suit Blueprint] 설계도를 찾을 수 없습니다: $blueprintId"))
             return 0
         }
-        val status = if (bp.active) "활성" else "단종(기존 발급 슈트는 원형 유지)"
-        val spec = bp.bakedSpec
-        source.sendSuccess(
-            { Component.literal("[Suit Blueprint] ${bp.displayName} (${bp.blueprintId} rev.${bp.revision})").withStyle(ChatFormatting.AQUA) },
-            false
-        )
-        source.sendSuccess(
-            { Component.literal("  상태: $status | 외형: ${bp.projectionItemId}").withStyle(ChatFormatting.GRAY) },
-            false
-        )
-        source.sendSuccess(
-            {
-                Component.literal(
-                    "  성능: 연료 ${spec.maxFuel} (소모 ${spec.impulseFuelCost}), 발열 상한 ${spec.maxHeat} (냉각 ${spec.passiveCoolingPerSecond}/s), 스택 ${spec.maxImpulseCharges} (${spec.chargeRegenMs}ms), 추진 ${spec.baseThrustSpeed}"
-                ).withStyle(ChatFormatting.GRAY)
-            },
-            false
-        )
+        val handle = DatabaseManager.handleOrNull()
+        if (handle == null) {
+            source.sendFailure(Component.literal("[Suit Blueprint] 데이터베이스가 아직 준비되지 않았습니다."))
+            return 0
+        }
+        val server = source.server
+        val callerPlayer = runCatching { source.playerOrException }.getOrNull()
+        val callerUuid = callerPlayer?.uuid
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val record = prd.minecraft.suit.exosuit.SuitLoadoutBlueprintService(handle).findById(sharedUuid)
+                val lines: List<Component> = if (record == null) {
+                    listOf(Component.literal("[Suit 청사진] 해당 청사진 ID를 찾을 수 없습니다: $sharedUuid").withStyle(ChatFormatting.RED))
+                } else {
+                    val p = record.payload
+                    fun partLabel(id: String?): String =
+                        id?.let { prd.minecraft.suit.exosuit.SuitPartRegistry.findPart(it)?.displayName ?: it } ?: "-"
+                    buildList {
+                        add(Component.literal("[Suit 청사진] '${record.name}' (ID: ${record.blueprintUuid})").withStyle(ChatFormatting.AQUA))
+                        add(
+                            Component.literal(
+                                "  골격: 코어=${partLabel(p.corePartId)} | 장갑=${partLabel(p.armorPartId)} | 추진=${partLabel(p.propulsionPartId)} | 프레임=${partLabel(p.framePartId)}"
+                            ).withStyle(ChatFormatting.GRAY)
+                        )
+                        val hotbarSummary = if (p.activeSlots.isEmpty()) "없음" else p.activeSlots.entries.sortedBy { it.key }
+                            .joinToString(", ") { (k, v) -> "[${k + 1}] ${partLabel(v)}" }
+                        add(Component.literal("  활성 핫바: $hotbarSummary").withStyle(ChatFormatting.YELLOW))
+                        if (p.softwarePartIds.isNotEmpty()) {
+                            add(
+                                Component.literal("  소프트웨어 칩(${p.softwarePartIds.size}): ${p.softwarePartIds.joinToString(", ") { partLabel(it) }}")
+                                    .withStyle(ChatFormatting.LIGHT_PURPLE)
+                            )
+                        }
+                        val importBtn = Component.literal("[클릭하여 내 청사진으로 가져오기]")
+                            .withStyle(
+                                net.minecraft.network.chat.Style.EMPTY
+                                    .withColor(ChatFormatting.GREEN)
+                                    .withUnderlined(true)
+                                    .withClickEvent(net.minecraft.network.chat.ClickEvent.SuggestCommand("/suit blueprint import ${record.blueprintUuid}"))
+                            )
+                        add(Component.literal("  ").append(importBtn))
+                    }
+                }
+                if (callerPlayer != null && callerUuid != null) {
+                    prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, callerUuid, callerPlayer) { live ->
+                        lines.forEach { live.sendSystemMessage(it) }
+                    }
+                } else {
+                    server.execute { lines.forEach { line -> source.sendSuccess({ line }, false) } }
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error("Failed to inspect loadout blueprint {}", sharedUuid, ex)
+                server.execute {
+                    source.sendFailure(Component.literal("[Suit 청사진] 청사진 조회 중 오류가 발생했습니다."))
+                }
+            }
+        }
         return 1
     }
 
@@ -142,6 +206,73 @@ object SuitBlueprintSubcommand {
             return 0
         }
         val server = source.server
+
+        // Player-owned Armory loadout blueprint import: either SLB1: share code OR shared blueprint UUID (INV-IDN-001)
+        val isSlb1 = encoded.startsWith(prd.minecraft.suit.exosuit.SuitLoadoutBlueprintCodec.PREFIX)
+        val sharedUuid = if (isSlb1) null else prd.minecraft.suit.exosuit.SuitLoadoutBlueprintCodec.parseUuidOrNull(encoded)
+        if (isSlb1 || sharedUuid != null) {
+            val player = runCatching { source.playerOrException }.getOrElse {
+                source.sendFailure(Component.literal("[Suit Blueprint] 개인 청사진(SLB1: / ID)은 인게임 플레이어만 가져올 수 있습니다."))
+                return 0
+            }
+            val slbPayload = if (isSlb1) {
+                runCatching { prd.minecraft.suit.exosuit.SuitLoadoutBlueprintCodec.decode(encoded) }
+                    .getOrElse { ex ->
+                        source.sendFailure(Component.literal("[Suit Blueprint] 잘못된 SLB1: 청사진 코드입니다: ${ex.message}"))
+                        return 0
+                    }
+            } else {
+                null
+            }
+            val playerUuid = player.uuid
+            SuitCoreRuntime.ioScope.launch {
+                try {
+                    val service = prd.minecraft.suit.exosuit.SuitLoadoutBlueprintService(handle)
+                    val saved = if (slbPayload != null) {
+                        service.saveBlueprint(playerUuid, slbPayload.name, slbPayload)
+                    } else {
+                        service.importById(playerUuid, sharedUuid!!)
+                    }
+                    prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { livePlayer ->
+                        prd.minecraft.suit.exosuit.gui.ArmoryBlueprintGui.sendSavedBlueprintShareMessage(
+                            player = livePlayer,
+                            record = saved,
+                            prefixText = "'${saved.name}' 가져오기 완료 (무기고 → 설계 청사진에서 적용) — "
+                        )
+                    }
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: NoSuchElementException) {
+                    prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { livePlayer ->
+                        livePlayer.sendSystemMessage(Component.literal("[Suit 청사진] ${ex.message}").withStyle(ChatFormatting.RED))
+                    }
+                } catch (ex: IllegalStateException) {
+                    prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { livePlayer ->
+                        livePlayer.sendSystemMessage(Component.literal("[Suit 청사진] ${ex.message}").withStyle(ChatFormatting.RED))
+                    }
+                } catch (ex: IllegalArgumentException) {
+                    prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { livePlayer ->
+                        livePlayer.sendSystemMessage(Component.literal("[Suit 청사진] ${ex.message}").withStyle(ChatFormatting.RED))
+                    }
+                } catch (ex: Exception) {
+                    SuitCoreRuntime.logger.error("Failed to import personal loadout blueprint for {}", playerUuid, ex)
+                    prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { livePlayer ->
+                        livePlayer.sendSystemMessage(
+                            Component.literal("[Suit 청사진] 청사진 저장 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED)
+                        )
+                    }
+                }
+            }
+            return 1
+        }
+
+        // SBP1: permanent admin suit blueprint (OP-only)
+        if (!hasAdminPermission(source)) {
+            source.sendFailure(
+                Component.literal("[Suit Blueprint] SBP1: 영구 설계도 등록은 관리자 전용입니다. 개인 청사진은 청사진 ID(UUID) 또는 SLB1: 코드를 입력하세요.")
+            )
+            return 0
+        }
         SuitCoreRuntime.ioScope.launch {
             try {
                 val saved = SuitBlueprintRegistry.importEncodedBlueprint(handle, encoded)

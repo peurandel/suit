@@ -70,6 +70,10 @@ class WorkbenchEscrow {
     var deathDuringCommit: DeathDuringCommitContext? = null
         private set
 
+    @Volatile
+    var subGuiSwitching: Boolean = false
+        private set
+
     private var onLeaveCommitting: (() -> Unit)? = null
 
     val committed: Boolean
@@ -90,7 +94,11 @@ class WorkbenchEscrow {
 
     internal val armorSlots = mutableMapOf<EquipmentSlot, EscrowedSlot>()
     internal val corePartSlots = mutableMapOf<SuitPartSlot, EscrowedSlot>()
-    val tacticalSlots = mutableMapOf<Int, EscrowedSlot>()
+    /** Unified active hotbar slots (`0..7` = combat hotbar `1..8`, holding `MUZZLE` and `TACTICAL` parts). */
+    val activeSlots = mutableMapOf<Int, EscrowedSlot>()
+    /** Compatibility alias pointing to [activeSlots]. */
+    val tacticalSlots: MutableMap<Int, EscrowedSlot>
+        get() = activeSlots
     internal val softwareSlots = mutableMapOf<Int, EscrowedSlot>()
 
     // Track original items unpacked from an existing suit for exact detach accounting
@@ -114,24 +122,61 @@ class WorkbenchEscrow {
 
     fun partStack(slot: SuitPartSlot): ItemStack = corePartSlots[slot]?.stack ?: ItemStack.EMPTY
 
-    fun tacticalStack(index: Int): ItemStack = tacticalSlots[index]?.stack ?: ItemStack.EMPTY
+    fun activeSlotStack(index: Int): ItemStack = activeSlots[index]?.stack ?: ItemStack.EMPTY
+
+    fun activeSlotEntry(index: Int): EscrowedSlot? = activeSlots[index]
+
+    fun tacticalStack(index: Int): ItemStack = activeSlotStack(index)
 
     fun softwareStack(index: Int): ItemStack = softwareSlots[index]?.stack ?: ItemStack.EMPTY
+
+    fun activeCapacity(): Int = activeCoreDefinition()?.effectiveActiveSlotCount() ?: SuitSlotLimits.DEFAULT_ACTIVE_SLOTS
 
     fun tacticalCapacity(): Int = activeCoreDefinition()?.tacticalSlotCount ?: SuitSlotLimits.DEFAULT_TACTICAL_SLOTS
 
     fun softwareCapacity(): Int = activeCoreDefinition()?.softwareSlotCount ?: SuitSlotLimits.DEFAULT_SOFTWARE_SLOTS
 
-    /**
-     * Re-indexes tactical slots contiguously to `0 until size` so swapping to a smaller core
-     * never hides parts behind locked GUI slots or allows exceeding capacity (`M-2`).
-     */
-    internal fun compactTacticalSlots() {
-        if (tacticalSlots.isEmpty()) return
-        val ordered = tacticalSlots.entries.sortedBy { it.key }.map { it.value }
-        tacticalSlots.clear()
-        ordered.forEachIndexed { idx, slot -> tacticalSlots[idx] = slot }
+    fun maxWeaponCapacity(
+        frameOverride: SuitPartDefinition? = corePartSlots[SuitPartSlot.FRAME]?.let { it.partDef ?: SuitPartItem.readPartDefinition(it.stack) },
+        armorOverride: SuitPartDefinition? = corePartSlots[SuitPartSlot.ARMOR]?.let { it.partDef ?: SuitPartItem.readPartDefinition(it.stack) },
+        activeCapacityOverride: Int = activeCapacity()
+    ): Int {
+        val frameBase = frameOverride?.effectiveWeaponHardpointCount() ?: SuitSlotLimits.DEFAULT_WEAPON_HARDPOINTS
+        val armorMod = armorOverride?.weaponHardpointModifier ?: 0
+        return SuitSlotLimits.computeMaxWeapons(frameBase, armorMod, activeCapacityOverride)
     }
+
+    fun equippedWeaponCount(): Int = activeSlots.values.count { slot ->
+        (slot.partDef ?: SuitPartItem.readPartDefinition(slot.stack))?.slot == SuitPartSlot.MUZZLE
+    }
+
+    /**
+     * Marks an intentional transition between Armory main GUI, Software Bay, Blueprint GUI, or SignGui
+     * so `onRemoved()`/`onManualClose()` of the outgoing screen does not prematurely refund escrowed items
+     * (`INV-PART-CONSERVATION`). Death, disconnect, and shutdown always pass `forceSettle = true`.
+     */
+    @Synchronized
+    fun beginSubGuiSwitch() {
+        subGuiSwitching = true
+    }
+
+    @Synchronized
+    fun finishSubGuiSwitch() {
+        subGuiSwitching = false
+    }
+
+    /**
+     * Re-indexes active hotbar slots contiguously to `0 until size` when swapping to a smaller core
+     * so no part is trapped behind locked GUI slots (`M-2`).
+     */
+    internal fun compactActiveSlots() {
+        if (activeSlots.isEmpty()) return
+        val ordered = activeSlots.entries.sortedBy { it.key }.map { it.value }
+        activeSlots.clear()
+        ordered.forEachIndexed { idx, slot -> activeSlots[idx] = slot }
+    }
+
+    internal fun compactTacticalSlots() = compactActiveSlots()
 
     /**
      * Re-indexes software slots contiguously to `0 until size` (`M-2`).
@@ -193,29 +238,38 @@ class WorkbenchEscrow {
         pendingCommitId = commitId
         guiClosedDuringCommit = false
         deathDuringCommit = null
+        subGuiSwitching = false
         return true
     }
 
     /**
      * Invoked when the GUI is closed or player disconnects.
+     * - When [subGuiSwitching] is true and [forceSettle] is false: returns [EscrowDrainResult.EMPTY]
+     *   without aborting the session (sub-GUI or SignGui handoff).
      * - In [WorkbenchSessionState.EDITING]: transitions `EDITING -> ABORTED` and returns all player-owned items once.
      * - In [WorkbenchSessionState.COMMITTING]: marks [guiClosedDuringCommit] and returns [EscrowDrainResult.EMPTY]
      *   so an in-flight DB commit can NEVER duplicate escrowed parts (`REQ-HARD-03`).
      * - In [WorkbenchSessionState.COMMITTED] / [WorkbenchSessionState.ABORTED]: idempotent no-op.
      */
     @Synchronized
-    fun onGuiRemovedDetailed(): EscrowDrainResult = when (state) {
-        WorkbenchSessionState.EDITING -> {
-            state = WorkbenchSessionState.ABORTED
-            collectAndClearPlayerEscrow()
+    fun onGuiRemovedDetailed(forceSettle: Boolean = false): EscrowDrainResult {
+        if (subGuiSwitching && !forceSettle) {
+            return EscrowDrainResult.EMPTY
         }
-        WorkbenchSessionState.COMMITTING -> {
-            guiClosedDuringCommit = true
-            EscrowDrainResult.EMPTY
+        subGuiSwitching = false
+        return when (state) {
+            WorkbenchSessionState.EDITING -> {
+                state = WorkbenchSessionState.ABORTED
+                collectAndClearPlayerEscrow()
+            }
+            WorkbenchSessionState.COMMITTING -> {
+                guiClosedDuringCommit = true
+                EscrowDrainResult.EMPTY
+            }
+            WorkbenchSessionState.COMMITTED,
+            WorkbenchSessionState.ABORTED,
+            WorkbenchSessionState.AMBIGUOUS_HELD -> EscrowDrainResult.EMPTY
         }
-        WorkbenchSessionState.COMMITTED,
-        WorkbenchSessionState.ABORTED,
-        WorkbenchSessionState.AMBIGUOUS_HELD -> EscrowDrainResult.EMPTY
     }
 
     fun onGuiRemoved(): List<ItemStack> = onGuiRemovedDetailed().stacks
