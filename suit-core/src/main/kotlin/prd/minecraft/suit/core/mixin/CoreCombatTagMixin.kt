@@ -9,9 +9,7 @@ import org.spongepowered.asm.mixin.Mixin
 import org.spongepowered.asm.mixin.injection.At
 import org.spongepowered.asm.mixin.injection.Inject
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable
-import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.combat.CombatTagTracker
-import prd.minecraft.suit.core.event.CombatActivityEvent
 
 /**
  * Records general and PvP-only combat activity in [CombatTagTracker] whenever `LivingEntity.hurtServer`
@@ -45,16 +43,6 @@ abstract class CoreCombatTagMixin {
                 CombatTagTracker.recordPvpCombatActivity(victim.uuid, nowMs)
                 CombatTagTracker.recordPvpCombatActivity(attacker.uuid, nowMs)
             }
-        }
-        if (victim != null || attacker != null) {
-            SuitCoreRuntime.events.postSync(
-                CombatActivityEvent(
-                    victimUuid = victim?.uuid,
-                    attackerUuid = attacker?.uuid,
-                    isPvp = isPvp,
-                    timestampMs = nowMs
-                )
-            )
         }
     }
 }

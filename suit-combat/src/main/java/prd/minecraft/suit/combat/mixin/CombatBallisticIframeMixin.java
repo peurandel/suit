@@ -37,6 +37,10 @@ public abstract class CombatBallisticIframeMixin {
         float amount,
         CallbackInfoReturnable<Boolean> cir
     ) {
+        if (!CombatDamageContext.isBallisticDamageActive()) {
+            CombatDamageContext.trackNestedHurtHead(this);
+            return;
+        }
         final int savedCooldown = this.damageCooldownTime;
         final float savedLastHurt = this.lastHurt;
         boolean entered = CombatDamageContext.tryBeginBypassForEntity(this, () -> {

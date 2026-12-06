@@ -653,7 +653,7 @@ internal object ZoneSqlSupport {
                 stmt.executeUpdate()
             }
         }
-        jdbc.prepareStatement("DELETE FROM zones WHERE owner_guild_id = ?").use { stmt ->
+        jdbc.prepareStatement("DELETE FROM zones WHERE zone_id IN (SELECT zone_id FROM zones WHERE owner_guild_id = ? ORDER BY zone_id ASC)").use { stmt ->
             stmt.setObject(1, guildId)
             stmt.executeUpdate()
         }

@@ -15,6 +15,9 @@ import org.junit.jupiter.api.Test
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseConfig
+import prd.minecraft.suit.core.module.CapabilityRegistry
+import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.permission.SuitPermissionApi
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
 import prd.minecraft.suit.vessel.VesselClass
@@ -231,5 +234,69 @@ class MothershipPostgresConcurrencyIntegrationTest {
             idempotencyKey = UUID.randomUUID()
         )
         assertTrue(!badClass.success)
+    }
+
+    @Test
+    fun `AUD-15 commissionVessel for GUILD_SHIP enforces fail-closed SuitPermissionApi check`() = runBlocking {
+        val buyer = UUID.randomUUID()
+        val guildId = UUID.randomUUID()
+        users.upsertOnJoin(buyer, "GuildShipBuyer")
+        db!!.dbQuery {
+            val conn = connection.connection as Connection
+            SuitEconomyApi.creditLocked(conn, buyer, 500_000L)
+        }
+
+        // 1. No SuitPermissionApi registered -> fail-closed
+        val emptyCaps = CapabilityRegistry()
+        val failClosedService = MothershipService(db!!, capabilities = emptyCaps)
+        val noCapRes = failClosedService.commissionVessel(
+            buyerUuid = buyer,
+            ownerType = VesselOwnerType.GUILD,
+            ownerId = guildId,
+            vesselClass = VesselClass.GUILD_SHIP,
+            displayName = "NoCapShip",
+            hullTier = 1,
+            costCoins = 100_000L,
+            idempotencyKey = UUID.randomUUID()
+        )
+        assertTrue(!noCapRes.success, "Missing SuitPermissionApi must fail closed for GUILD_SHIP")
+
+        // 2. SuitPermissionApi denies ZONE_MANAGE -> rejected without debit
+        var allowZoneManage = false
+        val caps = CapabilityRegistry()
+        caps.registerCapability<SuitPermissionApi>(object : SuitPermissionApi {
+            override fun areCombatAllies(actorUuid: UUID, targetUuid: UUID): Boolean = false
+            override fun guildIdOf(playerUuid: UUID): UUID? = guildId
+            override fun hasGuildPermission(playerUuid: UUID, targetGuildId: UUID, permissionBit: Long): Boolean =
+                playerUuid == buyer && targetGuildId == guildId && allowZoneManage
+        })
+        val guardedService = MothershipService(db!!, capabilities = caps)
+        val deniedRes = guardedService.commissionVessel(
+            buyerUuid = buyer,
+            ownerType = VesselOwnerType.GUILD,
+            ownerId = guildId,
+            vesselClass = VesselClass.GUILD_SHIP,
+            displayName = "DeniedShip",
+            hullTier = 1,
+            costCoins = 100_000L,
+            idempotencyKey = UUID.randomUUID()
+        )
+        assertTrue(!deniedRes.success, "Unauthorized guild member must be rejected")
+        assertEquals(500_000L, requireNotNull(users.findByUuid(buyer)).balance)
+
+        // 3. SuitPermissionApi grants ZONE_MANAGE -> succeeds
+        allowZoneManage = true
+        val allowedRes = guardedService.commissionVessel(
+            buyerUuid = buyer,
+            ownerType = VesselOwnerType.GUILD,
+            ownerId = guildId,
+            vesselClass = VesselClass.GUILD_SHIP,
+            displayName = "AuthorizedFrigate",
+            hullTier = 2,
+            costCoins = 100_000L,
+            idempotencyKey = UUID.randomUUID()
+        )
+        assertTrue(allowedRes.success, allowedRes.message)
+        assertEquals(400_000L, requireNotNull(users.findByUuid(buyer)).balance)
     }
 }

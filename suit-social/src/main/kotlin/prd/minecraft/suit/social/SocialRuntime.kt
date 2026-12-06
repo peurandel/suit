@@ -14,22 +14,46 @@ object SocialRuntime {
     )
     val iffResolver: SocialIffResolver = SocialIffResolver(partyManager, snapshotCache)
 
-    private val disbandGuards = ConcurrentHashMap<String, GuildDisbandGuard>()
-    private val disbandListeners = ConcurrentHashMap<String, GuildDisbandListener>()
+    private data class RegisteredDisbandGuard(
+        val key: String,
+        val priority: Int,
+        val guard: GuildDisbandGuard
+    )
 
+    private data class RegisteredDisbandListener(
+        val key: String,
+        val priority: Int,
+        val listener: GuildDisbandListener
+    )
+
+    private val disbandGuards = ConcurrentHashMap<String, RegisteredDisbandGuard>()
+    private val disbandListeners = ConcurrentHashMap<String, RegisteredDisbandListener>()
+
+    @JvmOverloads
     fun registerGuildDisbandHooks(
         key: String,
         guard: GuildDisbandGuard,
-        listener: GuildDisbandListener
+        listener: GuildDisbandListener,
+        priority: Int = 0
     ) {
-        disbandGuards[key] = guard
-        disbandListeners[key] = listener
+        disbandGuards[key] = RegisteredDisbandGuard(key, priority, guard)
+        disbandListeners[key] = RegisteredDisbandListener(key, priority, listener)
     }
 
     fun unregisterGuildDisbandHooks(key: String) {
         disbandGuards.remove(key)
         disbandListeners.remove(key)
     }
+
+    internal fun orderedDisbandGuards(): List<GuildDisbandGuard> =
+        disbandGuards.values
+            .sortedWith(compareBy<RegisteredDisbandGuard> { it.priority }.thenBy { it.key })
+            .map { it.guard }
+
+    internal fun orderedDisbandListeners(): List<GuildDisbandListener> =
+        disbandListeners.values
+            .sortedWith(compareBy<RegisteredDisbandListener> { it.priority }.thenBy { it.key })
+            .map { it.listener }
 
     suspend fun preloadFromDatabase(db: DatabaseHandle): SocialSnapshot =
         snapshotCache.refreshFromDatabase(db)
@@ -42,8 +66,8 @@ object SocialRuntime {
         SocialService(
             db = db,
             snapshotCache = snapshotCache,
-            disbandGuards = { disbandGuards.values + extraDisbandGuards },
-            disbandListeners = { disbandListeners.values + extraDisbandListeners }
+            disbandGuards = { orderedDisbandGuards() + extraDisbandGuards },
+            disbandListeners = { orderedDisbandListeners() + extraDisbandListeners }
         )
 
     fun resetForShutdown() {

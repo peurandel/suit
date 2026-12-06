@@ -130,7 +130,7 @@ class ZoneMixinAndWithdrawGuardTest {
     }
 
     @Test
-    fun `INV-ZONE-001 all 11 zone protection Mixins are compiled and registered in suit mixins json`() {
+    fun `INV-ZONE-001 all 20 zone protection Mixins are compiled and registered in suit mixins json`() {
         val mixinsJson = requireNotNull(this::class.java.classLoader.getResourceAsStream("suit-zone.mixins.json"))
             .bufferedReader().use { it.readText() }
 
@@ -142,9 +142,18 @@ class ZoneMixinAndWithdrawGuardTest {
             "ZoneFireMixin",
             "ZoneDispenserMixin",
             "ZoneHopperMixin",
+            "ZoneMinecartHopperMixin",
             "ZoneProjectileMixin",
             "ZoneTeleportMixin",
             "ZoneChorusMixin",
+            "ZoneRandomTeleportMixin",
+            "ZoneDropperMixin",
+            "ZoneCrafterMixin",
+            "ZoneHorseInventoryMixin",
+            "ZoneItemPickupMixin",
+            "ZoneWitherGriefMixin",
+            "ZoneFallingBlockMixin",
+            "ZoneSpongeMixin",
             "ZoneWithdrawOnlyContainerMixin"
         )
         for (name in expectedMixins) {

@@ -145,7 +145,8 @@ class WorkbenchInventory(
             blueprintRevision = carrier.identity.blueprintRevision,
             trimPattern = carrier.identity.trimPattern,
             trimMaterial = carrier.identity.trimMaterial,
-            runtimeState = carrier.runtimeState
+            runtimeState = carrier.runtimeState,
+            nanoState = carrier.nanoState
         )
         escrow.existingCarrierData = carrier
         escrow.existingCoreDef = coreDef

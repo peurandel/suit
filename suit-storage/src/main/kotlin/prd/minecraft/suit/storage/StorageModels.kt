@@ -38,17 +38,49 @@ enum class StorageSanctionAction {
     CONFISCATE
 }
 
+enum class StorageDepositOutcome {
+    COMMITTED,
+    IDEMPOTENT_REPLAY,
+    REJECTED
+}
+
+data class StorageDepositIdempotencyRecord(
+    val actorUuid: UUID,
+    val idempotencyKey: UUID,
+    val containerUuid: UUID,
+    val entryId: UUID,
+    val quantity: Int,
+    val createdAt: Instant
+)
+
 data class StorageActionResult<T>(
     val success: Boolean,
     val data: T? = null,
-    val message: String = ""
+    val message: String = "",
+    val depositOutcome: StorageDepositOutcome? = null
 ) {
-    companion object {
-        fun <T> ok(data: T, message: String = ""): StorageActionResult<T> =
-            StorageActionResult(true, data, message)
+    val isIdempotentReplay: Boolean
+        get() = depositOutcome == StorageDepositOutcome.IDEMPOTENT_REPLAY
 
-        fun <T> fail(message: String): StorageActionResult<T> =
-            StorageActionResult(false, null, message)
+    companion object {
+        fun <T> ok(
+            data: T,
+            message: String = "",
+            depositOutcome: StorageDepositOutcome? = null
+        ): StorageActionResult<T> =
+            StorageActionResult(true, data, message, depositOutcome)
+
+        fun <T> idempotentReplay(
+            data: T?,
+            message: String = "idempotent replay"
+        ): StorageActionResult<T> =
+            StorageActionResult(true, data, message, StorageDepositOutcome.IDEMPOTENT_REPLAY)
+
+        fun <T> fail(
+            message: String,
+            depositOutcome: StorageDepositOutcome? = null
+        ): StorageActionResult<T> =
+            StorageActionResult(false, null, message, depositOutcome)
     }
 }
 

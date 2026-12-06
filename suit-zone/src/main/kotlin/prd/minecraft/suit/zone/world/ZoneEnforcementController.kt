@@ -123,6 +123,8 @@ object ZoneEnforcementController {
     internal val activeVisualizersUntilMs = ConcurrentHashMap<UUID, Long>()
     private val lastWarnMs = ConcurrentHashMap<UUID, Long>()
     internal val shieldBossBars = ConcurrentHashMap<UUID, ServerBossEvent>() // rootZoneId -> BossBar
+    private var explosionShieldHitTick: Long = Long.MIN_VALUE
+    private val explosionShieldHitsThisTick = HashSet<Pair<UUID, Long>>()
 
     fun isZoneAdmin(player: ServerPlayer): Boolean {
         val perms = player.permissions()
@@ -267,6 +269,8 @@ object ZoneEnforcementController {
             bar.removeAllPlayers()
         }
         shieldBossBars.clear()
+        explosionShieldHitTick = Long.MIN_VALUE
+        explosionShieldHitsThisTick.clear()
     }
 
     /**
@@ -283,6 +287,9 @@ object ZoneEnforcementController {
         kind: ZoneShieldDamageKind,
         attacker: ServerPlayer?
     ) {
+        if (attacker != null && ZoneRuntime.policyEvaluator.isFriendlyToShieldRoot(attacker.uuid, targetZone)) {
+            return
+        }
         val impact = ZoneRuntime.shieldCombatEngine.absorbHostileHit(
             targetZone = targetZone,
             rawDamage = rawDamage,
@@ -613,14 +620,28 @@ object ZoneEnforcementController {
                 )
                 if (!expDecision.allowed) {
                     if (expDecision.reason == "shield_absorbed" && expDecision.zone != null && level is ServerLevel) {
-                        handleShieldImpact(
-                            level = level,
-                            targetZone = expDecision.zone,
-                            impactPos = entity.boundingBox.center,
-                            rawDamage = amount.toDouble().coerceAtLeast(6.0),
-                            kind = ZoneShieldDamageKind.SIEGE_EXPLOSION,
-                            attacker = attacker
-                        )
+                        val rootId = ZoneRuntime.shieldCombatEngine.resolveShieldRoot(
+                            expDecision.zone,
+                            ZoneRuntime.snapshotCache.snapshot()
+                        ).zoneId
+                        val sourceKey = damageSource.directEntity?.id?.toLong()
+                            ?: rawAttacker?.id?.toLong()
+                            ?: (java.util.Objects.hash(fromX, fromY, fromZ).toLong() shl 1)
+                        val tick = level.gameTime
+                        if (explosionShieldHitTick != tick) {
+                            explosionShieldHitTick = tick
+                            explosionShieldHitsThisTick.clear()
+                        }
+                        if (explosionShieldHitsThisTick.add(rootId to sourceKey)) {
+                            handleShieldImpact(
+                                level = level,
+                                targetZone = expDecision.zone,
+                                impactPos = entity.boundingBox.center,
+                                rawDamage = amount.toDouble().coerceAtLeast(6.0),
+                                kind = ZoneShieldDamageKind.SIEGE_EXPLOSION,
+                                attacker = attacker
+                            )
+                        }
                     }
                     return@register false
                 }

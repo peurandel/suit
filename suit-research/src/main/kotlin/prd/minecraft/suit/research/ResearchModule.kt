@@ -1,7 +1,10 @@
 package prd.minecraft.suit.research
 
+import kotlinx.coroutines.launch
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.minecraft.server.MinecraftServer
 import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.module.ModuleMigrationSpec
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.ResearchGate
@@ -9,7 +12,9 @@ import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.mothership.MothershipModule
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Runtime holder for `:suit-research` lock-free snapshot cache.
@@ -47,8 +52,33 @@ class ResearchModuleBootstrap : SuitModuleBootstrap {
     override val migrationSpec: ModuleMigrationSpec = ResearchModule.MIGRATION_SPEC
     override val failClosedInProdOnPreloadFailure: Boolean = true
 
+    private val snapshotReconcileInFlight = AtomicBoolean(false)
+
     override fun onInitialize(context: SuitModuleContext) {
         context.capabilities.registerCapability<ResearchGate>(ResearchRuntime.snapshotCache)
+
+        var tickCounter = 0
+        ServerTickEvents.END_SERVER_TICK.register {
+            tickCounter++
+            if (tickCounter >= 20) {
+                tickCounter = 0
+                reconcileResearchSnapshotIfDirty()
+            }
+        }
+    }
+
+    private fun reconcileResearchSnapshotIfDirty() {
+        if (SuitCoreRuntime.isShuttingDown) return
+        if (!ResearchRuntime.snapshotCache.isDirty()) return
+        val handle = DatabaseManager.handleOrNull() ?: return
+        if (!snapshotReconcileInFlight.compareAndSet(false, true)) return
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                ResearchRuntime.snapshotCache.reconcileIfDirty(handle)
+            } finally {
+                snapshotReconcileInFlight.set(false)
+            }
+        }
     }
 
     override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {

@@ -106,12 +106,26 @@ data class AabbBox(
             minX: Double, minY: Double, minZ: Double,
             maxX: Double, maxY: Double, maxZ: Double
         ): Double {
+            val interval = DoubleArray(2)
+            if (!intersectAabbIntervalRaw(sx, sy, sz, dx, dy, dz, minX, minY, minZ, maxX, maxY, maxZ, interval)) {
+                return -1.0
+            }
+            return interval[0]
+        }
+
+        fun intersectAabbIntervalRaw(
+            sx: Double, sy: Double, sz: Double,
+            dx: Double, dy: Double, dz: Double,
+            minX: Double, minY: Double, minZ: Double,
+            maxX: Double, maxY: Double, maxZ: Double,
+            outInterval: DoubleArray
+        ): Boolean {
             var tMin = 0.0
             var tMax = 1.0
 
             // X axis
             if (kotlin.math.abs(dx) < 1e-12) {
-                if (sx < minX || sx > maxX) return -1.0
+                if (sx < minX || sx > maxX) return false
             } else {
                 val invD = 1.0 / dx
                 var t1 = (minX - sx) * invD
@@ -119,12 +133,12 @@ data class AabbBox(
                 if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
                 if (t1 > tMin) tMin = t1
                 if (t2 < tMax) tMax = t2
-                if (tMin > tMax) return -1.0
+                if (tMin > tMax) return false
             }
 
             // Y axis
             if (kotlin.math.abs(dy) < 1e-12) {
-                if (sy < minY || sy > maxY) return -1.0
+                if (sy < minY || sy > maxY) return false
             } else {
                 val invD = 1.0 / dy
                 var t1 = (minY - sy) * invD
@@ -132,12 +146,12 @@ data class AabbBox(
                 if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
                 if (t1 > tMin) tMin = t1
                 if (t2 < tMax) tMax = t2
-                if (tMin > tMax) return -1.0
+                if (tMin > tMax) return false
             }
 
             // Z axis
             if (kotlin.math.abs(dz) < 1e-12) {
-                if (sz < minZ || sz > maxZ) return -1.0
+                if (sz < minZ || sz > maxZ) return false
             } else {
                 val invD = 1.0 / dz
                 var t1 = (minZ - sz) * invD
@@ -145,14 +159,12 @@ data class AabbBox(
                 if (t1 > t2) { val tmp = t1; t1 = t2; t2 = tmp }
                 if (t1 > tMin) tMin = t1
                 if (t2 < tMax) tMax = t2
-                if (tMin > tMax) return -1.0
+                if (tMin > tMax) return false
             }
 
-            return when {
-                tMin < 0.0 -> 0.0
-                tMin > 1.0 -> 1.0
-                else -> tMin
-            }
+            outInterval[0] = tMin.coerceIn(0.0, 1.0)
+            outInterval[1] = tMax.coerceIn(0.0, 1.0)
+            return true
         }
     }
 
@@ -337,11 +349,13 @@ object CombatDamageContext {
     class ScopeFrame(
         val target: Any?,
         var consumed: Boolean = false,
-        var restoreAction: Runnable? = null
+        var restoreAction: Runnable? = null,
+        var hurtDepth: Int = 0
     ) {
         fun restoreOnce() {
             val action = restoreAction
             restoreAction = null
+            hurtDepth = 0
             action?.run()
         }
     }
@@ -352,6 +366,23 @@ object CombatDamageContext {
     fun isBallisticDamageActive(): Boolean {
         val top = frameStack.get().lastOrNull() ?: return false
         return !top.consumed
+    }
+
+    /**
+     * Tracks nested `hurtServer` invocations on the same entity while a bypass is already active,
+     * so inner `RETURN` hooks do not prematurely restore the outer call's `damageCooldownTime`.
+     */
+    @JvmStatic
+    fun trackNestedHurtHead(entity: Any) {
+        val stack = frameStack.get()
+        if (stack.isEmpty()) return
+        for (i in stack.lastIndex downTo 0) {
+            val frame = stack[i]
+            if (frame.restoreAction != null && (frame.target == null || frame.target === entity)) {
+                frame.hurtDepth += 1
+                return
+            }
+        }
     }
 
     /**
@@ -366,15 +397,21 @@ object CombatDamageContext {
         if (top.target != null && top.target !== entity) return false
         top.consumed = true
         top.restoreAction = restoreAction
+        top.hurtDepth = 1
         return true
     }
 
     @JvmStatic
     fun finishBypassForEntity(entity: Any) {
         val stack = frameStack.get()
+        if (stack.isEmpty()) return
         for (i in stack.lastIndex downTo 0) {
             val frame = stack[i]
             if (frame.restoreAction != null && (frame.target == null || frame.target === entity)) {
+                if (frame.hurtDepth > 1) {
+                    frame.hurtDepth -= 1
+                    return
+                }
                 frame.restoreOnce()
                 return
             }

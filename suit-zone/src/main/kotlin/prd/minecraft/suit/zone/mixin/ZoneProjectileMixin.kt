@@ -1,7 +1,11 @@
 package prd.minecraft.suit.zone.mixin
 
+import net.minecraft.server.level.ServerPlayer
+import net.minecraft.util.Prediction
 import net.minecraft.world.entity.projectile.Projectile
 import net.minecraft.world.entity.projectile.ProjectileDeflection
+import net.minecraft.world.entity.projectile.arrow.AbstractArrow
+import net.minecraft.world.entity.projectile.arrow.ThrownTrident
 import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl
 import net.minecraft.world.phys.HitResult
 import org.spongepowered.asm.mixin.Mixin
@@ -84,6 +88,17 @@ abstract class ZoneProjectileMixin : SuitProjectileOriginDuck {
         // ThrownEnderpearl is handled by ZoneTeleportMixin with dedicated teleport policy
         if (self is ThrownEnderpearl) return
         if (!ZoneBoundaryGuard.allowProjectileImpact(self, hitResult)) {
+            if (self is ThrownTrident && self.pickup == AbstractArrow.Pickup.ALLOWED) {
+                val owner = self.owner as? ServerPlayer
+                val stack = self.pickupItemStackOrigin
+                if (owner != null && owner.isAlive && !stack.isEmpty) {
+                    val copy = stack.copy()
+                    if (!owner.inventory.add(copy)) {
+                        owner.drop(copy, false, Prediction.SERVER_ONLY)
+                    }
+                    self.pickup = AbstractArrow.Pickup.DISALLOWED
+                }
+            }
             self.discard()
             cir.setReturnValue(ProjectileDeflection.NONE)
         }

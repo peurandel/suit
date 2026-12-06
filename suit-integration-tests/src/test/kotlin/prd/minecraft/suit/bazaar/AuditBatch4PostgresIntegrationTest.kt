@@ -12,12 +12,11 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
-import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
+import prd.minecraft.suit.IsolatedPostgresSchema
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.config.ParameterAccessTier
-import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
 import prd.minecraft.suit.exosuit.ArmoryCommitCoordinator
@@ -34,15 +33,13 @@ import prd.minecraft.suit.exosuit.SuitPartRegistry
 import prd.minecraft.suit.exosuit.SuitService
 import prd.minecraft.suit.thread.ServerSessionRuntime
 import java.sql.Connection
-import java.sql.DriverManager
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 class AuditBatch4PostgresIntegrationTest {
     companion object {
-        private var baseConfig: DatabaseConfig? = null
-        private var isolatedSchema: String? = null
+        private var isolated: IsolatedPostgresSchema? = null
         private var handle: DatabaseHandle? = null
         private lateinit var users: UserRepository
         private lateinit var bazaar: BazaarService
@@ -52,12 +49,9 @@ class AuditBatch4PostgresIntegrationTest {
         @JvmStatic
         @BeforeAll
         fun setUpDatabase() = runBlocking {
-            val cfg = DatabaseConfig.fromTestEnv()
-            assumeTrue(cfg != null, "PostgreSQL test env (SUIT_TEST_DB_URL) not configured")
-            val schemaName = "suit_b4_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-            baseConfig = cfg
-            isolatedSchema = schemaName
-            val connected = DatabaseHandle.connect(cfg!!.copy(schema = schemaName), runMigrations = true)
+            val env = IsolatedPostgresSchema.openOrSkip("suit_b4")
+            isolated = env
+            val connected = env.handle
             handle = connected
             users = UserRepository(connected)
             bazaar = BazaarService(connected)
@@ -70,16 +64,7 @@ class AuditBatch4PostgresIntegrationTest {
         fun tearDownDatabase() {
             DynamicParameterRegistry.resetToDefaults()
             SuitPartRegistry.resetToDefaults()
-            handle?.close()
-            val cfg = baseConfig ?: return
-            val schemaName = isolatedSchema ?: return
-            runCatching {
-                DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
-                    conn.createStatement().use { st ->
-                        st.execute("DROP SCHEMA IF EXISTS \"$schemaName\" CASCADE")
-                    }
-                }
-            }
+            isolated?.close()
         }
     }
 

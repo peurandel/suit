@@ -170,6 +170,18 @@ class ZonePolicyEvaluator(
         return bestReason
     }
 
+    /**
+     * Returns `true` only when [zone] is in a genuine siege/admin `BREACHED` state (`INV-ZONE-005`, `C-05`).
+     * `DUEL`-reasoned `BREACHED` (e.g. shield collapse during `DUEL_COMBAT`) MUST NEVER unlock exclusive
+     * tenant leases, containers, non-hostile entities, hoppers, or item looting.
+     */
+    fun isTrueSiegeBreached(
+        zone: ZoneRecord,
+        snapshot: ZoneSnapshot,
+        now: Instant = Instant.now()
+    ): Boolean = effectiveOperationalState(zone, snapshot, now) == ZoneOperationalState.BREACHED &&
+        effectiveStateReason(zone, snapshot, now) != ZoneStateReason.DUEL
+
     fun resolveFlag(zone: ZoneRecord, flag: ZoneFlag, snapshot: ZoneSnapshot): Boolean {
         val virtualFallback = snapshotCache.currentVirtualMothership()
         var current: ZoneRecord? = zone
@@ -223,16 +235,19 @@ class ZonePolicyEvaluator(
         }
 
         val state = effectiveOperationalState(primary, snapshot, now)
+        val siegeBreached = isTrueSiegeBreached(primary, snapshot, now)
 
         // Siege / Duel hull-preserving rules evaluated BEFORE EVICTION_GRACE so fake leases can never make MODULE_BAY invulnerable (INV-ZONE-004)
-        if (state == ZoneOperationalState.BREACHED && primary.zoneType.isGuildOwned()) {
+        if (siegeBreached && primary.zoneType.isGuildOwned()) {
             if (primary.subzoneRole == SubzoneRole.MODULE_BAY || isBreachableBlock) {
                 return ZoneDecision(true, "breached_target_allowed", primary)
             }
             if (!hasZonePermission(actorUuid, primary, ZonePermission.BUILD, GuildPermission.ZONE_BUILD, snapshot, now)) {
                 return ZoneDecision(false, "강습(BREACHED) 중에도 함선/거점의 기본 선체 구조는 파괴할 수 없습니다.", primary)
             }
-        } else if (state == ZoneOperationalState.DUEL_COMBAT && primary.zoneType.isGuildOwned()) {
+        } else if ((state == ZoneOperationalState.DUEL_COMBAT || (state == ZoneOperationalState.BREACHED && !siegeBreached)) &&
+            primary.zoneType.isGuildOwned()
+        ) {
             if (primary.subzoneRole == SubzoneRole.MODULE_BAY) {
                 return ZoneDecision(true, "duel_module_bay_allowed", primary)
             }
@@ -253,7 +268,7 @@ class ZonePolicyEvaluator(
 
         // Audit C-06 / INV-ZONE-005: Active exclusive cabin/dock lease excludes landlord & guild from breaking tenant blocks/chests!
         val activeExclusive = findAnyExclusiveActiveLease(primary, snapshot, now)
-        if (activeExclusive != null && activeExclusive.tenantUuid != actorUuid && state != ZoneOperationalState.BREACHED) {
+        if (activeExclusive != null && activeExclusive.tenantUuid != actorUuid && !siegeBreached) {
             return ZoneDecision(false, "단독 임대 중인 구획의 블록은 임차인 외에는 파괴할 수 없습니다.", primary)
         }
 
@@ -267,10 +282,7 @@ class ZonePolicyEvaluator(
             // BUG-08: Only exterior, non-friendly block strikes may emit "shield_absorbed" and drain the dome shield.
             val canDrainShield = if (state == ZoneOperationalState.SHIELD_ENGAGED) {
                 val primaryRootId = rootZoneIdOf(primary, snapshot)
-                val primaryRoot = snapshot.zonesById[primaryRootId] ?: primary
-                val ownerGuildId = primaryRoot.ownerGuildId ?: primary.ownerGuildId
-                val friendlyToShield = (ownerGuildId != null && iffResolver.isFriendlyToGuild(actorUuid, ownerGuildId, now)) ||
-                    primaryRoot.ownerUserUuid == actorUuid
+                val friendlyToShield = isFriendlyToShieldRoot(actorUuid, primary, snapshot, now)
                 val insideSameDome = if (actorX != null && actorY != null && actorZ != null) {
                     val actorPrimary = snapshot.primaryZoneAt(dimensionId, actorX, actorY, actorZ, virtualFallback)
                     actorPrimary != null && rootZoneIdOf(actorPrimary, snapshot) == primaryRootId
@@ -315,9 +327,8 @@ class ZonePolicyEvaluator(
         }
 
         // Audit C-06 / INV-ZONE-005: Active exclusive cabin/dock lease excludes landlord & guild from placing blocks inside leased space!
-        val state = effectiveOperationalState(primary, snapshot, now)
         val activeExclusive = findAnyExclusiveActiveLease(primary, snapshot, now)
-        if (activeExclusive != null && activeExclusive.tenantUuid != actorUuid && state != ZoneOperationalState.BREACHED) {
+        if (activeExclusive != null && activeExclusive.tenantUuid != actorUuid && !isTrueSiegeBreached(primary, snapshot, now)) {
             return ZoneDecision(false, "단독 임대 중인 구획에는 임차인 외에는 블록을 설치할 수 없습니다.", primary)
         }
 
@@ -355,15 +366,9 @@ class ZonePolicyEvaluator(
             return ContainerAccessDecision.Deny("이 구역에서 추방되어 컨테이너에 접근할 수 없습니다.", primary)
         }
 
-        val state = effectiveOperationalState(primary, snapshot, now)
-
         // BREACHED guild zones open containers for raiding/looting during genuine sieges/admin overrides (ADR-016),
         // but NEVER allow DUEL-reasoned states to bypass exclusive tenant EVICTION_GRACE (C-05 defense-in-depth).
-        val effectiveReason = effectiveStateReason(primary, snapshot, now)
-        if (state == ZoneOperationalState.BREACHED &&
-            primary.zoneType.isGuildOwned() &&
-            effectiveReason != ZoneStateReason.DUEL
-        ) {
+        if (isTrueSiegeBreached(primary, snapshot, now) && primary.zoneType.isGuildOwned()) {
             return ContainerAccessDecision.AllowFull(primary)
         }
 
@@ -436,8 +441,7 @@ class ZonePolicyEvaluator(
             return ZoneDecision(false, "이 구역에서 추방된 상태입니다.", primary)
         }
 
-        val state = effectiveOperationalState(primary, snapshot, now)
-        if (state == ZoneOperationalState.BREACHED && primary.zoneType.isGuildOwned()) {
+        if (isTrueSiegeBreached(primary, snapshot, now) && primary.zoneType.isGuildOwned()) {
             return ZoneDecision(true, "breached_interact_allowed", primary)
         }
 
@@ -526,7 +530,7 @@ class ZonePolicyEvaluator(
             val exclusiveLease = findAnyExclusiveActiveOrGraceLease(victimPrimary, snapshot, now)
             val protectNonHostile = resolveFlag(victimPrimary, ZoneFlag.NON_HOSTILE_ENTITY_PROTECT, snapshot) ||
                 exclusiveLease != null
-            if (protectNonHostile && state != ZoneOperationalState.BREACHED) {
+            if (protectNonHostile && !isTrueSiegeBreached(victimPrimary, snapshot, now)) {
                 val blockedByExclusiveLease = exclusiveLease != null && exclusiveLease.tenantUuid != attackerUuid
                 val allowedByOwner = !blockedByExclusiveLease && attackerUuid != null &&
                     hasZonePermission(attackerUuid, victimPrimary, ZonePermission.BUILD, GuildPermission.ZONE_BUILD, snapshot, now)
@@ -545,20 +549,9 @@ class ZonePolicyEvaluator(
         }
 
         // 2. Player-vs-Player evaluation (bidirectional safezone + SHIELD_ENGAGED asymmetric bunker & lock-in CQB)
+        // Check attacker-side safezone denial BEFORE returning "shield_absorbed" so invulnerable SAFE_HARBOR
+        // attackers cannot drain SHIELD_ENGAGED shields (#11).
         if (isVictimPlayer && attackerUuid != null) {
-            if (victimPrimary != null) {
-                val victimState = effectiveOperationalState(victimPrimary, snapshot, now)
-                if (victimState == ZoneOperationalState.SHIELD_ENGAGED) {
-                    // Inside <-> Inside within same shield dome: CQB continues uninterrupted (e.g., trapped raiders after shield reboot!)
-                    if (!sameShieldDome) {
-                        // Outside -> Inside absorbed by active Protoss Plasma Shield!
-                        return ZoneDecision(false, "shield_absorbed", victimPrimary)
-                    }
-                } else if (!isPvpAllowedInZone(victimPrimary, attackerUuid, victimTrespassZoneId, snapshot, now)) {
-                    return ZoneDecision(false, "[${victimPrimary.displayName}] 안전구역 내에서는 PvP 공격이 차단됩니다.", victimPrimary)
-                }
-            }
-
             if (attackerPrimary != null) {
                 val attackerState = effectiveOperationalState(attackerPrimary, snapshot, now)
                 if (attackerState == ZoneOperationalState.SHIELD_ENGAGED) {
@@ -571,6 +564,19 @@ class ZonePolicyEvaluator(
                     }
                 } else if (!isPvpAllowedInZone(attackerPrimary, attackerUuid, victimTrespassZoneId, snapshot, now)) {
                     return ZoneDecision(false, "[${attackerPrimary.displayName}] 안전구역 경계 안에서 외부로 공격할 수 없습니다.", attackerPrimary)
+                }
+            }
+
+            if (victimPrimary != null) {
+                val victimState = effectiveOperationalState(victimPrimary, snapshot, now)
+                if (victimState == ZoneOperationalState.SHIELD_ENGAGED) {
+                    // Inside <-> Inside within same shield dome: CQB continues uninterrupted (e.g., trapped raiders after shield reboot!)
+                    if (!sameShieldDome) {
+                        // Outside -> Inside absorbed by active Protoss Plasma Shield!
+                        return ZoneDecision(false, "shield_absorbed", victimPrimary)
+                    }
+                } else if (!isPvpAllowedInZone(victimPrimary, attackerUuid, victimTrespassZoneId, snapshot, now)) {
+                    return ZoneDecision(false, "[${victimPrimary.displayName}] 안전구역 내에서는 PvP 공격이 차단됩니다.", victimPrimary)
                 }
             }
         } else if (isVictimPlayer && attackerUuid == null) {
@@ -756,12 +762,12 @@ class ZonePolicyEvaluator(
             rootZoneIdOf(fromPrimary, snapshot) == rootZoneIdOf(toPrimary, snapshot)
 
         // Audit C-06 / C-11: Active or EVICTION_GRACE exclusive leases (CABIN_LEASE / DOCK_LEASE) are immune to
-        // environmental/mechanical rugpull (explosions, same-zone pistons, dispensers, fire, fluid, hoppers) unless BREACHED.
+        // environmental/mechanical rugpull (explosions, same-zone pistons, dispensers, fire, fluid, hoppers) unless truly siege-BREACHED.
         val toHasProtectedExclusiveLease = toPrimary != null &&
-            effectiveOperationalState(toPrimary, snapshot, now) != ZoneOperationalState.BREACHED &&
+            !isTrueSiegeBreached(toPrimary, snapshot, now) &&
             findAnyExclusiveActiveOrGraceLease(toPrimary, snapshot, now) != null
         val fromHasProtectedExclusiveLease = fromPrimary != null &&
-            effectiveOperationalState(fromPrimary, snapshot, now) != ZoneOperationalState.BREACHED &&
+            !isTrueSiegeBreached(fromPrimary, snapshot, now) &&
             findAnyExclusiveActiveOrGraceLease(fromPrimary, snapshot, now) != null
 
         return when (kind) {
@@ -906,14 +912,19 @@ class ZonePolicyEvaluator(
         actorUuid: UUID,
         targetZone: ZoneRecord,
         now: Instant = Instant.now()
+    ): Boolean = isFriendlyToShieldRoot(actorUuid, targetZone, snapshotCache.snapshot(), now)
+
+    private fun isFriendlyToShieldRoot(
+        actorUuid: UUID,
+        targetZone: ZoneRecord,
+        snapshot: ZoneSnapshot,
+        now: Instant
     ): Boolean {
-        val snapshot = snapshotCache.snapshot()
         val rootId = rootZoneIdOf(targetZone, snapshot)
         val root = snapshot.zonesById[rootId] ?: targetZone
-        val ownerGuildId = root.ownerGuildId ?: return false
-        if (iffResolver.isInGuildOrActiveMercenary(actorUuid, ownerGuildId, now)) return true
-        val actorGuildId = iffResolver.guildIdOf(actorUuid) ?: return false
-        return iffResolver.isAlliedGuild(actorGuildId, ownerGuildId)
+        if (root.ownerUserUuid == actorUuid) return true
+        val ownerGuildId = root.ownerGuildId ?: targetZone.ownerGuildId ?: return false
+        return iffResolver.isFriendlyToGuild(actorUuid, ownerGuildId, now)
     }
 
     fun isZoneProtectedAgainstTeleport(
@@ -967,8 +978,7 @@ class ZonePolicyEvaluator(
         if (isBannedInHierarchy(actorUuid, primary, snapshot, now) != null) {
             return ZoneDecision(false, "이 구역에서 추방된 상태입니다.", primary)
         }
-        val state = effectiveOperationalState(primary, snapshot, now)
-        if (state == ZoneOperationalState.BREACHED && primary.zoneType.isGuildOwned()) {
+        if (isTrueSiegeBreached(primary, snapshot, now) && primary.zoneType.isGuildOwned()) {
             return ZoneDecision(true, "breached_item_pickup_drop_allowed", primary)
         }
         if (findPersonalGraceLease(primary, actorUuid, ZonePermission.CONTAINER, snapshot, now) != null ||
@@ -1006,9 +1016,8 @@ class ZonePolicyEvaluator(
         val primary = snapshot.primaryZoneAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
             ?: return ZoneDecision(true)
 
-        val state = effectiveOperationalState(primary, snapshot, now)
-        // Audit AUD-15 / ADR-016 Hull Preservation: only guild MODULE_BAY subzones permit env/mob block destruction during BREACHED.
-        if (state == ZoneOperationalState.BREACHED &&
+        // Audit AUD-15 / ADR-016 Hull Preservation: only guild MODULE_BAY subzones permit env/mob block destruction during genuine siege BREACHED.
+        if (isTrueSiegeBreached(primary, snapshot, now) &&
             primary.zoneType.isGuildOwned() &&
             primary.subzoneRole == SubzoneRole.MODULE_BAY
         ) {
@@ -1046,8 +1055,7 @@ class ZonePolicyEvaluator(
         val virtualFallback = snapshotCache.currentVirtualMothership()
         val toPrimary = snapshot.primaryZoneAt(dimensionId, hopperX, hopperY, hopperZ, virtualFallback)
         if (toPrimary != null) {
-            val toState = effectiveOperationalState(toPrimary, snapshot, now)
-            if (toState != ZoneOperationalState.BREACHED &&
+            if (!isTrueSiegeBreached(toPrimary, snapshot, now) &&
                 findAnyExclusiveActiveOrGraceLease(toPrimary, snapshot, now) != null
             ) {
                 return ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획의 컨테이너 호퍼 이동이 차단됩니다.", toPrimary)
@@ -1065,8 +1073,7 @@ class ZonePolicyEvaluator(
                 for (pz in zs) {
                     val primary = snapshot.primaryZoneAt(dimensionId, px, py, pz, virtualFallback)
                     if (primary != null) {
-                        val state = effectiveOperationalState(primary, snapshot, now)
-                        if (state != ZoneOperationalState.BREACHED) {
+                        if (!isTrueSiegeBreached(primary, snapshot, now)) {
                             if (findAnyExclusiveActiveOrGraceLease(primary, snapshot, now) != null) {
                                 return ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획의 호퍼 마인카트 추출이 차단됩니다.", primary)
                             }

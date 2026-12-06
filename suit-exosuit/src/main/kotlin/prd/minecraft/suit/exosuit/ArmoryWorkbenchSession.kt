@@ -111,6 +111,10 @@ class ArmoryWorkbenchSession(
 
     fun markCommitted() = escrow.confirmCommitted()
 
+    fun snapshotPayloadJson(): String = escrow.snapshotPayloadJson()
+
+    fun markAmbiguousHeld(): String = escrow.markAmbiguousHeld()
+
     fun rollbackCommitToEditing(): Boolean = escrow.rollbackCommitToEditing()
 
     fun rollbackCommitAndDrain(): List<ItemStack> = escrow.rollbackCommitAndDrain()

@@ -16,7 +16,184 @@ import java.util.UUID
  * (`INV-CNC-003 ~ 005`, `INV-INST-004`, `BUG-05`, `OPT-04`).
  */
 internal object BazaarSettlementDelivery {
-    private const val CLAIM_BATCH_SIZE: Int = 24
+    internal const val CLAIM_BATCH_SIZE: Int = 24
+
+    internal data class BatchDeliveryAuditEntry(
+        val settlementId: Long,
+        val deliveryToken: UUID,
+        val itemId: String,
+        val deliveredQuantity: Int,
+        val reservedQuantity: Int
+    )
+
+    internal data class BatchClaimSummary(
+        val totalItemsDelivered: Int,
+        val itemClaimsCompleted: Int,
+        val itemClaimsSkipped: Int,
+        val sessionValid: Boolean,
+        val dbConfirmFailed: Boolean,
+        val failedAuditEntries: List<BatchDeliveryAuditEntry>
+    )
+
+    internal fun formatBatchAuditDetails(entries: List<BatchDeliveryAuditEntry>): String =
+        entries.joinToString(", ") { e ->
+            "#${e.settlementId}(token=${e.deliveryToken}, item=${e.itemId}, delivered=${e.deliveredQuantity}/${e.reservedQuantity})"
+        }
+
+    internal fun formatClaimAllOutcomeMessage(
+        coinCount: Int,
+        totalCoins: Long,
+        summary: BatchClaimSummary
+    ): String {
+        if (summary.dbConfirmFailed) {
+            val idsText = summary.failedAuditEntries.joinToString(", ") { "#${it.settlementId}" }
+            return "[Bazaar] 정산 일괄 수령 확정 기록 중 오류가 발생하여 중단되었습니다. 관리자에게 문의하세요. (확인 필요 정산: $idsText)"
+        }
+        val skippedText = if (summary.itemClaimsSkipped > 0) ", 공간 부족 보류 ${summary.itemClaimsSkipped}건" else ""
+        return "[Bazaar] 정산 일괄 수령 완료: 코인 ${coinCount}건 (+${totalCoins} 코인), 아이템 ${summary.itemClaimsCompleted}건 (${summary.totalItemsDelivered}개 지급$skippedText)"
+    }
+
+    internal suspend fun executeItemClaimBatches(
+        playerUuid: UUID,
+        itemSettlements: List<BazaarSettlementRecord>,
+        isShuttingDown: () -> Boolean,
+        checkZeroCapacityItems: suspend (Set<String>) -> Pair<Boolean, Set<String>>,
+        reserveBatch: suspend (List<Long>) -> List<ItemReservation>,
+        insertBatch: suspend (List<ItemReservation>) -> Pair<Boolean, IntArray>,
+        finishBatch: suspend (List<Triple<Long, UUID, Int>>) -> Unit,
+        onBatchConfirmError: (List<BatchDeliveryAuditEntry>, Exception) -> Unit = { entries, ex ->
+            SuitCoreRuntime.logger.error(
+                "CRITICAL: finishItemDeliveriesBatch failed after inserting batch of {} for {} — manual audit required; entries=[{}]",
+                entries.size, playerUuid, formatBatchAuditDetails(entries), ex
+            )
+        }
+    ): BatchClaimSummary {
+        val fullItemIds = HashSet<String>()
+        var totalItemsDelivered = 0
+        var itemClaimsCompleted = 0
+        var itemClaimsSkipped = 0
+        var cursor = 0
+        var sessionValid = true
+        var dbConfirmFailed = false
+        var failedAuditEntries: List<BatchDeliveryAuditEntry> = emptyList()
+
+        while (cursor < itemSettlements.size && sessionValid && !isShuttingDown()) {
+            // Collect up to CLAIM_BATCH_SIZE candidate settlements whose item types are not known full.
+            val batchRecords = ArrayList<BazaarSettlementRecord>(CLAIM_BATCH_SIZE)
+            val batchItemIds = LinkedHashSet<String>()
+            while (cursor < itemSettlements.size && batchRecords.size < CLAIM_BATCH_SIZE) {
+                val rec = itemSettlements[cursor++]
+                val itemId = rec.itemId
+                if (itemId != null && itemId in fullItemIds) {
+                    itemClaimsSkipped++
+                    continue
+                }
+                batchRecords.add(rec)
+                if (itemId != null) batchItemIds.add(itemId)
+            }
+            if (batchRecords.isEmpty()) break
+
+            // Pre-check per-item inventory capacity on server thread to avoid reserving items with 0 room (OPT-04).
+            val (capValid, zeroCapItems) = checkZeroCapacityItems(batchItemIds)
+            if (!capValid || isShuttingDown()) {
+                sessionValid = false
+                break
+            }
+            fullItemIds.addAll(zeroCapItems)
+
+            val eligibleIds = ArrayList<Long>(batchRecords.size)
+            for (rec in batchRecords) {
+                val itemId = rec.itemId
+                if (itemId != null && itemId in fullItemIds) {
+                    itemClaimsSkipped++
+                } else {
+                    eligibleIds.add(rec.id)
+                }
+            }
+            if (eligibleIds.isEmpty()) continue
+
+            val reservations = try {
+                reserveBatch(eligibleIds)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error("Failed to reserve batch of {} item settlements for {}", eligibleIds.size, playerUuid, ex)
+                continue
+            }
+            if (reservations.isEmpty()) continue
+
+            // C-01 defense-in-depth: release DELIVERING -> AVAILABLE directly on ioScope during shutdown.
+            if (isShuttingDown()) {
+                val shutdownEntries = reservations.map {
+                    BatchDeliveryAuditEntry(it.settlementId, it.deliveryToken, it.itemId, 0, it.itemAmount)
+                }
+                try {
+                    finishBatch(reservations.map { Triple(it.settlementId, it.deliveryToken, 0) })
+                } catch (ex: CancellationException) {
+                    throw ex
+                } catch (ex: Exception) {
+                    SuitCoreRuntime.logger.error(
+                        "CRITICAL: batch finishItemDeliveriesBatch shutdown release failed for {} ({} rows); entries=[{}]",
+                        playerUuid, reservations.size, formatBatchAuditDetails(shutdownEntries), ex
+                    )
+                }
+                break
+            }
+
+            val (stillValid, deliveredCounts) = insertBatch(reservations)
+
+            val completions = ArrayList<Triple<Long, UUID, Int>>(reservations.size)
+            val batchAuditEntries = ArrayList<BatchDeliveryAuditEntry>(reservations.size)
+            for (i in reservations.indices) {
+                val res = reservations[i]
+                val delivered = deliveredCounts[i]
+                completions.add(Triple(res.settlementId, res.deliveryToken, delivered))
+                batchAuditEntries.add(
+                    BatchDeliveryAuditEntry(
+                        settlementId = res.settlementId,
+                        deliveryToken = res.deliveryToken,
+                        itemId = res.itemId,
+                        deliveredQuantity = delivered,
+                        reservedQuantity = res.itemAmount
+                    )
+                )
+                totalItemsDelivered += delivered
+                if (delivered > 0) itemClaimsCompleted++
+                if (delivered < res.itemAmount) {
+                    itemClaimsSkipped++
+                    fullItemIds.add(res.itemId)
+                }
+            }
+
+            try {
+                finishBatch(completions)
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                onBatchConfirmError(batchAuditEntries, ex)
+                dbConfirmFailed = true
+                failedAuditEntries = batchAuditEntries
+                if (!stillValid) {
+                    sessionValid = false
+                }
+                break
+            }
+
+            if (!stillValid || isShuttingDown()) {
+                sessionValid = false
+                break
+            }
+        }
+
+        return BatchClaimSummary(
+            totalItemsDelivered = totalItemsDelivered,
+            itemClaimsCompleted = itemClaimsCompleted,
+            itemClaimsSkipped = itemClaimsSkipped,
+            sessionValid = sessionValid,
+            dbConfirmFailed = dbConfirmFailed,
+            failedAuditEntries = failedAuditEntries
+        )
+    }
 
     fun claimSingleSettlement(
         player: ServerPlayer,
@@ -128,163 +305,66 @@ internal object BazaarSettlementDelivery {
                     return@launch
                 }
 
-                val fullItemIds = HashSet<String>()
-                var totalItemsDelivered = 0
-                var itemClaimsCompleted = 0
-                var itemClaimsSkipped = 0
-                var cursor = 0
-                var sessionValid = true
-
-                while (cursor < itemSettlements.size && sessionValid && !SuitCoreRuntime.isShuttingDown) {
-                    // Collect up to CLAIM_BATCH_SIZE candidate settlements whose item types are not known full.
-                    val batchIds = ArrayList<Long>(CLAIM_BATCH_SIZE)
-                    val batchItemIds = LinkedHashSet<String>()
-                    while (cursor < itemSettlements.size && batchIds.size < CLAIM_BATCH_SIZE) {
-                        val rec = itemSettlements[cursor++]
-                        val itemId = rec.itemId
-                        if (itemId != null && itemId in fullItemIds) {
-                            itemClaimsSkipped++
-                            continue
-                        }
-                        batchIds.add(rec.id)
-                        if (itemId != null) batchItemIds.add(itemId)
-                    }
-                    if (batchIds.isEmpty()) break
-
-                    // Pre-check per-item inventory capacity on server thread to avoid reserving items with 0 room (OPT-04).
-                    val (capValid, zeroCapItems) = BazaarCoordinator.awaitOnValidatedSession(
-                        server = server,
-                        playerUuid = playerUuid,
-                        expectedPlayer = player,
-                        onValidSession = { activePlayer ->
-                            if (SuitCoreRuntime.isShuttingDown) {
-                                batchItemIds
-                            } else {
-                                val fullNow = HashSet<String>()
-                                for (id in batchItemIds) {
-                                    val tmpl = BazaarItemResolver.createTemplateStack(id)
-                                    if (tmpl == null || InventoryDelivery.calculateCapacity(activePlayer.inventory, tmpl) <= 0) {
-                                        fullNow.add(id)
+                val summary = executeItemClaimBatches(
+                    playerUuid = playerUuid,
+                    itemSettlements = itemSettlements,
+                    isShuttingDown = { SuitCoreRuntime.isShuttingDown },
+                    checkZeroCapacityItems = { batchItemIds ->
+                        BazaarCoordinator.awaitOnValidatedSession(
+                            server = server,
+                            playerUuid = playerUuid,
+                            expectedPlayer = player,
+                            onValidSession = { activePlayer ->
+                                if (SuitCoreRuntime.isShuttingDown) {
+                                    batchItemIds
+                                } else {
+                                    val fullNow = HashSet<String>()
+                                    for (id in batchItemIds) {
+                                        val tmpl = BazaarItemResolver.createTemplateStack(id)
+                                        if (tmpl == null || InventoryDelivery.calculateCapacity(activePlayer.inventory, tmpl) <= 0) {
+                                            fullNow.add(id)
+                                        }
                                     }
+                                    fullNow
                                 }
-                                fullNow
-                            }
-                        },
-                        onInvalidSession = { batchItemIds }
-                    )
-                    if (!capValid || SuitCoreRuntime.isShuttingDown) {
-                        sessionValid = false
-                        break
-                    }
-                    fullItemIds.addAll(zeroCapItems)
-
-                    val eligibleIds = ArrayList<Long>(batchIds.size)
-                    // Filter out settlements whose itemId just tested at 0 capacity.
-                    val byId = HashMap<Long, String?>(batchIds.size)
-                    val startIdx = (cursor - batchIds.size - itemClaimsSkipped).coerceAtLeast(0)
-                    for (k in startIdx until cursor) {
-                        val rec = itemSettlements[k]
-                        byId[rec.id] = rec.itemId
-                    }
-                    for (id in batchIds) {
-                        val itemId = byId[id]
-                        if (itemId != null && itemId in fullItemIds) {
-                            itemClaimsSkipped++
-                        } else {
-                            eligibleIds.add(id)
-                        }
-                    }
-                    if (eligibleIds.isEmpty()) continue
-
-                    val reservations = try {
-                        service.reserveItemSettlementsBatch(playerUuid, eligibleIds)
-                    } catch (ex: CancellationException) {
-                        throw ex
-                    } catch (ex: Exception) {
-                        SuitCoreRuntime.logger.error("Failed to reserve batch of {} item settlements for {}", eligibleIds.size, playerUuid, ex)
-                        continue
-                    }
-                    if (reservations.isEmpty()) continue
-
-                    // C-01 defense-in-depth: release DELIVERING -> AVAILABLE directly on ioScope during shutdown.
-                    if (SuitCoreRuntime.isShuttingDown) {
-                        try {
-                            service.finishItemDeliveriesBatch(
-                                reservations.map { Triple(it.settlementId, it.deliveryToken, 0) }
-                            )
-                        } catch (ex: CancellationException) {
-                            throw ex
-                        } catch (ex: Exception) {
-                            SuitCoreRuntime.logger.error(
-                                "CRITICAL: batch finishItemDeliveriesBatch shutdown release failed for {} ({} rows)",
-                                playerUuid, reservations.size, ex
-                            )
-                        }
-                        break
-                    }
-
-                    val (stillValid, deliveredCounts) = BazaarCoordinator.awaitOnValidatedSession(
-                        server = server,
-                        playerUuid = playerUuid,
-                        expectedPlayer = player,
-                        onValidSession = { activePlayer ->
-                            val counts = IntArray(reservations.size)
-                            if (!SuitCoreRuntime.isShuttingDown) {
-                                val templateCache = HashMap<String, ItemStack?>(4)
-                                for (i in reservations.indices) {
-                                    val res = reservations[i]
-                                    val tmpl = templateCache.getOrPut(res.itemId) {
-                                        BazaarItemResolver.createTemplateStack(res.itemId)
-                                    }
-                                    counts[i] = if (tmpl != null) {
-                                        InventoryDelivery.insertUpTo(activePlayer.inventory, tmpl, res.itemAmount).inserted
-                                    } else {
-                                        0
-                                    }
-                                }
-                            }
-                            counts
-                        },
-                        onInvalidSession = { IntArray(reservations.size) }
-                    )
-
-                    val completions = ArrayList<Triple<Long, UUID, Int>>(reservations.size)
-                    for (i in reservations.indices) {
-                        val res = reservations[i]
-                        val delivered = deliveredCounts[i]
-                        completions.add(Triple(res.settlementId, res.deliveryToken, delivered))
-                        totalItemsDelivered += delivered
-                        if (delivered > 0) itemClaimsCompleted++
-                        if (delivered < res.itemAmount) {
-                            itemClaimsSkipped++
-                            fullItemIds.add(res.itemId)
-                        }
-                    }
-
-                    try {
-                        service.finishItemDeliveriesBatch(completions)
-                    } catch (ex: CancellationException) {
-                        throw ex
-                    } catch (ex: Exception) {
-                        SuitCoreRuntime.logger.error(
-                            "CRITICAL: finishItemDeliveriesBatch failed after inserting batch of {} for {}",
-                            reservations.size, playerUuid, ex
+                            },
+                            onInvalidSession = { batchItemIds }
                         )
-                    }
+                    },
+                    reserveBatch = { eligibleIds -> service.reserveItemSettlementsBatch(playerUuid, eligibleIds) },
+                    insertBatch = { reservations ->
+                        BazaarCoordinator.awaitOnValidatedSession(
+                            server = server,
+                            playerUuid = playerUuid,
+                            expectedPlayer = player,
+                            onValidSession = { activePlayer ->
+                                val counts = IntArray(reservations.size)
+                                if (!SuitCoreRuntime.isShuttingDown) {
+                                    val templateCache = HashMap<String, ItemStack?>(4)
+                                    for (i in reservations.indices) {
+                                        val res = reservations[i]
+                                        val tmpl = templateCache.getOrPut(res.itemId) {
+                                            BazaarItemResolver.createTemplateStack(res.itemId)
+                                        }
+                                        counts[i] = if (tmpl != null) {
+                                            InventoryDelivery.insertUpTo(activePlayer.inventory, tmpl, res.itemAmount).inserted
+                                        } else {
+                                            0
+                                        }
+                                    }
+                                }
+                                counts
+                            },
+                            onInvalidSession = { IntArray(reservations.size) }
+                        )
+                    },
+                    finishBatch = { completions -> service.finishItemDeliveriesBatch(completions) }
+                )
 
-                    if (!stillValid || SuitCoreRuntime.isShuttingDown) {
-                        sessionValid = false
-                        break
-                    }
-                }
-
-                if (sessionValid && !SuitCoreRuntime.isShuttingDown) {
+                if (summary.sessionValid && !SuitCoreRuntime.isShuttingDown) {
                     BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                        val skippedText = if (itemClaimsSkipped > 0) ", 공간 부족 보류 ${itemClaimsSkipped}건" else ""
                         player.sendSystemMessage(
-                            Component.literal(
-                                "[Bazaar] 정산 일괄 수령 완료: 코인 ${coinCount}건 (+${totalCoins} 코인), 아이템 ${itemClaimsCompleted}건 (${totalItemsDelivered}개 지급$skippedText)"
-                            )
+                            Component.literal(formatClaimAllOutcomeMessage(coinCount, totalCoins, summary))
                         )
                         onComplete()
                     }
@@ -320,84 +400,25 @@ internal object BazaarSettlementDelivery {
             return
         }
 
-        // C-01 defense-in-depth: release DELIVERING -> AVAILABLE directly on ioScope during shutdown.
-        if (SuitCoreRuntime.isShuttingDown) {
-            try {
-                service.finishItemDelivery(
-                    settlementId = reservation.settlementId,
-                    deliveryToken = reservation.deliveryToken,
-                    deliveredQuantity = 0
-                )
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: Exception) {
-                SuitCoreRuntime.logger.error(
-                    "CRITICAL: finishItemDelivery shutdown release failed (settlementId={}, token={})",
-                    reservation.settlementId, reservation.deliveryToken, ex
-                )
-            }
-            return
-        }
-
-        val (_, insertResult) = BazaarCoordinator.awaitOnValidatedSession(
+        deliverReservedSettlement(
             server = server,
+            service = service,
+            player = player,
             playerUuid = playerUuid,
-            expectedPlayer = player,
-            onValidSession = { activePlayer ->
-                if (SuitCoreRuntime.isShuttingDown) {
-                    DeliveryInsertResult(reservation.itemAmount, 0, reservation.itemAmount)
-                } else {
-                    val template = BazaarItemResolver.createTemplateStack(reservation.itemId)
-                    if (template != null) {
-                        InventoryDelivery.insertUpTo(activePlayer.inventory, template, reservation.itemAmount)
-                    } else {
-                        DeliveryInsertResult(reservation.itemAmount, 0, reservation.itemAmount)
-                    }
-                }
-            },
-            onInvalidSession = {
-                DeliveryInsertResult(reservation.itemAmount, 0, reservation.itemAmount)
-            }
-        )
-
-        try {
-            val completion = service.finishItemDelivery(
-                settlementId = reservation.settlementId,
-                deliveryToken = reservation.deliveryToken,
-                deliveredQuantity = insertResult.inserted
-            )
-            BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                if (insertResult.inserted == 0) {
-                    player.sendSystemMessage(
-                        Component.literal("[Bazaar] 인벤토리 공간이 없어 정산 #$settlementId 수령을 보류했습니다.")
-                    )
-                } else if (insertResult.remainder > 0) {
-                    player.sendSystemMessage(
-                        Component.literal(
-                            "[Bazaar] 정산 #$settlementId 부분 수령: ${reservation.itemId} ${insertResult.inserted}개 지급 (잔여 ${insertResult.remainder}개는 정산 #${completion?.remainderSettlementId ?: "-"}으로 보존)"
-                        )
-                    )
-                } else {
-                    player.sendSystemMessage(
-                        Component.literal(
-                            "[Bazaar] 정산 #$settlementId 수령 완료: ${reservation.itemId} ${insertResult.inserted}개"
-                        )
-                    )
-                }
-                onComplete()
-            }
-        } catch (ex: CancellationException) {
-            throw ex
-        } catch (ex: Exception) {
-            SuitCoreRuntime.logger.error(
-                "CRITICAL: finishItemDelivery failed after inserting {} of {} (settlementId={}, token={})",
-                insertResult.inserted, reservation.itemAmount, reservation.settlementId, reservation.deliveryToken, ex
-            )
-            BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                player.sendSystemMessage(
-                    Component.literal("[Bazaar] 정산 확정 기록 중 오류가 발생했습니다. 관리자에게 문의하세요. (#${reservation.settlementId})")
-                )
-                onComplete()
+            reservation = reservation,
+            templateProvider = { BazaarItemResolver.createTemplateStack(reservation.itemId) },
+            onlyNotifyIfSameSession = false,
+            errorPrefix = "정산 확정 기록 중 오류가 발생했습니다.",
+            logLabel = "finishItemDelivery",
+            onComplete = onComplete
+        ) { insertResult, completion ->
+            when {
+                insertResult.inserted == 0 ->
+                    "[Bazaar] 인벤토리 공간이 없어 정산 #$settlementId 수령을 보류했습니다."
+                insertResult.remainder > 0 ->
+                    "[Bazaar] 정산 #$settlementId 부분 수령: ${reservation.itemId} ${insertResult.inserted}개 지급 (잔여 ${insertResult.remainder}개는 정산 #${completion?.remainderSettlementId ?: "-"}으로 보존)"
+                else ->
+                    "[Bazaar] 정산 #$settlementId 수령 완료: ${reservation.itemId} ${insertResult.inserted}개"
             }
         }
     }
@@ -419,6 +440,46 @@ internal object BazaarSettlementDelivery {
         minUnitPrice: Long?,
         onComplete: () -> Unit
     ) {
+        deliverReservedSettlement(
+            server = server,
+            service = service,
+            player = player,
+            playerUuid = playerUuid,
+            reservation = reservation,
+            templateProvider = { template },
+            onlyNotifyIfSameSession = true,
+            errorPrefix = "미체결 반환 정산 확정 중 오류가 발생했습니다.",
+            logLabel = "instantSell return finishItemDelivery",
+            onComplete = onComplete
+        ) { insertResult, completion ->
+            val remainderMsg = when {
+                insertResult.remainder <= 0 -> ""
+                completion != null -> " (인벤토리 부족분 ${insertResult.remainder}개는 정산함으로 안전 보관됨)"
+                else -> " (경고: 정산 확정 기록 확인 필요 #${reservation.settlementId})"
+            }
+            if (filledQuantity > 0) {
+                "[Bazaar] 즉시 판매 완료: $itemId ${filledQuantity}개 판매 (+${totalEarned} 코인), 미체결 ${insertResult.inserted}개 반환$remainderMsg"
+            } else {
+                val priceHint = minUnitPrice?.let { " (최소 허용 단가: $it 코인)" } ?: ""
+                "[Bazaar] 즉시 판매 가능한 매수 주문이 없어 ${insertResult.inserted}개를 반환했습니다.$priceHint$remainderMsg"
+            }
+        }
+    }
+
+    private suspend fun deliverReservedSettlement(
+        server: MinecraftServer,
+        service: BazaarService,
+        player: ServerPlayer,
+        playerUuid: UUID,
+        reservation: ItemReservation,
+        templateProvider: () -> ItemStack?,
+        onlyNotifyIfSameSession: Boolean,
+        errorPrefix: String,
+        logLabel: String,
+        onComplete: () -> Unit,
+        formatMessage: (DeliveryInsertResult, DeliveryCompletionResult?) -> String
+    ) {
+        // C-01 defense-in-depth: release DELIVERING -> AVAILABLE directly on ioScope during shutdown.
         if (SuitCoreRuntime.isShuttingDown) {
             try {
                 service.finishItemDelivery(
@@ -430,8 +491,8 @@ internal object BazaarSettlementDelivery {
                 throw ex
             } catch (ex: Exception) {
                 SuitCoreRuntime.logger.error(
-                    "CRITICAL: instantSell return shutdown release failed (settlementId={}, token={}) for {}",
-                    reservation.settlementId, reservation.deliveryToken, playerUuid, ex
+                    "CRITICAL: {} shutdown release failed (settlementId={}, token={}) for {}",
+                    logLabel, reservation.settlementId, reservation.deliveryToken, playerUuid, ex
                 )
             }
             return
@@ -442,14 +503,15 @@ internal object BazaarSettlementDelivery {
             playerUuid = playerUuid,
             expectedPlayer = player,
             onValidSession = { activePlayer ->
-                if (SuitCoreRuntime.isShuttingDown) {
-                    DeliveryInsertResult(requested = reservation.itemAmount, inserted = 0, remainder = reservation.itemAmount)
-                } else {
+                val template = if (SuitCoreRuntime.isShuttingDown) null else templateProvider()
+                if (template != null) {
                     InventoryDelivery.insertUpTo(activePlayer.inventory, template, reservation.itemAmount)
+                } else {
+                    DeliveryInsertResult(reservation.itemAmount, 0, reservation.itemAmount)
                 }
             },
             onInvalidSession = {
-                DeliveryInsertResult(requested = reservation.itemAmount, inserted = 0, remainder = reservation.itemAmount)
+                DeliveryInsertResult(reservation.itemAmount, 0, reservation.itemAmount)
             }
         )
 
@@ -459,27 +521,9 @@ internal object BazaarSettlementDelivery {
                 deliveryToken = reservation.deliveryToken,
                 deliveredQuantity = insertResult.inserted
             )
-            if (stillSameSession) {
+            if (!onlyNotifyIfSameSession || stillSameSession) {
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                    val remainderMsg = when {
-                        insertResult.remainder <= 0 -> ""
-                        completion != null -> " (인벤토리 부족분 ${insertResult.remainder}개는 정산함으로 안전 보관됨)"
-                        else -> " (경고: 정산 확정 기록 확인 필요 #${reservation.settlementId})"
-                    }
-                    if (filledQuantity > 0) {
-                        player.sendSystemMessage(
-                            Component.literal(
-                                "[Bazaar] 즉시 판매 완료: $itemId ${filledQuantity}개 판매 (+${totalEarned} 코인), 미체결 ${insertResult.inserted}개 반환$remainderMsg"
-                            )
-                        )
-                    } else {
-                        val priceHint = minUnitPrice?.let { " (최소 허용 단가: $it 코인)" } ?: ""
-                        player.sendSystemMessage(
-                            Component.literal(
-                                "[Bazaar] 즉시 판매 가능한 매수 주문이 없어 ${insertResult.inserted}개를 반환했습니다.$priceHint$remainderMsg"
-                            )
-                        )
-                    }
+                    player.sendSystemMessage(Component.literal(formatMessage(insertResult, completion)))
                     onComplete()
                 }
             }
@@ -487,15 +531,13 @@ internal object BazaarSettlementDelivery {
             throw ex
         } catch (ex: Exception) {
             SuitCoreRuntime.logger.error(
-                "CRITICAL: finishItemDelivery failed after instantSell return insert ({} of {}, settlementId={}, token={}) for {}",
-                insertResult.inserted, reservation.itemAmount, reservation.settlementId, reservation.deliveryToken, playerUuid, ex
+                "CRITICAL: {} failed after inserting {} of {} (settlementId={}, token={}) for {}",
+                logLabel, insertResult.inserted, reservation.itemAmount, reservation.settlementId, reservation.deliveryToken, playerUuid, ex
             )
-            if (stillSameSession) {
+            if (!onlyNotifyIfSameSession || stillSameSession) {
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                     player.sendSystemMessage(
-                        Component.literal(
-                            "[Bazaar] 미체결 반환 정산 확정 중 오류가 발생했습니다. 관리자에게 문의하세요. (#${reservation.settlementId})"
-                        )
+                        Component.literal("[Bazaar] $errorPrefix 관리자에게 문의하세요. (#${reservation.settlementId})")
                     )
                     onComplete()
                 }

@@ -116,8 +116,11 @@ class BazaarService(
     suspend fun claimCoinSettlement(ownerUuid: UUID, settlementId: Long): Long? =
         settlements.claimCoinSettlement(ownerUuid, settlementId)
 
-    suspend fun claimAllAvailableCoinSettlements(ownerUuid: UUID): Pair<Int, Long> =
-        settlements.claimAllAvailableCoinSettlements(ownerUuid)
+    suspend fun claimAllAvailableCoinSettlements(ownerUuid: UUID, batchLimit: Int = 500): Pair<Int, Long> =
+        settlements.claimAllAvailableCoinSettlements(ownerUuid, batchLimit)
+
+    suspend fun consumeAvailableItemSettlements(ownerUuid: UUID, batchLimit: Int = 500): Int =
+        settlements.consumeAvailableItemSettlements(ownerUuid, batchLimit)
 
     suspend fun reserveItemSettlement(ownerUuid: UUID, settlementId: Long): ItemReservation? =
         settlements.reserveItemSettlement(ownerUuid, settlementId)

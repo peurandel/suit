@@ -1,7 +1,6 @@
 package prd.minecraft.suit.database
 
-import org.jetbrains.exposed.v1.core.eq
-import org.jetbrains.exposed.v1.jdbc.selectAll
+import java.sql.ResultSet
 import java.time.Instant
 import java.util.UUID
 
@@ -35,31 +34,31 @@ class UserRepository(private val db: DatabaseHandle) {
             stmt.setString(2, username.take(32))
             stmt.executeQuery().use { rs ->
                 check(rs.next()) { "Expected RETURNING row from users upsert for $playerUuid" }
-                UserRecord(
-                    uuid = rs.getObject("uuid", UUID::class.java),
-                    username = rs.getString("username"),
-                    balance = rs.getLong("balance"),
-                    firstJoinedAt = rs.getTimestamp("first_joined_at").toInstant(),
-                    lastSeenAt = rs.getTimestamp("last_seen_at").toInstant(),
-                    isFirstJoin = rs.getBoolean("is_first_join")
-                )
+                readUserRecord(rs, isFirstJoin = rs.getBoolean("is_first_join"))
             }
         }
     }
 
-    suspend fun findByUuid(playerUuid: UUID): UserRecord? = db.dbQuery {
-        UsersTable.selectAll()
-            .where { UsersTable.uuid eq playerUuid }
-            .singleOrNull()
-            ?.let { row ->
-                UserRecord(
-                    uuid = row[UsersTable.uuid],
-                    username = row[UsersTable.username],
-                    balance = row[UsersTable.balance],
-                    firstJoinedAt = row[UsersTable.firstJoinedAt],
-                    lastSeenAt = row[UsersTable.lastSeenAt],
-                    isFirstJoin = false
-                )
+    suspend fun findByUuid(playerUuid: UUID): UserRecord? = db.readOnlyJdbc { conn ->
+        val sql = """
+            SELECT uuid, username, balance, first_joined_at, last_seen_at
+            FROM users
+            WHERE uuid = ?
+        """.trimIndent()
+        conn.prepareStatement(sql).use { stmt ->
+            stmt.setObject(1, playerUuid)
+            stmt.executeQuery().use { rs ->
+                if (!rs.next()) null else readUserRecord(rs, isFirstJoin = false)
             }
+        }
     }
+
+    private fun readUserRecord(rs: ResultSet, isFirstJoin: Boolean): UserRecord = UserRecord(
+        uuid = rs.getObject("uuid", UUID::class.java),
+        username = rs.getString("username"),
+        balance = rs.getLong("balance"),
+        firstJoinedAt = rs.getTimestamp("first_joined_at").toInstant(),
+        lastSeenAt = rs.getTimestamp("last_seen_at").toInstant(),
+        isFirstJoin = isFirstJoin
+    )
 }

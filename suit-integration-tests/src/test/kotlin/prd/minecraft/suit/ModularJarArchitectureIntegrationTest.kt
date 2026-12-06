@@ -130,6 +130,25 @@ class ModularJarArchitectureIntegrationTest {
         }
     }
 
+    private fun full12ModuleBootstraps(): List<SuitModuleBootstrap> = SuitModuleRegistry().registerAll(
+        listOf(
+            GuildShipsModuleBootstrap(),
+            ExosuitModuleBootstrap(),
+            ResearchModuleBootstrap(),
+            MothershipModuleBootstrap(),
+            NewsQuestModuleBootstrap(),
+            StorageModuleBootstrap(),
+            EconomyModuleBootstrap(),
+            CombatModuleBootstrap(),
+            VesselCoreBootstrap(),
+            ZoneModuleBootstrap(),
+            SocialModuleBootstrap(),
+            CoreModuleBootstrap()
+        )
+    )
+
+    private fun full12MigrationSpecs() = full12ModuleBootstraps().mapNotNull { it.migrationSpec }
+
     @Test
     fun `INV-MOD-001 optional subset boot isolates missing feature modules and full 12-module stack wires all SPI hooks`() {
         // 1. Subset [suit-core, suit-social, suit-zone] boots cleanly WITHOUT suit-exosuit or suit-economy.
@@ -161,22 +180,8 @@ class ModularJarArchitectureIntegrationTest {
         assertNull(econCtx.capabilities.getCapability<SuitPermissionApi>())
 
         // 3. Full 12-module stack sorts cleanly and wires all core/service/feature SPI capabilities (AUD-45).
-        val (fullReg, fullCtx) = createIsolatedContext()
-        val fullStack = listOf(
-            GuildShipsModuleBootstrap(),
-            ExosuitModuleBootstrap(),
-            ResearchModuleBootstrap(),
-            MothershipModuleBootstrap(),
-            NewsQuestModuleBootstrap(),
-            StorageModuleBootstrap(),
-            EconomyModuleBootstrap(),
-            CombatModuleBootstrap(),
-            VesselCoreBootstrap(),
-            ZoneModuleBootstrap(),
-            SocialModuleBootstrap(),
-            CoreModuleBootstrap()
-        )
-        val sortedFull = fullReg.registerAll(fullStack)
+        val (_, fullCtx) = createIsolatedContext()
+        val sortedFull = full12ModuleBootstraps()
         assertEquals(12, sortedFull.size)
         assertEquals(12, sortedFull.mapNotNull { it.migrationSpec }.size)
         SocialModuleBootstrap().onInitialize(fullCtx)
@@ -243,6 +248,17 @@ class ModularJarArchitectureIntegrationTest {
             val partLoad = SuitPartRegistry.loadFromDatabaseOrFallback(handle)
             assertTrue(partLoad.snapshot.allActive().isNotEmpty())
         }
+
+        // Phase C: Drop in the remaining 7 modules on the SAME existing schema -> all 12 history tables exist!
+        val all12Specs = full12MigrationSpecs()
+        DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all12Specs).use { _ ->
+            for (spec in all12Specs) {
+                assertTrue(
+                    tableExists(cfg, schema, spec.historyTable),
+                    "Incremental addition must create ${spec.historyTable}"
+                )
+            }
+        }
     }
 
     @Test
@@ -281,13 +297,7 @@ class ModularJarArchitectureIntegrationTest {
             }
         }
         val badCfg = base.copy(schema = incompleteSchema)
-        val allSpecs = listOf(
-            CoreModuleBootstrap.MIGRATION_SPEC,
-            SocialModule.MIGRATION_SPEC,
-            ZoneProtectionModule.MIGRATION_SPEC,
-            EconomyModule.MIGRATION_SPEC,
-            ExosuitModule.MIGRATION_SPEC
-        )
+        val allSpecs = full12MigrationSpecs()
         val ex = assertThrows(IllegalStateException::class.java) {
             DatabaseHandle.connect(badCfg, runMigrations = true, migrationSpecs = allSpecs).close()
         }
@@ -586,5 +596,137 @@ class ModularJarArchitectureIntegrationTest {
             DatabaseHandle.connect(base.copy(schema = failedRowSchema), runMigrations = true, migrationSpecs = coreOnly)
         }
         assertTrue(failedRowEx.message!!.contains("success = FALSE"), "Expected failed legacy row fail-closed error, got: ${failedRowEx.message}")
+    }
+
+    @Test
+    fun `INV-MOD-002 full 12-module 24-migration UP then 24-rollback DOWN then 24 RE-UP leaves clean schema and succeeds`() {
+        val base = testDbBaseConfig()
+        assumeTrue(base != null, "SUIT_TEST_DB_* must be set for PostgreSQL integration verification")
+        val schema = newIsolatedSchema("suit_mod_rb")
+        val cfg = base!!.copy(schema = schema)
+
+        val sortedModules = full12ModuleBootstraps()
+        val all12Specs = sortedModules.mapNotNull { it.migrationSpec }
+        assertEquals(12, all12Specs.size)
+
+        // Reverse-version rollback resource paths per module (including storage V3 and news_quest V2)
+        val rollbackResourcesByModule = mapOf(
+            "suit-exosuit" to listOf(
+                "db/rollback/exosuit/V4__rollback_phase3a2_nanoparticles_docks_and_utilities.sql",
+                "db/rollback/exosuit/V3__rollback_harden_armory_integrity_and_deliveries.sql",
+                "db/rollback/exosuit/V2__rollback_suit_cores_and_armory.sql",
+                "db/rollback/exosuit/V1__rollback_create_suits_and_blueprints.sql"
+            ),
+            "suit-guild-ships" to listOf(
+                "db/rollback/guild_ships/V2__rollback_relax_duel_fks_for_disband.sql",
+                "db/rollback/guild_ships/V1__rollback_create_guild_ships_and_duels.sql"
+            ),
+            "suit-news-quest" to listOf(
+                "db/rollback/news_quest/V2__rollback.sql",
+                "db/rollback/news_quest/V1__rollback_create_quest_contracts_and_claims.sql"
+            ),
+            "suit-research" to listOf(
+                "db/rollback/research/V1__rollback.sql"
+            ),
+            "suit-mothership" to listOf(
+                "db/rollback/mothership/V2__rollback_scope_shipyard_idempotency_to_buyer.sql",
+                "db/rollback/mothership/V1__rollback_create_mothership_council_and_shipyard.sql"
+            ),
+            "suit-vessel-core" to listOf(
+                "db/rollback/vessel/V1__rollback_create_vessels_and_warp_waves.sql"
+            ),
+            "suit-storage" to listOf(
+                "db/rollback/storage/V3__rollback.sql",
+                "db/rollback/storage/V2__rollback.sql",
+                "db/rollback/storage/V1__rollback.sql"
+            ),
+            "suit-economy" to listOf(
+                "db/rollback/economy/V2__rollback_bazaar_sell_idempotency_and_indexes.sql",
+                "db/rollback/economy/V1__rollback_create_bazaar_tables.sql"
+            ),
+            "suit-combat" to listOf(
+                "db/rollback/combat/V1__rollback.sql"
+            ),
+            "suit-zone" to listOf(
+                "db/rollback/zone/V2__rollback_zone_shield_epoch_and_param_seed.sql",
+                "db/rollback/zone/V1__rollback_zone_protection_tables.sql"
+            ),
+            "suit-social" to listOf(
+                "db/rollback/social/V3__rollback_social_guild_invitations_and_index_cleanup.sql",
+                "db/rollback/social/V2__rollback_social_consent_and_constraints.sql",
+                "db/rollback/social/V1__rollback_social_tables.sql"
+            ),
+            "suit-core" to listOf(
+                "db/rollback/core/V1__rollback_core_users_and_parameters.sql"
+            )
+        )
+        assertEquals(24, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 24 rollback SQL scripts across 12 modules")
+
+        fun countAppliedMigrations(): Int {
+            var total = 0
+            DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
+                for (spec in all12Specs) {
+                    conn.createStatement().use { st ->
+                        st.executeQuery(
+                            "SELECT COUNT(*) FROM \"$schema\".\"${spec.historyTable}\" WHERE success = TRUE AND type = 'SQL'"
+                        ).use { rs ->
+                            if (rs.next()) total += rs.getInt(1)
+                        }
+                    }
+                }
+            }
+            return total
+        }
+
+        // 1. UP: Run all 24 migrations across all 12 modules
+        DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all12Specs).use { handle ->
+            assertTrue(handle.isOpen)
+        }
+        assertEquals(24, countAppliedMigrations(), "All 24 migrations across 12 modules must apply cleanly on UP")
+
+        // 2. DOWN: Execute all 24 rollback scripts in reverse module dependency & reverse version order
+        val cl = this::class.java.classLoader
+        DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
+            conn.autoCommit = false
+            try {
+                conn.createStatement().use { st ->
+                    st.execute("SET LOCAL search_path TO \"$schema\"")
+                    for (mod in sortedModules.reversed()) {
+                        val scripts = requireNotNull(rollbackResourcesByModule[mod.moduleId]) {
+                            "Missing rollback mapping for ${mod.moduleId}"
+                        }
+                        for (resPath in scripts) {
+                            val sql = requireNotNull(cl.getResourceAsStream(resPath)) {
+                                "Rollback script missing from classpath: $resPath"
+                            }.bufferedReader().use { it.readText() }
+                            st.execute(sql)
+                        }
+                    }
+                    for (spec in all12Specs) {
+                        st.execute("DROP TABLE IF EXISTS \"$schema\".\"${spec.historyTable}\"")
+                    }
+                }
+                conn.commit()
+            } catch (t: Throwable) {
+                conn.rollback()
+                throw t
+            }
+        }
+
+        DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
+            conn.prepareStatement("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ?").use { ps ->
+                ps.setString(1, schema)
+                ps.executeQuery().use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals(0, rs.getInt(1), "All tables must be removed after 24-script DOWN rollback")
+                }
+            }
+        }
+
+        // 3. RE-UP: Re-apply all 24 migrations on the rolled-back schema
+        DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all12Specs).use { handle ->
+            assertTrue(handle.isOpen)
+        }
+        assertEquals(24, countAppliedMigrations(), "All 24 migrations across 12 modules must re-apply cleanly on RE-UP")
     }
 }

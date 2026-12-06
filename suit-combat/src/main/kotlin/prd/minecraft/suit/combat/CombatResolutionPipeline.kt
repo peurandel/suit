@@ -140,7 +140,18 @@ class CombatResolutionPipeline(
         } else {
             null
         }
-        val shieldCutoffT = shieldHit?.first ?: Double.POSITIVE_INFINITY
+        val stoppedLength = trace.startPos.distanceTo(trace.endPos)
+        // Rescale tShield (over [trace.startPos, trace.endPos]) into the full unclipped step parameter space
+        // used by BlockImpact.t and EntityImpact.t (`INV-CMB-005`).
+        val shieldCutoffT = if (shieldHit != null) {
+            if (trace.fullSegmentLength > 1e-12) {
+                (stoppedLength * shieldHit.first) / trace.fullSegmentLength
+            } else {
+                shieldHit.first
+            }
+        } else {
+            Double.POSITIVE_INFINITY
+        }
 
         // AUD-30 & AUD-28: Only pierced blocks strictly in front of any shield dome cutoff can break
         val brokenBlocks = trace.blockImpacts
@@ -259,15 +270,14 @@ class CombatResolutionPipeline(
         // Step 4 (AUD-28): Apply swept shield absorption once at exact dome entry distance after pre-shield hits
         if (shieldHit != null && !shieldAbsorbedOnce) {
             val (tShield, shieldZone, entryPos) = shieldHit
-            val segLength = trace.startPos.distanceTo(trace.endPos)
-            val hitDistMeters = projectile.distanceTraveled + segLength * tShield
-            // Compute remaining damage scale after any blocks/entities pierced strictly before tShield
+            val hitDistMeters = projectile.distanceTraveled + stoppedLength * tShield
+            // Compute remaining damage scale after any blocks/entities pierced strictly before shieldCutoffT
             var scaleAtShield = projectile.damageScale
             for (b in trace.blockImpacts) {
-                if (b.t < tShield && b.pierced) scaleAtShield *= b.block.material.damageRetention
+                if (b.t < shieldCutoffT && b.pierced) scaleAtShield *= b.block.material.damageRetention
             }
             for (e in trace.entityImpacts) {
-                if (e.t < tShield) scaleAtShield *= 0.80
+                if (e.t < shieldCutoffT) scaleAtShield *= 0.80
             }
             val shieldDmg = projectile.ammo.baseDamage *
                 projectile.falloff.multiplierAt(hitDistMeters) *
@@ -282,11 +292,37 @@ class CombatResolutionPipeline(
             if (impact.absorbed) {
                 shieldAbsorbedOnce = true
                 outcomes.add(HitOutcome.AbsorbedByShield(impact.zone ?: shieldZone, impact))
-                finalProjectile = finalProjectile.copy(position = entryPos, active = false)
+                finalProjectile = finalProjectile.copy(
+                    position = entryPos,
+                    distanceTraveled = hitDistMeters,
+                    active = false
+                )
             }
         }
 
         return ResolutionResult(trace.copy(nextProjectile = finalProjectile), outcomes, brokenBlocks)
+    }
+
+    @Volatile
+    private var cachedShieldIndex: Pair<prd.minecraft.suit.zone.ZoneSnapshot, Map<String, List<ZoneRecord>>>? = null
+
+    private fun shieldCandidatesByDimension(
+        snapshot: prd.minecraft.suit.zone.ZoneSnapshot
+    ): Map<String, List<ZoneRecord>> {
+        val cached = cachedShieldIndex
+        if (cached != null && cached.first === snapshot) {
+            return cached.second
+        }
+        val byDim = HashMap<String, MutableList<ZoneRecord>>()
+        for (zone in snapshot.zonesById.values) {
+            if (zone.operationalState == ZoneOperationalState.SHIELD_ENGAGED ||
+                snapshot.shieldSchedulesByZone.containsKey(zone.zoneId)
+            ) {
+                byDim.getOrPut(zone.dimensionId) { ArrayList() }.add(zone)
+            }
+        }
+        cachedShieldIndex = snapshot to byDim
+        return byDim
     }
 
     private fun findEarliestShieldEntry(
@@ -298,32 +334,39 @@ class CombatResolutionPipeline(
         snapshot: prd.minecraft.suit.zone.ZoneSnapshot,
         now: Instant
     ): Triple<Double, ZoneRecord, Vec3d>? {
+        val candidates = shieldCandidatesByDimension(snapshot)[dimensionId] ?: return null
         val dx = end.x - start.x
         val dy = end.y - start.y
         val dz = end.z - start.z
+        val interval = DoubleArray(2)
         var bestT = Double.POSITIVE_INFINITY
         var bestZone: ZoneRecord? = null
         var bestPos: Vec3d? = null
 
-        for (zone in snapshot.zonesById.values) {
-            if (zone.dimensionId != dimensionId) continue
+        for (zone in candidates) {
             val root = shieldEngine.resolveShieldRoot(zone, snapshot)
             if (originRootId != null && root.zoneId == originRootId) continue
             if (zoneEvaluator.effectiveOperationalState(zone, snapshot, now) != ZoneOperationalState.SHIELD_ENGAGED) continue
             if (shieldEngine.currentHp(root.zoneId) <= 0L) continue
 
             val b = zone.bounds
-            val tAabb = AabbBox.intersectAabbRaw(
-                start.x, start.y, start.z, dx, dy, dz,
-                b.minBlockX.toDouble(), b.minBlockY.toDouble(), b.minBlockZ.toDouble(),
-                b.maxBlockX + 1.0, b.maxBlockY + 1.0, b.maxBlockZ + 1.0
-            )
-            if (tAabb < 0.0 || tAabb >= bestT) continue
+            if (!AabbBox.intersectAabbIntervalRaw(
+                    start.x, start.y, start.z, dx, dy, dz,
+                    b.minBlockX.toDouble(), b.minBlockY.toDouble(), b.minBlockZ.toDouble(),
+                    b.maxBlockX + 1.0, b.maxBlockY + 1.0, b.maxBlockZ + 1.0,
+                    interval
+                )
+            ) {
+                continue
+            }
+            val tAabb = interval[0]
+            val tAabbMax = interval[1]
+            if (tAabb >= bestT) continue
 
             val tEntry = if (b is prd.minecraft.suit.zone.ZoneBounds.Aabb3D) {
                 tAabb
             } else {
-                findFineZoneEntryT(zone, start, end, tAabb) ?: continue
+                findFineZoneEntryT(zone, start, end, tAabb, tAabbMax) ?: continue
             }
             if (tEntry >= bestT) continue
 
@@ -340,7 +383,7 @@ class CombatResolutionPipeline(
                 kind = BoundaryActionKind.PROJECTILE_ENTRY,
                 now = now
             )
-            if (!boundaryDecision.allowed) {
+            if (!boundaryDecision.allowed && boundaryDecision.reason == "shield_absorbed") {
                 bestT = tEntry
                 bestZone = zone
                 bestPos = entryPos
@@ -349,14 +392,42 @@ class CombatResolutionPipeline(
         return if (bestZone != null && bestPos != null) Triple(bestT, bestZone, bestPos) else null
     }
 
-    private fun findFineZoneEntryT(zone: ZoneRecord, start: Vec3d, end: Vec3d, tMin: Double): Double? {
-        val steps = 32
-        val span = (1.0 - tMin).coerceAtLeast(0.0)
-        for (i in 0..steps) {
-            val t = tMin + span * (i.toDouble() / steps)
+    private fun findFineZoneEntryT(
+        zone: ZoneRecord,
+        start: Vec3d,
+        end: Vec3d,
+        tMin: Double,
+        tMax: Double
+    ): Double? {
+        val pMin = start.lerp(end, tMin)
+        if (zone.bounds.contains(pMin.x, pMin.y, pMin.z)) return tMin
+
+        val span = (tMax - tMin).coerceAtLeast(0.0)
+        if (span <= 1e-12) return null
+
+        val coarseSteps = 16
+        var lo = tMin
+        var hi: Double? = null
+        for (i in 1..coarseSteps) {
+            val t = tMin + span * (i.toDouble() / coarseSteps)
             val p = start.lerp(end, t)
-            if (zone.bounds.contains(p.x, p.y, p.z)) return t
+            if (zone.bounds.contains(p.x, p.y, p.z)) {
+                hi = t
+                break
+            }
+            lo = t
         }
-        return null
+        var right = hi ?: return null
+        var left = lo
+        repeat(16) {
+            val mid = 0.5 * (left + right)
+            val p = start.lerp(end, mid)
+            if (zone.bounds.contains(p.x, p.y, p.z)) {
+                right = mid
+            } else {
+                left = mid
+            }
+        }
+        return right
     }
 }

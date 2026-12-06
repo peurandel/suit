@@ -248,4 +248,81 @@ class ResearchPostgresConcurrencyIntegrationTest {
             assertTrue(cosmetics.single().permanent)
         }
     }
+
+    @Test
+    fun `AUD-19 rejects donations on filled nodes waiting min_unlock_at, validates actor on receipt replay, and reset advances monotonic version`() = runBlocking {
+        val cfg = testDbConfig()
+        assumeTrue(cfg != null, "SUIT_TEST_DB_* must be set for PostgreSQL concurrency verification")
+
+        openHandle(cfg!!).use { handle ->
+            val cache = ResearchSnapshotCache()
+            val service = ResearchService(handle, cache)
+            val futureUnlock = Instant.parse("2099-01-01T00:00:00Z")
+            val actorA = UUID.randomUUID()
+            val actorB = UUID.randomUUID()
+
+            service.createNode(
+                nodeKey = "tech:filled_wait_node",
+                seasonId = "S1",
+                tier = 1,
+                requiredPoints = 100L,
+                minUnlockAt = futureUnlock,
+                maxDonationRatio = 0.50,
+                initialStatus = ResearchNodeStatus.ACTIVE
+            )
+
+            // Donate 40 points with actorA; actorB replaying same receiptId must be rejected!
+            val firstDonate = service.applyDonationAcceleration(
+                nodeKey = "tech:filled_wait_node",
+                actorUuid = actorA,
+                requestedPoints = 40L,
+                receiptId = "rcpt-actor-bound-1",
+                nowOverride = Instant.parse("2026-12-01T00:00:00Z")
+            )
+            assertTrue(firstDonate.success)
+            val replaySameActor = service.applyDonationAcceleration(
+                nodeKey = "tech:filled_wait_node",
+                actorUuid = actorA,
+                requestedPoints = 40L,
+                receiptId = "rcpt-actor-bound-1",
+                nowOverride = Instant.parse("2026-12-01T00:00:00Z")
+            )
+            assertTrue(replaySameActor.success && replaySameActor.data!!.idempotentReplay)
+            val replayOtherActor = service.applyDonationAcceleration(
+                nodeKey = "tech:filled_wait_node",
+                actorUuid = actorB,
+                requestedPoints = 40L,
+                receiptId = "rcpt-actor-bound-1",
+                nowOverride = Instant.parse("2026-12-01T00:00:00Z")
+            )
+            assertFalse(replayOtherActor.success, "Different actor replaying someone else's receiptId must be rejected")
+
+            // Fill remaining 60 points via in-game resource -> node is now 100/100 ACTIVE waiting for min_unlock_at
+            assertTrue(
+                service.addProgress(
+                    nodeKey = "tech:filled_wait_node",
+                    actorUuid = actorA,
+                    sourceType = ResearchContributionSource.INGAME_RESOURCE,
+                    pointsDelta = 60L,
+                    nowOverride = Instant.parse("2026-12-01T00:00:00Z")
+                ).success
+            )
+
+            // Donation on already-filled node waiting for min_unlock_at must be rejected even though donation allowance remains
+            val wastedDonation = service.applyDonationAcceleration(
+                nodeKey = "tech:filled_wait_node",
+                actorUuid = actorB,
+                requestedPoints = 10L,
+                receiptId = "rcpt-after-filled",
+                nowOverride = Instant.parse("2026-12-01T00:00:00Z")
+            )
+            assertFalse(wastedDonation.success, "Donations on already-filled nodes waiting for min_unlock_at must be rejected")
+
+            // ResearchSnapshotCache.reset() advances monotonic version
+            val snapBefore = cache.refresh(handle)
+            cache.reset()
+            val snapAfterReset = cache.snapshot()
+            assertTrue(snapAfterReset.version > snapBefore.version, "reset() must advance monotonic version")
+        }
+    }
 }

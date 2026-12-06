@@ -1,5 +1,9 @@
 package prd.minecraft.suit.exosuit
 
+import net.minecraft.ChatFormatting
+import net.minecraft.core.BlockPos
+import net.minecraft.network.chat.Component
+import net.minecraft.server.level.ServerPlayer
 import java.util.UUID
 
 enum class DeploymentRejection {
@@ -103,6 +107,48 @@ object SuitDeploymentController {
             )
         }
         return DeploymentDecision(allowed = true)
+    }
+
+    /**
+     * Checks whether [player] is standing within 4 blocks of an [ArmoryStationBlock] (`REQ-3A2-004`).
+     */
+    fun isNearArmoryStation(player: ServerPlayer): Boolean {
+        val level = player.level()
+        val origin = player.blockPosition()
+        val mutable = BlockPos.MutableBlockPos()
+        for (dx in -4..4) {
+            for (dy in -3..3) {
+                for (dz in -4..4) {
+                    mutable.set(origin.x + dx, origin.y + dy, origin.z + dz)
+                    if (level.getBlockState(mutable).block is ArmoryStationBlock) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Server-side enforcement helper wiring [evaluateEquipOrUnequip] into Mixins and Combat Mode Slot-9.
+     */
+    fun checkEquipOrUnequipForPlayer(
+        player: ServerPlayer,
+        carrier: SuitCarrierData,
+        notify: Boolean = true
+    ): Boolean {
+        val decision = evaluateEquipOrUnequip(
+            carrier = carrier,
+            actorUuid = player.uuid,
+            inArmoryStation = isNearArmoryStation(player),
+            heldCipherKeyUuids = CipherKeyAuthorization.collectHeldKeyUuids(player)
+        )
+        if (!decision.allowed && notify) {
+            player.sendOverlayMessage(
+                Component.literal("[${carrier.identity.displayName}] ${decision.message}").withStyle(ChatFormatting.RED)
+            )
+        }
+        return decision.allowed
     }
 
     /**

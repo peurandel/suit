@@ -135,7 +135,11 @@ class LagCompensationBuffer {
                 }
                 val span = (b.timestampMs - a.timestampMs).toDouble()
                 val alpha = if (span <= 0.0) 0.0 else ((targetTime - a.timestampMs).toDouble() / span).coerceIn(0.0, 1.0)
-                return a.box.lerp(b.box, alpha)
+                val rewound = a.box.lerp(b.box, alpha)
+                if (rewound.center().distanceTo(currentBox.center()) > MAX_TELEPORT_JUMP_BLOCKS) {
+                    return currentBox
+                }
+                return rewound
             }
         }
         return currentBox
