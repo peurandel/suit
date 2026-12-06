@@ -8,6 +8,7 @@ import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.MothershipTreasuryPort
 import prd.minecraft.suit.vessel.VesselCoreModule
 import prd.minecraft.suit.zone.VirtualMothershipFallback
 import prd.minecraft.suit.zone.ZoneProtectionModule
@@ -90,5 +91,6 @@ class MothershipModuleBootstrap : SuitModuleBootstrap {
             mountService(MothershipHubMount(MothershipHubServiceKind.SHIPYARD, MothershipModule.MODULE_ID, "모선 조선소", "/mothership shipyard"))
         }
         context.capabilities.registerCapability<MothershipHubService>(hub)
+        context.capabilities.registerCapability<MothershipTreasuryPort>(LazyMothershipTreasuryPort)
     }
 }

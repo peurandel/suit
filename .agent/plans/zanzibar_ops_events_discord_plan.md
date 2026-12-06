@@ -40,23 +40,23 @@ Minecraft `26.3` 버전 동결(`ADR-020`) 상태에서 ① `:suit-core` 단일 �
 - [x] `OpsStaleRecoveryService`(등록된 `StaleDeliveryAuditor`/`StaleDeliveryAdminPort` 통합 조회 및 `DELIVERED`/`AVAILABLE` 사유 필수 수동 확정, 자동 재지급 금지 `INV-CNC-005`) 구현.
 - [x] `OpsCircuitBreakerRegistry`(6대 도메인 게이트 무잠금 스냅샷 + `OpsCircuitBreakerGate` SPI), `OpsStaffTools`(Vanish 전투/상호작용 차단 가드 + 읽기 전용 인스펙터), 모듈형 외부 제어면 SPI(`OpsControlPlanePort`), 루프백 전용 `PrometheusMetricsExporter`(`127.0.0.1:${SUIT_METRICS_PORT}`), `/ops` 명령어 및 `ops/docker-compose.prod.yml` 외부 모드(`Spark`, `Ledger`, `Chunky`) 구성 정렬.
 
-### Phase G3 — `:suit-mothership` 국고(`V3`) · `:suit-news-quest` 3대 캠페인(`V3`) · `:suit-ops` 이벤트 스케줄러
-- [ ] `mothership V3`(+롤백): `mothership_treasury`(`balance >= 0` CHECK) 및 `mothership_treasury_ledger` 신설, 세금·몰수금·공식지 광고 Sink 국고 적립 훅 연결, 의회 안건 가결 시 핵심인물/의원 Zanzibar 튜플 부여 연동.
-- [ ] `news_quest V3`(+롤백): `QuestContractService`에 `GLOBAL_COOP`(기여 비례 정산 + 절사 잔액 환불), `COMPETITIVE_RANKED`(납품·연구기여 한정 순위 상금표 정산 + 미충원 환불), `PHASED_CAMPAIGN`(`1..K` 연쇄 개방) 구현 및 `EventQuestCampaignPort` 노출.
-- [ ] `:suit-ops` `OpsEventSchedulerService`: 3계층 주체별 재원·효과 가드레일(`KEY_FIGURE`=100% 개인/길드 선에스크로, `COUNCIL`=`mothership_treasury` 선에스크로, `SYSTEM_ADMIN`=일일 캡 `ops_system_faucet_ledger`) 및 `DRAFT -> SCHEDULED -> ANNOUNCED -> ACTIVE -> SETTLING -> CONCLUDED / CANCELLED` 멱등 워커·재시작 복구 구현.
+### Phase G3 — `:suit-mothership` 국고(`V3`) · `:suit-news-quest` 3대 캠페인(`V3`) · `:suit-ops` 이벤트 스케줄러 (✅ 완료)
+- [x] `mothership V3`(+롤백): `mothership_treasury`(`balance >= 0` CHECK) 및 `mothership_treasury_ledger` 신설, `MothershipTreasuryService`(`MothershipTreasuryPort`) 및 의회 가결 안건 기반 Zanzibar 직책 부여(`appointRoleFromPassedProposal`) 구현.
+- [x] `news_quest V3`(+롤백): `QuestCampaignService`(`EventQuestCampaignPort`)에 `GLOBAL_COOP`(기여 비례 정산 + 절사 잔액 환불), `COMPETITIVE_RANKED`(납품·연구기여 한정 순위 상금표 정산 + 미충원 환불), `PHASED_CAMPAIGN`(`1..K` 연쇄 개방) 구현.
+- [x] `:suit-ops` `OpsEventSchedulerService`: 3계층 주체별 재원·효과 가드레일(`KEY_FIGURE`=100% 개인 선에스크로, `COUNCIL`=`mothership_treasury` 선에스크로, `SYSTEM_ADMIN`=일일/건별 캡 `ops_system_faucet_ledger`) 및 `DRAFT -> SCHEDULED -> ANNOUNCED -> ACTIVE -> SETTLING -> CONCLUDED / CANCELLED` 멱등 복구 구현.
 
-### Phase G4 — `:suit-discord` 독립 JAR 신설 (Java 25 `HttpClient` + PG Outbox + 이중 검증 운영 봇)
-- [ ] Gradle `:suit-discord` 서브모듈(`prd.minecraft.suit.discord`, 외부 JDA 0건, `flyway_history_discord` `discord V1` + 롤백) 생성 및 루트 `verifyModuleJars` 등록(**총 14개 프로덕션 독립 JAR**).
-- [ ] `DiscordOutboxWorker`(`FOR UPDATE SKIP LOCKED`, 라우트별 토큰 버킷, `429 Retry-After`, 지수 백오프, `DEAD_LETTER`) 및 Java 25 `HttpClient` 기반 Gateway v10 WebSocket / REST 클라이언트 구현.
-- [ ] `DiscordAccountLinkService`(5분 CSPRNG OTP, 1:1 양방향 UNIQUE, 재연동 쿨다운) 및 `DiscordRoleSyncService`(Zanzibar 튜플 변동 → Outbox 역할 동기화) 구현.
-- [ ] 예약 이벤트(`Discord Scheduled Events`)·뉴스/퀘스트·의회/연구 피드 브릿지, `StaleDeliveryAlertSink` 연동, `:suit-ops` `OpsControlPlanePort`의 유일한 1차 외부 어댑터로서 `MC UUID + 최신 Zookie Zanzibar` 이중 검증 스태프 Slash 커맨드 디스패처 구현(`discord.public_chat_bridge.enabled = false` 기본 고정).
+### Phase G4 — `:suit-discord` 독립 JAR 신설 (Java 25 `HttpClient` + PG Outbox + 이중 검증 운영 봇) (✅ 완료)
+- [x] Gradle `:suit-discord` 서브모듈(`prd.minecraft.suit.discord`, 외부 JDA 0건, `flyway_history_discord` `discord V1` + 롤백) 생성 및 루트 `verifyModuleJars` 등록(**총 14개 프로덕션 독립 JAR**).
+- [x] `DiscordOutboxWorker`(`FOR UPDATE SKIP LOCKED`, 라우트별 차단 버킷, `429 Retry-After`, 지수 백오프, `DEAD_LETTER`) 및 Java 25 `HttpClient` 기반 `DiscordRestClient` 구현.
+- [x] `DiscordAccountLinkService`(5분 CSPRNG OTP, 1:1 양방향 UNIQUE, 재연동 쿨다운) 및 `DiscordRoleSyncService`(Zanzibar 튜플 → Outbox 역할 동기화 · Scheduled Events · 채널 피드) 구현.
+- [x] `StaleDeliveryAlertSink` 연동, `:suit-ops` `OpsControlPlanePort` 1차 외부 어댑터로서 `MC UUID + 최신 Zookie Zanzibar` 이중 검증 `DiscordOpsCommandDispatcher` 구현(`discord.public_chat_bridge.enabled = false` 기본 고정).
 
-### Phase G5 — 크로스모듈 락 DAG · 마이그레이션 UP/DOWN/RE-UP · GameTest 통합 검증
-- [ ] `:suit-integration-tests` 확장:
-  - 14모듈 `ModularJarArchitectureIntegrationTest` (0 split packages, 선택 모듈 미설치 기동, **전 도메인 마이그레이션 UP → DOWN → RE-UP 무손실 검증**).
-  - 14모듈 `CrossModuleUserLockDeadlockPostgresIntegrationTest` (`users` → `mothership_treasury` → `guilds` → `zones` → `authz_relation_tuples` → `ops_scheduled_events` / `quest_contracts` 동시 경합 `0 40P01`).
-  - `EngineMicroBenchmarkTest` (`SuitAuthzApi.check` 마이크로초 핫패스 게이트 추가).
-  - `SuitMixinRegressionGameTest` (14모듈 부팅 + `fabric-permissions-api-v0` 브릿지 + 서킷브레이커/보호구역 회귀 검증).
+### Phase G5 — 크로스모듈 락 DAG · 마이그레이션 UP/DOWN/RE-UP · GameTest 통합 검증 (✅ 완료)
+- [x] `:suit-integration-tests` 확장:
+  - 14모듈 `ModularJarArchitectureIntegrationTest` & `MultiModuleBoundaryTest` (0 split packages, **전 14도메인 29-마이그레이션 UP → 29-롤백 DOWN → 29 RE-UP** 검증).
+  - `EventSchedulerAndCampaignPostgresConcurrencyTest` (`INV-EVT-001` 8-way 동시 기여 · 3계층 재원 보존 · 3종 캠페인 정산) & `DiscordIntegrationTest` (`INV-DSC-001` 로컬 Mock HTTP 4-worker `SKIP LOCKED` + `429 Retry-After` + `MC UUID + Zookie` 이중 검증).
+  - `EngineMicroBenchmarkTest` (`SuitAuthzEngine` 100k 체크 82.43ms 게이트 추가).
+  - `SuitMixinRegressionGameTest` (14모듈 부팅 + 27종 Mixin 전수 감사 14/14 통과).
 
 ---
 

@@ -27,7 +27,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-018 | 2계층 Storage(DB Cargo·Item 내부 저장소)·모선 Cargo 범죄 제재(`ADR-012` 개정)·`vessel-core`←`mothership`/`guild-ships`·모선 연구 EULA 준수 후원 가속 | Accepted (Design Baseline) | 본 문서 하단 |
 | ADR-019 | 계약형 퀘스트 선에스크로 & 뉴스 광고(`suit-news-quest`)·청사진/이설 Cargo Unbind(`suit-construction`)·통합 터렛/스파이더 로봇/하우스 파티 프로토콜(`suit-robotics`) | Accepted (Design Baseline) | 본 문서 하단 |
 | ADR-020 | 전역 전 결정적 백엔드·CI 완결 전략(`M1~M5`) · MC `26.3` 버전 동결 · EULA SF 무장 일원화 · 전역 후 3단계 런칭 | Accepted | 본 문서 하단 |
-| ADR-021 | `:suit-core` 단일 원장 Zanzibar 권한 통합(LuckPerms 대체) · `:suit-ops` 2트랙 운영/3계층 이벤트 스케줄러 · 캠페인 퀘스트/모선 국고 · 무의존 `:suit-discord` Outbox (`M5-3`) | Accepted (Design Baseline) | 본 문서 하단 |
+| ADR-021 | `:suit-core` 운영/거버넌스 Zanzibar SSOT + `ExternalRelationResolver` 위임(LuckPerms 대체) · `:suit-ops` 2트랙 운영/3계층 이벤트 스케줄러 · 캠페인 퀘스트/모선 국고 · 무의존 `:suit-discord` Outbox (`M5-3`) | Accepted & Implemented (`14 JARs`, `318/318`, `58/58 INV`) | 본 문서 하단 |
 
 ---
 

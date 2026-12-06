@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import prd.minecraft.suit.bazaar.EconomyModule
 import prd.minecraft.suit.combat.CombatBallisticsModule
+import prd.minecraft.suit.discord.DiscordModule
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleRegistry
@@ -43,6 +44,7 @@ class MultiModuleBoundaryTest {
                 ResearchModule.MODULE_ID,
                 NewsQuestModule.MODULE_ID,
                 OpsModule.MODULE_ID,
+                DiscordModule.MODULE_ID,
                 ExosuitModule.MODULE_ID,
                 GuildShipsModule.MODULE_ID
             ),

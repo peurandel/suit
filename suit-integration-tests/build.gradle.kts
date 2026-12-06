@@ -33,6 +33,7 @@ dependencies {
     implementation(project(":suit-research"))
     implementation(project(":suit-news-quest"))
     implementation(project(":suit-ops"))
+    implementation(project(":suit-discord"))
     implementation(project(":suit-exosuit"))
     implementation(project(":suit-guild-ships"))
 }

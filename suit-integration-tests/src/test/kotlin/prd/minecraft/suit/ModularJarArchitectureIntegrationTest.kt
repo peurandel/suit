@@ -51,6 +51,7 @@ import prd.minecraft.suit.mothership.MothershipModule
 import prd.minecraft.suit.mothership.MothershipModuleBootstrap
 import prd.minecraft.suit.newsquest.NewsQuestModule
 import prd.minecraft.suit.newsquest.NewsQuestModuleBootstrap
+import prd.minecraft.suit.discord.DiscordModuleBootstrap
 import prd.minecraft.suit.ops.OpsModuleBootstrap
 import prd.minecraft.suit.research.ResearchModule
 import prd.minecraft.suit.research.ResearchModuleBootstrap
@@ -139,6 +140,7 @@ class ModularJarArchitectureIntegrationTest {
             MothershipModuleBootstrap(),
             NewsQuestModuleBootstrap(),
             OpsModuleBootstrap(),
+            DiscordModuleBootstrap(),
             StorageModuleBootstrap(),
             EconomyModuleBootstrap(),
             CombatModuleBootstrap(),
@@ -184,8 +186,8 @@ class ModularJarArchitectureIntegrationTest {
         // 3. Full 12-module stack sorts cleanly and wires all core/service/feature SPI capabilities (AUD-45).
         val (_, fullCtx) = createIsolatedContext()
         val sortedFull = full12ModuleBootstraps()
-        assertEquals(13, sortedFull.size)
-        assertEquals(13, sortedFull.mapNotNull { it.migrationSpec }.size)
+        assertEquals(14, sortedFull.size)
+        assertEquals(14, sortedFull.mapNotNull { it.migrationSpec }.size)
         SocialModuleBootstrap().onInitialize(fullCtx)
         ZoneModuleBootstrap().onInitialize(fullCtx)
         EconomyModuleBootstrap().onInitialize(fullCtx)
@@ -622,7 +624,7 @@ class ModularJarArchitectureIntegrationTest {
 
         val sortedModules = full12ModuleBootstraps()
         val all12Specs = sortedModules.mapNotNull { it.migrationSpec }
-        assertEquals(13, all12Specs.size)
+        assertEquals(14, all12Specs.size)
 
         // Reverse-version rollback resource paths per module (including storage V3 and news_quest V2)
         val rollbackResourcesByModule = mapOf(
@@ -637,16 +639,21 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/guild_ships/V1__rollback_create_guild_ships_and_duels.sql"
             ),
             "suit-news-quest" to listOf(
+                "db/rollback/news_quest/V3__rollback.sql",
                 "db/rollback/news_quest/V2__rollback.sql",
                 "db/rollback/news_quest/V1__rollback_create_quest_contracts_and_claims.sql"
             ),
             "suit-ops" to listOf(
                 "db/rollback/ops/V1__rollback.sql"
             ),
+            "suit-discord" to listOf(
+                "db/rollback/discord/V1__rollback.sql"
+            ),
             "suit-research" to listOf(
                 "db/rollback/research/V1__rollback.sql"
             ),
             "suit-mothership" to listOf(
+                "db/rollback/mothership/V3__rollback.sql",
                 "db/rollback/mothership/V2__rollback_scope_shipyard_idempotency_to_buyer.sql",
                 "db/rollback/mothership/V1__rollback_create_mothership_council_and_shipyard.sql"
             ),
@@ -679,7 +686,7 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/core/V1__rollback_core_users_and_parameters.sql"
             )
         )
-        assertEquals(26, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 26 rollback SQL scripts across 13 modules")
+        assertEquals(29, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 29 rollback SQL scripts across 14 modules")
 
         fun countAppliedMigrations(): Int {
             var total = 0
@@ -701,7 +708,7 @@ class ModularJarArchitectureIntegrationTest {
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all12Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(26, countAppliedMigrations(), "All 26 migrations across 13 modules must apply cleanly on UP")
+        assertEquals(29, countAppliedMigrations(), "All 29 migrations across 14 modules must apply cleanly on UP")
 
         // 2. DOWN: Execute all 24 rollback scripts in reverse module dependency & reverse version order
         val cl = this::class.java.classLoader
@@ -742,10 +749,10 @@ class ModularJarArchitectureIntegrationTest {
             }
         }
 
-        // 3. RE-UP: Re-apply all 26 migrations on the rolled-back schema
+        // 3. RE-UP: Re-apply all 29 migrations on the rolled-back schema
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all12Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(26, countAppliedMigrations(), "All 26 migrations across 13 modules must re-apply cleanly on RE-UP")
+        assertEquals(29, countAppliedMigrations(), "All 29 migrations across 14 modules must re-apply cleanly on RE-UP")
     }
 }

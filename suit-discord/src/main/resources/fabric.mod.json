@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-discord",
+  "version": "${version}",
+  "name": "Suit Discord Bridge",
+  "description": "Zero-JDA Java 25 HttpClient + PostgreSQL Outbox Discord integration with OTP 1:1 linking, Zanzibar role sync, and dual-auth ops slash commands (ADR-021).",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": {
+    "suit:module": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.discord.DiscordModuleBootstrap"
+      }
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}",
+    "suit-core": "*"
+  },
+  "suggests": {
+    "suit-ops": "*",
+    "suit-news-quest": "*",
+    "suit-mothership": "*",
+    "suit-research": "*",
+    "suit-social": "*"
+  }
+}

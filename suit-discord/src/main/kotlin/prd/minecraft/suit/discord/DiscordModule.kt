@@ -1,0 +1,191 @@
+package prd.minecraft.suit.discord
+
+import com.mojang.brigadier.CommandDispatcher
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import net.minecraft.ChatFormatting
+import net.minecraft.commands.CommandSourceStack
+import net.minecraft.commands.Commands
+import net.minecraft.network.chat.Component
+import net.minecraft.server.MinecraftServer
+import org.slf4j.LoggerFactory
+import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.module.ModuleMigrationSpec
+import prd.minecraft.suit.core.module.ModuleTier
+import prd.minecraft.suit.core.module.SuitModuleBootstrap
+import prd.minecraft.suit.core.module.SuitModuleContext
+import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.StaleDeliveryAlertSink
+import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
+import prd.minecraft.suit.database.DatabaseManager
+import java.util.concurrent.atomic.AtomicReference
+
+object DiscordModule {
+    const val MODULE_ID: String = "suit-discord"
+
+    val requiredModules: List<String> = listOf(CoreModuleBootstrap.MODULE_ID)
+
+    val MIGRATION_SPEC = ModuleMigrationSpec(
+        moduleId = MODULE_ID,
+        historyTable = "flyway_history_discord",
+        location = "classpath:db/migration/discord",
+        legacyBaselineVersion = null,
+        requiredLegacyTables = emptyList()
+    )
+}
+
+object DiscordRuntime {
+    private val logger = LoggerFactory.getLogger(DiscordRuntime::class.java)
+    private val outboxJob = AtomicReference<Job?>(null)
+
+    fun startIfTokenConfigured(
+        botToken: String? = System.getenv("SUIT_DISCORD_BOT_TOKEN")
+    ): Boolean {
+        val token = botToken?.trim()?.takeIf { it.isNotEmpty() } ?: run {
+            logger.info("SUIT_DISCORD_BOT_TOKEN not set; :suit-discord outbox worker remains safely disabled.")
+            return false
+        }
+        val handle = DatabaseManager.handleOrNull() ?: return false
+        val worker = DiscordOutboxWorker(handle, DiscordRestClient(token))
+        val job = SuitCoreRuntime.ioScope.launch {
+            runCatching { worker.recoverStuckSending() }
+            while (isActive && !SuitCoreRuntime.isShuttingDown) {
+                try {
+                    worker.drainBatch(10)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (ex: Exception) {
+                    logger.warn("Discord outbox drain cycle error", ex)
+                }
+                delay(2_000L)
+            }
+        }
+        outboxJob.getAndSet(job)?.cancel()
+        return true
+    }
+
+    fun stop() {
+        outboxJob.getAndSet(null)?.cancel()
+    }
+}
+
+object DiscordCommand {
+    fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
+        dispatcher.register(
+            Commands.literal("discord")
+                .then(
+                    Commands.literal("link")
+                        .executes { ctx -> executeLink(ctx.source) }
+                )
+                .then(
+                    Commands.literal("status")
+                        .executes { ctx -> executeStatus(ctx.source) }
+                )
+                .then(
+                    Commands.literal("unlink")
+                        .executes { ctx -> executeUnlink(ctx.source) }
+                )
+        )
+    }
+
+    private fun executeLink(source: CommandSourceStack): Int {
+        val player = source.player ?: run {
+            source.sendFailure(Component.literal("[Discord] 플레이어만 연동 코드를 발급할 수 있습니다."))
+            return 0
+        }
+        val handle = DatabaseManager.handleOrNull() ?: run {
+            source.sendFailure(Component.literal("[Discord] DB가 초기화되지 않았습니다."))
+            return 0
+        }
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val res = DiscordAccountLinkService(handle).issueOtpChallenge(player.uuid)
+                source.server.execute {
+                    if (res.success) {
+                        source.sendSuccess({ Component.literal("[Discord] ${res.message}").withStyle(ChatFormatting.AQUA) }, false)
+                    } else {
+                        source.sendFailure(Component.literal("[Discord] ${res.message}"))
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                source.server.execute { source.sendFailure(Component.literal("[Discord] 오류: ${ex.message}")) }
+            }
+        }
+        return 1
+    }
+
+    private fun executeStatus(source: CommandSourceStack): Int {
+        val player = source.player ?: return 0
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        SuitCoreRuntime.ioScope.launch {
+            val linked = DiscordAccountLinkService(handle).findDiscordIdByMinecraftUuid(player.uuid)
+            source.server.execute {
+                val msg = if (linked != null) "[Discord] 연동된 Discord ID: $linked" else "[Discord] 연동된 계정이 없습니다 (/discord link)."
+                source.sendSuccess({ Component.literal(msg).withStyle(ChatFormatting.YELLOW) }, false)
+            }
+        }
+        return 1
+    }
+
+    private fun executeUnlink(source: CommandSourceStack): Int {
+        val player = source.player ?: return 0
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        SuitCoreRuntime.ioScope.launch {
+            val (ok, msg) = DiscordAccountLinkService(handle).unlinkAccount(player.uuid)
+            source.server.execute {
+                if (ok) source.sendSuccess({ Component.literal("[Discord] $msg").withStyle(ChatFormatting.YELLOW) }, false)
+                else source.sendFailure(Component.literal("[Discord] $msg"))
+            }
+        }
+        return 1
+    }
+}
+
+class DiscordModuleBootstrap : SuitModuleBootstrap {
+    override val moduleId: String = DiscordModule.MODULE_ID
+    override val tier: ModuleTier = ModuleTier.SERVICE
+    override val requiredModules: List<String> = DiscordModule.requiredModules
+    override val migrationSpec: ModuleMigrationSpec = DiscordModule.MIGRATION_SPEC
+    override val failClosedInProdOnPreloadFailure: Boolean = false
+
+    override fun onInitialize(context: SuitModuleContext) {
+        val alertChannelId = System.getenv("SUIT_DISCORD_STAFF_ALERT_CHANNEL_ID")?.trim()?.takeIf { it.isNotEmpty() }
+        context.capabilities.registerCapability<StaleDeliveryAlertSink>(object : StaleDeliveryAlertSink {
+            override suspend fun onStaleDeliveriesDetected(
+                domain: String,
+                thresholdMinutes: Long,
+                entries: List<StaleDeliveryEntry>
+            ) {
+                val channel = alertChannelId ?: return
+                val handle = DatabaseManager.handleOrNull() ?: return
+                val outbox = DiscordOutboxWorker(handle, DiscordRestClient("unused-enqueue-only"))
+                val roleSync = DiscordRoleSyncService(handle, DiscordAccountLinkService(handle), outbox)
+                roleSync.enqueueChannelFeedMessage(
+                    channel,
+                    "[ALERT] Stale DELIVERING detected in `$domain` (>=${thresholdMinutes}m): ${entries.size} row(s)"
+                )
+            }
+        })
+    }
+
+    override fun onRegisterCommands(
+        dispatcher: CommandDispatcher<CommandSourceStack>,
+        context: SuitModuleContext
+    ) {
+        DiscordCommand.register(dispatcher)
+    }
+
+    override fun onServerStarted(server: MinecraftServer, context: SuitModuleContext) {
+        DiscordRuntime.startIfTokenConfigured()
+    }
+
+    override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {
+        DiscordRuntime.stop()
+    }
+}
