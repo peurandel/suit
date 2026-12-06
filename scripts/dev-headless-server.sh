@@ -22,8 +22,8 @@ case "$cmd" in
     else
       echo "Java: NOT FOUND"
     fi
-    if command -v pg_isready >/dev/null 2>&1 && pg_isready -h localhost -p 5432 >/dev/null 2>&1; then
-      echo "PostgreSQL: UP (localhost:5432)"
+    if command -v pg_isready >/dev/null 2>&1 && pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then
+      echo "PostgreSQL: UP (127.0.0.1:5432)"
     else
       echo "PostgreSQL: DOWN"
     fi
@@ -49,7 +49,7 @@ case "$cmd" in
     mkdir -p "$RUN_DIR"
     printf "eula=true\n" > "$RUN_DIR/eula.txt"
     if [ ! -f "$RUN_DIR/server.properties" ]; then
-      printf "online-mode=false\nlevel-name=world\nmotd=Suit Headless Dev Server\n" > "$RUN_DIR/server.properties"
+      printf "server-ip=127.0.0.1\nonline-mode=false\nlevel-name=world\nmotd=Suit Headless Dev Server\n" > "$RUN_DIR/server.properties"
     fi
     if [ -z "${SUIT_DB_PASSWORD:-}" ] && [ -n "${SUIT_TEST_DB_PASSWORD:-}" ]; then
       export SUIT_DB_URL="${SUIT_TEST_DB_URL:-}"
@@ -66,7 +66,7 @@ Commands:
   status    Check Java, PostgreSQL, SUIT_TEST_DB_URL, and resourcepack assets
   gametest  Run Headless Minecraft 26.3 Server GameTest (:suit-integration-tests:runGameTest)
   verify    Run full Gradle test, build, assembleModules, and verifyModuleJars
-  server    Start headless Fabric server inside the VM (:suit-core:runServer)
+  server    Start headless Fabric server inside the VM (:suit-integration-tests:runServer)
 EOF
     ;;
 esac

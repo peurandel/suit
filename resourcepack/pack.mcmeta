@@ -1,6 +1,8 @@
 {
   "pack": {
-    "pack_format": 46,
+    "pack_format": 97,
+    "min_format": [97, 0],
+    "max_format": [97, 1],
     "description": "Suit Project SF Exosuit & Bazaar Resource Pack"
   }
 }

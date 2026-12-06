@@ -85,6 +85,7 @@ SUIT_TEST_DB_PASSWORD="..." \
 git diff --check
 
 # Suit Studio (GUI 프리뷰어 · 리소스팩 에디터 · Headless 터미널, setup-cloud-env.sh에서 자동 기동)
+# 클라우드 프리뷰 프록시 경유 시 SUIT_STUDIO_ALLOWED_HOSTS=".cloudworkstations.dev" 등을 설정
 python3 tools/suit-studio/server.py   # http://127.0.0.1:4173
 bash scripts/dev-headless-server.sh {status|gametest|verify|server}
 ```

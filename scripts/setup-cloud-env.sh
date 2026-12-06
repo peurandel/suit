@@ -199,6 +199,8 @@ if [ -f "$REPO_ROOT/tools/suit-studio/server.py" ]; then
   STUDIO_PORT="${SUIT_STUDIO_PORT:-4173}"
   if ! python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${STUDIO_PORT}/api/status', timeout=1)" >/dev/null 2>&1; then
     mkdir -p "$HOME/.local/state"
-    nohup python3 "$REPO_ROOT/tools/suit-studio/server.py" > "$HOME/.local/state/suit-studio.log" 2>&1 < /dev/null &
+    # Set SUIT_STUDIO_ALLOWED_HOSTS (e.g. ".cloudworkstations.dev") when accessing Suit Studio through a cloud preview proxy.
+    SUIT_STUDIO_PORT="$STUDIO_PORT" SUIT_STUDIO_ALLOWED_HOSTS="${SUIT_STUDIO_ALLOWED_HOSTS:-}" \
+      nohup python3 "$REPO_ROOT/tools/suit-studio/server.py" > "$HOME/.local/state/suit-studio.log" 2>&1 < /dev/null &
   fi
 fi
