@@ -39,31 +39,33 @@
 | 2 | **Event Bus** | `SuitEventBus`: 스레드 경계가 타입으로 명시된 2종 채널 — `ServerSyncEvent`(서버 스레드 동기·취소 가능, 20 TPS 핫패스) / `DomainAsyncEvent`(DB 커밋 후 `ioScope` 비동기 브로드캐스트, 뉴스·통계·감사 연동) | `INV-THR-001 ~ 002` 스레드 경계 컴파일/런타임 검증 |
 | 3 | **Entity / Polymer Registry** | `SuitEntityRegistry`, `SuitContentRegistry`: Polymer 블록·아이템·가상 Display Entity 팩토리, 모듈 네임스페이스(`suit:<module>_<id>`) 중복 등록 fail-fast, 서버사이드 패킷 프로젝션 헬퍼 | `SuitItems`, `ArmoryStationBlock` 등 Polymer 등록 표준화 |
 | 4 | **Persistent Data API** | `SuitPersistenceApi`: 공유 HikariCP/PostgreSQL 풀, **모듈별 독립 Flyway 실행기(`flyway_history_<module>`)**, Exposed `dbQuery` 서버 스레드 차단 가드, 버전 태깅된 Item `CUSTOM_DATA` 코덱(`SuitDataCodec`) | `DatabaseManager`, `DatabaseConfig`, `ServerSessionGuard`, `PROD` fail-closed 가드 (`ADR-005/007/009`) |
-| 5 | **Permission / Ownership API** | `SuitPermissionApi`, `SuitOwnershipApi`: `ServerCommandSource.playerOrThrow` 신원 추출(`INV-IDN-001`), `ActorIdentity`, 길드 RBAC/IFF/구역 권한/소유권 조회 SPI 포트 (`suit-social`/`suit-zone`이 구현체 등록) | `GuildDisbandGuard`, `ZoneDuelVerifier`, `SocialIffResolver` SPI 일반화 |
+| 5 | **Permission / Ownership API (`ADR-021` 개정)** | `SuitAuthzApi`(`SuitPermissionApi` 통합), `SuitOwnershipApi`: `ServerCommandSource.playerOrThrow` 신원 추출(`INV-IDN-001`), **`:suit-core` 내장 단일 원장 Zanzibar ReBAC 엔진**(`authz_relation_tuples` · `union`/`intersection`/`exclusion`/`tupleToUserset` · `expires_at` · `Zookie` 일관성 토큰 · `fabric-permissions-api-v0` 브릿지로 LuckPerms 대체, 길드 RBAC·구역 ACL까지 단일 원장 통합) | `GuildDisbandGuard`, `ZoneDuelVerifier`, `SocialIffResolver` SPI 및 전 모듈 권한 일원화 |
 | 6 | **Economy API** | `SuitEconomyApi`: `users` 원장(`balance >= 0`, `FOR NO KEY UPDATE` 전역 락 DAG 최상위), 원자적 입출금·에스크로 예약·동적 세율/파라미터 조회 포트 (`ShieldBatteryCostProvider` 등 통합) | `UsersTable`, `UserRepository`, `DynamicParameterRegistry`, `INV-CNC-002`, `INV-CONS-001` |
 | 7 | **GUI / Interaction API** | `SuitGuiApi`, `SuitTelemetryApi`: `sgui` 트랜잭션 세션 수명주기 래퍼(`refreshGeneration`, 2차 홉 세션 재검증 `INV-THR-003`), 디자인 컬러 토큰·ActionBar/BossBar 채널 중재(`Stage 4 core-design` 통합), 3D 파티클/단말기 상호작용 표준 | `ServerSessionGuard`, `sgui` 공통 가드, 구 `:core-design` 디자인 언어 흡수 |
 
 ---
 
-## 3. 표준 16모듈 카탈로그 및 단방향 의존성 DAG
+## 3. 표준 18모듈 카탈로그 및 단방향 의존성 DAG (`ADR-017` + `ADR-021` 확장)
 
-`Core 1 + Service 10 + Feature 5 = 표준 16모듈` 구성으로, 모든 선택 로딩 및 조합 축을 독립 JAR로 분리한다.
+`Core 1 + Service 12 + Feature 5 = 표준 18모듈` 구성으로, 모든 선택 로딩 및 조합 축을 독립 JAR로 분리한다.
 
 ### 3.1. 계층별 모듈 카탈로그
 
 | 계층 | 모듈 ID (`Gradle` / JAR) | 핵심 책임 | 필수 의존 (`depends`) | 주요 선택 연동 (`suggests`) |
 |---|---|---|---|---|
-| **Core (1)** | `suit-core` | 7대 Core API, DB 풀/모듈별 Flyway, `users` 원장, `system_parameters`, 스레드/세션 가드, 디자인 토큰 | Fabric API, Kotlin, Polymer, sgui | — |
-| **Service (1)** | `suit-social` | 친구·차단·파티·길드 8비트 RBAC·2단계 초대·외교·용병·O(1) IFF | `suit-core` | — |
-| **Service (2)** | `suit-zone` | 계층형 3D 보호구역·프로토스 플라즈마 방어막·실드 배터리·`WITHDRAW_ONLY` 임대·경계 Mixin | `suit-core`, `suit-social` | `suit-storage` (만료 임대 퇴거 이관) |
+| **Core (1)** | `suit-core` | 7대 Core API, **단일 원장 Zanzibar ReBAC 엔진(`core V2`, `fabric-permissions-api-v0` 공급)**, DB 풀/모듈별 Flyway, `users` 원장, `system_parameters`, 스레드/세션 가드, 디자인 토큰 | Fabric API, Kotlin, Polymer, sgui | — |
+| **Service (1)** | `suit-social` | 친구·차단·파티·길드 직책(`suit-core` Zanzibar 단일 원장 연동 `V4`)·2단계 초대·외교·용병·O(1) IFF | `suit-core` | — |
+| **Service (2)** | `suit-zone` | 계층형 3D 보호구역·Zanzibar 통합 ACL/임대(`V3`)·프로토스 플라즈마 방어막·실드 배터리·`WITHDRAW_ONLY` 임대·경계 Mixin | `suit-core`, `suit-social` | `suit-storage` (만료 임대 퇴거 이관) |
 | **Service (3)** | `suit-combat` | EULA 준수 서버사이드 SF 가상 탄도체·히트박스·`armor_ignore`·엄폐 관통·SF 탄약/장전/5부착물·i-frame/핑보정(`ADR-020` 체감 어댑터 분리) | `suit-core`, `suit-social`, `suit-zone` | `suit-economy` (SF 탄약 바자 상장) |
 | **Service (4)** | `suit-storage` | 2계층 저장소: DB 가상 Cargo/선반(3단계 `DELIVERING`·모선 작위/범죄 제재·길드 `BREACHED` 약탈) + Item 내부 컴포넌트 저장소(중첩 깊이 1) | `suit-core` | `suit-social`, `suit-zone` (함선/거점 접근·`BREACHED` 약탈 판정) |
-| **Service (5)** | `suit-economy` | 바자(지정가/즉시·에스크로·정산함·지연 보관료), 중앙은행(부분지급준비), 비정형 경매장, 공장 AI 2-Tier | `suit-core` | `suit-storage` (몰수 자산 공공 경매 연동), `suit-research` |
+| **Service (5)** | `suit-economy` | 바자(지정가/즉시·에스크로·정산함·지연 보관료), 중앙은행(부분지급준비), 비정형 경매장, 공장 AI 2-Tier | `suit-core` | `suit-storage` (몰수 자산 공공 경매 연동), `suit-research`, `suit-mothership` (거래세 국고 적립) |
 | **Service (6)** | `suit-vessel-core` | 공통 함선 기반: 함선 코어·함교·차원추진기(워프/잔류 파동)·방어막 브릿지·가상 격납고 포트 | `suit-core`, `suit-zone` | `suit-storage` (함선 Cargo), `suit-combat` (함선 무장) |
-| **Service (7)** | `suit-mothership` | 모선 허브: 공통 함선 기반 + 의회(개인 1인 1표/명성)·조선소(신규 함선 건조)·공공 서비스 마운트 및 범죄 제재 집행 | `suit-core`, `suit-vessel-core` | `suit-economy`, `suit-storage`, `suit-research`, `suit-news-quest` |
+| **Service (7)** | `suit-mothership` | 모선 허브: 공통 함선 기반 + 의회(개인 1인 1표/직책 임명)·**모선 공공 국고(`V3`)**·조선소(신규 함선 건조)·공공 서비스 마운트 | `suit-core`, `suit-vessel-core` | `suit-economy`, `suit-storage`, `suit-research`, `suit-news-quest` |
 | **Service (8)** | `suit-research` | 모선 시즌 전역 기술 해금(Global Tech Tree), `ResearchGate` SPI, 시간+기여 진행, EULA 준수 현금 후원 가속(Pacing Cap·영구 코스메틱) | `suit-core`, `suit-mothership` | `suit-economy`, `suit-news-quest` (연구 퀘스트/해금 속보) |
-| **Service (9)** | `suit-news-quest` | 계약형 퀘스트(유저/길드/공장 선에스크로 + NPC 고정), 크로니클러 AI/전속 기자/플레이어 언론, 광고비 스폰서 퀘스트 | `suit-core`, `suit-economy` | `suit-mothership`, `suit-social`, `suit-storage`, `suit-research` |
-| **Service (10)** | `suit-construction` | 오픈 건축 청사진 틱 분할 자동 시공, 제한적 구조물 텔레포트 이설(바닐라 상자 제외·DB Cargo Unbind·교전 차단) | `suit-core`, `suit-zone` | `suit-economy` (바자 즉시 자재 조달), `suit-storage` (단말기 Unbind), `suit-research` |
+| **Service (9)** | `suit-news-quest` | 계약형 퀘스트(유저/길드/공장 선에스크로 + NPC 고정 + **3대 이벤트 캠페인 아키타입 `V3`**), 크로니클러 AI/전속 기자/플레이어 언론, 광고비 스폰서 퀘스트 | `suit-core`, `suit-economy` | `suit-mothership`, `suit-social`, `suit-storage`, `suit-research` |
+| **Service (10)** | `suit-ops` | **2트랙 사법 제재 원장(`SYSTEM_*` vs `CIVIC_*`)**, **4대 `DELIVERING` 통합 복구기**, **도메인 서킷 브레이커**, **스태프 Vanish/읽기전용 감찰**, **Prometheus 익스포터**, **3계층 거버넌스 이벤트 스케줄러** | `suit-core` | `suit-economy`, `suit-mothership`, `suit-news-quest`, `suit-storage`, `suit-zone`, `suit-research`, `suit-discord` |
+| **Service (11)** | `suit-discord` | **무의존 Java 25 `HttpClient` Discord Gateway/REST**, **PostgreSQL `discord_outbox`**, **OTP 1:1 계정 연동**, **Zanzibar 역할 동기화**, **예약 이벤트/뉴스 피드**, **`MC UUID + Zookie` 이중검증 운영 봇** | `suit-core` | `suit-ops`, `suit-news-quest`, `suit-mothership`, `suit-research`, `suit-social` |
+| **Service (12)** | `suit-construction` | 오픈 건축 청사진 틱 분할 자동 시공, 제한적 구조물 텔레포트 이설(바닐라 상자 제외·DB Cargo Unbind·교전 차단) | `suit-core`, `suit-zone` | `suit-economy` (바자 즉시 자재 조달), `suit-storage` (단말기 Unbind), `suit-research` |
 | **Feature (1)** | `suit-exosuit` | 다목적 외골격 슈트 캐리어·물리 무기고 워크벤치·암호키·나노입자·4대 전개 모드·전투/유틸 가상 핫바·Permadeath | `suit-core`, `suit-combat` | `suit-storage` (슈트 내부 저장소), `suit-research`, `suit-economy` |
 | **Feature (2)** | `suit-guild-ships` | 길드 함선(마인팜)·소형 개인정·승선권/객실 임대·선체 영속/모듈 파손 결투·조선소 건조 연동 | `suit-core`, `suit-social`, `suit-vessel-core` | `suit-mothership` (조선소), `suit-storage`, `suit-research` |
 | **Feature (3)** | `suit-robotics` | 고정형 터렛·Cymaera 프로시저럴 IK 스파이더 로봇(AA/자폭/로켓추진)·가상 궤도 격납고/순차 투하·3단계 LOD | `suit-core`, `suit-combat` | **`suit-storage` (보급 스파이더)**, **`suit-exosuit` (하우스 파티 프로토콜)**, `suit-vessel-core` (궤도 투하), `suit-research` |
@@ -74,9 +76,9 @@
 
 ```mermaid
 flowchart TD
-    Core["suit-core (7대 Core API · 모듈별 Flyway · users 원장)"]
+    Core["suit-core (7대 API · 단일 원장 Zanzibar · 모듈별 Flyway · users 원장)"]
 
-    subgraph Services["Service Modules (10)"]
+    subgraph Services["Service Modules (12)"]
         Social["suit-social"]
         Zone["suit-zone"]
         Combat["suit-combat"]
@@ -86,6 +88,8 @@ flowchart TD
         Mothership["suit-mothership"]
         Research["suit-research"]
         NewsQuest["suit-news-quest"]
+        Ops["suit-ops"]
+        Discord["suit-discord"]
         Construction["suit-construction"]
     end
 
@@ -106,6 +110,8 @@ flowchart TD
     Mothership --> Vessel
     Research --> Mothership
     NewsQuest --> Economy
+    Ops --> Core
+    Discord --> Core
     Construction --> Zone
 
     Exosuit --> Combat
@@ -115,6 +121,9 @@ flowchart TD
     Industry --> Zone
     Planets --> Vessel
 
+    Ops -. "opt: 캠페인 퀘스트/국고" .-> NewsQuest
+    Ops -. "opt: 모선 국고/의회" .-> Mothership
+    Discord -. "opt: 운영/일정/피드" .-> Ops
     Robotics -. "opt: 보급 포드" .-> Storage
     Robotics -. "opt: 하우스 파티" .-> Exosuit
     Exosuit -. "opt: 슈트 내부 창고" .-> Storage
@@ -134,7 +143,7 @@ flowchart TD
 - **규칙**:
   - 각 모듈 `<id>`는 `classpath:db/migration/<id>` 경로에 자체 `V1__*.sql`, `V2__*.sql` 마이그레이션과 `db/rollback/<id>/V*__rollback.sql`을 소유한다.
   - `suit-core`의 `SuitPersistenceApi`는 위상 정렬된 모듈 순서대로 Flyway를 실행하며, 각 모듈에 전용 히스토리 테이블 `flyway_history_<module_id>`를 할당한다(예: `flyway_history_core`, `flyway_history_storage`, `flyway_history_robotics`).
-  - 테이블 접두사 네임스페이스를 강제한다(`core_`/`users`, `social_*`, `zone_*`, `combat_*`, `storage_*`, `bazaar_*`/`bank_*`, `vessel_*`, `mothership_*`, `research_*`, `quest_*`/`news_*`, `construction_*`, `suit_*`, `robotics_*`, `industry_*`, `planet_*`).
+  - 테이블 접두사 네임스페이스를 강제한다(`core_`/`users`/`authz_*`, `social_*`, `zone_*`, `combat_*`, `storage_*`, `bazaar_*`/`bank_*`, `vessel_*`, `mothership_*`, `research_*`, `quest_*`/`news_*`, `ops_*`, `discord_*`, `construction_*`, `suit_*`, `robotics_*`, `industry_*`, `planet_*`).
   - **크로스 모듈 외래키 제한**:
     - 필수 의존성 대상(`users.uuid`, `guilds.id`, `zones.id` 등)에 대해서만 DB FK를 허용한다.
     - 선택 의존성(`suggests`) 대상에는 물리 DB FK를 두지 않고 논리 참조 키(`external_ref_type`, `external_ref_id`)와 애플리케이션 수준 정합성 검증을 사용한다.
@@ -143,15 +152,17 @@ flowchart TD
   - 기존 운영/스테이징 DB(`flyway_schema_history`에 `V1 ~ V9` 적용 상태): `Phase 3M` 부트스트랩 브릿지가 기존 테이블 존재를 검증한 뒤 기존 5모듈(core·social·zone·combat·economy·exosuit)의 각 `flyway_history_<module>`을 `V1` baseline으로 기록하는 1회성 idempotent 이관 스크립트를 실행하고, 이후 신규 마이그레이션부터 모듈별 독립 버전으로 진화한다.
 
 ### 4.2. 전역 데드락 방지 락 DAG 확장
-기존 5모듈 전역 락 순서(`ADR-016` + 감사 `H-01/H-02`)를 16모듈로 확장한다:
+기존 5모듈 전역 락 순서(`ADR-016` + 감사 `H-01/H-02`)를 18모듈(`ADR-021`)로 확장한다:
 ```text
 users (FOR NO KEY UPDATE)
-  → guilds (canonical FOR UPDATE)
-    → vessels / zones (parent→child / canonical FOR UPDATE)
-      → domain roots (bazaar_orders / storage_containers / quest_contracts / research_nodes / robotics_hangars)
-        → child ledgers / deliveries (FOR UPDATE)
+  → mothership_treasury (FOR NO KEY UPDATE / FOR UPDATE)
+    → guilds (canonical FOR UPDATE)
+      → vessels / zones (parent→child / canonical FOR UPDATE)
+        → authz_relation_tuples (canonical key FOR UPDATE)
+          → domain roots (ops_scheduled_events / ops_sanctions / bazaar_orders / storage_containers / quest_contracts / research_nodes / robotics_hangars)
+            → child ledgers / deliveries / discord_outbox (FOR UPDATE)
 ```
-모든 잔고 차감 서비스(`economy`, `zone`, `exosuit`, `storage`, `research`, `news-quest`, `construction`, `guild-ships`)는 반드시 `SuitEconomyApi`의 `users FOR NO KEY UPDATE`를 최상위에서 획득한다.
+모든 잔고 차감 서비스(`economy`, `zone`, `exosuit`, `storage`, `research`, `news-quest`, `ops`, `construction`, `guild-ships`)는 반드시 `SuitEconomyApi`의 `users FOR NO KEY UPDATE`를 최상위에서 획득한다.
 
 ---
 

@@ -27,6 +27,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-018 | 2계층 Storage(DB Cargo·Item 내부 저장소)·모선 Cargo 범죄 제재(`ADR-012` 개정)·`vessel-core`←`mothership`/`guild-ships`·모선 연구 EULA 준수 후원 가속 | Accepted (Design Baseline) | 본 문서 하단 |
 | ADR-019 | 계약형 퀘스트 선에스크로 & 뉴스 광고(`suit-news-quest`)·청사진/이설 Cargo Unbind(`suit-construction`)·통합 터렛/스파이더 로봇/하우스 파티 프로토콜(`suit-robotics`) | Accepted (Design Baseline) | 본 문서 하단 |
 | ADR-020 | 전역 전 결정적 백엔드·CI 완결 전략(`M1~M5`) · MC `26.3` 버전 동결 · EULA SF 무장 일원화 · 전역 후 3단계 런칭 | Accepted | 본 문서 하단 |
+| ADR-021 | `:suit-core` 단일 원장 Zanzibar 권한 통합(LuckPerms 대체) · `:suit-ops` 2트랙 운영/3계층 이벤트 스케줄러 · 캠페인 퀘스트/모선 국고 · 무의존 `:suit-discord` Outbox (`M5-3`) | Accepted (Design Baseline) | 본 문서 하단 |
 
 ---
 
@@ -190,3 +191,27 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
   4. **전역 전 동결 영역 & 전역 후 3단계 점진적 런칭 (Vertical Slice)**:
      - **동결 4종**: ① MC `26.4+` 분기 포팅 추격, ② Stage 4 3D 리소스팩·폰트 HUD·3D 맵 건축(전역 전 데이터 계약만 유지; Polymer 구조상 Java 전용·Bedrock 크로스플레이 비호환 명시), ③ 바닐라 전투 손맛 미세 튜닝, ④ `Phase 4` 고위험·실측 의존 모듈(`suit-robotics` IK, `suit-planets` 대격변, `suit-construction`, Hermes LLM).
      - **전역 후 3단계 런칭**: **1단계 CBT**(30~50명, 최소 3D 리소스팩·간이 모선/행성 1종·전투 손맛·안티치트 오탐·`SHIELD_ENGAGED` 전투 중 방어막 충전 쿨다운/체증 단가 밸런싱·10~15분 온보딩 검증) → **2단계 시즌 1**(길드 전쟁·`:suit-industry`·EULA 후원·SRE 표준화) → **3단계 Phase 4 확장팩 & 멀티서버 스케일아웃**(Velocity/FabricProxy-Lite + `CacheInvalidationBus`·인벤토리 동기화).
+
+---
+
+## ADR-021: `:suit-core` 단일 원장 Zanzibar 권한 통합(LuckPerms 대체) · `:suit-ops` 2트랙 운영/3계층 이벤트 스케줄러 · 캠페인 퀘스트/모선 국고 · 무의존 `:suit-discord` Outbox (`M5-3`)
+
+- **상태**: 채택 (Accepted — Design Baseline, `/grill-me` 11문항 전 분기 합의 `2026-12-06`, 상세 스펙: [zanzibar_ops_events_discord_spec.md](../specs/zanzibar_ops_events_discord_spec.md), 구현 계획: [zanzibar_ops_events_discord_plan.md](../plans/zanzibar_ops_events_discord_plan.md))
+- **배경**: 실서버 CBT 및 라이브 시즌 운영을 위해서는 ① 서버 운영진·의회·핵심인물·길드·보호구역·외부 모드 커맨드를 아우르는 일관된 관계 기반 권한(ReBAC) 체계, ② 사법 제재·4대 `DELIVERING` 수동 복구·긴급 서킷브레이커·관측성을 포괄하는 운영 도구, ③ 어드민·모선 의회·핵심인물이 인플레이션 없이 개최하는 퀘스트 연계 라이브 이벤트 스케줄러, ④ 메타게이밍을 차단하면서 계정·직책·일정·운영 경보를 통합하는 디스코드 연동 모드가 필수적이다. 이 네 축은 모두 결정적(Deterministic) 도메인·DB·프로토콜 로직이므로 `ADR-020` 원칙에 따라 Minecraft `26.3` 동결 상태에서 선완결한 뒤 `27.x` 일괄 포팅으로 진입하는 것이 최적이다.
+- **결정**:
+  1. **모듈 경계 (`12 -> 14` 구현 JAR / 표준 `18` 모듈 카탈로그)**:
+     - Zanzibar 권한 엔진은 모든 모듈의 공통 기반이므로 별도 선택 JAR로 빼지 않고 **`:suit-core`(`core V2`)에 직접 내장**한다.
+     - 운영관리 툴과 이벤트 스케줄러를 통합한 **`:suit-ops`(`ops V1`)** 및 자체 디스코드 연동 모드 **`:suit-discord`(`discord V1`)** 2종의 신규 독립 Service JAR만 추가한다.
+  2. **`:suit-core` 단일 원장 Zanzibar ReBAC 통합 & LuckPerms 완전 대체 (`INV-AUTHZ-001 ~ 002`)**:
+     - 기존 `:suit-social` 길드 직책 비트마스크(`social V4`)와 `:suit-zone` 구역 ACL·차단·임대 권한(`zone V3`)까지 `:suit-core` `authz_relation_tuples` 단일 원장으로 무손실 마이그레이션한다(`guilds`·`zones` 공간/실드·`zone_leases` 퇴거 수명주기 메타데이터는 유지).
+     - `union`·`intersection`·`exclusion(but-not)`·`tupleToUserset(->)`·즉시 만료(`expires_at`)·단조 일관성 토큰(`Zookie`)을 무잠금 인메모리 스냅샷으로 20 TPS 핫패스에서 평가하며, `:suit-core`가 `fabric-permissions-api-v0`와 Brigadier 커맨드 노드를 직접 공급해 LuckPerms를 대체한다.
+     - 모선 의원·사법관·핵심인물 자격은 어드민/의회 가결에 의한 명시적 임명(`expires_at` 포함)과 도메인 직책(`press#chief`, `guild#leader` 등) Zanzibar 위임 규칙을 혼합 지원한다.
+  3. **`:suit-ops` 역할 분담형 운영 스택 & 2트랙 사법 분리 (`INV-OPS-001`)**:
+     - `:suit-ops`는 ① 2트랙 제재·티켓 원장(스태프 전용 `SYSTEM_*` 밴/뮤트/거래동결 vs 의회·사법관 허용 세계관 `CIVIC_*` 모선 추방/Cargo 제재, 단일 TX로 Zanzibar `exclusion` 튜플 원자 연동), ② 바자·슈트·무기고·Cargo 4종 `DELIVERING` 통합 수동 복구 및 읽기 전용 감찰기, ③ 6대 도메인 서킷 브레이커, ④ 무복사 스태프 현장 툴(Vanish·읽기 전용 인스펙터), ⑤ 루프백 Prometheus 익스포터(`SuitMetricsSink`)를 직접 담당하고, 저수준 프로파일링·일반 블록 롤백·청크 생성은 외부 모드(`Spark`, `Ledger`, `Chunky`)와 분담한다.
+     - 외부 원격 제어면은 모듈화된 SPI(`OpsControlPlanePort`)로 추상화해 향후 웹/대시보드 어댑터 확장성을 유지하되, 당장은 별도 외부 HTTP 포트를 열지 않고 인게임(`/ops` + `sgui`)과 `:suit-discord` 어댑터에만 한정한다.
+  4. **3계층 이벤트 스케줄러 & 모선 국고(`mothership V3`) · 3대 캠페인 퀘스트(`news_quest V3`) (`INV-EVT-001`)**:
+     - 주체별 재원·효과 한계를 엄격히 분리한다: **핵심인물**=100% 개인/길드 자비 선에스크로(화폐 발행 0, 캠페인 퀘스트·공지·관할 구역 집결 한정), **모선 의회**=거래세·몰수금·공식지 광고 Sink가 적립되는 비인플레이션 **`mothership_treasury` 한도 내 선에스크로**(공공 조달·연구 가속 포함), **어드민**=상한·감사 시스템 Faucet 및 대격변/전역 월드 전환.
+     - `:suit-news-quest`에 ① 전 서버 협동 공동목표(`GLOBAL_COOP`, 기여 비례 정산 + 절사분 환불), ② 어뷰징 불가 목표(`DELIVERY`/`RESEARCH_CONTRIBUTION`) 한정 경쟁 랭킹형(`COMPETITIVE_RANKED`), ③ 단계별 연쇄 캠페인(`PHASED_CAMPAIGN`) 3종을 확장하여 `sum(paid) + refunded == escrowed` 보존을 강제한다.
+  5. **무의존 `:suit-discord` + PostgreSQL Outbox & 메타게이밍 차단 (`INV-DSC-001`)**:
+     - 외부 JDA 없이 **Java 25 표준 `java.net.http.HttpClient`(WebSocket/REST) + Jackson + PostgreSQL `discord_outbox`(`FOR UPDATE SKIP LOCKED`·레이트리밋 버킷)**으로 구현해 서버 틱 간섭 0과 무손실 전달을 보장한다.
+     - OTP 1:1 계정 연동, Zanzibar 역할 자동 동기화, Discord Scheduled Events·뉴스/퀘스트/의회/연구 피드, `MC UUID + 최신 Zookie Zanzibar` 이중 검증 스태프 Slash 커맨드를 탑재하며, 인게임 일반 채팅·접속 레이더 미러링은 기본 비활성화(`discord.public_chat_bridge.enabled = false`)한다.

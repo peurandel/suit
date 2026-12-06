@@ -9,15 +9,16 @@
   - `M5-1` · `M5-2`: 프로덕션 Docker/WAL·PITR 이중 저장소 DR 키트, DB 기반 일일 예산·`Mutex`·주문 통합 `ColdStartMarketMaker`
   - **2026-12-05 전수 감사 하드닝 (`69/69` — [2026-12-05-full-codebase-audit.md](../audit/2026-12-05-full-codebase-audit.md))**: PR #19 머지 완료
   - **2026-12-06 5인 스웜 전수 감사 전건 완료 (`#1~#20` + Minor/Lean — [2026-12-06-full-codebase-audit.md](../audit/2026-12-06-full-codebase-audit.md))**: `#1~#9` Must-Fix + `#11~#20` Should-Fix/Nice-to-have + 경미·Lean 정리(SafeZone-Shield 우선순위·단일비행 IFF/리서치/듀얼·트라이던트/비행무장 해제·유틸 선검증·`INV-NANO-001` 나노입자 전파·`FOR SHARE` 경합 완화·`news_quest V2` 발급자별 멱등키·24-마이그레이션 전모듈 UP/DOWN/RE-UP 검증·CI base diff·ARM64 벤치마크 게이트·`IsolatedPostgresSchema` 통합) 구현·검증 완료; `#10`(Suit Studio ZIP 스트리밍·프록시 CSRF)은 `fix/suit-studio-review-hardening`(`074c5d3`)에 별도 반영
-- **작업 브랜치**: `fix/audit-2026-12-06-must-fix` (기반: `develop`; `#10`은 `fix/suit-studio-review-hardening` @ `074c5d3`)
+- **작업 브랜치**: `feature/zanzibar-ops-events-discord-spec` (기반: `develop` — PR #22/#23 머지 반영 완료)
 - **다음 구현 대상**:
-  - **`M5-3` (전역 직전 잔여)**: Minecraft 최신 안정 버전(`27.x` 출시 후 — 현재 공식 최신 안정 버전은 `26.3`, 스냅샷 `26.4-rc-1`) 1회 일괄 포팅 및 27-Mixin Headless GameTest 회귀 검증 → 전역 후 3단계 라이브 런칭(CBT → 시즌 1 → Phase 4 확장팩, [roadmap.md](../plans/roadmap.md))
+  - **`M5-3` (`ADR-021` — MC `26.3` 동결 중 CBT 필수 거버넌스·운영·이벤트·디스코드 완결)**: `:suit-core` 단일 원장 Zanzibar 권한 통합(길드·구역 ACL 포함, LuckPerms 대체) + `:suit-ops`(2트랙 제재·4대 `DELIVERING` 복구·서킷브레이커·Prometheus + 3계층 이벤트 스케줄러) + `:suit-mothership` 국고/`:suit-news-quest` 3대 캠페인 퀘스트 + 무의존 `:suit-discord`(Java 25 `HttpClient` + PG Outbox) ([zanzibar_ops_events_discord_plan.md](../plans/zanzibar_ops_events_discord_plan.md))
+  - **`M5-4` (전역 직전 잔여)**: Minecraft 최신 안정 버전(`27.x` 출시 후 — 현재 공식 최신 안정 버전은 `26.3`, 스냅샷 `26.4-rc-1`) 1회 일괄 포팅 및 27-Mixin Headless GameTest 회귀 검증 → 전역 후 3단계 라이브 런칭(CBT → 시즌 1 → Phase 4 확장팩, [roadmap.md](../plans/roadmap.md))
 
 ## 런타임 스택 & 현재 코드베이스 요약
 - **플랫폼**: Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar()`, **전역 전 버전 동결 — `ADR-020`**), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Loom `1.19.4`, Gradle `9.8.2`, Java `25`, Kotlin `2.4.21`
 - **데이터·UI**: PostgreSQL 16 + Exposed `1.6.1` + Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` **12종** · **24개 마이그레이션 + 24개 롤백 SQL** + `LegacyFlywayMigrationBridge`) + HikariCP `6.2.1` + Polymer `0.18.7+26.3` + sgui `2.2.1+26.3` (`:suit-core` JiJ 12개 공유 런타임 JAR 번들 & `verifyCoreJarInJar` 검증)
 - **로컬 테스트 & CI 환경**: 격리 PostgreSQL 16 (`SUIT_TEST_DB_*` 전용, 클라우드 자동 구성 `scripts/setup-cloud-env.sh`) + GitHub Actions CI (`.github/workflows/ci.yml`: Java 25 + PostgreSQL 16 + `skipped == 0` 강제 + Headless Server GameTest `runGameTest`)
-- **멀티모듈 구성 (12개 독립 Fabric JAR + 테스트 전용 1모듈 — `ADR-017`, `ADR-018`, `ADR-020`, 0 Split Packages, 27 Mixins, 6 fail-closed PROD 모듈)**:
+- **멀티모듈 구성 (12개 독립 Fabric JAR + 테스트 전용 1모듈 — `ADR-017`, `ADR-018`, `ADR-020`, 0 Split Packages, 27 Mixins, 6 fail-closed PROD 모듈; `M5-3`에서 `:suit-ops`·`:suit-discord` 추가 예정 `ADR-021`)**:
   - **`:suit-core`** (Core JAR, fail-closed): `SuitCoreRuntime`, 7대 API + `ResearchGate`/`SuitResearchApi` + `SuitMetricsRegistry`/`StaleDeliveryAlertSink`, `SuitJdbcSupport`/`SuitEconomyApi`/`StaleDeliveryMonitor.staleCutoffTimestamp`, `CoreCombatTagMixin` (1 Mixin), `core V1`
   - **`:suit-social`** (Service JAR, fail-closed): `SocialModuleBootstrap`(자체 20틱 dirty reconcile), `social V1~V3`, `SocialService` + 4종 분리, `PartyManager`, `SocialSnapshotCache`, O(1) `SocialIffResolver`
   - **`:suit-zone`** (Service JAR, fail-closed): `ZoneModuleBootstrap`, `zone V1~V2`, `ZoneService` + 4종 분리, `ZoneEnforcementController` + `ZoneBoundaryGuard`/`ZoneEnforcementTicker`, `ZoneSnapshotCache`(`bansByZone` 무할당 인덱스), `ZoneShieldCombatEngine`(`committedDbHp`/단일 CAS), **20종 `Zone*Mixin`**(`ZoneMinecartHopperMixin` 포함)
@@ -32,14 +33,14 @@
   - **`:suit-integration-tests`** (Test-Only): `IsolatedPostgresSchema` + 12모듈 `CrossModuleUserLockDeadlockPostgresIntegrationTest` + `ModularJarArchitectureIntegrationTest` + `EngineMicroBenchmarkTest` + Headless Server GameTest(`SuitMixinRegressionGameTest`, **27종 Mixin 전수 감사 + 14/14 통과**)
 
 ## 최근 검증 상태 (`2026-12-06` 감사 `#1~#20` + Minor/Lean 검증 완료 기준)
-- **테스트 & 빌드 (`fix/audit-2026-12-06-must-fix`, OpenJDK `25.0.5.1` + 격리 PG 18.2 `SUIT_TEST_DB_*` 전용)**:
+- **테스트 & 빌드 (`develop` PR #22/#23 머지 완료, OpenJDK `25.0.5.1` + 격리 PG 18.2 `SUIT_TEST_DB_*` 전용)**:
   - **JUnit**: **13개 모듈 총 306/306 통과 (0 failed, 0 errors, 0 skipped)** (`suit-combat`: 17, `suit-core`: 30, `suit-economy`: 29, `suit-exosuit`: 64, `suit-guild-ships`: 3, `suit-integration-tests`: 74, `suit-mothership`: 6, `suit-news-quest`: 7, `suit-research`: 4, `suit-social`: 20, `suit-storage`: 12, `suit-vessel-core`: 2, `suit-zone`: 38)
   - **Headless Server GameTest**: **14/14 통과** — 12모듈 기동 + 27종 Mixin 전수 감사 통과
   - **독립 JAR & JiJ**: `verifyCoreJarInJar` 12개 JiJ JAR 통과 · `verifyModuleJars` 12개 독립 JAR (**`942`클래스/`35`패키지/0 split packages**) 통과
-  - **SQL & 스크립트 & Studio**: 12모듈 **24 마이그레이션 + 24 롤백(UP → DOWN → RE-UP)** 실드라이런 통과 · `tools/suit-studio` `3/3 OK` (`#10`은 `074c5d3`) · `bash -n` 및 `git diff --check` 통과
+  - **SQL & 스크립트 & Studio**: 12모듈 **24 마이그레이션 + 24 롤백(UP → DOWN → RE-UP)** 실드라이런 통과 · `tools/suit-studio` `3/3 OK` · `bash -n` 및 `git diff --check` 통과
 - **불변조건**: [invariants.md](../invariants.md) 기준 **53/53 `VERIFIED`** · 감사 기록 [2026-12-06-full-codebase-audit.md](../audit/2026-12-06-full-codebase-audit.md) (`#1~#20` RESOLVED) · [2026-12-05-full-codebase-audit.md](../audit/2026-12-05-full-codebase-audit.md) (69/69)
 
 ## 활성 계획·스펙 인덱스
-- **활성 계획서**: [platform_foundation_plan.md](../plans/platform_foundation_plan.md) · [roadmap.md](../plans/roadmap.md) · [phase3a_redesign_plan.md](../plans/phase3a_redesign_plan.md)
-- **핵심 스펙**: [modular_jar_architecture_spec.md](../specs/modular_jar_architecture_spec.md) · [expansion_systems_spec.md](../specs/expansion_systems_spec.md) · [phase3_core_armory_and_parts_spec.md](../specs/phase3_core_armory_and_parts_spec.md) · [phase2_5_data_driven_and_cipher_spec.md](../specs/phase2_5_data_driven_and_cipher_spec.md) · [feature_space_and_suit.md](../specs/feature_space_and_suit.md) · [system_design_v2.md](../specs/system_design_v2.md) · [masterplan_v3.md](../specs/masterplan_v3.md) · [suit_and_weapon_design_v1.1.md](../specs/suit_and_weapon_design_v1.1.md)
+- **활성 계획서**: [zanzibar_ops_events_discord_plan.md](../plans/zanzibar_ops_events_discord_plan.md) · [platform_foundation_plan.md](../plans/platform_foundation_plan.md) · [roadmap.md](../plans/roadmap.md) · [phase3a_redesign_plan.md](../plans/phase3a_redesign_plan.md) · [gui_redesign_plan.md](../plans/gui_redesign_plan.md)
+- **핵심 스펙**: [zanzibar_ops_events_discord_spec.md](../specs/zanzibar_ops_events_discord_spec.md) · [modular_jar_architecture_spec.md](../specs/modular_jar_architecture_spec.md) · [expansion_systems_spec.md](../specs/expansion_systems_spec.md) · [phase3_core_armory_and_parts_spec.md](../specs/phase3_core_armory_and_parts_spec.md) · [phase2_5_data_driven_and_cipher_spec.md](../specs/phase2_5_data_driven_and_cipher_spec.md) · [feature_space_and_suit.md](../specs/feature_space_and_suit.md) · [system_design_v2.md](../specs/system_design_v2.md) · [masterplan_v3.md](../specs/masterplan_v3.md) · [suit_and_weapon_design_v1.1.md](../specs/suit_and_weapon_design_v1.1.md)
 - **완료 히스토리·아카이브**: [phases.md](../history/phases.md) · [decisions_archive.md](../history/decisions_archive.md) · `.agent/history/plans/`
