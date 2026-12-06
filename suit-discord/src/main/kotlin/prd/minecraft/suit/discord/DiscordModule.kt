@@ -189,6 +189,33 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
         context: SuitModuleContext
     ) {
         DiscordCommand.register(dispatcher)
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerHelpTopic(
+            prd.minecraft.suit.core.command.HelpTopic(
+                topic = "discord",
+                title = "Discord 계정 연동 (/discord)",
+                summary = "1:1 OTP 코드로 마인크래프트 계정과 Discord를 연동합니다.",
+                examples = listOf(
+                    "/discord link" to "1회용 OTP 연동 코드 발급",
+                    "/discord status" to "현재 연동 상태 조회",
+                    "/discord unlink" to "Discord 계정 연동 해제"
+                )
+            )
+        )
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerMenuEntry(
+            prd.minecraft.suit.core.command.MenuEntry(
+                id = "discord",
+                label = "Discord 연동 (/discord)",
+                description = "1:1 OTP 계정 연동 및 상태 확인",
+                icon = { net.minecraft.world.item.Items.BELL },
+                order = 80,
+                onClick = { p ->
+                    p.sendSystemMessage(
+                        net.minecraft.network.chat.Component.literal("[Discord] /discord link | status | unlink 명령을 사용하세요.")
+                            .withStyle(net.minecraft.ChatFormatting.AQUA)
+                    )
+                }
+            )
+        )
     }
 
     override fun onServerStarted(server: MinecraftServer, context: SuitModuleContext) {

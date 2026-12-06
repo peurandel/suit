@@ -138,40 +138,55 @@ class SuitCipherOperationsTest {
     }
 
     @Test
-    fun `SuitCommand registers config, blueprint, cipher, and admin subcommand trees cleanly`() {
+    fun `SuitCommand registers 3-tier blueprint, cipher, and ops config or suit subcommand trees cleanly`() {
         SharedConstants.tryDetectVersion()
         Bootstrap.bootStrap()
         val dispatcher = CommandDispatcher<CommandSourceStack>()
+        prd.minecraft.suit.core.command.SuitCommandRegistry.beginRegistration()
+        prd.minecraft.suit.core.command.SuitConfigCommand.register(dispatcher)
         SuitCommand.register(dispatcher)
+        prd.minecraft.suit.core.command.SuitCommandRegistry.flushRoots(dispatcher, prodMode = false)
+
+        // Legacy /suitcore removed
+        org.junit.jupiter.api.Assertions.assertNull(dispatcher.root.getChild("suitcore"))
 
         val suitNode = dispatcher.root.getChild("suit")
         assertNotNull(suitNode)
-        assertNotNull(suitNode.getChild("config"))
-        assertNotNull(suitNode.getChild("config").getChild("list"))
-        assertNotNull(suitNode.getChild("config").getChild("get"))
-        assertNotNull(suitNode.getChild("config").getChild("set"))
-        assertNotNull(suitNode.getChild("config").getChild("audit"))
-        assertNotNull(suitNode.getChild("config").getChild("reload"))
+        org.junit.jupiter.api.Assertions.assertNull(suitNode.getChild("config"))
+        org.junit.jupiter.api.Assertions.assertNull(suitNode.getChild("admin"))
 
-        assertNotNull(suitNode.getChild("blueprint"))
+        // Player /suit blueprint retains list, info, and clipboard UUID/SLB1: import only
         assertNotNull(suitNode.getChild("blueprint").getChild("list"))
         assertNotNull(suitNode.getChild("blueprint").getChild("info"))
         assertNotNull(suitNode.getChild("blueprint").getChild("import"))
-        assertNotNull(suitNode.getChild("blueprint").getChild("export"))
-        assertNotNull(suitNode.getChild("blueprint").getChild("retire"))
-        assertNotNull(suitNode.getChild("blueprint").getChild("reload"))
+        org.junit.jupiter.api.Assertions.assertNull(suitNode.getChild("blueprint").getChild("export"))
+        org.junit.jupiter.api.Assertions.assertNull(suitNode.getChild("blueprint").getChild("retire"))
+        org.junit.jupiter.api.Assertions.assertNull(suitNode.getChild("blueprint").getChild("reload"))
 
-        assertNotNull(suitNode.getChild("cipher"))
+        // Player /suit cipher retains read-only info
         assertNotNull(suitNode.getChild("cipher").getChild("info"))
-        assertNotNull(suitNode.getChild("cipher").getChild("decrypt"))
-        assertNotNull(suitNode.getChild("cipher").getChild("rekey"))
-        assertNotNull(suitNode.getChild("cipher").getChild("unlock"))
+        org.junit.jupiter.api.Assertions.assertNull(suitNode.getChild("cipher").getChild("decrypt"))
 
-        val adminNode = suitNode.getChild("admin")
-        assertNotNull(adminNode)
-        assertNotNull(adminNode.getChild("mint"))
-        assertNotNull(adminNode.getChild("cipher").getChild("key"))
-        assertNotNull(adminNode.getChild("stale"))
+        // Unified /ops and /admin alias carry config, perm, and suit admin subtrees
+        for (rootName in listOf("ops", "admin")) {
+            val opsNode = dispatcher.root.getChild(rootName)
+            assertNotNull(opsNode)
+            assertNotNull(opsNode.getChild("confirm"))
+            assertNotNull(opsNode.getChild("config").getChild("list"))
+            assertNotNull(opsNode.getChild("config").getChild("set"))
+            assertNotNull(opsNode.getChild("perm"))
+            val opsSuit = opsNode.getChild("suit")
+            assertNotNull(opsSuit.getChild("mint"))
+            assertNotNull(opsSuit.getChild("blueprint").getChild("import"))
+            assertNotNull(opsSuit.getChild("blueprint").getChild("export"))
+            assertNotNull(opsSuit.getChild("blueprint").getChild("retire"))
+            assertNotNull(opsSuit.getChild("blueprint").getChild("reload"))
+            assertNotNull(opsSuit.getChild("cipher").getChild("key"))
+            assertNotNull(opsSuit.getChild("cipher").getChild("decrypt"))
+            assertNotNull(opsSuit.getChild("cipher").getChild("rekey"))
+            assertNotNull(opsSuit.getChild("cipher").getChild("unlock"))
+            org.junit.jupiter.api.Assertions.assertNull(opsSuit.getChild("stale"))
+        }
     }
 }
 

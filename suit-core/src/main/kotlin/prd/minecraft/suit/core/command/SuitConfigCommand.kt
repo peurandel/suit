@@ -26,15 +26,13 @@ import prd.minecraft.suit.database.DatabaseManager
 object SuitConfigCommand {
 
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
-        dispatcher.register(
-            Commands.literal("suitcore")
-                .then(buildSubcommand())
-                .then(SuitCorePermCommand.buildSubcommand())
-        )
+        SuitCommandRegistry.registerOpsBranch { buildSubcommand() }
+        SuitCommandRegistry.registerOpsBranch { SuitCorePermCommand.buildSubcommand() }
     }
 
     fun buildSubcommand(): LiteralArgumentBuilder<CommandSourceStack> =
         Commands.literal("config")
+            .requires(::hasOperatorPermission)
             .then(
                 Commands.literal("list")
                     .executes { ctx -> listParameters(ctx.source, categoryFilter = null) }
@@ -61,23 +59,17 @@ object SuitConfigCommand {
                         Commands.argument("paramKey", StringArgumentType.string())
                             .then(
                                 Commands.argument("value", StringArgumentType.string())
-                                    .executes { ctx ->
-                                        setParameter(
-                                            source = ctx.source,
-                                            paramKey = StringArgumentType.getString(ctx, "paramKey"),
-                                            rawValue = StringArgumentType.getString(ctx, "value"),
-                                            reason = "in-game command"
-                                        )
-                                    }
                                     .then(
                                         Commands.argument("reason", StringArgumentType.greedyString())
                                             .executes { ctx ->
-                                                setParameter(
-                                                    source = ctx.source,
-                                                    paramKey = StringArgumentType.getString(ctx, "paramKey"),
-                                                    rawValue = StringArgumentType.getString(ctx, "value"),
-                                                    reason = StringArgumentType.getString(ctx, "reason")
-                                                )
+                                                val key = StringArgumentType.getString(ctx, "paramKey")
+                                                val value = StringArgumentType.getString(ctx, "value")
+                                                val reason = StringArgumentType.getString(ctx, "reason")
+                                                if (reason.isBlank()) {
+                                                    ctx.source.sendFailure(Component.literal("[Suit Config] 감사 사유(reason)는 필수입니다."))
+                                                    return@executes 0
+                                                }
+                                                setParameter(ctx.source, key, value, reason.trim())
                                             }
                                     )
                             )
@@ -96,18 +88,18 @@ object SuitConfigCommand {
             )
             .then(
                 Commands.literal("reload")
-                    .requires(::hasOperatorPermission)
+                    .requires(::hasFullAdminPermission)
                     .executes { ctx -> reloadParameters(ctx.source) }
             )
 
     private fun hasOperatorPermission(source: CommandSourceStack): Boolean =
-        FabricPermissions.getPermissionValue(source, "suitcore.config").orElse(false) ||
-            source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
-            source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
+        SuitCommandAuthz.isCouncil(source) ||
+            SuitCommandAuthz.isAdmin(source) ||
+            SuitCommandAuthz.canExecuteNode(source, "suit.ops.config")
 
     private fun hasFullAdminPermission(source: CommandSourceStack): Boolean =
-        FabricPermissions.getPermissionValue(source, "suitcore.config.admin").orElse(false) ||
-            source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
+        SuitCommandAuthz.isAdmin(source) ||
+            SuitCommandAuthz.canExecuteNode(source, "suit.ops.config.admin")
 
     private fun listParameters(source: CommandSourceStack, categoryFilter: String?): Int {
         val showDevDebug = hasFullAdminPermission(source)

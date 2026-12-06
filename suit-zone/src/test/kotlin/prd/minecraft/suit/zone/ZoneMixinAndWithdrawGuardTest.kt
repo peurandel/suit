@@ -125,6 +125,8 @@ class ZoneMixinAndWithdrawGuardTest {
             ZoneCommand.parsePermissionMask("entry,container")
         )
         assertEquals(ZonePermission.ALL_MASK, ZoneCommand.parsePermissionMask("ALL"))
+        assertEquals(ZonePermission.BUILD.bit, ZoneCommand.parsePermissionMask("break"))
+        assertEquals(0L, ZoneCommand.parsePermissionMask("none"))
         assertNull(ZoneCommand.parsePermissionMask("INVALID_PERM"))
         assertNull(ZoneCommand.parsePermissionMask(" , "))
     }

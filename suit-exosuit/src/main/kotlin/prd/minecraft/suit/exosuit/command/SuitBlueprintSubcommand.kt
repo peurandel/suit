@@ -42,13 +42,34 @@ object SuitBlueprintSubcommand {
                     .then(
                         Commands.argument("encoded", StringArgumentType.greedyString())
                             .executes { ctx ->
+                                val raw = StringArgumentType.getString(ctx, "encoded").trim()
+                                val isSlb1 = raw.startsWith(prd.minecraft.suit.exosuit.SuitLoadoutBlueprintCodec.PREFIX)
+                                val isUuid = prd.minecraft.suit.exosuit.SuitLoadoutBlueprintCodec.parseUuidOrNull(raw) != null
+                                if (!isSlb1 && !isUuid) {
+                                    ctx.source.sendFailure(
+                                        Component.literal("[Suit Blueprint] 플레이어 명령은 청사진 ID(UUID) 또는 SLB1: 코드만 지원합니다. 영구 설계도(SBP1:)는 `/ops suit blueprint import`를 사용하세요.")
+                                    )
+                                    return@executes 0
+                                }
+                                importBlueprint(ctx.source, raw)
+                            }
+                    )
+            )
+
+    fun buildOps(): LiteralArgumentBuilder<CommandSourceStack> =
+        Commands.literal("blueprint")
+            .requires(::hasAdminPermission)
+            .then(
+                Commands.literal("import")
+                    .then(
+                        Commands.argument("encoded", StringArgumentType.greedyString())
+                            .executes { ctx ->
                                 importBlueprint(ctx.source, StringArgumentType.getString(ctx, "encoded").trim())
                             }
                     )
             )
             .then(
                 Commands.literal("export")
-                    .requires(::hasAdminPermission)
                     .then(
                         Commands.argument("blueprintId", StringArgumentType.word())
                             .executes { ctx ->
@@ -58,7 +79,6 @@ object SuitBlueprintSubcommand {
             )
             .then(
                 Commands.literal("retire")
-                    .requires(::hasAdminPermission)
                     .then(
                         Commands.argument("blueprintId", StringArgumentType.word())
                             .executes { ctx ->
@@ -68,13 +88,11 @@ object SuitBlueprintSubcommand {
             )
             .then(
                 Commands.literal("reload")
-                    .requires(::hasAdminPermission)
                     .executes { ctx -> reloadBlueprints(ctx.source) }
             )
 
     private fun hasAdminPermission(source: CommandSourceStack): Boolean =
-        source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
-            source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
+        prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(source)
 
     private fun listBlueprints(source: CommandSourceStack): Int {
         val blueprints = SuitBlueprintRegistry.listCached().sortedBy { it.blueprintId }

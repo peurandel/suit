@@ -224,17 +224,6 @@ object SuitCommand {
                         }
                 )
                 .then(
-                    Commands.literal("impulse")
-                        .requires { source ->
-                            source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
-                                source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
-                        }
-                        .executes { ctx ->
-                            val player = ctx.source.playerOrException
-                            if (SuitFlightController.tryTriggerImpulse(player)) 1 else 0
-                        }
-                )
-                .then(
                     Commands.literal("info")
                         .executes { ctx ->
                             val player = ctx.source.playerOrException
@@ -303,80 +292,69 @@ object SuitCommand {
                             1
                         }
                 )
-                .then(prd.minecraft.suit.core.command.SuitConfigCommand.buildSubcommand())
                 .then(SuitBlueprintSubcommand.build())
                 .then(SuitCipherSubcommand.build())
                 .then(SuitArmorySubcommand.buildCore())
                 .then(SuitArmorySubcommand.buildPart())
+        )
+
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("suit")
+                .requires { src -> prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(src) }
+                .then(
+                    Commands.literal("mint")
+                        .executes { ctx -> mintSuitFromBlueprintCommand(ctx.source, SuitBlueprint.STANDARD_MK1.blueprintId) }
+                        .then(
+                            Commands.argument("blueprintId", StringArgumentType.word())
+                                .executes { ctx -> mintSuitFromBlueprintCommand(ctx.source, StringArgumentType.getString(ctx, "blueprintId")) }
+                        )
+                )
+                .then(SuitBlueprintSubcommand.buildOps())
+                .then(SuitCipherSubcommand.buildAdminCipher())
+                .then(SuitArmorySubcommand.buildAdminArmory())
+                .then(SuitArmorySubcommand.buildAdminCore())
+                .then(SuitArmorySubcommand.buildAdminPart())
+        }
+
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerDevBranch {
+            Commands.literal("suit")
+                .then(
+                    Commands.literal("impulse")
+                        .executes { ctx ->
+                            if (SuitFlightController.tryTriggerImpulse(ctx.source.playerOrException)) 1 else 0
+                        }
+                )
                 .then(SuitArmorySubcommand.buildArmory())
                 .then(SuitArmorySubcommand.buildFire())
                 .then(SuitArmorySubcommand.buildTactical())
-                .then(
-                    Commands.literal("admin")
-                        .requires { source ->
-                            source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
-                                source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
-                        }
-                        .then(
-                            Commands.literal("mint")
-                                .executes { ctx ->
-                                    mintSuitFromBlueprintCommand(
-                                        ctx.source,
-                                        SuitBlueprint.STANDARD_MK1.blueprintId
-                                    )
-                                }
-                                .then(
-                                    Commands.argument("blueprintId", StringArgumentType.word())
-                                        .executes { ctx ->
-                                            mintSuitFromBlueprintCommand(
-                                                ctx.source,
-                                                StringArgumentType.getString(ctx, "blueprintId")
-                                            )
-                                        }
-                                )
-                        )
-                        .then(SuitCipherSubcommand.buildAdminCipher())
-                        .then(SuitArmorySubcommand.buildAdminArmory())
-                        .then(SuitArmorySubcommand.buildAdminCore())
-                        .then(SuitArmorySubcommand.buildAdminPart())
-                        .then(
-                            Commands.literal("stale")
-                                .then(
-                                    Commands.literal("list")
-                                        .executes { ctx ->
-                                            listStaleSuits(ctx.source)
-                                        }
-                                )
-                                .then(
-                                    Commands.literal("resolve")
-                                        .then(
-                                            Commands.argument("suitUuid", StringArgumentType.word())
-                                                .then(
-                                                    Commands.argument("action", StringArgumentType.word())
-                                                        .executes { ctx ->
-                                                            resolveStaleSuit(
-                                                                ctx.source,
-                                                                StringArgumentType.getString(ctx, "suitUuid"),
-                                                                StringArgumentType.getString(ctx, "action"),
-                                                                rawRemainingIndices = null
-                                                            )
-                                                        }
-                                                        .then(
-                                                            Commands.argument("remainingIndices", StringArgumentType.greedyString())
-                                                                .executes { ctx ->
-                                                                    resolveStaleSuit(
-                                                                        ctx.source,
-                                                                        StringArgumentType.getString(ctx, "suitUuid"),
-                                                                        StringArgumentType.getString(ctx, "action"),
-                                                                        rawRemainingIndices = StringArgumentType.getString(ctx, "remainingIndices")
-                                                                    )
-                                                                }
-                                                        )
-                                                )
-                                        )
-                                )
-                        )
+        }
+
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerHelpTopic(
+            prd.minecraft.suit.core.command.HelpTopic(
+                topic = "suit",
+                title = "엑소슈트 & 청사진 (/suit)",
+                summary = "슈트 상태 조회, 미수령 슈트 수령, 코어/부품 목록, 로드아웃 청사진(UUID/SLB1:) 가져오기입니다.",
+                examples = listOf(
+                    "/suit info" to "장착 중 슈트 상태 및 최근 이력",
+                    "/suit claim" to "미수령 슈트/무기고 패키지 수령",
+                    "/suit core list" to "슈트 코어 목록 조회",
+                    "/suit part list" to "기능 부품 목록 조회",
+                    "/suit blueprint info " to "설계도 또는 공유 청사진 UUID 조회",
+                    "/suit blueprint import " to "클립보드 청사진(UUID / SLB1:) 가져오기"
                 )
+            )
+        )
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerMenuEntry(
+            prd.minecraft.suit.core.command.MenuEntry(
+                id = "suit",
+                label = "엑소슈트 정보 (/suit)",
+                description = "장착 상태 · 미수령 수령 · 청사진",
+                icon = { net.minecraft.world.item.Items.NETHERITE_CHESTPLATE },
+                order = 20,
+                onClick = { p ->
+                    p.level().server.commands.performPrefixedCommand(p.createCommandSourceStack(), "suit info")
+                }
+            )
         )
     }
 

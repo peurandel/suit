@@ -48,6 +48,13 @@ class CombatModuleBootstrap : SuitModuleBootstrap {
     override val migrationSpec: ModuleMigrationSpec = CombatBallisticsModule.MIGRATION_SPEC
     override val failClosedInProdOnPreloadFailure: Boolean = true
 
+    override fun onRegisterCommands(
+        dispatcher: com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>,
+        context: SuitModuleContext
+    ) {
+        CombatCommand.register()
+    }
+
     override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {
         CombatRuntime.definitionRegistry.refresh(handle)
     }

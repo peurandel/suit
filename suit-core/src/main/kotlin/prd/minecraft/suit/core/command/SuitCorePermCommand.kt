@@ -27,8 +27,7 @@ object SuitCorePermCommand {
     fun buildSubcommand(): LiteralArgumentBuilder<CommandSourceStack> =
         Commands.literal("perm")
             .requires { src ->
-                Permissions.getPermissionValue(src, "suitcore.perm").orElse(false) ||
-                    src.permissions().hasPermission(McPermissions.COMMANDS_ADMIN)
+                SuitCommandAuthz.isAdmin(src) || SuitCommandAuthz.canExecuteNode(src, "suit.ops.perm")
             }
             .then(
                 Commands.literal("check")
@@ -65,7 +64,7 @@ object SuitCorePermCommand {
                                                     StringArgumentType.getString(ctx, "relation"),
                                                     StringArgumentType.getString(ctx, "subject"),
                                                     ttlSeconds = 0L,
-                                                    reason = "in-game /suitcore perm grant"
+                                                    reason = "in-game /ops perm grant"
                                                 )
                                             }
                                             .then(
@@ -77,7 +76,7 @@ object SuitCorePermCommand {
                                                             StringArgumentType.getString(ctx, "relation"),
                                                             StringArgumentType.getString(ctx, "subject"),
                                                             ttlSeconds = LongArgumentType.getLong(ctx, "ttlSeconds"),
-                                                            reason = "in-game /suitcore perm grant"
+                                                            reason = "in-game /ops perm grant"
                                                         )
                                                     }
                                                     .then(
@@ -112,7 +111,7 @@ object SuitCorePermCommand {
                                                     StringArgumentType.getString(ctx, "object"),
                                                     StringArgumentType.getString(ctx, "relation"),
                                                     StringArgumentType.getString(ctx, "subject"),
-                                                    reason = "in-game /suitcore perm revoke"
+                                                    reason = "in-game /ops perm revoke"
                                                 )
                                             }
                                             .then(

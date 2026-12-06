@@ -36,8 +36,7 @@ import prd.minecraft.suit.thread.ServerSessionGuard
  */
 object SuitArmorySubcommand {
     private fun isOperator(source: CommandSourceStack): Boolean =
-        source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
-            source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
+        prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(source)
 
     fun buildCore(): LiteralArgumentBuilder<CommandSourceStack> =
         Commands.literal("core")

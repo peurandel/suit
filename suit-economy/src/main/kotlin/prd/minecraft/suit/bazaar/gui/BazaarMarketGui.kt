@@ -215,7 +215,7 @@ class BazaarMarketGui private constructor(
                     .addLoreLine(
                         Component.literal(
                             if (searchQuery != null) "하단 검색 버튼(우클릭)으로 검색어를 초기화하세요."
-                            else "관리자: /bazaar admin register <item> <name> [category]"
+                            else "관리자: /ops bazaar register <item> <name> [category]"
                         ).withStyle(ChatFormatting.GRAY)
                     )
                     .build()

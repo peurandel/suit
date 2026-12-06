@@ -38,8 +38,33 @@ import prd.minecraft.suit.bazaar.gui.BazaarSettlementGui
  */
 object BazaarCommand {
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
-        val root = Commands.literal("bazaar")
-            .executes { ctx ->
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerMenuEntry(
+            prd.minecraft.suit.core.command.MenuEntry(
+                id = "bazaar",
+                label = "바자 거래소 (/bazaar)",
+                description = "실시간 주문서 · 즉시 매수/매도 · 정산함",
+                icon = { net.minecraft.world.item.Items.EMERALD },
+                order = 10,
+                onClick = { player -> BazaarMarketGui.openFor(player) }
+            )
+        )
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerHelpTopic(
+            prd.minecraft.suit.core.command.HelpTopic(
+                topic = "bazaar",
+                title = "바자 거래소 (/bazaar, /bz)",
+                summary = "PostgreSQL 단일 원장 기반 즉시 거래 및 지정가 주문서입니다.",
+                examples = listOf(
+                    "/bazaar" to "바자 거래소 GUI 열기 (별칭: /bz)",
+                    "/bazaar buy " to "즉시 구매: /bazaar buy <item> <qty> [maxPrice]",
+                    "/bazaar sell " to "즉시 판매: /bazaar sell <item> <qty> [minPrice]",
+                    "/bazaar orders" to "내 활성 주문 조회",
+                    "/bazaar claim" to "정산 코인/아이템 일괄 수령"
+                )
+            )
+        )
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch { buildOpsBazaarSubtree() }
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerWithAliases(dispatcher, "bazaar", listOf("bz")) {
+            executes { ctx ->
                 val player = ctx.source.playerOrException
                 BazaarMarketGui.openFor(player)
                 1
@@ -234,17 +259,12 @@ object BazaarCommand {
                             }
                     )
             )
-            .then(buildAdminSubtree())
-
-        dispatcher.register(root)
+        }
     }
 
-    private fun buildAdminSubtree() =
-        Commands.literal("admin")
-            .requires { source ->
-                source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
-                    source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
-            }
+    private fun buildOpsBazaarSubtree() =
+        Commands.literal("bazaar")
+            .requires { src -> prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(src) }
             .then(
                 Commands.literal("register")
                     .then(
@@ -267,47 +287,6 @@ object BazaarCommand {
                                                     StringArgumentType.getString(ctx, "item"),
                                                     StringArgumentType.getString(ctx, "displayName"),
                                                     StringArgumentType.getString(ctx, "category")
-                                                )
-                                            }
-                                    )
-                            )
-                    )
-            )
-            .then(
-                Commands.literal("stale")
-                    .then(
-                        Commands.literal("list")
-                            .executes { ctx ->
-                                listStaleDeliveries(ctx.source, StaleDeliveryMonitor.DEFAULT_STALE_THRESHOLD_MINUTES)
-                            }
-                            .then(
-                                Commands.argument("minutes", LongArgumentType.longArg(0L, prd.minecraft.suit.bazaar.BazaarService.MAX_STALE_MINUTES))
-                                    .executes { ctx ->
-                                        listStaleDeliveries(ctx.source, LongArgumentType.getLong(ctx, "minutes"))
-                                    }
-                            )
-                    )
-                    .then(
-                        Commands.literal("resolve")
-                            .then(
-                                Commands.argument("settlementId", LongArgumentType.longArg(1L))
-                                    .then(
-                                        Commands.literal("confirm-delivered")
-                                            .executes { ctx ->
-                                                resolveStaleDelivery(
-                                                    ctx.source,
-                                                    LongArgumentType.getLong(ctx, "settlementId"),
-                                                    StaleResolutionAction.CONFIRM_DELIVERED
-                                                )
-                                            }
-                                    )
-                                    .then(
-                                        Commands.literal("reopen-available")
-                                            .executes { ctx ->
-                                                resolveStaleDelivery(
-                                                    ctx.source,
-                                                    LongArgumentType.getLong(ctx, "settlementId"),
-                                                    StaleResolutionAction.REOPEN_AVAILABLE
                                                 )
                                             }
                                     )

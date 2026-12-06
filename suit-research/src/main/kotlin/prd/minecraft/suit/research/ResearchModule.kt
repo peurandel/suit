@@ -54,6 +54,13 @@ class ResearchModuleBootstrap : SuitModuleBootstrap {
 
     private val snapshotReconcileInFlight = AtomicBoolean(false)
 
+    override fun onRegisterCommands(
+        dispatcher: com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>,
+        context: SuitModuleContext
+    ) {
+        ResearchCommand.register()
+    }
+
     override fun onInitialize(context: SuitModuleContext) {
         context.capabilities.registerCapability<ResearchGate>(ResearchRuntime.snapshotCache)
 

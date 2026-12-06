@@ -117,6 +117,13 @@ class GuildShipsModuleBootstrap : SuitModuleBootstrap {
         )
     }
 
+    override fun onRegisterCommands(
+        dispatcher: com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>,
+        context: SuitModuleContext
+    ) {
+        GuildShipCommand.register()
+    }
+
     override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {
         GuildShipsModule.duelVerifier.refreshFromDatabase(handle)
     }

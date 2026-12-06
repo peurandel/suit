@@ -26,126 +26,254 @@ import java.util.UUID
 object OpsCommand {
 
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
-        dispatcher.register(
-            Commands.literal("ops")
+        prd.minecraft.suit.core.command.SuitCommandRegistry.setOpsRootExecutor { source ->
+            val player = source.player
+            if (player != null) {
+                openOpsDashboard(player)
+            } else {
+                listCircuitBreakers(source)
+            }
+            1
+        }
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerMenuEntry(
+            prd.minecraft.suit.core.command.MenuEntry(
+                id = "ops",
+                label = "운영 대시보드 (/ops)",
+                description = "서킷 브레이커 · 장기 정산 · Vanish",
+                icon = { net.minecraft.world.item.Items.COMMAND_BLOCK },
+                order = 95,
+                visible = { p -> prd.minecraft.suit.core.command.SuitCommandAuthz.isModerator(p.createCommandSourceStack()) },
+                onClick = { p -> openOpsDashboard(p) }
+            )
+        )
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("circuit")
                 .requires(::hasAnyOpsPermission)
                 .then(
-                    Commands.literal("circuit")
+                    Commands.literal("list")
+                        .executes { ctx -> listCircuitBreakers(ctx.source) }
+                )
+                .then(
+                    Commands.literal("trip")
+                        .requires(::hasAdminOpsPermission)
                         .then(
-                            Commands.literal("list")
-                                .executes { ctx -> listCircuitBreakers(ctx.source) }
-                        )
-                        .then(
-                            Commands.literal("trip")
-                                .requires(::hasAdminOpsPermission)
+                            Commands.argument("gateKey", StringArgumentType.word())
                                 .then(
-                                    Commands.argument("gateKey", StringArgumentType.word())
-                                        .then(
-                                            Commands.argument("reason", StringArgumentType.greedyString())
-                                                .executes { ctx ->
-                                                    setCircuit(
-                                                        ctx.source,
-                                                        StringArgumentType.getString(ctx, "gateKey"),
-                                                        tripped = true,
-                                                        reason = StringArgumentType.getString(ctx, "reason")
-                                                    )
-                                                }
-                                        )
-                                )
-                        )
-                        .then(
-                            Commands.literal("reset")
-                                .requires(::hasAdminOpsPermission)
-                                .then(
-                                    Commands.argument("gateKey", StringArgumentType.word())
+                                    Commands.argument("reason", StringArgumentType.greedyString())
                                         .executes { ctx ->
-                                            setCircuit(
-                                                ctx.source,
-                                                StringArgumentType.getString(ctx, "gateKey"),
-                                                tripped = false,
-                                                reason = "manual reset"
-                                            )
+                                            val gate = StringArgumentType.getString(ctx, "gateKey")
+                                            val reason = StringArgumentType.getString(ctx, "reason")
+                                            val src = ctx.source
+                                            prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
+                                                source = src,
+                                                summary = "서킷 브레이커 차단: $gate",
+                                                reason = reason
+                                            ) {
+                                                setCircuit(src, gate, tripped = true, reason = reason.trim())
+                                            }
                                         }
                                 )
                         )
                 )
                 .then(
-                    Commands.literal("sanction")
+                    Commands.literal("reset")
+                        .requires(::hasAdminOpsPermission)
                         .then(
-                            Commands.argument("type", StringArgumentType.word())
+                            Commands.argument("gateKey", StringArgumentType.word())
                                 .then(
-                                    Commands.argument("targetUuid", StringArgumentType.string())
+                                    Commands.argument("reason", StringArgumentType.greedyString())
+                                        .executes { ctx ->
+                                            val reason = StringArgumentType.getString(ctx, "reason").trim()
+                                            if (reason.isEmpty()) {
+                                                ctx.source.sendFailure(Component.literal("[Ops] 감사 사유(reason)는 필수입니다."))
+                                                return@executes 0
+                                            }
+                                            setCircuit(ctx.source, StringArgumentType.getString(ctx, "gateKey"), tripped = false, reason = reason)
+                                        }
+                                )
+                        )
+                )
+        }
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("sanction")
+                .requires(::hasAnyOpsPermission)
+                .then(
+                    Commands.argument("type", StringArgumentType.word())
+                        .then(
+                            Commands.argument("targetUuid", StringArgumentType.string())
+                                .then(
+                                    Commands.argument("durationMinutes", LongArgumentType.longArg(0L))
                                         .then(
-                                            Commands.argument("durationMinutes", LongArgumentType.longArg(0L))
+                                            Commands.argument("reason", StringArgumentType.greedyString())
+                                                .executes { ctx ->
+                                                    val type = StringArgumentType.getString(ctx, "type")
+                                                    val target = StringArgumentType.getString(ctx, "targetUuid")
+                                                    val mins = LongArgumentType.getLong(ctx, "durationMinutes")
+                                                    val reason = StringArgumentType.getString(ctx, "reason")
+                                                    val src = ctx.source
+                                                    prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
+                                                        source = src,
+                                                        summary = "제재 발급: $type -> $target (${mins}분)",
+                                                        reason = reason
+                                                    ) {
+                                                        issueSanction(src, type, target, mins, reason.trim())
+                                                    }
+                                                }
+                                        )
+                                )
+                        )
+                )
+        }
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("stale")
+                .requires(::hasAdminOpsPermission)
+                .executes { ctx -> listStale(ctx.source) }
+                .then(Commands.literal("list").executes { ctx -> listStale(ctx.source) })
+                .then(
+                    Commands.literal("resolve")
+                        .then(
+                            Commands.argument("domain", StringArgumentType.word())
+                                .then(
+                                    Commands.argument("recordId", StringArgumentType.string())
+                                        .then(
+                                            Commands.argument("action", StringArgumentType.word())
                                                 .then(
                                                     Commands.argument("reason", StringArgumentType.greedyString())
                                                         .executes { ctx ->
-                                                            issueSanction(
-                                                                ctx.source,
-                                                                StringArgumentType.getString(ctx, "type"),
-                                                                StringArgumentType.getString(ctx, "targetUuid"),
-                                                                LongArgumentType.getLong(ctx, "durationMinutes"),
-                                                                StringArgumentType.getString(ctx, "reason")
-                                                            )
+                                                            val domain = StringArgumentType.getString(ctx, "domain")
+                                                            val recId = StringArgumentType.getString(ctx, "recordId")
+                                                            val action = StringArgumentType.getString(ctx, "action")
+                                                            val reason = StringArgumentType.getString(ctx, "reason")
+                                                            val src = ctx.source
+                                                            prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
+                                                                source = src,
+                                                                summary = "Stale 복구: $domain/$recId -> $action",
+                                                                reason = reason
+                                                            ) {
+                                                                resolveStale(src, domain, recId, action, reason.trim())
+                                                            }
                                                         }
                                                 )
                                         )
                                 )
                         )
                 )
+        }
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("vanish")
+                .requires(::hasAnyOpsPermission)
+                .executes { ctx -> toggleVanish(ctx.source) }
+        }
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("inspect")
+                .requires(::hasAnyOpsPermission)
                 .then(
-                    Commands.literal("stale")
-                        .requires(::hasAdminOpsPermission)
-                        .executes { ctx -> listStale(ctx.source) }
-                        .then(
-                            Commands.literal("resolve")
-                                .then(
-                                    Commands.argument("domain", StringArgumentType.word())
-                                        .then(
-                                            Commands.argument("recordId", StringArgumentType.string())
-                                                .then(
-                                                    Commands.argument("action", StringArgumentType.word())
-                                                        .then(
-                                                            Commands.argument("reason", StringArgumentType.greedyString())
-                                                                .executes { ctx ->
-                                                                    resolveStale(
-                                                                        ctx.source,
-                                                                        StringArgumentType.getString(ctx, "domain"),
-                                                                        StringArgumentType.getString(ctx, "recordId"),
-                                                                        StringArgumentType.getString(ctx, "action"),
-                                                                        StringArgumentType.getString(ctx, "reason")
-                                                                    )
-                                                                }
-                                                        )
-                                                )
-                                        )
-                                )
-                        )
+                    Commands.argument("playerName", StringArgumentType.word())
+                        .executes { ctx ->
+                            inspectPlayer(ctx.source, StringArgumentType.getString(ctx, "playerName"))
+                        }
                 )
-                .then(
-                    Commands.literal("vanish")
-                        .executes { ctx -> toggleVanish(ctx.source) }
-                )
-                .then(
-                    Commands.literal("inspect")
-                        .then(
-                            Commands.argument("playerName", StringArgumentType.word())
-                                .executes { ctx ->
-                                    inspectPlayer(ctx.source, StringArgumentType.getString(ctx, "playerName"))
+        }
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("status")
+                .requires(::hasAnyOpsPermission)
+                .executes { ctx ->
+                    val tripped = OpsRuntime.circuitBreakers.snapshot().values.count { it.isTripped }
+                    val mods = SuitCoreRuntime.registry.modulesInOrder().size
+                    val vanishedCount = ctx.source.server.playerList.players.count { OpsStaffTools.isVanished(it.uuid) }
+                    ctx.source.sendSuccess(
+                        {
+                            Component.literal(
+                                "[Ops Status] 로드 모듈: ${mods}개 | 차단 서킷: ${tripped}개 | Vanish: ${vanishedCount}명 | PROD=${SuitCoreRuntime.isProdMode}"
+                            ).withStyle(ChatFormatting.AQUA)
+                        },
+                        false
+                    )
+                    1
+                }
+        }
+    }
+
+    private fun openOpsDashboard(player: net.minecraft.server.level.ServerPlayer) {
+        prd.minecraft.suit.core.gui.SuitGuiApi.prepareGuiOpen(player, "suit_ops_dashboard")
+        val isAdmin = prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(player.createCommandSourceStack())
+        val gui = object : eu.pb4.sgui.api.gui.SimpleGui(net.minecraft.world.inventory.MenuType.GENERIC_9x3, player, false) {
+            init {
+                title = Component.literal("Suit 운영 대시보드 (/ops)")
+                render()
+            }
+
+            private fun render() {
+                val snap = OpsRuntime.circuitBreakers.snapshot().toSortedMap()
+                var slot = 1
+                for ((gate, state) in snap) {
+                    if (slot > 7) break
+                    val icon = if (state.isTripped) net.minecraft.world.item.Items.REDSTONE_BLOCK else net.minecraft.world.item.Items.EMERALD_BLOCK
+                    setSlot(
+                        slot++,
+                        eu.pb4.sgui.api.elements.GuiElementBuilder(icon)
+                            .setName(Component.literal("$gate: ${if (state.isTripped) "TRIPPED" else "CLOSED"}").withStyle(if (state.isTripped) ChatFormatting.RED else ChatFormatting.GREEN))
+                            .addLoreLine(Component.literal(if (state.isTripped) "사유: ${state.reason}" else "정상 가동 중").withStyle(ChatFormatting.GRAY))
+                            .addLoreLine(Component.literal(if (isAdmin) "클릭: 확인 토큰 요청/해제" else "조회 전용 (staff_admin 필요)").withStyle(ChatFormatting.DARK_GRAY))
+                            .setCallback(Runnable {
+                                if (!isAdmin) return@Runnable
+                                val src = player.createCommandSourceStack()
+                                close()
+                                if (state.isTripped) {
+                                    setCircuit(src, gate, tripped = false, reason = "dashboard reset")
+                                } else {
+                                    prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
+                                        source = src,
+                                        summary = "서킷 브레이커 차단: $gate",
+                                        reason = "dashboard emergency trip"
+                                    ) {
+                                        setCircuit(src, gate, tripped = true, reason = "dashboard emergency trip")
+                                    }
                                 }
-                        )
+                            })
+                            .build()
+                    )
+                }
+                setSlot(
+                    11,
+                    eu.pb4.sgui.api.elements.GuiElementBuilder(net.minecraft.world.item.Items.CLOCK)
+                        .setName(Component.literal("Stale DELIVERING 조회").withStyle(ChatFormatting.GOLD))
+                        .addLoreLine(Component.literal("장기 보류 정산/지급 목록 출력 (/ops stale)").withStyle(ChatFormatting.GRAY))
+                        .setCallback(Runnable {
+                            close()
+                            if (isAdmin) listStale(player.createCommandSourceStack())
+                        })
+                        .build()
                 )
-        )
+                val vanished = OpsStaffTools.isVanished(player.uuid)
+                setSlot(
+                    13,
+                    eu.pb4.sgui.api.elements.GuiElementBuilder(if (vanished) net.minecraft.world.item.Items.ENDER_EYE else net.minecraft.world.item.Items.ENDER_PEARL)
+                        .setName(Component.literal("Vanish: ${if (vanished) "ON" else "OFF"}").withStyle(ChatFormatting.AQUA))
+                        .setCallback(Runnable {
+                            toggleVanish(player.createCommandSourceStack())
+                            render()
+                        })
+                        .build()
+                )
+                setSlot(
+                    15,
+                    eu.pb4.sgui.api.elements.GuiElementBuilder(net.minecraft.world.item.Items.BEACON)
+                        .setName(Component.literal("서버 상태 요약").withStyle(ChatFormatting.GREEN))
+                        .addLoreLine(Component.literal("모듈: ${SuitCoreRuntime.registry.modulesInOrder().size}개 | PROD=${SuitCoreRuntime.isProdMode}").withStyle(ChatFormatting.GRAY))
+                        .addLoreLine(Component.literal("차단 서킷: ${snap.values.count { it.isTripped }}개").withStyle(ChatFormatting.GRAY))
+                        .build()
+                )
+            }
+        }
+        gui.open()
     }
 
     private fun hasAnyOpsPermission(source: CommandSourceStack): Boolean =
-        FabricPermissions.getPermissionValue(source, "suit.ops").orElse(false) ||
-            source.permissions().hasPermission(McPermissions.COMMANDS_GAMEMASTER) ||
-            source.permissions().hasPermission(McPermissions.COMMANDS_ADMIN)
+        prd.minecraft.suit.core.command.SuitCommandAuthz.isModerator(source)
 
     private fun hasAdminOpsPermission(source: CommandSourceStack): Boolean =
-        FabricPermissions.getPermissionValue(source, "suit.ops.admin").orElse(false) ||
-            source.permissions().hasPermission(McPermissions.COMMANDS_ADMIN)
+        prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(source)
 
     private fun listCircuitBreakers(source: CommandSourceStack): Int {
         source.sendSuccess({ Component.literal("[Ops] 서킷 브레이커 현황:").withStyle(ChatFormatting.AQUA) }, false)

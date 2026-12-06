@@ -40,62 +40,10 @@ object SuitCipherSubcommand {
                 Commands.literal("info")
                     .executes { ctx -> showCipherInfo(ctx.source, ctx.source.playerOrException) }
             )
-            .then(
-                Commands.literal("decrypt")
-                    .requires(::hasAdminPermission)
-                    .then(
-                        Commands.argument("power", LongArgumentType.longArg(1L, MAX_CIPHER_POWER_OR_STRENGTH))
-                            .executes { ctx ->
-                                runDecrypt(
-                                    player = ctx.source.playerOrException,
-                                    power = LongArgumentType.getLong(ctx, "power"),
-                                    codeId = "admin_decrypt"
-                                )
-                            }
-                            .then(
-                                Commands.argument("codeId", StringArgumentType.word())
-                                    .executes { ctx ->
-                                        runDecrypt(
-                                            player = ctx.source.playerOrException,
-                                            power = LongArgumentType.getLong(ctx, "power"),
-                                            codeId = StringArgumentType.getString(ctx, "codeId")
-                                        )
-                                    }
-                            )
-                    )
-            )
-            .then(
-                Commands.literal("rekey")
-                    .requires(::hasAdminPermission)
-                    .then(
-                        Commands.argument("strength", LongArgumentType.longArg(1L, MAX_CIPHER_POWER_OR_STRENGTH))
-                            .executes { ctx ->
-                                runRekey(
-                                    player = ctx.source.playerOrException,
-                                    strength = LongArgumentType.getLong(ctx, "strength"),
-                                    rawEncryptionUuid = null
-                                )
-                            }
-                            .then(
-                                Commands.argument("encryptionUuid", StringArgumentType.word())
-                                    .executes { ctx ->
-                                        runRekey(
-                                            player = ctx.source.playerOrException,
-                                            strength = LongArgumentType.getLong(ctx, "strength"),
-                                            rawEncryptionUuid = StringArgumentType.getString(ctx, "encryptionUuid")
-                                        )
-                                    }
-                            )
-                    )
-            )
-            .then(
-                Commands.literal("unlock")
-                    .requires(::hasAdminPermission)
-                    .executes { ctx -> runUnlock(ctx.source.playerOrException) }
-            )
 
     fun buildAdminCipher(): LiteralArgumentBuilder<CommandSourceStack> =
         Commands.literal("cipher")
+            .requires(::hasAdminPermission)
             .then(
                 Commands.literal("key")
                     .then(
@@ -119,10 +67,59 @@ object SuitCipherSubcommand {
                             )
                     )
             )
+            .then(
+                Commands.literal("decrypt")
+                    .then(
+                        Commands.argument("power", LongArgumentType.longArg(1L, MAX_CIPHER_POWER_OR_STRENGTH))
+                            .executes { ctx ->
+                                runDecrypt(
+                                    player = ctx.source.playerOrException,
+                                    power = LongArgumentType.getLong(ctx, "power"),
+                                    codeId = "admin_decrypt"
+                                )
+                            }
+                            .then(
+                                Commands.argument("codeId", StringArgumentType.word())
+                                    .executes { ctx ->
+                                        runDecrypt(
+                                            player = ctx.source.playerOrException,
+                                            power = LongArgumentType.getLong(ctx, "power"),
+                                            codeId = StringArgumentType.getString(ctx, "codeId")
+                                        )
+                                    }
+                            )
+                    )
+            )
+            .then(
+                Commands.literal("rekey")
+                    .then(
+                        Commands.argument("strength", LongArgumentType.longArg(1L, MAX_CIPHER_POWER_OR_STRENGTH))
+                            .executes { ctx ->
+                                runRekey(
+                                    player = ctx.source.playerOrException,
+                                    strength = LongArgumentType.getLong(ctx, "strength"),
+                                    rawEncryptionUuid = null
+                                )
+                            }
+                            .then(
+                                Commands.argument("encryptionUuid", StringArgumentType.word())
+                                    .executes { ctx ->
+                                        runRekey(
+                                            player = ctx.source.playerOrException,
+                                            strength = LongArgumentType.getLong(ctx, "strength"),
+                                            rawEncryptionUuid = StringArgumentType.getString(ctx, "encryptionUuid")
+                                        )
+                                    }
+                            )
+                    )
+            )
+            .then(
+                Commands.literal("unlock")
+                    .executes { ctx -> runUnlock(ctx.source.playerOrException) }
+            )
 
     private fun hasAdminPermission(source: CommandSourceStack): Boolean =
-        source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
-            source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
+        prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(source)
 
     /**
      * Resolves the target suit stack: main hand first, then equipped chest slot.

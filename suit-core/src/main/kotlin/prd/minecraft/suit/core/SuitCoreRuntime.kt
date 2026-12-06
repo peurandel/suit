@@ -118,6 +118,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
 
     override fun onServerStoppingAfterDrain(server: MinecraftServer, context: SuitModuleContext) {
         CombatTagTracker.clearAll()
+        prd.minecraft.suit.core.command.OpsConfirmRegistry.clear()
         SuitAuthzEngine.snapshotCache.clearForTest()
     }
 
@@ -392,9 +393,11 @@ object SuitCoreRuntime {
         }
 
         CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
+            prd.minecraft.suit.core.command.SuitCommandRegistry.beginRegistration()
             for (module in registry.modulesInOrder()) {
                 module.onRegisterCommands(dispatcher, context)
             }
+            prd.minecraft.suit.core.command.SuitCommandRegistry.flushRoots(dispatcher, isProdMode)
         }
 
         ServerLifecycleEvents.SERVER_STARTING.register { server ->
