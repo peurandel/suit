@@ -154,7 +154,7 @@ class WorkbenchSessionAndDetachTest {
         )
         val actions4 = SuitCombatModeController.resolveAllActions(carrier4)
         assertEquals(9, actions4.size)
-        assertEquals(CombatHotbarAction.FireMuzzle, actions4[0])
+        assertEquals(CombatHotbarAction.FireMuzzle(0), actions4[0])
         assertEquals(CombatHotbarAction.ActivateTactical(1), actions4[1])
         assertEquals(CombatHotbarAction.ActivateTactical(2), actions4[2])
         assertEquals(CombatHotbarAction.ActivateTactical(3), actions4[3])
@@ -164,9 +164,13 @@ class WorkbenchSessionAndDetachTest {
         assertEquals(CombatHotbarAction.EmptySlot, actions4[7])
         assertEquals(CombatHotbarAction.UnequipOrDock, actions4[8])
 
-        // Maximum 6-tactical-slot core maps hotbar 1..6 cleanly, leaving slot 7 empty and slot 8 UnequipOrDock
-        val core6Tac = core4Tac.copy(partId = "core_tactical_hex", tacticalSlotCount = SuitSlotLimits.MAX_TACTICAL_SLOTS)
-        val tacticals6 = (1..6).map { i ->
+        // Maximum 8-slot active core maps hotbar 0..7 cleanly and keeps slot 8 fixed to UnequipOrDock
+        val core8Active = core4Tac.copy(
+            partId = "core_active_octo",
+            tacticalSlotCount = 7,
+            activeSlotCount = SuitSlotLimits.MAX_ACTIVE_SLOTS
+        )
+        val tacticals7 = (1..7).map { i ->
             SuitPartDefinition(
                 partId = "tac_custom_$i",
                 slot = SuitPartSlot.TACTICAL,
@@ -174,21 +178,21 @@ class WorkbenchSessionAndDetachTest {
                 behaviorKey = SuitWeaponController.BEHAVIOR_NANO_COATING
             )
         }
-        val assembled6 = SuitAssemblyComposer.composeFromDefinitions(
-            core = core6Tac,
+        val assembled8 = SuitAssemblyComposer.composeFromDefinitions(
+            core = core8Active,
             armor = SuitPartRegistry.findPart(SuitPartCatalog.ARMOR_STF_NANOMESH_ID)!!,
             propulsion = SuitPartRegistry.findPart(SuitPartCatalog.PROP_REAPER_IMPULSE_ID)!!,
             frame = SuitPartRegistry.findPart(SuitPartCatalog.FRAME_STANDARD_ID)!!,
             muzzle = SuitPartRegistry.findPart(SuitPartCatalog.MUZZLE_ETC_RAIL_ID)!!,
-            tacticals = tacticals6
+            tacticals = tacticals7
         )
-        val carrier6 = carrier4.copy(loadout = assembled6.loadout)
-        val actions6 = SuitCombatModeController.resolveAllActions(carrier6)
-        for (slot in 1..6) {
-            assertEquals(CombatHotbarAction.ActivateTactical(slot), actions6[slot])
+        val carrier8 = carrier4.copy(loadout = assembled8.loadout)
+        val actions8 = SuitCombatModeController.resolveAllActions(carrier8)
+        assertEquals(CombatHotbarAction.FireMuzzle(0), actions8[0])
+        for (slot in 1..7) {
+            assertEquals(CombatHotbarAction.ActivateTactical(slot), actions8[slot])
         }
-        assertEquals(CombatHotbarAction.EmptySlot, actions6[7], "Slot 7 must remain reserved/empty above MAX_TACTICAL_SLOTS=6")
-        assertEquals(CombatHotbarAction.UnequipOrDock, actions6[8])
+        assertEquals(CombatHotbarAction.UnequipOrDock, actions8[8])
     }
 
     @Test

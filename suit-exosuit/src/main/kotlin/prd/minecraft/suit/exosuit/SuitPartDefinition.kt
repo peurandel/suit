@@ -66,7 +66,11 @@ data class SuitPartDefinition(
     val tacticalSlotCount: Int = SuitSlotLimits.DEFAULT_TACTICAL_SLOTS,
     val softwareSlotCount: Int = SuitSlotLimits.DEFAULT_SOFTWARE_SLOTS,
     val usesNanoparticles: Boolean = false,
-    val tuningFeeCoins: Long? = null
+    val tuningFeeCoins: Long? = null,
+    // Role-based capacity attribution (ADR-022): CORE active slots, FRAME weapon hardpoints, ARMOR hardpoint modifier
+    val activeSlotCount: Int? = null,
+    val weaponHardpointCount: Int? = null,
+    val weaponHardpointModifier: Int = 0
 ) {
     init {
         require(partId.isNotBlank()) { "partId must not be blank" }
@@ -100,8 +104,35 @@ data class SuitPartDefinition(
         require(softwareSlotCount in 0..MAX_VARIABLE_SOFTWARE_SLOTS) {
             "softwareSlotCount must be in 0..$MAX_VARIABLE_SOFTWARE_SLOTS"
         }
+        activeSlotCount?.let {
+            require(it in 1..SuitSlotLimits.MAX_ACTIVE_SLOTS) {
+                "activeSlotCount must be in 1..${SuitSlotLimits.MAX_ACTIVE_SLOTS}"
+            }
+        }
+        weaponHardpointCount?.let {
+            require(it in 0..SuitSlotLimits.MAX_WEAPON_HARDPOINTS) {
+                "weaponHardpointCount must be in 0..${SuitSlotLimits.MAX_WEAPON_HARDPOINTS}"
+            }
+        }
+        require(weaponHardpointModifier in -SuitSlotLimits.MAX_WEAPON_HARDPOINTS..SuitSlotLimits.MAX_WEAPON_HARDPOINTS) {
+            "weaponHardpointModifier must be in -${SuitSlotLimits.MAX_WEAPON_HARDPOINTS}..${SuitSlotLimits.MAX_WEAPON_HARDPOINTS}"
+        }
         tuningFeeCoins?.let { require(it >= 0L) { "tuningFeeCoins must be non-negative" } }
     }
+
+    /**
+     * Effective unified active hotbar slot count (`1..8`).
+     * Legacy cores without explicit `active_slot_count` transparently derive `tacticalSlotCount + 1`
+     * (preserving 1 muzzle + N tactical slots for vintage items, `INV-SPEC-IMMUTABLE`).
+     */
+    fun effectiveActiveSlotCount(): Int =
+        (activeSlotCount ?: (tacticalSlotCount + 1)).coerceIn(1, SuitSlotLimits.MAX_ACTIVE_SLOTS)
+
+    /**
+     * Effective base weapon hardpoints for a FRAME part (defaults to 1 for vintage frames).
+     */
+    fun effectiveWeaponHardpointCount(): Int =
+        (weaponHardpointCount ?: SuitSlotLimits.DEFAULT_WEAPON_HARDPOINTS).coerceIn(0, SuitSlotLimits.MAX_WEAPON_HARDPOINTS)
 
     fun toSpecJson(): String = GSON.toJson(toSpecJsonObject())
 
@@ -137,9 +168,16 @@ data class SuitPartDefinition(
             addProperty("mutability_policy", mutabilityPolicy.name)
             add("armor_constraint", armorConstraint.toJsonObject())
             addProperty("tactical_slot_count", tacticalSlotCount)
+            activeSlotCount?.let { addProperty("active_slot_count", it) }
             addProperty("software_slot_count", softwareSlotCount)
             addProperty("uses_nanoparticles", usesNanoparticles)
             tuningFeeCoins?.let { addProperty("tuning_fee_coins", it) }
+        }
+        if (slot == SuitPartSlot.FRAME && weaponHardpointCount != null) {
+            addProperty("weapon_hardpoint_count", weaponHardpointCount)
+        }
+        if (slot == SuitPartSlot.ARMOR && weaponHardpointModifier != 0) {
+            addProperty("weapon_hardpoint_modifier", weaponHardpointModifier)
         }
     }
 
@@ -283,7 +321,10 @@ data class SuitPartDefinition(
                 tacticalSlotCount = intOr("tactical_slot_count", SuitSlotLimits.DEFAULT_TACTICAL_SLOTS),
                 softwareSlotCount = intOr("software_slot_count", SuitSlotLimits.DEFAULT_SOFTWARE_SLOTS),
                 usesNanoparticles = boolOr("uses_nanoparticles", false),
-                tuningFeeCoins = spec.get("tuning_fee_coins")?.takeIf { !it.isJsonNull }?.asLong
+                tuningFeeCoins = spec.get("tuning_fee_coins")?.takeIf { !it.isJsonNull }?.asLong,
+                activeSlotCount = spec.get("active_slot_count")?.takeIf { !it.isJsonNull }?.asInt,
+                weaponHardpointCount = spec.get("weapon_hardpoint_count")?.takeIf { !it.isJsonNull }?.asInt,
+                weaponHardpointModifier = intOr("weapon_hardpoint_modifier", 0)
             )
         }
     }

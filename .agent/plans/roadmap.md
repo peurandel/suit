@@ -68,6 +68,7 @@
   - `Phase G3`: `:suit-mothership` 공공 국고(`mothership V3` `mothership_treasury`) + `:suit-news-quest` 3대 캠페인 퀘스트(`news_quest V3`: `GLOBAL_COOP`·`COMPETITIVE_RANKED`·`PHASED_CAMPAIGN`) + `:suit-ops` 3계층 이벤트 스케줄러 연동 (`INV-EVT-001`)
   - `Phase G4`: 신규 `:suit-discord` 독립 JAR(`discord V1`) — 무의존 Java 25 `HttpClient` REST + PostgreSQL `discord_outbox` + OTP 1:1 계정 연동 + Zanzibar 역할 동기화 + 예약 이벤트/피드 + `MC UUID + Zookie` 이중 검증 운영 Slash 커맨드 (`INV-DSC-001`)
   - `Phase G5`: 14개 프로덕션 JAR 아키텍처·전 14도메인 29-마이그레이션 UP/DOWN/RE-UP 롤백·동시성·GameTest(`14/14`) 검증 완료 (`JUnit 318/318`, [zanzibar_ops_events_discord_spec.md](../specs/zanzibar_ops_events_discord_spec.md) · [zanzibar_ops_events_discord_plan.md](zanzibar_ops_events_discord_plan.md))
+- [x] **GUI v2 & 무기고 로드아웃 재설계 (`feature/gui-redesign`, `ADR-022`)**: `:suit-core` `SuitInputGui`(표지판) + `:suit-economy` 하이픽셀형 `BazaarMarketGui` v2 + `:suit-exosuit` `exosuit V5`(슬롯/하드포인트 확장 + 개인 청사진 18칸)·통합 핫바 1~8(0무장 허용·동일 `MUZZLE` 중복/쿨다운 공유)·세션 공유 3화면(`SuitArmoryGui`·`ArmorySoftwareGui`·`ArmoryBlueprintGui`)·물리 종이/`SLB1:` 완료 (`75개 스위트 333/333`, `GameTest 14/14`, `30 마이그레이션 UP/DOWN/RE-UP`, [gui_redesign_plan.md](gui_redesign_plan.md))
 - [ ] **`M5-4` Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 `:suit-zone` 20종 Mixin 중 Fabric API 이벤트로 대체 가능한 지점을 선별 치환해 포팅 표면적을 줄이고 단일 일괄 업그레이드 수행, M2의 Headless GameTest 27종+ Mixin 회귀 스위트로 주입 지점 전수 검증
 
 ---

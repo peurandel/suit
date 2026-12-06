@@ -629,6 +629,7 @@ class ModularJarArchitectureIntegrationTest {
         // Reverse-version rollback resource paths per module (including storage V3 and news_quest V2)
         val rollbackResourcesByModule = mapOf(
             "suit-exosuit" to listOf(
+                "db/rollback/exosuit/V5__rollback_loadout_blueprints_and_expand_slots.sql",
                 "db/rollback/exosuit/V4__rollback_phase3a2_nanoparticles_docks_and_utilities.sql",
                 "db/rollback/exosuit/V3__rollback_harden_armory_integrity_and_deliveries.sql",
                 "db/rollback/exosuit/V2__rollback_suit_cores_and_armory.sql",
@@ -686,7 +687,7 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/core/V1__rollback_core_users_and_parameters.sql"
             )
         )
-        assertEquals(29, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 29 rollback SQL scripts across 14 modules")
+        assertEquals(30, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 30 rollback SQL scripts across 14 modules")
 
         fun countAppliedMigrations(): Int {
             var total = 0
@@ -704,13 +705,13 @@ class ModularJarArchitectureIntegrationTest {
             return total
         }
 
-        // 1. UP: Run all 24 migrations across all 12 modules
+        // 1. UP: Run all 30 migrations across all 14 modules
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all12Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(29, countAppliedMigrations(), "All 29 migrations across 14 modules must apply cleanly on UP")
+        assertEquals(30, countAppliedMigrations(), "All 30 migrations across 14 modules must apply cleanly on UP")
 
-        // 2. DOWN: Execute all 24 rollback scripts in reverse module dependency & reverse version order
+        // 2. DOWN: Execute all 30 rollback scripts in reverse module dependency & reverse version order
         val cl = this::class.java.classLoader
         DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
             conn.autoCommit = false
@@ -744,15 +745,15 @@ class ModularJarArchitectureIntegrationTest {
                 ps.setString(1, schema)
                 ps.executeQuery().use { rs ->
                     assertTrue(rs.next())
-                    assertEquals(0, rs.getInt(1), "All tables must be removed after 24-script DOWN rollback")
+                    assertEquals(0, rs.getInt(1), "All tables must be removed after 30-script DOWN rollback")
                 }
             }
         }
 
-        // 3. RE-UP: Re-apply all 29 migrations on the rolled-back schema
+        // 3. RE-UP: Re-apply all 30 migrations on the rolled-back schema
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all12Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(29, countAppliedMigrations(), "All 29 migrations across 14 modules must re-apply cleanly on RE-UP")
+        assertEquals(30, countAppliedMigrations(), "All 30 migrations across 14 modules must re-apply cleanly on RE-UP")
     }
 }

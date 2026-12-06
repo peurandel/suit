@@ -44,13 +44,34 @@ class ArmoryWorkbenchSession(
 
     fun partStack(slot: SuitPartSlot): ItemStack = escrow.partStack(slot)
 
+    fun activeSlotStack(index: Int): ItemStack = escrow.activeSlotStack(index)
+
+    fun activeSlotEntry(index: Int): EscrowedSlot? = escrow.activeSlotEntry(index)
+
     fun tacticalStack(index: Int): ItemStack = escrow.tacticalStack(index)
 
     fun softwareStack(index: Int): ItemStack = escrow.softwareStack(index)
 
+    fun activeCapacity(): Int = escrow.activeCapacity()
+
+    fun maxWeaponCapacity(): Int = escrow.maxWeaponCapacity()
+
+    fun equippedWeaponCount(): Int = escrow.equippedWeaponCount()
+
     fun tacticalCapacity(): Int = escrow.tacticalCapacity()
 
     fun softwareCapacity(): Int = escrow.softwareCapacity()
+
+    fun softwareInstalledCount(): Int = escrow.softwareSlots.size
+
+    fun installedSoftwareDefinitions(): List<SuitPartDefinition> =
+        escrow.softwareSlots.entries.sortedBy { it.key }.mapNotNull { (_, slot) ->
+            slot.partDef ?: SuitPartItem.readPartDefinition(slot.stack)
+        }
+
+    fun beginSubGuiSwitch() = escrow.beginSubGuiSwitch()
+
+    fun finishSubGuiSwitch() = escrow.finishSubGuiSwitch()
 
     fun insertPrimary(rawStack: ItemStack, heldKeyUuids: Set<UUID> = emptySet()): WorkbenchInsertResult =
         inventory.insertPrimary(rawStack, heldKeyUuids)
@@ -61,8 +82,8 @@ class ArmoryWorkbenchSession(
     fun insertExistingCarrierData(carrier: SuitCarrierData, heldKeyUuids: Set<UUID> = emptySet()): WorkbenchInsertResult =
         inventory.insertExistingCarrierData(carrier, heldKeyUuids)
 
-    fun insertPartDefinition(def: SuitPartDefinition): WorkbenchInsertResult =
-        inventory.insertPartDefinition(def)
+    fun insertPartDefinition(def: SuitPartDefinition, preferredActiveSlot: Int? = null): WorkbenchInsertResult =
+        inventory.insertPartDefinition(def, preferredActiveSlot)
 
     fun removePrimary(): List<ItemStack> = inventory.removePrimary()
 
@@ -74,13 +95,20 @@ class ArmoryWorkbenchSession(
 
     fun removeArmorPiece(slot: EquipmentSlot): ItemStack = inventory.removeArmorPiece(slot)
 
-    fun insertFunctionalPart(rawStack: ItemStack): WorkbenchInsertResult =
-        inventory.insertFunctionalPart(rawStack)
+    fun insertFunctionalPart(rawStack: ItemStack, preferredActiveSlot: Int? = null): WorkbenchInsertResult =
+        inventory.insertFunctionalPart(rawStack, preferredActiveSlot)
 
     fun peekPlayerRemovableFunctionalPart(slot: SuitPartSlot): ItemStack? =
         inventory.peekPlayerRemovableFunctionalPart(slot)
 
     fun removeFunctionalPart(slot: SuitPartSlot): ItemStack = inventory.removeFunctionalPart(slot)
+
+    fun peekPlayerRemovableActiveSlot(index: Int): ItemStack? =
+        inventory.peekPlayerRemovableActiveSlot(index)
+
+    fun removeActiveSlot(index: Int): ItemStack = inventory.removeActiveSlot(index)
+
+    fun swapActiveSlots(fromIdx: Int, toIdx: Int): Boolean = inventory.swapActiveSlots(fromIdx, toIdx)
 
     fun peekPlayerRemovableTactical(index: Int): ItemStack? =
         inventory.peekPlayerRemovableTactical(index)
@@ -98,6 +126,14 @@ class ArmoryWorkbenchSession(
     fun applyPresetFromInventory(preset: SuitArmoryPreset, playerInventory: Inventory): PresetAutoPlaceReport =
         inventory.applyPresetFromInventory(preset, playerInventory)
 
+    fun applyBlueprintPayloadFromInventory(
+        payload: SuitLoadoutBlueprintPayload,
+        playerInventory: Inventory
+    ): PresetAutoPlaceReport = inventory.applyBlueprintPayloadFromInventory(payload, playerInventory)
+
+    fun exportCurrentBlueprintPayload(name: String): SuitLoadoutBlueprintPayload =
+        inventory.exportCurrentBlueprintPayload(name)
+
     fun hasPartLoaded(partId: String): Boolean = inventory.hasPartLoaded(partId)
 
     fun buildCommitPlan(defaultTuningFeeCoins: Long, commitId: UUID = UUID.randomUUID()): Result<WorkbenchCommitPlan> =
@@ -107,7 +143,8 @@ class ArmoryWorkbenchSession(
 
     fun onGuiRemoved(): List<ItemStack> = escrow.onGuiRemoved()
 
-    fun onGuiRemovedDetailed(): EscrowDrainResult = escrow.onGuiRemovedDetailed()
+    fun onGuiRemovedDetailed(forceSettle: Boolean = false): EscrowDrainResult =
+        escrow.onGuiRemovedDetailed(forceSettle)
 
     fun markCommitted() = escrow.confirmCommitted()
 
