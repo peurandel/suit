@@ -53,13 +53,13 @@ import java.util.UUID
 
 /**
  * Verifies INV-MOD-003 / INV-CNC-002 global lock DAG (`users FOR NO KEY UPDATE` -> `guilds` -> `zones` -> module tables)
- * across ALL 12 standalone modules contending concurrently on the same shared `users` row without PostgreSQL 40P01 deadlocks
- * (`AUD-40`, `AUD-44`, `AUD-48`).
+ * across ALL 12 balance/user-contending services in the 14-module stack concurrently on the same shared `users` row
+ * without PostgreSQL 40P01 deadlocks (`AUD-40`, `AUD-44`, `AUD-48`).
  */
 class CrossModuleUserLockDeadlockPostgresIntegrationTest {
 
     @Test
-    fun `real 12-module cross-service contention on shared users row produces zero 40P01 deadlocks and conserves balance`() = runBlocking {
+    fun `real cross-module contention across 12 services on shared users row produces zero 40P01 deadlocks and conserves balance`() = runBlocking {
         val allSpecs = listOf(
             CoreModuleBootstrap.MIGRATION_SPEC,
             SocialModule.MIGRATION_SPEC,
@@ -348,7 +348,7 @@ class CrossModuleUserLockDeadlockPostgresIntegrationTest {
                 assertEquals(
                     initialBalance - netDelta,
                     actualRemaining,
-                    "Cross-module balance conservation violated under 12-module shared users contention"
+                    "Cross-module balance conservation violated under 12-service contention"
                 )
             }
         } finally {

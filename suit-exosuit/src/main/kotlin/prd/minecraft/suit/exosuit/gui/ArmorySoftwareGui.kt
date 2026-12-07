@@ -52,11 +52,16 @@ class ArmorySoftwareGui internal constructor(
         }
     }
 
-    override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean {
+    override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean = false
+
+    override fun click(index: Int, type: ClickType, action: ContainerInput): Boolean {
+        if (!isOpen) return false
+        val access = SuitArmoryGui.evaluateClickAccessAndCloseIfDenied(this, viewer, stationPos, stationLevelKey) ?: return false
         if (!session.escrow.isEditable) return false
-        if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return false
+        if (!SuitArmoryGui.isAllowedClickAction(action)) return false
+        if (index < 0) return false
         if (index >= 54) {
-            if (prd.minecraft.suit.core.gui.SuitGuiApi.isWithdrawOnlySession(viewer.uuid)) {
+            if (!SuitArmoryGui.canDepositUnderAccess(access)) {
                 viewer.sendOverlayMessage(
                     Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
                 )
@@ -86,7 +91,7 @@ class ArmorySoftwareGui internal constructor(
             }
             return false
         }
-        return super.onAnyClick(index, type, action)
+        return super.click(index, type, action)
     }
 
     override fun onManualClose() {
@@ -150,7 +155,7 @@ class ArmorySoftwareGui internal constructor(
                 }
                 builder.setCallback(Runnable {
                     SuitArmoryGui.executeSingleSlotRetrieval(
-                        isEditable = session.escrow.isEditable,
+                        isEditable = isOpen && session.escrow.isEditable,
                         peek = { session.peekPlayerRemovableSoftware(i) },
                         canFit = { s -> InventoryDelivery.canFitAll(viewer.inventory, s, s.count) },
                         remove = { session.removeSoftware(i).takeIf { !it.isEmpty } },
@@ -181,7 +186,11 @@ class ArmorySoftwareGui internal constructor(
             GuiElementBuilder(Items.ARROW)
                 .setName(Component.literal("무기고 메인으로 돌아가기").withStyle(ChatFormatting.YELLOW))
                 .addLoreLine(Component.literal("에스크로 세션을 유지한 채 메인 창으로 복귀합니다.").withStyle(ChatFormatting.GRAY))
-                .setCallback(Runnable { SuitArmoryGui.reopenMain(this) })
+                .setCallback(Runnable {
+                    if (isOpen && session.escrow.isEditable) {
+                        SuitArmoryGui.reopenMain(this)
+                    }
+                })
                 .build()
         )
 

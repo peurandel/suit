@@ -55,6 +55,11 @@ class OpsSanctionService(
                 "${type.track.name} 트랙 제재(${type.name})를 집행할 권한이 없습니다 (INV-OPS-001)."
             )
         }
+        if (!bypassAuthCheckForConsole && type == SanctionType.SYSTEM_BAN && duration == null) {
+            if (issuerUuid == null || !SuitAuthzEngine.check(AuthzSubject.user(issuerUuid), "server", "global", "staff_admin")) {
+                return OpsActionResult.fail("영구 SYSTEM_BAN은 staff_admin 이상만 발급할 수 있습니다 (INV-OPS-001).")
+            }
+        }
         if (issuerUuid != null && issuerUuid == targetUuid && !bypassAuthCheckForConsole) {
             return OpsActionResult.fail("자기 자신에게 제재를 부과할 수 없습니다.")
         }

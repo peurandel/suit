@@ -62,9 +62,9 @@ RESTORE_WAL="$(printf '%s' "${PITR_META}" | cut -d'|' -f2)"
 CURRENT_WAL_LSN="$(printf '%s' "${PITR_META}" | cut -d'|' -f3)"
 DB_NOW_UTC="$(printf '%s' "${PITR_META}" | cut -d'|' -f4)"
 
-echo "[4/6] Archiving Minecraft world snapshot atomically..."
+echo "[4/6] Archiving Minecraft world snapshot atomically (excluding live Ledger SQLite files)..."
 docker compose -f "${COMPOSE_FILE}" exec -T minecraft \
-  tar -czf - -C /data world > "${TARGET_DIR}/world.tar.gz.tmp"
+  tar --exclude='world/ledger.sqlite*' -czf - -C /data world > "${TARGET_DIR}/world.tar.gz.tmp"
 mv "${TARGET_DIR}/world.tar.gz.tmp" "${TARGET_DIR}/world.tar.gz"
 
 restore_world_saving

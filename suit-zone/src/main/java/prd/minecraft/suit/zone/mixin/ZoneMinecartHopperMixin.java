@@ -12,7 +12,7 @@ import prd.minecraft.suit.zone.world.ZoneBoundaryGuard;
  * `HopperBlockEntity.suckInItems` cannot fall through to `MinecartHopper`'s unguarded inflated ground-item
  * suction loop across protected zone or exclusive-lease boundaries.
  */
-@Mixin(MinecartHopper.class)
+@Mixin(value = MinecartHopper.class, priority = 500)
 public abstract class ZoneMinecartHopperMixin {
     @Inject(method = "suckInItems", at = @At("HEAD"), cancellable = true)
     private void suitBlockZoneMinecartHopperSuck(CallbackInfoReturnable<Boolean> cir) {

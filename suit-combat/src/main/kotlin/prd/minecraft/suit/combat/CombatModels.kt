@@ -1,7 +1,9 @@
 package prd.minecraft.suit.combat
 
+import prd.minecraft.suit.thread.ServerSessionGuard
 import prd.minecraft.suit.zone.ZoneShieldDamageKind
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.sqrt
 
 enum class FireMode {
@@ -597,6 +599,10 @@ class ThrottledRecoilAggregator(
         return out
     }
 
+    fun isEmpty(): Boolean = buckets.isEmpty()
+
+    fun hasEntry(playerUuid: UUID): Boolean = buckets.containsKey(playerUuid)
+
     fun clear(playerUuid: UUID) {
         buckets.remove(playerUuid)
     }
@@ -642,11 +648,13 @@ object CombatDamageContext {
         }
     }
 
-    private val frameStack: ThreadLocal<ArrayDeque<ScopeFrame>> = ThreadLocal.withInitial { ArrayDeque() }
+    private val frameStack: ThreadLocal<ArrayDeque<ScopeFrame>?> = ThreadLocal()
+    private val activeFrames = AtomicInteger(0)
 
     @JvmStatic
     fun isBallisticDamageActive(): Boolean {
-        val top = frameStack.get().lastOrNull() ?: return false
+        if (activeFrames.get() == 0) return false
+        val top = frameStack.get()?.lastOrNull() ?: return false
         return !top.consumed
     }
 
@@ -656,7 +664,8 @@ object CombatDamageContext {
      */
     @JvmStatic
     fun trackNestedHurtHead(entity: Any) {
-        val stack = frameStack.get()
+        if (activeFrames.get() == 0) return
+        val stack = frameStack.get() ?: return
         if (stack.isEmpty()) return
         for (i in stack.lastIndex downTo 0) {
             val frame = stack[i]
@@ -674,7 +683,8 @@ object CombatDamageContext {
      */
     @JvmStatic
     fun tryBeginBypassForEntity(entity: Any, restoreAction: Runnable): Boolean {
-        val top = frameStack.get().lastOrNull() ?: return false
+        if (activeFrames.get() == 0) return false
+        val top = frameStack.get()?.lastOrNull() ?: return false
         if (top.consumed) return false
         if (top.target != null && top.target !== entity) return false
         top.consumed = true
@@ -685,7 +695,8 @@ object CombatDamageContext {
 
     @JvmStatic
     fun finishBypassForEntity(entity: Any) {
-        val stack = frameStack.get()
+        if (activeFrames.get() == 0) return
+        val stack = frameStack.get() ?: return
         if (stack.isEmpty()) return
         for (i in stack.lastIndex downTo 0) {
             val frame = stack[i]
@@ -713,8 +724,16 @@ object CombatDamageContext {
 
     @PublishedApi
     internal fun enter(target: Any? = null): ScopeFrame {
+        val boundServerThread = ServerSessionGuard.boundServerThreadOrNull()
+        if (boundServerThread != null && boundServerThread !== Thread.currentThread()) {
+            throw IllegalStateException(
+                "INV-THR-002 violation: CombatDamageContext.enter must execute on the Minecraft server thread"
+            )
+        }
         val frame = ScopeFrame(target)
-        frameStack.get().addLast(frame)
+        val stack = frameStack.get() ?: ArrayDeque<ScopeFrame>(2).also { frameStack.set(it) }
+        stack.addLast(frame)
+        activeFrames.incrementAndGet()
         return frame
     }
 
@@ -724,12 +743,20 @@ object CombatDamageContext {
             frame.restoreOnce()
         } finally {
             val stack = frameStack.get()
-            if (stack.lastOrNull() === frame) {
-                stack.removeLast()
+            val removed = if (stack != null) {
+                if (stack.lastOrNull() === frame) {
+                    stack.removeLast()
+                    true
+                } else {
+                    stack.remove(frame)
+                }
             } else {
-                stack.remove(frame)
+                false
             }
-            if (stack.isEmpty()) {
+            if (removed) {
+                activeFrames.updateAndGet { cur -> if (cur > 0) cur - 1 else 0 }
+            }
+            if (stack != null && stack.isEmpty()) {
                 frameStack.remove()
             }
         }

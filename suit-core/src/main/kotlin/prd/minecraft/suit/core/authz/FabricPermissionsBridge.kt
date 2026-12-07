@@ -5,6 +5,7 @@ import me.lucko.fabric.api.permissions.v0.PermissionCheckEvent
 import net.fabricmc.fabric.api.util.TriState
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.server.level.ServerPlayer
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -15,6 +16,36 @@ import java.util.concurrent.atomic.AtomicBoolean
 object FabricPermissionsBridge {
     private val registered = AtomicBoolean(false)
 
+    val PRIVILEGED_ROOTS: Set<String> = setOf(
+        "suit.ops",
+        "suit.owner",
+        "suit.dev",
+        "spark",
+        "ledger",
+        "chunky",
+        "chunkyborder",
+        "servercore",
+        "bluemap",
+        "grim",
+        "styledchat",
+        "styledplayerlist",
+        "voicechat.admin"
+    )
+
+    internal fun isPrivilegedPermission(permission: String): Boolean {
+        val perm = permission.trim().lowercase()
+        return PRIVILEGED_ROOTS.any { root -> perm == root || perm.startsWith("$root.") }
+    }
+
+    internal fun evaluatePlayerPermission(uuid: UUID, permission: String): TriState {
+        val perm = permission.trim().lowercase()
+        return when (SuitAuthzEngine.evaluateCommand(uuid, perm)) {
+            CommandAuthzDecision.ALLOW -> TriState.TRUE
+            CommandAuthzDecision.DENY -> TriState.FALSE
+            CommandAuthzDecision.UNSET -> if (isPrivilegedPermission(perm)) TriState.FALSE else TriState.DEFAULT
+        }
+    }
+
     fun register() {
         if (!registered.compareAndSet(false, true)) return
 
@@ -23,8 +54,7 @@ object FabricPermissionsBridge {
         }
 
         OfflinePermissionCheckEvent.EVENT.register { uuid, permission ->
-            val allowed = SuitAuthzEngine.checkCommand(uuid, permission)
-            CompletableFuture.completedFuture(if (allowed) TriState.TRUE else TriState.DEFAULT)
+            CompletableFuture.completedFuture(evaluatePlayerPermission(uuid, permission))
         }
     }
 
@@ -34,10 +64,6 @@ object FabricPermissionsBridge {
             is CommandSourceStack -> source.player
             else -> null
         } ?: return TriState.DEFAULT
-        return if (SuitAuthzEngine.checkCommand(player.uuid, permission)) {
-            TriState.TRUE
-        } else {
-            TriState.DEFAULT
-        }
+        return evaluatePlayerPermission(player.uuid, permission)
     }
 }

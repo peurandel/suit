@@ -112,7 +112,8 @@ class CombatResolutionPipeline(
         iffPassthrough: Boolean = true,
         hitscanMaxRangeMeters: Double = 160.0,
         explosionBlocksProvider: ((center: Vec3d, radius: Double) -> List<VirtualProjectileEngine.BlockObstacle>)? = null,
-        onEraConsumed: ((targetId: UUID, dir: EraDirection) -> Unit)? = null
+        onEraConsumed: ((targetId: UUID, dir: EraDirection) -> Unit)? = null,
+        isOccluded: ((Vec3d, Vec3d) -> Boolean)? = null
     ): ResolutionResult {
         val rewoundTargets = if (shooterLatencyMs > 0L) {
             targets.map { target ->
@@ -415,13 +416,18 @@ class CombatResolutionPipeline(
         if (det != null && det.t < shieldCutoffT && !shieldAbsorbedOnce && !detonationSuppressed) {
             resolvedExplosionCenter = det.center
             feelAdapter.onExplosion(projectile.shooterUuid, det.center, det.radius)
-            val expBlocks = explosionBlocksProvider?.invoke(det.center, det.radius) ?: blocks
+            val expBlocks = if (isOccluded == null) {
+                explosionBlocksProvider?.invoke(det.center, det.radius) ?: blocks
+            } else {
+                emptyList()
+            }
             val splashHits = VirtualProjectileEngine.computeExplosionImpacts(
                 center = det.center,
                 radius = det.radius,
                 baseExplosionDamage = det.baseExplosionDamage,
                 targets = rewoundTargets,
-                blocks = expBlocks
+                blocks = expBlocks,
+                isOccluded = isOccluded
             )
             for (splash in splashHits) {
                 val t = splash.target

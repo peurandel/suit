@@ -14,6 +14,7 @@ import org.spongepowered.asm.mixin.injection.At
 import org.spongepowered.asm.mixin.injection.Inject
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable
+import prd.minecraft.suit.core.world.DimensionKeyCache
 import prd.minecraft.suit.zone.world.SuitProjectileOriginDuck
 import prd.minecraft.suit.zone.world.ZoneBoundaryGuard
 
@@ -57,7 +58,7 @@ abstract class ZoneProjectileMixin : SuitProjectileOriginDuck {
             suitRecordedOriginX = self.x
             suitRecordedOriginY = self.y
             suitRecordedOriginZ = self.z
-            suitRecordedOriginDim = self.level().dimension().identifier().toString()
+            suitRecordedOriginDim = DimensionKeyCache.dimensionId(self.level())
             suitOriginRecorded = true
         }
     }

@@ -66,14 +66,14 @@ object SocialCommand {
                                 val targetUuid = target.uuid
                                 val server = ctx.source.server
                                 runAsyncSocial(actor, onSuccessServer = {
-                                    ServerSessionGuard.runOnValidatedPlayer(server, targetUuid, target) { liveTarget ->
+                                    if (ServerSessionGuard.isSameActiveSession(ServerSessionGuard.minecraftRuntime(server), targetUuid, target)) {
                                         val acceptBtn = Component.literal("[수락]")
                                             .withStyle { s ->
                                                 s.withColor(ChatFormatting.GREEN)
                                                     .withBold(true)
                                                     .withClickEvent(net.minecraft.network.chat.ClickEvent.RunCommand("/guild accept $guildId"))
                                             }
-                                        liveTarget.sendSystemMessage(
+                                        target.sendSystemMessage(
                                             Component.literal("[Guild] ${actorName}님이 길드에 초대했습니다. ")
                                                 .withStyle(ChatFormatting.AQUA)
                                                 .append(acceptBtn)
@@ -338,7 +338,7 @@ object SocialCommand {
             try {
                 val res = block(SocialRuntime.createService(handle), uuid)
                 if (res.success && onSuccessServer != null) {
-                    onSuccessServer()
+                    server.execute { onSuccessServer() }
                 }
                 ServerSessionGuard.runOnValidatedPlayer(server, uuid, player) { live ->
                     live.sendSystemMessage(

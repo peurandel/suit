@@ -42,6 +42,7 @@ object DiscordModule {
 object DiscordRuntime {
     private val logger = LoggerFactory.getLogger(DiscordRuntime::class.java)
     private val outboxJob = AtomicReference<Job?>(null)
+    private val restClientRef = AtomicReference<DiscordRestClient?>(null)
 
     fun startIfTokenConfigured(
         botToken: String? = System.getenv("SUIT_DISCORD_BOT_TOKEN")
@@ -51,7 +52,8 @@ object DiscordRuntime {
             return false
         }
         val handle = DatabaseManager.handleOrNull() ?: return false
-        val worker = DiscordOutboxWorker(handle, DiscordRestClient(token))
+        val client = DiscordRestClient(token)
+        val worker = DiscordOutboxWorker(handle, client)
         val job = SuitCoreRuntime.ioScope.launch {
             var cycle = 0
             while (isActive && !SuitCoreRuntime.isShuttingDown) {
@@ -70,15 +72,28 @@ object DiscordRuntime {
             }
         }
         outboxJob.getAndSet(job)?.cancel()
+        closeClientAsync(restClientRef.getAndSet(client))
         return true
     }
 
     fun stop() {
         outboxJob.getAndSet(null)?.cancel()
+        closeClientAsync(restClientRef.getAndSet(null))
+    }
+
+    private fun closeClientAsync(client: DiscordRestClient?) {
+        if (client == null) return
+        client.shutdownNow()
+        Thread({ runCatching { client.close() } }, "suit-discord-http-close")
+            .apply { isDaemon = true }
+            .start()
     }
 }
 
 object DiscordCommand {
+    private val logger = LoggerFactory.getLogger(DiscordCommand::class.java)
+    internal val cooldown = prd.minecraft.suit.core.command.CommandCooldownThrottle(1_000L)
+
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         dispatcher.register(
             Commands.literal("discord")
@@ -97,55 +112,91 @@ object DiscordCommand {
         )
     }
 
-    private fun executeLink(source: CommandSourceStack): Int {
+    private fun acquirePlayerAndDb(source: CommandSourceStack): Pair<net.minecraft.server.level.ServerPlayer, prd.minecraft.suit.database.DatabaseHandle>? {
         val player = source.player ?: run {
-            source.sendFailure(Component.literal("[Discord] 플레이어만 연동 코드를 발급할 수 있습니다."))
-            return 0
+            source.sendFailure(Component.literal("[Discord] 플레이어만 사용할 수 있습니다."))
+            return null
+        }
+        val wait = cooldown.tryAcquire(player.uuid)
+        if (wait > 0L) {
+            source.sendFailure(Component.literal("[Discord] 잠시 후 다시 시도하세요. (${(wait + 999L) / 1000L}초 대기)"))
+            return null
         }
         val handle = DatabaseManager.handleOrNull() ?: run {
             source.sendFailure(Component.literal("[Discord] DB가 초기화되지 않았습니다."))
-            return 0
+            return null
         }
+        return player to handle
+    }
+
+    private fun executeLink(source: CommandSourceStack): Int {
+        val (player, handle) = acquirePlayerAndDb(source) ?: return 0
+        val playerUuid = player.uuid
+        val server = source.server
         SuitCoreRuntime.ioScope.launch {
             try {
-                val res = DiscordAccountLinkService(handle).issueOtpChallenge(player.uuid)
-                source.server.execute {
-                    if (res.success) {
-                        source.sendSuccess({ Component.literal("[Discord] ${res.message}").withStyle(ChatFormatting.AQUA) }, false)
-                    } else {
-                        source.sendFailure(Component.literal("[Discord] ${res.message}"))
-                    }
+                val res = DiscordAccountLinkService(handle).issueOtpChallenge(playerUuid)
+                prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { livePlayer ->
+                    livePlayer.sendSystemMessage(
+                        Component.literal("[Discord] ${res.message}")
+                            .withStyle(if (res.success) ChatFormatting.AQUA else ChatFormatting.RED)
+                    )
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
-                source.server.execute { source.sendFailure(Component.literal("[Discord] 오류: ${ex.message}")) }
+                logger.error("Failed to issue Discord link OTP for {}", playerUuid, ex)
+                prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { livePlayer ->
+                    livePlayer.sendSystemMessage(Component.literal("[Discord] 연동 코드 발급 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
+                }
             }
         }
         return 1
     }
 
     private fun executeStatus(source: CommandSourceStack): Int {
-        val player = source.player ?: return 0
-        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val (player, handle) = acquirePlayerAndDb(source) ?: return 0
+        val playerUuid = player.uuid
+        val server = source.server
         SuitCoreRuntime.ioScope.launch {
-            val linked = DiscordAccountLinkService(handle).findDiscordIdByMinecraftUuid(player.uuid)
-            source.server.execute {
-                val msg = if (linked != null) "[Discord] 연동된 Discord ID: $linked" else "[Discord] 연동된 계정이 없습니다 (/discord link)."
-                source.sendSuccess({ Component.literal(msg).withStyle(ChatFormatting.YELLOW) }, false)
+            try {
+                val linked = DiscordAccountLinkService(handle).findDiscordIdByMinecraftUuid(playerUuid)
+                prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { livePlayer ->
+                    val msg = if (linked != null) "[Discord] 연동된 Discord ID: $linked" else "[Discord] 연동된 계정이 없습니다 (/discord link)."
+                    livePlayer.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.YELLOW))
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to query Discord link status for {}", playerUuid, ex)
+                prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { livePlayer ->
+                    livePlayer.sendSystemMessage(Component.literal("[Discord] 연동 상태 조회 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
+                }
             }
         }
         return 1
     }
 
     private fun executeUnlink(source: CommandSourceStack): Int {
-        val player = source.player ?: return 0
-        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val (player, handle) = acquirePlayerAndDb(source) ?: return 0
+        val playerUuid = player.uuid
+        val server = source.server
         SuitCoreRuntime.ioScope.launch {
-            val (ok, msg) = DiscordAccountLinkService(handle).unlinkAccount(player.uuid)
-            source.server.execute {
-                if (ok) source.sendSuccess({ Component.literal("[Discord] $msg").withStyle(ChatFormatting.YELLOW) }, false)
-                else source.sendFailure(Component.literal("[Discord] $msg"))
+            try {
+                val (ok, msg) = DiscordAccountLinkService(handle).unlinkAccount(playerUuid)
+                prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { livePlayer ->
+                    livePlayer.sendSystemMessage(
+                        Component.literal("[Discord] $msg")
+                            .withStyle(if (ok) ChatFormatting.YELLOW else ChatFormatting.RED)
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to unlink Discord account for {}", playerUuid, ex)
+                prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { livePlayer ->
+                    livePlayer.sendSystemMessage(Component.literal("[Discord] 연동 해제 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
+                }
             }
         }
         return 1

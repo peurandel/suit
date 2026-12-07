@@ -1,5 +1,7 @@
 package prd.minecraft.suit.zone.mixin
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.server.level.ServerLevel
@@ -12,7 +14,6 @@ import net.minecraft.world.level.material.LavaFluid
 import org.spongepowered.asm.mixin.Mixin
 import org.spongepowered.asm.mixin.injection.At
 import org.spongepowered.asm.mixin.injection.Inject
-import org.spongepowered.asm.mixin.injection.Redirect
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable
 import prd.minecraft.suit.zone.world.ZoneBoundaryGuard
@@ -39,22 +40,24 @@ abstract class ZoneLavaMixin {
         }
     }
 
-    @Redirect(
+    @WrapOperation(
         method = ["randomTick"],
         at = [At(
             value = "INVOKE",
             target = "Lnet/minecraft/server/level/ServerLevel;setBlockAndUpdate(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Z"
-        )]
+        )],
+        require = 2
     )
     private fun suitBlockLavaRandomTickFirePlacement(
         level: ServerLevel,
         firePos: BlockPos,
-        fireState: BlockState
+        fireState: BlockState,
+        original: Operation<Boolean>
     ): Boolean {
         if (!ZoneBoundaryGuard.allowFireAt(level, firePos)) {
             return false
         }
-        return level.setBlockAndUpdate(firePos, fireState)
+        return original.call(level, firePos, fireState)
     }
 
     @Inject(method = ["isFlammable"], at = [At("HEAD")], cancellable = true)

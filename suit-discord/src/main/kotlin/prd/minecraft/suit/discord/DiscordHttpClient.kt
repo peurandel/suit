@@ -1,12 +1,15 @@
 package prd.minecraft.suit.discord
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.Closeable
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import java.util.concurrent.CompletionException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class DiscordHttpResponse(
     val statusCode: Int,
@@ -28,12 +31,12 @@ class DiscordRestClient(
         .version(HttpClient.Version.HTTP_2)
         .connectTimeout(Duration.ofSeconds(10))
         .build()
-) {
+) : Closeable {
     suspend fun execute(
         method: String,
         endpointPath: String,
         payloadJson: String? = null
-    ): DiscordHttpResponse = withContext(Dispatchers.IO) {
+    ): DiscordHttpResponse {
         val cleanBase = baseUrl.trimEnd('/')
         val cleanPath = if (endpointPath.startsWith("/")) endpointPath else "/$endpointPath"
         val builder = HttpRequest.newBuilder()
@@ -50,15 +53,41 @@ class DiscordRestClient(
             HttpRequest.BodyPublishers.noBody()
         }
         builder.method(normalizedMethod, bodyPublisher)
+        val request = builder.build()
 
-        val resp = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+        val resp = suspendCancellableCoroutine { cont ->
+            val future = httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString())
+            cont.invokeOnCancellation { future.cancel(true) }
+            future.whenComplete { response, throwable ->
+                if (throwable != null) {
+                    val cause = (throwable as? CompletionException)?.cause ?: throwable
+                    if (cont.isActive) {
+                        cont.resumeWithException(cause)
+                    }
+                } else if (cont.isActive) {
+                    cont.resume(response)
+                }
+            }
+        }
         val retryAfter = resp.headers().firstValue("Retry-After").orElse(null)
             ?.trim()?.toDoubleOrNull()?.let { kotlin.math.ceil(it).toLong().coerceAtLeast(1L) }
 
-        DiscordHttpResponse(
+        return DiscordHttpResponse(
             statusCode = resp.statusCode(),
             body = resp.body().orEmpty(),
             retryAfterSeconds = retryAfter
         )
+    }
+
+    fun shutdownNow() {
+        runCatching { httpClient.shutdownNow() }
+    }
+
+    override fun close() {
+        try {
+            httpClient.shutdownNow()
+        } finally {
+            httpClient.close()
+        }
     }
 }

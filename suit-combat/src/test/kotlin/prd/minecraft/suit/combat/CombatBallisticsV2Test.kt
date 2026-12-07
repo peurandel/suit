@@ -1,12 +1,21 @@
 package prd.minecraft.suit.combat
 
+import net.minecraft.SharedConstants
+import net.minecraft.core.Holder
+import net.minecraft.core.component.DataComponentMap
+import net.minecraft.core.component.DataComponents
+import net.minecraft.server.Bootstrap
+import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.Items
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import prd.minecraft.suit.config.AtmosphereProfile
+import prd.minecraft.suit.thread.ServerSessionGuard
 import prd.minecraft.suit.social.GuildMemberSnapshot
 import prd.minecraft.suit.social.PartyManager
 import prd.minecraft.suit.social.SocialIffResolver
@@ -626,5 +635,352 @@ class CombatBallisticsV2Test {
         val wetProj = grazeProj.copy(position = Vec3d(0.0, 5.0, 0.0), velocity = Vec3d(4.0, 0.0, 0.0), inWater = true)
         val dryStep = VirtualProjectileEngine.simulateStep(wetProj, emptyList(), emptyList())
         assertFalse(dryStep.nextProjectile.inWater, "Projectile exiting water into air must clear inWater")
+    }
+
+    @Test
+    fun `HeldSession reuses stack and customDataRef across ticks and Combat Mode cuts off trigger and charge`() {
+        SharedConstants.tryDetectVersion()
+        Bootstrap.bootStrap()
+        CombatWorldRuntime.clearAll()
+        try {
+            val playerUuid = UUID.randomUUID()
+            val railDef = registry.weapon("rail_lance_mk1")!!
+            val railStack = ItemStack(Holder.direct(Items.IRON_HORSE_ARMOR, DataComponentMap.EMPTY), 1)
+            SfWeaponItem.writeState(
+                railStack,
+                PersistedGunState(
+                    weaponKey = railDef.weaponKey,
+                    ammoKey = railDef.defaultAmmoKey,
+                    rounds = railDef.magazineCapacity,
+                    fireMode = railDef.supportedFireModes.first(),
+                    instanceId = UUID.randomUUID().toString()
+                )
+            )
+            val initialCustomData = railStack.get(DataComponents.CUSTOM_DATA)
+            assertNotNull(initialCustomData)
+
+            val session1 = CombatWorldRuntime.ensureHeldSession(playerUuid, slot = 0, stack = railStack, nowMs = 1_000L)
+            assertNotNull(session1)
+            assertTrue(session1!!.stackRef === railStack)
+            assertTrue(session1.customDataRef === initialCustomData)
+
+            // Steady tick with identical stack + CustomData + slot reuses exact HeldSession instance
+            val session2 = CombatWorldRuntime.ensureHeldSession(playerUuid, slot = 0, stack = railStack, nowMs = 1_050L)
+            assertTrue(session1 === session2, "Steady-state tick must short-circuit and reuse HeldSession")
+
+            // Firing & syncing CustomData updates customDataRef in place without rebuilding WeaponStateMachine
+            session1.machine.onEquip(1_000L)
+            val fireMs = 1_000L + session1.machine.stats.drawTimeMs
+            assertTrue(session1.machine.tryFire(fireMs).fired)
+            CombatWorldRuntime.syncHeldSessionStackState(playerUuid, railStack, session1.machine)
+            val updatedCustomData = railStack.get(DataComponents.CUSTOM_DATA)
+            assertFalse(updatedCustomData === initialCustomData)
+            assertTrue(session1.customDataRef === updatedCustomData)
+            val session3 = CombatWorldRuntime.ensureHeldSession(playerUuid, slot = 0, stack = railStack, nowMs = fireMs + 50L)
+            assertTrue(session1 === session3, "syncHeldSessionStackState must keep ref cache hot")
+
+            // Switching hotbar slot rebuilds/updates session cleanly
+            val slotMoved = CombatWorldRuntime.ensureHeldSession(playerUuid, slot = 1, stack = railStack, nowMs = fireMs + 100L)
+            assertNotNull(slotMoved)
+            assertFalse(session1 === slotMoved)
+            assertEquals(1, slotMoved!!.slotIndex)
+
+            // Combat Mode cutoff clears triggerDown, charging, active reload, and ADS while evicting HeldSession
+            slotMoved.triggerDown = true
+            slotMoved.chargeFiredInPull = false
+            slotMoved.machine.holdCharge(fireMs + 700L)
+            assertTrue(slotMoved.machine.toggleAds())
+            assertTrue(slotMoved.machine.adsActive)
+            assertTrue(slotMoved.machine.isCharging())
+
+            assertFalse(CombatWorldRuntime.cutoffHeldSessionIfInCombatMode(playerUuid, inCombatMode = false, nowMs = fireMs + 750L))
+            assertEquals(true, CombatWorldRuntime.heldSessionTriggerDownForTest(playerUuid))
+            assertEquals(true, CombatWorldRuntime.heldSessionChargingForTest(playerUuid))
+
+            assertTrue(CombatWorldRuntime.cutoffHeldSessionIfInCombatMode(playerUuid, inCombatMode = true, nowMs = fireMs + 800L))
+            assertFalse(CombatWorldRuntime.hasHeldSessionForTest(playerUuid))
+            assertNull(CombatWorldRuntime.heldSessionTriggerDownForTest(playerUuid))
+            assertNull(CombatWorldRuntime.heldSessionChargingForTest(playerUuid))
+            assertFalse(slotMoved.triggerDown)
+            assertFalse(slotMoved.machine.isCharging())
+            assertFalse(slotMoved.machine.adsActive)
+
+            // Re-acquiring HeldSession after Combat Mode exit enforces drawTimeMs and preserves ADS=false
+            val exitMs = fireMs + 900L
+            val afterExit = CombatWorldRuntime.ensureHeldSession(playerUuid, slot = 1, stack = railStack, nowMs = exitMs)
+            assertNotNull(afterExit)
+            assertFalse(afterExit!!.machine.adsActive)
+            assertTrue(afterExit.machine.readyAtMs >= exitMs + afterExit.machine.stats.drawTimeMs)
+            val earlyShot = afterExit.machine.tryFire(exitMs + 50L)
+            assertFalse(earlyShot.fired)
+            assertEquals("draw_delay_active", earlyShot.reason)
+
+            // Reload started before Combat Mode is cancelled on cutoff (never completes for free); post-feed preserves cooldown
+            val carbineDef = CombatRuntime.definitionRegistry.weapon("pulse_carbine_mk1")!!
+            val carbineStack = ItemStack(Holder.direct(Items.IRON_HORSE_ARMOR, DataComponentMap.EMPTY), 1)
+            SfWeaponItem.writeState(
+                carbineStack,
+                PersistedGunState(
+                    weaponKey = carbineDef.weaponKey,
+                    ammoKey = carbineDef.defaultAmmoKey,
+                    rounds = 10,
+                    fireMode = FireMode.AUTO,
+                    instanceId = UUID.randomUUID().toString()
+                )
+            )
+            val reloadPlayer = UUID.randomUUID()
+            val preFeedSession = CombatWorldRuntime.ensureHeldSession(reloadPlayer, slot = 0, stack = carbineStack, nowMs = 10_000L)!!
+            val reloadReadyMs = 10_000L + preFeedSession.machine.stats.drawTimeMs
+            val ammoPort = InMemoryAmmoPort(mapOf(carbineDef.defaultAmmoKey to 100))
+            assertTrue(preFeedSession.machine.startReload(reloadReadyMs, ammoPort))
+            assertTrue(preFeedSession.machine.isReloading())
+            // Enter Combat Mode BEFORE feedMs -> reload cancelled with 0 ammo fed
+            assertTrue(CombatWorldRuntime.cutoffHeldSessionIfInCombatMode(reloadPlayer, inCombatMode = true, nowMs = reloadReadyMs + 100L))
+            assertFalse(preFeedSession.machine.isReloading())
+            assertFalse(CombatWorldRuntime.hasHeldSessionForTest(reloadPlayer))
+            val afterPreFeedExit = CombatWorldRuntime.ensureHeldSession(reloadPlayer, slot = 0, stack = carbineStack, nowMs = reloadReadyMs + 5_000L)!!
+            assertEquals(10, afterPreFeedExit.machine.roundsInMagazine)
+            assertFalse(afterPreFeedExit.machine.isReloading())
+
+            // Post-feed cutoff preserves remaining reload cooldown end across eviction
+            val postFeedStart = reloadReadyMs + 6_000L
+            assertTrue(afterPreFeedExit.machine.startReload(postFeedStart, ammoPort))
+            val fedCount = afterPreFeedExit.machine.tickReload(postFeedStart + afterPreFeedExit.machine.stats.tacticalFeedMs, ammoPort)
+            assertTrue(fedCount > 0)
+            assertTrue(afterPreFeedExit.machine.reloadFed)
+            val expectedCooldownEnd = postFeedStart + afterPreFeedExit.machine.stats.tacticalReloadMs
+            assertTrue(CombatWorldRuntime.cutoffHeldSessionIfInCombatMode(reloadPlayer, inCombatMode = true, nowMs = postFeedStart + afterPreFeedExit.machine.stats.tacticalFeedMs + 10L))
+            val afterPostFeedExit = CombatWorldRuntime.ensureHeldSession(reloadPlayer, slot = 0, stack = carbineStack, nowMs = postFeedStart + afterPreFeedExit.machine.stats.tacticalFeedMs + 20L)!!
+            assertTrue(afterPostFeedExit.machine.readyAtMs >= expectedCooldownEnd)
+
+            // /ops combat reload invalidation: updated stats rebuild HeldSession; removed weapon returns null & evicts
+            val baseSnap = CombatDefinitionRegistry.defaultSnapshot()
+            val updatedCarbine = baseSnap.weaponsByKey["pulse_carbine_mk1"]!!.copy(rpm = 1200)
+            val updatedSnap = baseSnap.copy(weaponsByKey = baseSnap.weaponsByKey + ("pulse_carbine_mk1" to updatedCarbine))
+            CombatRuntime.definitionRegistry.publish(updatedSnap)
+            val refreshedSession = CombatWorldRuntime.ensureHeldSession(reloadPlayer, slot = 0, stack = carbineStack, nowMs = postFeedStart + 10_000L)
+            assertNotNull(refreshedSession)
+            assertFalse(afterPostFeedExit === refreshedSession)
+            assertTrue(refreshedSession!!.registrySnapshotRef === updatedSnap)
+            assertEquals(1200, refreshedSession.machine.stats.weapon.rpm)
+
+            val removedSnap = baseSnap.copy(weaponsByKey = baseSnap.weaponsByKey - "pulse_carbine_mk1")
+            CombatRuntime.definitionRegistry.publish(removedSnap)
+            assertNull(CombatWorldRuntime.ensureHeldSession(reloadPlayer, slot = 0, stack = carbineStack, nowMs = postFeedStart + 10_050L))
+            assertFalse(CombatWorldRuntime.hasHeldSessionForTest(reloadPlayer))
+        } finally {
+            CombatRuntime.definitionRegistry.resetToDefaults()
+            CombatWorldRuntime.clearAll()
+        }
+    }
+
+    @Test
+    fun `explosion isOccluded overrides blocks callback while preserving pure JUnit blocks fallback when null`() {
+        val center = Vec3d(10.0, 5.0, 0.5)
+        val clearTarget = VirtualProjectileEngine.TargetEntity(
+            entityId = UUID.randomUUID(),
+            isPlayer = true,
+            isNonHostile = false,
+            box = AabbBox(11.0, 4.0, 0.0, 11.6, 5.8, 1.0)
+        )
+        val hiddenTarget = VirtualProjectileEngine.TargetEntity(
+            entityId = UUID.randomUUID(),
+            isPlayer = true,
+            isNonHostile = false,
+            box = AabbBox(13.0, 4.0, 0.0, 13.6, 5.8, 1.0)
+        )
+        val wall = VirtualProjectileEngine.BlockObstacle(12, 4, 0, MaterialClass.ARMORED_SOLID)
+
+        // Default isOccluded = null preserves pure JUnit BlockObstacle occlusion check
+        val blocksFallbackHits = VirtualProjectileEngine.computeExplosionImpacts(
+            center = center,
+            radius = 5.0,
+            baseExplosionDamage = 12.0,
+            targets = listOf(clearTarget, hiddenTarget),
+            blocks = listOf(wall)
+        )
+        assertEquals(listOf(clearTarget.entityId), blocksFallbackHits.map { it.target.entityId })
+
+        // Explicit isOccluded overrides blocks (even when blocks is emptyList())
+        val customHits = VirtualProjectileEngine.computeExplosionImpacts(
+            center = center,
+            radius = 5.0,
+            baseExplosionDamage = 12.0,
+            targets = listOf(clearTarget, hiddenTarget),
+            blocks = emptyList(),
+            isOccluded = { _, to -> to.x > 12.5 }
+        )
+        assertEquals(listOf(clearTarget.entityId), customHits.map { it.target.entityId })
+
+        // CombatResolutionPipeline.resolveStep forwards isOccluded on HE detonation
+        val iff = SocialIffResolver(PartyManager(), SocialSnapshotCache())
+        val zoneCache = ZoneSnapshotCache()
+        val pipeline = CombatResolutionPipeline(iff, zoneCache, ZonePolicyEvaluator(zoneCache, iff), ZoneShieldCombatEngine(zoneCache))
+        val snap = registry.snapshot()
+        val heAmmo = snap.ammoByKey["pulse_cell_he"]!!.copy(explosionRadius = 5.0, explosionDamage = 12.0, maxEntityPierce = 0)
+        val proj = VirtualProjectileEngine.VirtualProjectile(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = UUID.randomUUID(),
+            dimensionId = "minecraft:overworld",
+            weaponKey = "pulse_carbine_mk1",
+            ammo = heAmmo,
+            falloff = snap.weaponsByKey["pulse_carbine_mk1"]!!.falloff,
+            origin = Vec3d(7.0, 5.0, 0.5),
+            position = Vec3d(7.0, 5.0, 0.5),
+            velocity = Vec3d(8.0, 0.0, 0.0)
+        )
+        val directStop = VirtualProjectileEngine.TargetEntity(
+            entityId = UUID.randomUUID(),
+            isPlayer = true,
+            isNonHostile = false,
+            box = AabbBox(10.0, 4.0, 0.0, 10.6, 5.8, 1.0)
+        )
+        val res = pipeline.resolveStep(
+            projectile = proj,
+            targets = listOf(directStop, clearTarget, hiddenTarget),
+            blocks = emptyList(),
+            nowMs = 10_000L,
+            isOccluded = { _, to -> to.x > 12.5 }
+        )
+        val splashVictims = res.outcomes
+            .filterIsInstance<CombatResolutionPipeline.HitOutcome.DamageApplied>()
+            .filter { it.isExplosionSplash }
+            .map { it.targetId }
+            .toSet()
+        assertTrue(clearTarget.entityId in splashVictims)
+        assertFalse(hiddenTarget.entityId in splashVictims)
+    }
+
+    @Test
+    fun `CombatDamageContext nullable ThreadLocal enforces server thread and LagCompensationBuffer handles zero-alloc scan`() {
+        ServerSessionGuard.clearServerThread()
+        try {
+            val otherThread = Thread("test-other-server-thread")
+            ServerSessionGuard.bindServerThread(otherThread)
+            assertThrows(IllegalStateException::class.java) {
+                CombatDamageContext.withBallisticDamage { }
+            }
+            ServerSessionGuard.bindServerThread(Thread.currentThread())
+            CombatDamageContext.withBallisticDamage {
+                assertTrue(CombatDamageContext.isBallisticDamageActive())
+            }
+            assertFalse(CombatDamageContext.isBallisticDamageActive())
+        } finally {
+            ServerSessionGuard.clearServerThread()
+        }
+
+        // Zero-alloc ring scan handles monotonic + out-of-order + dimension filtering identically
+        val buf = LagCompensationBuffer()
+        val id = UUID.randomUUID()
+        buf.recordSample(id, 1_100L, AabbBox(2.0, 0.0, 0.0, 2.6, 1.8, 0.6), "minecraft:overworld")
+        buf.recordSample(id, 1_000L, AabbBox(0.0, 0.0, 0.0, 0.6, 1.8, 0.6), "minecraft:overworld")
+        buf.recordSample(id, 1_150L, AabbBox(3.0, 0.0, 0.0, 3.6, 1.8, 0.6), "minecraft:overworld")
+        buf.recordSample(id, 1_160L, AabbBox(99.0, 0.0, 0.0, 99.6, 1.8, 0.6), "minecraft:the_nether")
+        val current = AabbBox(4.0, 0.0, 0.0, 4.6, 1.8, 0.6)
+        val rewound = buf.rewindBox(id, nowMs = 1_200L, shooterLatencyMs = 150L, currentBox = current, dimensionId = "minecraft:overworld")
+        // targetTime = 1050 between 1000 (x=0) and 1100 (x=2) -> x=1.0
+        assertEquals(1.0, rewound.minX, 1e-6)
+
+        val recoil = ThrottledRecoilAggregator()
+        assertTrue(recoil.isEmpty())
+        val p = UUID.randomUUID()
+        assertFalse(recoil.hasEntry(p))
+        recoil.accumulate(p, 0.5, 0.0)
+        assertFalse(recoil.isEmpty())
+        assertTrue(recoil.hasEntry(p))
+        recoil.clear(p)
+        assertTrue(recoil.isEmpty())
+    }
+
+    @Test
+    fun `traverseDda clamps 1e-9 integer boundary without overshoot or duplicate voxels`() {
+        // 1. All-axis |d| <= 1e-9 crossing integer boundary (4.9999999999 -> 5.0000000001) must emit (4,0,0) ONCE
+        val singleVoxel = mutableListOf<Triple<Int, Int, Int>>()
+        CombatWorldRuntime.traverseDda(
+            start = Vec3d(4.9999999999, 0.5, 0.5),
+            end = Vec3d(5.0000000001, 0.5, 0.5)
+        ) { x, y, z ->
+            singleVoxel.add(Triple(x, y, z))
+            true
+        }
+        assertEquals(listOf(Triple(4, 0, 0)), singleVoxel)
+
+        // 2. X |dx| <= 1e-9 crossing boundary while Y advances must NOT overshoot past endY=2
+        val ySweep = mutableListOf<Triple<Int, Int, Int>>()
+        CombatWorldRuntime.traverseDda(
+            start = Vec3d(4.9999999999, 0.5, 0.5),
+            end = Vec3d(5.0000000001, 2.5, 0.5)
+        ) { x, y, z ->
+            ySweep.add(Triple(x, y, z))
+            true
+        }
+        assertEquals(
+            listOf(Triple(4, 0, 0), Triple(4, 1, 0), Triple(4, 2, 0)),
+            ySweep
+        )
+        assertEquals(ySweep.size, ySweep.toSet().size)
+
+        // 3. Negative coordinate boundary with tiny |dx| <= 1e-9 crossing -5.0
+        val negSweep = mutableListOf<Triple<Int, Int, Int>>()
+        CombatWorldRuntime.traverseDda(
+            start = Vec3d(-4.9999999999, 0.5, 0.5),
+            end = Vec3d(-5.0000000001, -1.5, 0.5)
+        ) { x, y, z ->
+            negSweep.add(Triple(x, y, z))
+            true
+        }
+        assertEquals(
+            listOf(Triple(-5, 0, 0), Triple(-5, -1, 0), Triple(-5, -2, 0)),
+            negSweep
+        )
+    }
+
+    @Test
+    fun `CombatWorldRuntime flushes camera recoil on the same tick even when aggregator started empty`() {
+        CombatWorldRuntime.clearAll()
+        try {
+            assertTrue(CombatRuntime.recoilAggregator.isEmpty())
+            val playerUuid = UUID.randomUUID()
+            val flushed = mutableListOf<Pair<Double, Double>>()
+            val sent = CombatWorldRuntime.tickAndFlushPlayerRecoil(
+                playerUuid = playerUuid,
+                nowMs = 5_000L,
+                tickWeapon = {
+                    CombatRuntime.recoilAggregator.accumulate(playerUuid, 1.25, -0.35)
+                },
+                onFlush = { pitch, yaw ->
+                    flushed.add(pitch to yaw)
+                }
+            )
+            assertTrue(sent, "Recoil accumulated during tickWeapon must flush in the same tick")
+            assertEquals(listOf(1.25 to -0.35), flushed)
+        } finally {
+            CombatWorldRuntime.clearAll()
+        }
+    }
+
+    @Test
+    fun `LagCompensationBuffer out-of-order exact timestamp matches 3400638 left bracket prev-to-S`() {
+        val buf = LagCompensationBuffer()
+        val id = UUID.randomUUID()
+        // Out-of-order samples where [1100, 1200] jumps >16m while left bracket [1000, 1100] is continuous
+        buf.recordSample(id, 1_100L, AabbBox(2.0, 0.0, 0.0, 2.6, 1.8, 0.6), "minecraft:overworld")
+        buf.recordSample(id, 1_000L, AabbBox(0.0, 0.0, 0.0, 0.6, 1.8, 0.6), "minecraft:overworld")
+        buf.recordSample(id, 1_200L, AabbBox(25.0, 0.0, 0.0, 25.6, 1.8, 0.6), "minecraft:overworld")
+
+        val current = AabbBox(1.0, 0.0, 0.0, 1.6, 1.8, 0.6)
+        // targetTime = 1200 - 100 = 1100 (exact interior match) -> must pick [1000, 1100] (minX=2.0), NOT [1100, 1200] teleport fallback (minX=1.0)
+        val rewound = buf.rewindBox(id, nowMs = 1_200L, shooterLatencyMs = 100L, currentBox = current, dimensionId = "minecraft:overworld")
+        assertEquals(2.0, rewound.minX, 1e-6)
+
+        // Duplicate timestamps stored out-of-order preserve stable-sort first-in-ring match [1000(0.0), 1100(2.0)]
+        val dupBuf = LagCompensationBuffer()
+        val dupId = UUID.randomUUID()
+        dupBuf.recordSample(dupId, 1_200L, AabbBox(3.0, 0.0, 0.0, 3.6, 1.8, 0.6), "minecraft:overworld")
+        dupBuf.recordSample(dupId, 1_100L, AabbBox(2.0, 0.0, 0.0, 2.6, 1.8, 0.6), "minecraft:overworld")
+        dupBuf.recordSample(dupId, 1_000L, AabbBox(0.0, 0.0, 0.0, 0.6, 1.8, 0.6), "minecraft:overworld")
+        dupBuf.recordSample(dupId, 1_100L, AabbBox(5.0, 0.0, 0.0, 5.6, 1.8, 0.6), "minecraft:overworld")
+        val dupRewound = dupBuf.rewindBox(dupId, nowMs = 1_200L, shooterLatencyMs = 100L, currentBox = current, dimensionId = "minecraft:overworld")
+        assertEquals(2.0, dupRewound.minX, 1e-6)
     }
 }

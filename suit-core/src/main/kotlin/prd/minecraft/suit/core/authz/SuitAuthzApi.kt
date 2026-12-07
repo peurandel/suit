@@ -11,6 +11,12 @@ import java.sql.Timestamp
 import java.time.Instant
 import java.util.UUID
 
+enum class CommandAuthzDecision {
+    ALLOW,
+    DENY,
+    UNSET
+}
+
 /**
  * Core single-ledger Zanzibar ReBAC API (`ADR-021`, `INV-AUTHZ-001 ~ 002`).
  */
@@ -26,6 +32,8 @@ interface SuitAuthzApi {
         relation: String,
         now: Instant = Instant.now()
     ): Boolean
+
+    fun evaluateCommand(playerUuid: UUID, permissionNode: String, now: Instant = Instant.now()): CommandAuthzDecision
 
     fun checkCommand(playerUuid: UUID, permissionNode: String, now: Instant = Instant.now()): Boolean
 
@@ -116,8 +124,9 @@ object SuitAuthzEngine : SuitAuthzApi {
                 }
             }
             namespace("command") {
+                relation("deny") { set(thisUserset()) }
                 relation("execute") {
-                    set(union(thisUserset(), fixed("server", "global", "staff_admin")))
+                    set(exclusion(thisUserset(), computed("deny")))
                 }
             }
         }
@@ -148,20 +157,49 @@ object SuitAuthzEngine : SuitAuthzApi {
         now: Instant
     ): Boolean = snapshotCache.snapshot().check(subject, namespace, objectId, relation, registry, now)
 
-    override fun checkCommand(playerUuid: UUID, permissionNode: String, now: Instant): Boolean {
-        val snap = snapshotCache.snapshot()
-        val subj = AuthzSubject.user(playerUuid)
-        if (snap.check(subj, "command", permissionNode, "execute", registry, now)) return true
-        // Hierarchical wildcard fallback: a.b.c -> a.b.* -> a.* -> *
-        var cur = permissionNode
+    private fun buildCommandCandidates(rawNode: String): List<String> {
+        val node = rawNode.trim().lowercase()
+        if (node.isEmpty()) return emptyList()
+        if (node == "*") return listOf("*")
+        val candidates = ArrayList<String>(5)
+        candidates.add(node)
+        if (!node.contains('.')) {
+            candidates.add("$node.*")
+        }
+        var cur = node
         while (true) {
             val dot = cur.lastIndexOf('.')
             if (dot <= 0) break
             cur = cur.substring(0, dot)
-            if (snap.check(subj, "command", "$cur.*", "execute", registry, now)) return true
+            val wildcard = "$cur.*"
+            if (wildcard != node) {
+                candidates.add(wildcard)
+            }
         }
-        return snap.check(subj, "command", "*", "execute", registry, now)
+        candidates.add("*")
+        return candidates
     }
+
+    override fun evaluateCommand(playerUuid: UUID, permissionNode: String, now: Instant): CommandAuthzDecision {
+        val candidates = buildCommandCandidates(permissionNode)
+        if (candidates.isEmpty()) return CommandAuthzDecision.UNSET
+        val snap = snapshotCache.snapshot()
+        val subj = AuthzSubject.user(playerUuid)
+        for (candidate in candidates) {
+            if (snap.check(subj, "command", candidate, "deny", registry, now)) {
+                return CommandAuthzDecision.DENY
+            }
+        }
+        for (candidate in candidates) {
+            if (snap.check(subj, "command", candidate, "execute", registry, now)) {
+                return CommandAuthzDecision.ALLOW
+            }
+        }
+        return CommandAuthzDecision.UNSET
+    }
+
+    override fun checkCommand(playerUuid: UUID, permissionNode: String, now: Instant): Boolean =
+        evaluateCommand(playerUuid, permissionNode, now) == CommandAuthzDecision.ALLOW
 
     override fun explain(
         subject: AuthzSubject,

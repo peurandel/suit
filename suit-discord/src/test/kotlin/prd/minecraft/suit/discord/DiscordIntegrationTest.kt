@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -94,33 +95,34 @@ class DiscordIntegrationTest {
         try {
             val baseUrl = "http://127.0.0.1:${mockServer.address.port}/api/v10"
             openDiscordDb("suit_dsc_outbox").use { handle ->
-                val client = DiscordRestClient("test-token", baseUrl)
-                val w1 = DiscordOutboxWorker(handle, client)
-                val w2 = DiscordOutboxWorker(handle, client)
-                val w3 = DiscordOutboxWorker(handle, client)
-                val w4 = DiscordOutboxWorker(handle, client)
+                DiscordRestClient("test-token", baseUrl).use { client ->
+                    val w1 = DiscordOutboxWorker(handle, client)
+                    val w2 = DiscordOutboxWorker(handle, client)
+                    val w3 = DiscordOutboxWorker(handle, client)
+                    val w4 = DiscordOutboxWorker(handle, client)
 
-                repeat(6) { idx ->
-                    w1.enqueue("bucket-ok", "POST", "/channels/ok/messages", """{"content":"msg $idx"}""")
+                    repeat(6) { idx ->
+                        w1.enqueue("bucket-ok", "POST", "/channels/ok/messages", """{"content":"msg $idx"}""")
+                    }
+                    // 4 concurrent workers compete via FOR UPDATE SKIP LOCKED -> total sent must be exactly 6
+                    val summaries = listOf(w1, w2, w3, w4).map { worker ->
+                        async(Dispatchers.IO) { worker.drainBatch(10) }
+                    }.awaitAll()
+                    assertEquals(6, summaries.sumOf { it.sent })
+                    assertEquals(6, receivedCount.get(), "Zero duplicate HTTP deliveries under SKIP LOCKED")
+
+                    // 429 Retry-After -> retried, then succeeds once window elapses
+                    w1.enqueue("bucket-rl", "POST", "/channels/rl/messages", """{"content":"rl"}""")
+                    val firstRl = w1.drainBatch(5)
+                    assertEquals(1, firstRl.retried)
+                    val secondRl = w1.drainBatch(5, now = Instant.now().plusSeconds(5))
+                    assertEquals(1, secondRl.sent)
+
+                    // Permanent 400 -> DEAD_LETTER
+                    w1.enqueue("bucket-bad", "POST", "/channels/bad/messages", """{"content":"bad"}""")
+                    val badRes = w1.drainBatch(5)
+                    assertEquals(1, badRes.deadLettered)
                 }
-                // 4 concurrent workers compete via FOR UPDATE SKIP LOCKED -> total sent must be exactly 6
-                val summaries = listOf(w1, w2, w3, w4).map { worker ->
-                    async(Dispatchers.IO) { worker.drainBatch(10) }
-                }.awaitAll()
-                assertEquals(6, summaries.sumOf { it.sent })
-                assertEquals(6, receivedCount.get(), "Zero duplicate HTTP deliveries under SKIP LOCKED")
-
-                // 429 Retry-After -> retried, then succeeds once window elapses
-                w1.enqueue("bucket-rl", "POST", "/channels/rl/messages", """{"content":"rl"}""")
-                val firstRl = w1.drainBatch(5)
-                assertEquals(1, firstRl.retried)
-                val secondRl = w1.drainBatch(5, now = Instant.now().plusSeconds(5))
-                assertEquals(1, secondRl.sent)
-
-                // Permanent 400 -> DEAD_LETTER
-                w1.enqueue("bucket-bad", "POST", "/channels/bad/messages", """{"content":"bad"}""")
-                val badRes = w1.drainBatch(5)
-                assertEquals(1, badRes.deadLettered)
             }
         } finally {
             mockServer.stop(0)
@@ -136,8 +138,9 @@ class DiscordIntegrationTest {
             val discordId = "998877665544332211"
 
             val linkSvc = DiscordAccountLinkService(handle, relinkCooldown = Duration.ofHours(24))
-            val outbox = DiscordOutboxWorker(handle, DiscordRestClient("unused", "http://127.0.0.1:1"))
-            val roleSync = DiscordRoleSyncService(handle, linkSvc, outbox)
+            DiscordRestClient("unused", "http://127.0.0.1:1").use { unusedClient ->
+                val outbox = DiscordOutboxWorker(handle, unusedClient)
+                val roleSync = DiscordRoleSyncService(handle, linkSvc, outbox)
 
             // 1. Issue OTP & complete 1:1 link
             val otp = linkSvc.issueOtpChallenge(adminUuid)
@@ -211,6 +214,60 @@ class DiscordIntegrationTest {
             } finally {
                 DatabaseManager.shutdown()
             }
+            }
         }
+    }
+
+    @Test
+    fun `DiscordRestClient supports immediate coroutine cancellation without swallowing CancellationException and closes cleanly`() = runBlocking {
+        val requestStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val mockServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        mockServer.createContext("/api/v10/channels/hang/messages") { _ ->
+            // Intentionally never respond until server stops so cancellation is tested on an in-flight request
+            requestStarted.complete(Unit)
+        }
+        mockServer.start()
+
+        try {
+            openDiscordDb("suit_dsc_cancel").use { handle ->
+                val baseUrl = "http://127.0.0.1:${mockServer.address.port}/api/v10"
+                DiscordRestClient("test-token", baseUrl).use { client ->
+                    val worker = DiscordOutboxWorker(handle, client)
+                    worker.enqueue("bucket-hang", "POST", "/channels/hang/messages", """{"content":"hang"}""")
+
+                    val job = launch(Dispatchers.IO) {
+                        worker.drainBatch(1)
+                    }
+                    requestStarted.await()
+                    val elapsedMs = kotlin.system.measureTimeMillis {
+                        job.cancel()
+                        job.join()
+                    }
+                    assertTrue(job.isCancelled)
+                    assertTrue(elapsedMs < 2_000L, "Cancelling in-flight HTTP must return quickly, took ${elapsedMs}ms")
+
+                    // Row must remain SENDING (NOT marked HTTP 599 retry/error because CancellationException propagated!)
+                    val status = handle.readOnlyJdbc { conn ->
+                        conn.prepareStatement("SELECT status, last_error FROM discord_outbox LIMIT 1").use { st ->
+                            st.executeQuery().use { rs ->
+                                assertTrue(rs.next())
+                                rs.getString("status") to rs.getString("last_error")
+                            }
+                        }
+                    }
+                    assertEquals("SENDING", status.first)
+                    assertEquals(null, status.second)
+                }
+            }
+        } finally {
+            mockServer.stop(0)
+        }
+
+        // Verify DiscordCommand cooldown throttles rapid invocations
+        val p = UUID.randomUUID()
+        DiscordCommand.cooldown.reset()
+        assertEquals(0L, DiscordCommand.cooldown.tryAcquire(p, nowMs = 1_000L))
+        assertTrue(DiscordCommand.cooldown.tryAcquire(p, nowMs = 1_200L) > 0L)
+        DiscordCommand.cooldown.reset()
     }
 }

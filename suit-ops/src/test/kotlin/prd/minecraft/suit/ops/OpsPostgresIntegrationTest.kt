@@ -237,4 +237,142 @@ class OpsPostgresIntegrationTest {
             assertEquals(StaleResolutionAction.CONFIRM_DELIVERED, resolvedAction)
         }
     }
+
+    @Test
+    fun `INV-OPS-001 permanent SYSTEM_BAN requires staff_admin and OpsCommand mounts CIVIC-only hub council sanction`() = runBlocking {
+        SuitAuthzEngine.registerCoreNamespaces()
+        OpsModule.registerZanzibarNamespaces()
+        net.minecraft.SharedConstants.tryDetectVersion()
+        net.minecraft.server.Bootstrap.bootStrap()
+
+        openOpsDb("suit_ops_perm_ban").use { handle ->
+            val modUuid = UUID.randomUUID()
+            val adminUuid = UUID.randomUUID()
+            val targetUuid = UUID.randomUUID()
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_moderator", AuthzSubject.user(modUuid)),
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(adminUuid))
+                    ),
+                    null,
+                    "perm ban setup"
+                )
+            }
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+            val svc = OpsSanctionService(handle)
+            // Moderator CANNOT issue permanent SYSTEM_BAN (duration = null)
+            val modPermBan = svc.issueSanction(modUuid, targetUuid, SanctionType.SYSTEM_BAN, null, "mod perm ban attempt")
+            assertFalse(modPermBan.success)
+            // Admin CAN issue permanent SYSTEM_BAN
+            val adminPermBan = svc.issueSanction(adminUuid, targetUuid, SanctionType.SYSTEM_BAN, null, "admin perm ban")
+            assertTrue(adminPermBan.success, adminPermBan.message)
+
+            // OpsCommand mounts /ops sanction and /hub council sanction cleanly WITHOUT :suit-mothership loaded
+            val dispatcher = com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>()
+            prd.minecraft.suit.core.command.SuitCommandRegistry.beginRegistration()
+            OpsCommand.register(dispatcher)
+            prd.minecraft.suit.core.command.SuitCommandRegistry.flushRoots(dispatcher, prodMode = false)
+
+            assertNotNullCompat(dispatcher.root.getChild("ops").getChild("sanction"))
+            assertNotNullCompat(dispatcher.root.getChild("hub").getChild("council").getChild("sanction"))
+
+            val messages = mutableListOf<String>()
+            val recordingSrc = object : net.minecraft.commands.CommandSource {
+                override fun sendSystemMessage(component: net.minecraft.network.chat.Component) {
+                    messages.add(component.string)
+                }
+                override fun acceptsSuccess(): Boolean = true
+                override fun acceptsFailure(): Boolean = true
+                override fun shouldInformAdmins(): Boolean = false
+            }
+            val consoleSrc = net.minecraft.commands.CommandSourceStack::class.java
+                .getConstructor(
+                    net.minecraft.commands.CommandSource::class.java,
+                    net.minecraft.world.phys.Vec3::class.java,
+                    net.minecraft.world.phys.Vec2::class.java,
+                    net.minecraft.server.level.ServerLevel::class.java,
+                    net.minecraft.server.permissions.PermissionSet::class.java,
+                    net.minecraft.network.chat.Component::class.java,
+                    net.minecraft.server.MinecraftServer::class.java
+                )
+                .newInstance(
+                    recordingSrc,
+                    net.minecraft.world.phys.Vec3.ZERO,
+                    net.minecraft.world.phys.Vec2.ZERO,
+                    null,
+                    net.minecraft.server.permissions.PermissionSet.ALL_PERMISSIONS,
+                    net.minecraft.network.chat.Component.literal("Server"),
+                    null
+                )
+            val plainSrc = net.minecraft.commands.CommandSourceStack::class.java
+                .getConstructor(
+                    net.minecraft.commands.CommandSource::class.java,
+                    net.minecraft.world.phys.Vec3::class.java,
+                    net.minecraft.world.phys.Vec2::class.java,
+                    net.minecraft.server.level.ServerLevel::class.java,
+                    net.minecraft.server.permissions.PermissionSet::class.java,
+                    net.minecraft.network.chat.Component::class.java,
+                    net.minecraft.server.MinecraftServer::class.java
+                )
+                .newInstance(
+                    recordingSrc,
+                    net.minecraft.world.phys.Vec3.ZERO,
+                    net.minecraft.world.phys.Vec2.ZERO,
+                    null,
+                    net.minecraft.server.permissions.PermissionSet.NO_PERMISSIONS,
+                    net.minecraft.network.chat.Component.literal("Plain"),
+                    null
+                )
+            // /ops sanction rejects CIVIC type BEFORE issuing a 15s confirm token and directs to /hub council sanction
+            messages.clear()
+            assertEquals(0, dispatcher.execute("ops sanction MOTHERSHIP_EXILE $targetUuid 60 smuggling", consoleSrc))
+            assertTrue(messages.any { it.contains("/hub council sanction") }, "Expected /hub council sanction hint in $messages")
+            assertFalse(messages.any { it.contains("/ops confirm ") }, "Must NOT issue confirm token for CIVIC sanction under /ops sanction")
+
+            // Missing moderator role vs permanent SYSTEM_BAN distinct messages in issueSanction
+            messages.clear()
+            assertEquals(0, OpsCommand.issueSanction(plainSrc, "CHAT_MUTE", targetUuid.toString(), 30, "test"))
+            assertTrue(messages.any { it.contains("staff_moderator") } && messages.none { it.contains("SYSTEM_BAN") })
+
+            val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+            val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+            val modPlayer = (unsafe.allocateInstance(net.minecraft.server.level.ServerPlayer::class.java) as net.minecraft.server.level.ServerPlayer)
+                .apply { setUUID(modUuid) }
+            val modSrc = net.minecraft.commands.CommandSourceStack::class.java
+                .getConstructor(
+                    net.minecraft.commands.CommandSource::class.java,
+                    net.minecraft.world.phys.Vec3::class.java,
+                    net.minecraft.world.phys.Vec2::class.java,
+                    net.minecraft.server.level.ServerLevel::class.java,
+                    net.minecraft.server.permissions.PermissionSet::class.java,
+                    net.minecraft.server.MinecraftServer::class.java,
+                    net.minecraft.world.entity.Entity::class.java
+                )
+                .newInstance(
+                    recordingSrc,
+                    net.minecraft.world.phys.Vec3.ZERO,
+                    net.minecraft.world.phys.Vec2.ZERO,
+                    null,
+                    net.minecraft.server.permissions.PermissionSet.NO_PERMISSIONS,
+                    null,
+                    modPlayer
+                )
+            messages.clear()
+            assertEquals(0, dispatcher.execute("ops sanction SYSTEM_BAN $targetUuid 0 perm ban", modSrc))
+            assertTrue(messages.any { it.contains("영구 SYSTEM_BAN") && it.contains("staff_admin") })
+
+            // /hub council sanction rejects SYSTEM_BAN even from console/admin
+            assertEquals(0, dispatcher.execute("hub council sanction SYSTEM_BAN $targetUuid 60 overreach", consoleSrc))
+            // /hub council sanction accepts CIVIC type prompt (returns 1)
+            assertEquals(1, dispatcher.execute("hub council sanction MOTHERSHIP_EXILE $targetUuid 60 smuggling", consoleSrc))
+            prd.minecraft.suit.core.command.OpsConfirmRegistry.clear()
+        }
+    }
+
+    private fun assertNotNullCompat(value: Any?) {
+        assertTrue(value != null)
+    }
 }

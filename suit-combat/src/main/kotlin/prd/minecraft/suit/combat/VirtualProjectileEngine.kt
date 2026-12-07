@@ -890,7 +890,8 @@ object VirtualProjectileEngine {
         radius: Double,
         baseExplosionDamage: Double,
         targets: List<TargetEntity>,
-        blocks: List<BlockObstacle>
+        blocks: List<BlockObstacle> = emptyList(),
+        isOccluded: ((Vec3d, Vec3d) -> Boolean)? = null
     ): List<ExplosionTargetImpact> {
         if (!radius.isFinite() || radius <= 0.0 || !baseExplosionDamage.isFinite() || baseExplosionDamage <= 0.0) {
             return emptyList()
@@ -901,7 +902,9 @@ object VirtualProjectileEngine {
             val targetCenter = target.box.center()
             val dSq = (targetCenter - center).lengthSquared()
             if (dSq > rSq) continue
-            if (isOccludedBySolidBlock(center, targetCenter, blocks)) continue
+            val occluded = isOccluded?.invoke(center, targetCenter)
+                ?: isOccludedBySolidBlock(center, targetCenter, blocks)
+            if (occluded) continue
             val dist = sqrt(dSq)
             val falloffMult = (1.0 - 0.7 * (dist / radius)).coerceIn(0.3, 1.0)
             val expMit = target.armorProfile.explosionMitigation.coerceIn(0.0, 0.85)

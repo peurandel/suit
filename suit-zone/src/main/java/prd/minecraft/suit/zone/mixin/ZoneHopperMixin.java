@@ -21,7 +21,7 @@ import prd.minecraft.suit.zone.world.ZoneBoundaryGuard;
  * Written in Java because Sponge Mixin rejects Kotlin `companion object` non-private static `Companion` fields
  * when targeting static methods (`ejectItems`, `suckInItems`).
  */
-@Mixin(HopperBlockEntity.class)
+@Mixin(value = HopperBlockEntity.class, priority = 500)
 public abstract class ZoneHopperMixin {
     @Inject(method = "ejectItems", at = @At("HEAD"), cancellable = true)
     private static void suitBlockZoneHopperEject(

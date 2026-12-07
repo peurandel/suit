@@ -1,12 +1,13 @@
 package prd.minecraft.suit.zone.mixin
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation
 import net.minecraft.core.BlockPos
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.boss.wither.WitherBoss
 import org.spongepowered.asm.mixin.Mixin
 import org.spongepowered.asm.mixin.injection.At
-import org.spongepowered.asm.mixin.injection.Redirect
 import prd.minecraft.suit.zone.world.ZoneBoundaryGuard
 
 /**
@@ -14,7 +15,7 @@ import prd.minecraft.suit.zone.world.ZoneBoundaryGuard
  */
 @Mixin(WitherBoss::class)
 abstract class ZoneWitherGriefMixin {
-    @Redirect(
+    @WrapOperation(
         method = ["customServerAiStep"],
         at = [At(
             value = "INVOKE",
@@ -25,11 +26,12 @@ abstract class ZoneWitherGriefMixin {
         level: ServerLevel,
         pos: BlockPos,
         dropBlock: Boolean,
-        breakingEntity: Entity?
+        breakingEntity: Entity?,
+        original: Operation<Boolean>
     ): Boolean {
         if (!ZoneBoundaryGuard.allowMobGriefBlock(level, pos)) {
             return false
         }
-        return level.destroyBlock(pos, dropBlock, breakingEntity)
+        return original.call(level, pos, dropBlock, breakingEntity)
     }
 }

@@ -92,7 +92,6 @@ data class PersistedArmoryWorkspace(
 
     companion object {
         val EMPTY = PersistedArmoryWorkspace()
-        const val ROOT_KEY: String = "armory_workspace"
         const val KEY_PRIMARY_STACK: String = "armory_primary"
         const val KEY_ENTRIES_LIST: String = "armory_entries"
         const val KEY_CLEARED_ARMOR: String = "armory_cleared_armor"
@@ -382,7 +381,6 @@ class ArmoryStationBlockEntity(
 
     override fun saveAdditional(output: ValueOutput) {
         super.saveAdditional(output)
-        output.discard(PersistedArmoryWorkspace.ROOT_KEY)
         val snap = workspace
         if (snap.isEmpty()) {
             output.discard(PersistedArmoryWorkspace.KEY_PRIMARY_STACK)
@@ -462,12 +460,7 @@ class ArmoryStationBlockEntity(
             workspace = PersistedArmoryWorkspace(primary, armor, coreParts, active, software, cArmor, cCore, cActive, cSoftware)
             return
         }
-        val legacyTag = input.read(PersistedArmoryWorkspace.ROOT_KEY, CompoundTag.CODEC).orElse(null)
-        workspace = if (legacyTag != null) {
-            PersistedArmoryWorkspace.fromCompoundTag(legacyTag, input.lookup())
-        } else {
-            PersistedArmoryWorkspace.EMPTY
-        }
+        workspace = PersistedArmoryWorkspace.EMPTY
     }
 
     // ---- WorldlyContainer (empty face slots prevent hopper/dropper bypasses) ----

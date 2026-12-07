@@ -41,24 +41,92 @@ class LagCompensationBuffer {
         @Synchronized
         fun record(timestampMs: Long, box: AabbBox, dimensionId: String?) {
             samples[writeIdx] = TimedSample(timestampMs, box, dimensionId)
-            writeIdx = (writeIdx + 1) % RING_SIZE
+            writeIdx = (writeIdx + 1) and (RING_SIZE - 1)
             if (count < RING_SIZE) count += 1
             if (timestampMs > lastTimestampMs) lastTimestampMs = timestampMs
         }
 
         @Synchronized
-        fun orderedSamples(dimensionId: String?): List<TimedSample> {
-            if (count == 0) return emptyList()
-            val out = ArrayList<TimedSample>(count)
+        fun rewind(nowMs: Long, targetTime: Long, currentBox: AabbBox, dimensionId: String?): AabbBox {
+            if (count == 0) return currentBox
             val start = if (count < RING_SIZE) 0 else writeIdx
+            var oldest: TimedSample? = null
+            var newest: TimedSample? = null
+            var prev: TimedSample? = null
+            var bracketA: TimedSample? = null
+            var bracketB: TimedSample? = null
+            var inOrder = true
+            var lastTs = Long.MIN_VALUE
+
             for (i in 0 until count) {
-                val sample = samples[(start + i) % RING_SIZE] ?: continue
-                if (dimensionId == null || sample.dimensionId == null || sample.dimensionId == dimensionId) {
-                    out.add(sample)
+                val sample = samples[(start + i) and (RING_SIZE - 1)] ?: continue
+                if (dimensionId != null && sample.dimensionId != null && sample.dimensionId != dimensionId) {
+                    continue
+                }
+                val ts = sample.timestampMs
+                if (ts < lastTs) inOrder = false
+                lastTs = ts
+                if (oldest == null || ts < oldest.timestampMs) oldest = sample
+                if (newest == null || ts >= newest.timestampMs) newest = sample
+                if (inOrder && prev != null && bracketA == null && targetTime >= prev.timestampMs && targetTime <= ts) {
+                    bracketA = prev
+                    bracketB = sample
+                }
+                prev = sample
+            }
+
+            if (newest == null || oldest == null) return currentBox
+            if (nowMs - newest.timestampMs > MAX_SAMPLE_AGE_MS || newest.timestampMs > nowMs) {
+                return currentBox
+            }
+            if (targetTime <= oldest.timestampMs) {
+                return if (oldest.box.center().distanceTo(currentBox.center()) > MAX_TELEPORT_JUMP_BLOCKS) {
+                    currentBox
+                } else {
+                    oldest.box
                 }
             }
-            out.sortBy { it.timestampMs }
-            return out
+            if (targetTime >= newest.timestampMs) {
+                // Interpolate smoothly between newest sample and currentBox (rejecting teleport jumps)
+                if (newest.box.center().distanceTo(currentBox.center()) > MAX_TELEPORT_JUMP_BLOCKS) {
+                    return currentBox
+                }
+                val span = (nowMs - newest.timestampMs).toDouble()
+                val alpha = if (span <= 0.0) 1.0 else ((targetTime - newest.timestampMs).toDouble() / span).coerceIn(0.0, 1.0)
+                return newest.box.lerp(currentBox, alpha)
+            }
+
+            if (!inOrder) {
+                var bestA: TimedSample? = null
+                var bestB: TimedSample? = null
+                for (i in 0 until count) {
+                    val sample = samples[(start + i) and (RING_SIZE - 1)] ?: continue
+                    if (dimensionId != null && sample.dimensionId != null && sample.dimensionId != dimensionId) continue
+                    val ts = sample.timestampMs
+                    if (ts < targetTime && (bestA == null || ts >= bestA.timestampMs)) {
+                        bestA = sample
+                    }
+                    if (ts >= targetTime && (bestB == null || ts < bestB.timestampMs)) {
+                        bestB = sample
+                    }
+                }
+                bracketA = bestA
+                bracketB = bestB
+            }
+
+            val a = bracketA ?: return currentBox
+            val b = bracketB ?: return currentBox
+            if (a.box.center().distanceTo(b.box.center()) > MAX_TELEPORT_JUMP_BLOCKS) {
+                return currentBox
+            }
+            val span = (b.timestampMs - a.timestampMs).toDouble()
+            val alpha = if (span <= 0.0) 0.0 else ((targetTime - a.timestampMs).toDouble() / span).coerceIn(0.0, 1.0)
+            val rewound = a.box.lerp(b.box, alpha)
+            return if (rewound.center().distanceTo(currentBox.center()) > MAX_TELEPORT_JUMP_BLOCKS) {
+                currentBox
+            } else {
+                rewound
+            }
         }
     }
 
@@ -99,50 +167,8 @@ class LagCompensationBuffer {
         val clampedRewind = shooterLatencyMs.coerceIn(0L, MAX_REWIND_MS)
         if (clampedRewind == 0L) return currentBox
 
-        val samples = rings[entityId]?.orderedSamples(dimensionId) ?: return currentBox
-        if (samples.isEmpty()) return currentBox
-
-        val newest = samples.last()
-        if (nowMs - newest.timestampMs > MAX_SAMPLE_AGE_MS || newest.timestampMs > nowMs) {
-            return currentBox
-        }
-
-        val targetTime = nowMs - clampedRewind
-        if (targetTime <= samples.first().timestampMs) {
-            val oldest = samples.first()
-            return if (oldest.box.center().distanceTo(currentBox.center()) > MAX_TELEPORT_JUMP_BLOCKS) {
-                currentBox
-            } else {
-                oldest.box
-            }
-        }
-        if (targetTime >= newest.timestampMs) {
-            // Interpolate smoothly between newest sample and currentBox (rejecting teleport jumps)
-            if (newest.box.center().distanceTo(currentBox.center()) > MAX_TELEPORT_JUMP_BLOCKS) {
-                return currentBox
-            }
-            val span = (nowMs - newest.timestampMs).toDouble()
-            val alpha = if (span <= 0.0) 1.0 else ((targetTime - newest.timestampMs).toDouble() / span).coerceIn(0.0, 1.0)
-            return newest.box.lerp(currentBox, alpha)
-        }
-
-        for (i in 0 until samples.size - 1) {
-            val a = samples[i]
-            val b = samples[i + 1]
-            if (targetTime >= a.timestampMs && targetTime <= b.timestampMs) {
-                if (a.box.center().distanceTo(b.box.center()) > MAX_TELEPORT_JUMP_BLOCKS) {
-                    return currentBox
-                }
-                val span = (b.timestampMs - a.timestampMs).toDouble()
-                val alpha = if (span <= 0.0) 0.0 else ((targetTime - a.timestampMs).toDouble() / span).coerceIn(0.0, 1.0)
-                val rewound = a.box.lerp(b.box, alpha)
-                if (rewound.center().distanceTo(currentBox.center()) > MAX_TELEPORT_JUMP_BLOCKS) {
-                    return currentBox
-                }
-                return rewound
-            }
-        }
-        return currentBox
+        val ring = rings[entityId] ?: return currentBox
+        return ring.rewind(nowMs, nowMs - clampedRewind, currentBox, dimensionId)
     }
 
     /**

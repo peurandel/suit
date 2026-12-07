@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import prd.minecraft.suit.core.gui.ContainerAccessLevel
+import prd.minecraft.suit.exosuit.gui.SuitArmoryGui
 import java.util.UUID
 
 /**
@@ -50,5 +52,12 @@ class ArmoryStationPersistenceTest {
         assertTrue(lock.isHeldBy(alice, t2))
         lock.release(alice, t2)
         assertNull(lock.activeEditorUuid)
+    }
+
+    @Test
+    fun `SuitArmoryGui enforces ContainerAccessLevel deposit policy`() {
+        assertTrue(SuitArmoryGui.canDepositUnderAccess(ContainerAccessLevel.ALLOW_FULL))
+        assertFalse(SuitArmoryGui.canDepositUnderAccess(ContainerAccessLevel.WITHDRAW_ONLY))
+        assertFalse(SuitArmoryGui.canDepositUnderAccess(ContainerAccessLevel.DENY))
     }
 }

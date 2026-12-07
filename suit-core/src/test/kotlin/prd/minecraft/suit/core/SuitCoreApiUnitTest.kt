@@ -303,4 +303,177 @@ class SuitCoreApiUnitTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `LoadedChunkRaycast fails closed at unloaded boundary without reading unloaded blocks and DimensionKeyCache caches keys`() {
+        net.minecraft.SharedConstants.tryDetectVersion()
+        net.minecraft.server.Bootstrap.bootStrap()
+
+        val dimKey = net.minecraft.resources.ResourceKey.create(
+            net.minecraft.core.registries.Registries.DIMENSION,
+            net.minecraft.resources.Identifier.fromNamespaceAndPath("suit", "test_orbit")
+        )
+        val first = prd.minecraft.suit.core.world.DimensionKeyCache.dimensionId(dimKey)
+        val second = prd.minecraft.suit.core.world.DimensionKeyCache.dimensionId(dimKey)
+        assertEquals("suit:test_orbit", first)
+        assertTrue(first === second, "DimensionKeyCache must return the cached String instance")
+
+        // BlockGetter test double whose blocks at x >= 16 are unloaded and throw if touched (mimicking Level.getBlockState VOID_AIR outside build height)
+        val getter = object : net.minecraft.world.level.BlockGetter {
+            override fun getHeight(): Int = 384
+            override fun getMinY(): Int = -64
+            override fun getBlockEntity(pos: net.minecraft.core.BlockPos): net.minecraft.world.level.block.entity.BlockEntity? = null
+            override fun getBlockState(pos: net.minecraft.core.BlockPos): net.minecraft.world.level.block.state.BlockState {
+                if (isOutsideBuildHeight(pos)) {
+                    return net.minecraft.world.level.block.Blocks.VOID_AIR.defaultBlockState()
+                }
+                if (pos.x >= 16) error("syncLoad violation: touched unloaded block at $pos")
+                return if ((pos.x == 5 && pos.y == 64 && pos.z == 0) || (pos.x == 5 && pos.y == 319 && pos.z == 0)) {
+                    net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()
+                } else {
+                    net.minecraft.world.level.block.Blocks.AIR.defaultBlockState()
+                }
+            }
+            override fun getFluidState(pos: net.minecraft.core.BlockPos): net.minecraft.world.level.material.FluidState =
+                net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState()
+        }
+        // Mimics MC 26.3 Level.isLoaded(pos): returns false both for horizontally unloaded chunks AND outside build height
+        val simulatedLevelIsLoaded: (net.minecraft.core.BlockPos) -> Boolean = { pos ->
+            !getter.isOutsideBuildHeight(pos) && pos.x < 16
+        }
+
+        // 1. Ray crossing unloaded chunk boundary at x=16 fails closed as BLOCK hit without calling getBlockState(16, ...)
+        val unloadedCtx = net.minecraft.world.level.ClipContext(
+            net.minecraft.world.phys.Vec3(8.5, 64.5, 0.5),
+            net.minecraft.world.phys.Vec3(24.5, 64.5, 0.5),
+            net.minecraft.world.level.ClipContext.Block.COLLIDER,
+            net.minecraft.world.level.ClipContext.Fluid.NONE,
+            net.minecraft.world.phys.shapes.CollisionContext.empty()
+        )
+        val unloadedHit = prd.minecraft.suit.core.world.LoadedChunkRaycast.clipLoaded(getter, unloadedCtx, simulatedLevelIsLoaded)
+        assertEquals(net.minecraft.world.phys.HitResult.Type.BLOCK, unloadedHit.type)
+        assertEquals(16, unloadedHit.blockPos.x)
+
+        // 2. Ray hitting loaded stone block at x=5 hits STONE normally
+        val stoneCtx = net.minecraft.world.level.ClipContext(
+            net.minecraft.world.phys.Vec3(0.5, 64.5, 0.5),
+            net.minecraft.world.phys.Vec3(10.5, 64.5, 0.5),
+            net.minecraft.world.level.ClipContext.Block.COLLIDER,
+            net.minecraft.world.level.ClipContext.Fluid.NONE,
+            net.minecraft.world.phys.shapes.CollisionContext.empty()
+        )
+        val stoneHit = prd.minecraft.suit.core.world.LoadedChunkRaycast.clipLoaded(getter, stoneCtx, simulatedLevelIsLoaded)
+        assertEquals(net.minecraft.world.phys.HitResult.Type.BLOCK, stoneHit.type)
+        assertEquals(5, stoneHit.blockPos.x)
+
+        // 3. Ray in loaded air misses cleanly
+        val missCtx = net.minecraft.world.level.ClipContext(
+            net.minecraft.world.phys.Vec3(8.5, 64.5, 0.5),
+            net.minecraft.world.phys.Vec3(12.5, 64.5, 0.5),
+            net.minecraft.world.level.ClipContext.Block.COLLIDER,
+            net.minecraft.world.level.ClipContext.Fluid.NONE,
+            net.minecraft.world.phys.shapes.CollisionContext.empty()
+        )
+        val missHit = prd.minecraft.suit.core.world.LoadedChunkRaycast.clipLoaded(getter, missCtx, simulatedLevelIsLoaded)
+        assertEquals(net.minecraft.world.phys.HitResult.Type.MISS, missHit.type)
+
+        // 4. High-altitude open sky (y=325 > maxY=319, isOutsideBuildHeight=true, Level.isLoaded=false) must NOT synthesize solid walls
+        val skyCtx = net.minecraft.world.level.ClipContext(
+            net.minecraft.world.phys.Vec3(8.5, 325.5, 0.5),
+            net.minecraft.world.phys.Vec3(24.5, 325.5, 0.5),
+            net.minecraft.world.level.ClipContext.Block.COLLIDER,
+            net.minecraft.world.level.ClipContext.Fluid.NONE,
+            net.minecraft.world.phys.shapes.CollisionContext.empty()
+        )
+        val skyHit = prd.minecraft.suit.core.world.LoadedChunkRaycast.clipLoaded(getter, skyCtx, simulatedLevelIsLoaded)
+        assertEquals(net.minecraft.world.phys.HitResult.Type.MISS, skyHit.type)
+
+        // 5. Standing on y=319 roof (eye.y=320.62) aiming down at (5, 319, 0) passes through open sky y=320 and hits STONE at y=319
+        val roofAimDownCtx = net.minecraft.world.level.ClipContext(
+            net.minecraft.world.phys.Vec3(5.5, 320.62, 0.5),
+            net.minecraft.world.phys.Vec3(5.5, 318.5, 0.5),
+            net.minecraft.world.level.ClipContext.Block.COLLIDER,
+            net.minecraft.world.level.ClipContext.Fluid.NONE,
+            net.minecraft.world.phys.shapes.CollisionContext.empty()
+        )
+        val roofHit = prd.minecraft.suit.core.world.LoadedChunkRaycast.clipLoaded(getter, roofAimDownCtx, simulatedLevelIsLoaded)
+        assertEquals(net.minecraft.world.phys.HitResult.Type.BLOCK, roofHit.type)
+        assertEquals(319, roofHit.blockPos.y)
+
+        // 6. Grazing null fallback projects center onto [from, to] instead of collapsing distance to 0 at context.from
+        val proj = prd.minecraft.suit.core.world.LoadedChunkRaycast.projectCenterOntoSegment(
+            net.minecraft.world.phys.Vec3(0.0, 65.0, 0.5),
+            net.minecraft.world.phys.Vec3(20.0, 65.0, 0.5),
+            net.minecraft.core.BlockPos(16, 64, 0)
+        )
+        assertEquals(16.5, proj.x, 1e-6)
+        assertEquals(65.0, proj.y, 1e-6)
+        assertTrue(proj.distanceTo(net.minecraft.world.phys.Vec3(0.0, 65.0, 0.5)) > 16.0)
+    }
+
+    @Test
+    fun `SuitGuiApi evaluateBlockContainerAccess delegates to ZoneContainerAccessPort and handles null pos, withdraw-only, and DENY`() {
+        net.minecraft.SharedConstants.tryDetectVersion()
+        net.minecraft.server.Bootstrap.bootStrap()
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+
+        val withdrawUuid = UUID.randomUUID()
+        val normalUuid = UUID.randomUUID()
+        val withdrawPlayer = (unsafe.allocateInstance(net.minecraft.server.level.ServerPlayer::class.java) as net.minecraft.server.level.ServerPlayer)
+            .apply { setUUID(withdrawUuid) }
+        val normalPlayer = (unsafe.allocateInstance(net.minecraft.server.level.ServerPlayer::class.java) as net.minecraft.server.level.ServerPlayer)
+            .apply { setUUID(normalUuid) }
+        val dummyLevel = unsafe.allocateInstance(net.minecraft.server.level.ServerLevel::class.java) as net.minecraft.server.level.ServerLevel
+        val containerPos = net.minecraft.core.BlockPos(10, 64, 10)
+        val deniedPos = net.minecraft.core.BlockPos(99, 64, 99)
+
+        val prev = prd.minecraft.suit.core.gui.SuitGuiApi.zoneContainerAccessPort
+        try {
+            prd.minecraft.suit.core.gui.SuitGuiApi.zoneContainerAccessPort = null
+            assertEquals(
+                prd.minecraft.suit.core.gui.ContainerAccessLevel.ALLOW_FULL,
+                prd.minecraft.suit.core.gui.SuitGuiApi.evaluateBlockContainerAccess(withdrawPlayer, dummyLevel, containerPos)
+            )
+
+            // Default ZoneContainerAccessPort.evaluateBlockContainerAccess uses isWithdrawOnly when pos != null
+            val defaultPort = object : prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessPort {
+                override fun isWithdrawOnly(playerUuid: UUID): Boolean = playerUuid == withdrawUuid
+            }
+            prd.minecraft.suit.core.gui.SuitGuiApi.zoneContainerAccessPort = defaultPort
+            assertTrue(prd.minecraft.suit.core.gui.SuitGuiApi.isWithdrawOnlySession(withdrawUuid))
+            assertFalse(prd.minecraft.suit.core.gui.SuitGuiApi.isWithdrawOnlySession(normalUuid))
+            assertEquals(
+                prd.minecraft.suit.core.gui.ContainerAccessLevel.ALLOW_FULL,
+                prd.minecraft.suit.core.gui.SuitGuiApi.evaluateBlockContainerAccess(withdrawPlayer, dummyLevel, null)
+            )
+            assertEquals(
+                prd.minecraft.suit.core.gui.ContainerAccessLevel.WITHDRAW_ONLY,
+                prd.minecraft.suit.core.gui.SuitGuiApi.evaluateBlockContainerAccess(withdrawPlayer, dummyLevel, containerPos)
+            )
+            assertEquals(
+                prd.minecraft.suit.core.gui.ContainerAccessLevel.ALLOW_FULL,
+                prd.minecraft.suit.core.gui.SuitGuiApi.evaluateBlockContainerAccess(normalPlayer, dummyLevel, containerPos)
+            )
+
+            // Custom override returning DENY propagates through SuitGuiApi.evaluateBlockContainerAccess
+            prd.minecraft.suit.core.gui.SuitGuiApi.zoneContainerAccessPort = object : prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessPort {
+                override fun isWithdrawOnly(playerUuid: UUID): Boolean = playerUuid == withdrawUuid
+                override fun evaluateBlockContainerAccess(
+                    player: net.minecraft.server.level.ServerPlayer,
+                    level: net.minecraft.server.level.ServerLevel,
+                    pos: net.minecraft.core.BlockPos?
+                ): prd.minecraft.suit.core.gui.ContainerAccessLevel = when {
+                    pos == deniedPos -> prd.minecraft.suit.core.gui.ContainerAccessLevel.DENY
+                    else -> super.evaluateBlockContainerAccess(player, level, pos)
+                }
+            }
+            assertEquals(
+                prd.minecraft.suit.core.gui.ContainerAccessLevel.DENY,
+                prd.minecraft.suit.core.gui.SuitGuiApi.evaluateBlockContainerAccess(withdrawPlayer, dummyLevel, deniedPos)
+            )
+        } finally {
+            prd.minecraft.suit.core.gui.SuitGuiApi.zoneContainerAccessPort = prev
+        }
+    }
 }

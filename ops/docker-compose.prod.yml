@@ -52,18 +52,30 @@ services:
         condition: service_healthy
     ports:
       - "${MC_PORT:-25565}:25565"
+      # Opt-in for optional simple-voice-chat mod (default OFF to avoid exposing unused UDP port):
+      # Uncomment below only when simple-voice-chat is included in SUIT_EXTERNAL_MODRINTH_MODS.
+      # - "${VOICE_PORT:-24454}:24454/udp"
     environment:
       EULA: "TRUE"
       TYPE: FABRIC
       VERSION: "26.3"
       FABRIC_LOADER_VERSION: "0.20.1"
-      MEMORY: ${MC_MEMORY:-6G}
+      # Java 25 heap & compact object headers (`ADR-024`):
+      # - CBT 8-12G (G1GC preset): MC_JVM_XX_OPTS="-XX:+UseCompactObjectHeaders -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=100 -XX:+UnlockExperimentalVMOptions -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M"
+      # - Scale 16G+ (Generational ZGC preset, Java 25 default): MC_JVM_XX_OPTS="-XX:+UseCompactObjectHeaders -XX:+UseZGC -XX:-ZUncommit -XX:+AlwaysPreTouch -XX:+DisableExplicitGC"
+      MEMORY: ${MC_MEMORY:-8G}
+      JVM_XX_OPTS: ${MC_JVM_XX_OPTS:--XX:+UseCompactObjectHeaders}
       ONLINE_MODE: "TRUE"
       ENABLE_RCON: "TRUE"
       RCON_PASSWORD: ${RCON_PASSWORD:?RCON_PASSWORD is required}
-      # Audit AUD-02 & ADR-021: Required external Fabric mods (fabric-api, fabric-language-kotlin) plus
-      # optional standard ops mods (spark, ledger, chunky — governed by :suit-core fabric-permissions-api-v0)
-      # alongside the standalone Suit JARs staged into writable /data/mods via COPY_MODS_SRC.
+      # ADR-021 & ADR-024: External Fabric mods governed by :suit-core Zanzibar (`FabricPermissionsBridge` + `core V3`),
+      # alongside the 14 standalone Suit JARs staged into writable /data/mods via COPY_MODS_SRC.
+      # - Default minimal base: fabric-api,fabric-language-kotlin
+      # - CBT 15-mod lean profile (set SUIT_EXTERNAL_MODRINTH_MODS):
+      #   fabric-api,fabric-language-kotlin,lithium,ferrite-core,krypton,scalablelux,servercore,spark,chunky,chunkyborder,ledger,anti-xray,grimac,styled-chat,styledplayerlist
+      #   (+ optional simple-voice-chat on UDP 24454; TabTPS cut; Polydex/BlueMap/Alternate Current deferred)
+      # - Offline pregen only (never enable on live prod): c2me-fabric,zfastnoise,structure-layout-optimizer
+      # - Staging build only (GPL-3.0 only): worldedit
       MODRINTH_PROJECTS: ${SUIT_EXTERNAL_MODRINTH_MODS:-fabric-api,fabric-language-kotlin}
       COPY_MODS_SRC: /suit-modules
       REMOVE_OLD_MODS: "TRUE"

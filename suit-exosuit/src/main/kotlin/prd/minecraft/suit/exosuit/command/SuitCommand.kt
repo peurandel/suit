@@ -292,10 +292,29 @@ object SuitCommand {
                 .requires { src -> prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(src) }
                 .then(
                     Commands.literal("mint")
-                        .executes { ctx -> mintSuitFromBlueprintCommand(ctx.source, SuitBlueprint.STANDARD_MK1.blueprintId) }
                         .then(
                             Commands.argument("blueprintId", StringArgumentType.word())
-                                .executes { ctx -> mintSuitFromBlueprintCommand(ctx.source, StringArgumentType.getString(ctx, "blueprintId")) }
+                                .then(
+                                    Commands.argument("reason", StringArgumentType.greedyString())
+                                        .executes { ctx ->
+                                            val source = ctx.source
+                                            source.playerOrException
+                                            val blueprintId = StringArgumentType.getString(ctx, "blueprintId")
+                                            val reason = StringArgumentType.getString(ctx, "reason")
+                                            if (blueprintId.isBlank() || SuitBlueprintRegistry.resolve(blueprintId) == null) {
+                                                source.sendFailure(Component.literal("[Suit Admin] 등록되지 않은 설계도 ID입니다: $blueprintId"))
+                                                return@executes 0
+                                            }
+                                            prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
+                                                source = source,
+                                                summary = "슈트 즉시 발급: $blueprintId",
+                                                reason = reason,
+                                                authorize = { live -> prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(live) }
+                                            ) { liveSrc ->
+                                                mintSuitFromBlueprintCommand(liveSrc, blueprintId, reason.trim())
+                                            }
+                                        }
+                                )
                         )
                 )
                 .then(SuitBlueprintSubcommand.buildOps())
@@ -375,7 +394,11 @@ object SuitCommand {
         )
     }
 
-    private fun mintSuitFromBlueprintCommand(source: CommandSourceStack, blueprintId: String): Int {
+    private fun mintSuitFromBlueprintCommand(source: CommandSourceStack, blueprintId: String, reason: String): Int {
+        if (reason.isBlank()) {
+            source.sendFailure(Component.literal("[Suit Admin] 감사 사유(reason)는 필수이며 비워둘 수 없습니다."))
+            return 0
+        }
         val player = source.playerOrException
         if (SuitCoreRuntime.isShuttingDown) {
             source.sendFailure(Component.literal("[Suit Admin] 서버 종료 중에는 슈트를 발급할 수 없습니다."))
@@ -397,6 +420,10 @@ object SuitCommand {
         }
         val server = source.server
         val playerUuid = player.uuid
+        SuitCoreRuntime.logger.warn(
+            "Admin {} confirmed /ops suit mint blueprint={} (reason='{}')",
+            playerUuid, blueprintId, reason
+        )
         SuitCoreRuntime.ioScope.launch {
             try {
                 val service = SuitService(handle)

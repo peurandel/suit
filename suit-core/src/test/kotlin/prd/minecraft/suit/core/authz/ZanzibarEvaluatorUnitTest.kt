@@ -95,25 +95,161 @@ class ZanzibarEvaluatorUnitTest {
     }
 
     @Test
-    fun `checkCommand resolves hierarchical wildcards and staff_admin fallback`() {
+    fun `evaluateCommand resolves bare roots, hierarchical wildcards, deny priority, and removes implicit staff_admin fallback`() {
         SuitAuthzEngine.registry.clearForTest()
         SuitAuthzEngine.registerCoreNamespaces()
 
         val modUuid = UUID.randomUUID()
         val adminUuid = UUID.randomUUID()
+        val ownerUuid = UUID.randomUUID()
         val plainUuid = UUID.randomUUID()
 
         SuitAuthzEngine.snapshotCache.replaceForTest(
             listOf(
                 AuthzTuple("command", "suit.ops.*", "execute", "user", modUuid.toString()),
-                AuthzTuple("server", "global", "staff_admin", "user", adminUuid.toString())
+                AuthzTuple("command", "spark.*", "execute", "server", "global", "staff_admin"),
+                AuthzTuple("command", "spark.tickmonitor", "deny", "user", adminUuid.toString()),
+                AuthzTuple("command", "suit.ops.*", "execute", "server", "global", "staff_admin"),
+                AuthzTuple("server", "global", "staff_admin", "user", adminUuid.toString()),
+                AuthzTuple("server", "global", "staff_owner", "user", ownerUuid.toString())
             ),
             Zookie(5L)
         )
 
+        // Direct user grant + hierarchical wildcard
         assertTrue(SuitAuthzEngine.checkCommand(modUuid, "suit.ops.sanction"))
         assertFalse(SuitAuthzEngine.checkCommand(modUuid, "suit.zone.delete"))
-        assertTrue(SuitAuthzEngine.checkCommand(adminUuid, "suit.zone.delete"))
-        assertFalse(SuitAuthzEngine.checkCommand(plainUuid, "suit.ops.sanction"))
+
+        // staff_admin NO LONGER gets implicit access to unseeded nodes like suit.zone.delete, suit.owner, or grim.exempt
+        assertTrue(SuitAuthzEngine.checkCommand(adminUuid, "suit.ops.sanction"))
+        assertFalse(SuitAuthzEngine.checkCommand(adminUuid, "suit.zone.delete"))
+        assertFalse(SuitAuthzEngine.checkCommand(adminUuid, "suit.owner"))
+        assertFalse(SuitAuthzEngine.checkCommand(adminUuid, "grim.exempt"))
+
+        // Bare root "spark" matches command:spark.*#execute (case/whitespace normalized)
+        org.junit.jupiter.api.Assertions.assertEquals(
+            CommandAuthzDecision.ALLOW,
+            SuitAuthzEngine.evaluateCommand(adminUuid, "  Spark  ")
+        )
+        org.junit.jupiter.api.Assertions.assertEquals(
+            CommandAuthzDecision.ALLOW,
+            SuitAuthzEngine.evaluateCommand(ownerUuid, "spark.profiler")
+        )
+
+        // Deny across any candidate overrides wildcard execute
+        org.junit.jupiter.api.Assertions.assertEquals(
+            CommandAuthzDecision.DENY,
+            SuitAuthzEngine.evaluateCommand(adminUuid, "spark.tickmonitor")
+        )
+        assertFalse(SuitAuthzEngine.checkCommand(adminUuid, "spark.tickmonitor"))
+
+        // Unset when neither deny nor execute matches
+        org.junit.jupiter.api.Assertions.assertEquals(
+            CommandAuthzDecision.UNSET,
+            SuitAuthzEngine.evaluateCommand(plainUuid, "suit.ops.sanction")
+        )
+        org.junit.jupiter.api.Assertions.assertEquals(
+            CommandAuthzDecision.UNSET,
+            SuitAuthzEngine.evaluateCommand(plainUuid, "   ")
+        )
+    }
+
+    @Test
+    fun `FabricPermissionsBridge maps ALLOW, DENY, and UNSET privileged vs non-privileged roots while keeping console DEFAULT`() {
+        SuitAuthzEngine.registry.clearForTest()
+        SuitAuthzEngine.registerCoreNamespaces()
+
+        val adminUuid = UUID.randomUUID()
+        val plainUuid = UUID.randomUUID()
+        SuitAuthzEngine.snapshotCache.replaceForTest(
+            listOf(
+                AuthzTuple("command", "spark.*", "execute", "server", "global", "staff_admin"),
+                AuthzTuple("command", "spark.heapdump", "deny", "user", adminUuid.toString()),
+                AuthzTuple("command", "styledchat.color", "deny", "user", plainUuid.toString()),
+                AuthzTuple("server", "global", "staff_admin", "user", adminUuid.toString())
+            ),
+            Zookie(6L)
+        )
+
+        // ALLOW -> TriState.TRUE (bare root and dotted)
+        org.junit.jupiter.api.Assertions.assertEquals(
+            net.fabricmc.fabric.api.util.TriState.TRUE,
+            FabricPermissionsBridge.evaluatePlayerPermission(adminUuid, "spark")
+        )
+        org.junit.jupiter.api.Assertions.assertEquals(
+            net.fabricmc.fabric.api.util.TriState.TRUE,
+            FabricPermissionsBridge.evaluatePlayerPermission(adminUuid, "Spark.Profiler")
+        )
+
+        // Explicit command#deny -> TriState.FALSE (even on non-privileged node)
+        org.junit.jupiter.api.Assertions.assertEquals(
+            net.fabricmc.fabric.api.util.TriState.FALSE,
+            FabricPermissionsBridge.evaluatePlayerPermission(adminUuid, "spark.heapdump")
+        )
+        org.junit.jupiter.api.Assertions.assertEquals(
+            net.fabricmc.fabric.api.util.TriState.FALSE,
+            FabricPermissionsBridge.evaluatePlayerPermission(plainUuid, "styledchat.color")
+        )
+
+        // UNSET on privileged roots/prefixes -> TriState.FALSE (blocks vanilla ops.json OP fallback!)
+        for (priv in listOf(
+            "suit.ops",
+            "suit.ops.config",
+            "suit.owner",
+            "suit.dev",
+            "spark",
+            "spark.profiler",
+            "ledger.commands.inspect",
+            "chunky",
+            "chunkyborder.bypass.place",
+            "servercore.tps",
+            "bluemap.admin",
+            "grim.exempt",
+            "styledchat.reload",
+            "styledplayerlist.reload",
+            "voicechat.admin"
+        )) {
+            org.junit.jupiter.api.Assertions.assertEquals(
+                net.fabricmc.fabric.api.util.TriState.FALSE,
+                FabricPermissionsBridge.evaluatePlayerPermission(plainUuid, priv),
+                "Expected TriState.FALSE for ungranted privileged node $priv"
+            )
+        }
+
+        // UNSET on benign/unprivileged prefix -> TriState.DEFAULT (including 'suit', 'voicechat.speak', and 'sparkle.cosmetic')
+        for (nonPriv in listOf("suit", "voicechat.speak", "minecraft.command.list", "sparkle.cosmetic")) {
+            org.junit.jupiter.api.Assertions.assertEquals(
+                net.fabricmc.fabric.api.util.TriState.DEFAULT,
+                FabricPermissionsBridge.evaluatePlayerPermission(plainUuid, nonPriv),
+                "Expected TriState.DEFAULT for non-privileged node $nonPriv"
+            )
+        }
+
+        // Console / non-player CommandSourceStack (source.player == null) -> TriState.DEFAULT
+        net.minecraft.SharedConstants.tryDetectVersion()
+        net.minecraft.server.Bootstrap.bootStrap()
+        val consoleSource = prd.minecraft.suit.core.command.testCommandSourceStack()
+        org.junit.jupiter.api.Assertions.assertEquals(
+            net.fabricmc.fabric.api.util.TriState.DEFAULT,
+            FabricPermissionsBridge.evaluateSource(consoleSource, "suit.owner")
+        )
+    }
+
+    @Test
+    fun `buildCommandCandidates only appends dot-wildcard for bare roots so denying a_b_star does not deny parent a_b`() {
+        SuitAuthzEngine.registry.clearForTest()
+        SuitAuthzEngine.registerCoreNamespaces()
+
+        val u = UUID.randomUUID()
+        SuitAuthzEngine.snapshotCache.replaceForTest(
+            listOf(
+                AuthzTuple("command", "suit.ops.config", "execute", "user", u.toString()),
+                AuthzTuple("command", "suit.ops.config.*", "deny", "user", u.toString())
+            ),
+            Zookie(7L)
+        )
+
+        assertTrue(SuitAuthzEngine.checkCommand(u, "suit.ops.config"))
+        assertFalse(SuitAuthzEngine.checkCommand(u, "suit.ops.config.admin"))
     }
 }

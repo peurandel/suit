@@ -23,6 +23,7 @@ object SuitConfigCommand {
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         SuitCommandRegistry.registerOpsBranch { buildSubcommand() }
         SuitCommandRegistry.registerOpsBranch { SuitCorePermCommand.buildSubcommand() }
+        SuitCommandRegistry.registerHubCouncilBranch { buildCouncilSubcommand() }
     }
 
     fun buildSubcommand(): LiteralArgumentBuilder<CommandSourceStack> =
@@ -30,11 +31,11 @@ object SuitConfigCommand {
             .requires(::hasOperatorPermission)
             .then(
                 Commands.literal("list")
-                    .executes { ctx -> listParameters(ctx.source, categoryFilter = null) }
+                    .executes { ctx -> listParameters(ctx.source, categoryFilter = null, includeDevDebug = hasFullAdminPermission(ctx.source)) }
                     .then(
                         Commands.argument("category", StringArgumentType.word())
                             .executes { ctx ->
-                                listParameters(ctx.source, StringArgumentType.getString(ctx, "category"))
+                                listParameters(ctx.source, StringArgumentType.getString(ctx, "category"), includeDevDebug = hasFullAdminPermission(ctx.source))
                             }
                     )
             )
@@ -43,7 +44,7 @@ object SuitConfigCommand {
                     .then(
                         Commands.argument("paramKey", StringArgumentType.string())
                             .executes { ctx ->
-                                getParameter(ctx.source, StringArgumentType.getString(ctx, "paramKey"))
+                                getParameter(ctx.source, StringArgumentType.getString(ctx, "paramKey"), includeDevDebug = hasFullAdminPermission(ctx.source))
                             }
                     )
             )
@@ -60,11 +61,14 @@ object SuitConfigCommand {
                                                 val key = StringArgumentType.getString(ctx, "paramKey")
                                                 val value = StringArgumentType.getString(ctx, "value")
                                                 val reason = StringArgumentType.getString(ctx, "reason")
-                                                if (reason.isBlank()) {
-                                                    ctx.source.sendFailure(Component.literal("[Suit Config] 감사 사유(reason)는 필수입니다."))
-                                                    return@executes 0
+                                                OpsConfirmRegistry.promptConfirmation(
+                                                    source = ctx.source,
+                                                    summary = "동적 설정 변경: $key = $value",
+                                                    reason = reason,
+                                                    authorize = ::hasOperatorPermission
+                                                ) { liveSrc ->
+                                                    setParameter(liveSrc, key, value, reason.trim(), includeDevDebug = hasFullAdminPermission(liveSrc))
                                                 }
-                                                setParameter(ctx.source, key, value, reason.trim())
                                             }
                                     )
                             )
@@ -73,11 +77,11 @@ object SuitConfigCommand {
             .then(
                 Commands.literal("audit")
                     .requires(::hasOperatorPermission)
-                    .executes { ctx -> listAuditLogs(ctx.source, paramKey = null) }
+                    .executes { ctx -> listAuditLogs(ctx.source, paramKey = null, includeDevDebug = hasFullAdminPermission(ctx.source)) }
                     .then(
                         Commands.argument("paramKey", StringArgumentType.string())
                             .executes { ctx ->
-                                listAuditLogs(ctx.source, StringArgumentType.getString(ctx, "paramKey"))
+                                listAuditLogs(ctx.source, StringArgumentType.getString(ctx, "paramKey"), includeDevDebug = hasFullAdminPermission(ctx.source))
                             }
                     )
             )
@@ -87,21 +91,81 @@ object SuitConfigCommand {
                     .executes { ctx -> reloadParameters(ctx.source) }
             )
 
+    fun buildCouncilSubcommand(): LiteralArgumentBuilder<CommandSourceStack> =
+        Commands.literal("config")
+            .requires(::hasCouncilConfigPermission)
+            .then(
+                Commands.literal("list")
+                    .executes { ctx -> listParameters(ctx.source, categoryFilter = null, includeDevDebug = false) }
+                    .then(
+                        Commands.argument("category", StringArgumentType.word())
+                            .executes { ctx ->
+                                listParameters(ctx.source, StringArgumentType.getString(ctx, "category"), includeDevDebug = false)
+                            }
+                    )
+            )
+            .then(
+                Commands.literal("get")
+                    .then(
+                        Commands.argument("paramKey", StringArgumentType.string())
+                            .executes { ctx ->
+                                getParameter(ctx.source, StringArgumentType.getString(ctx, "paramKey"), includeDevDebug = false)
+                            }
+                    )
+            )
+            .then(
+                Commands.literal("set")
+                    .then(
+                        Commands.argument("paramKey", StringArgumentType.string())
+                            .then(
+                                Commands.argument("value", StringArgumentType.string())
+                                    .then(
+                                        Commands.argument("reason", StringArgumentType.greedyString())
+                                            .executes { ctx ->
+                                                val key = StringArgumentType.getString(ctx, "paramKey")
+                                                val value = StringArgumentType.getString(ctx, "value")
+                                                val reason = StringArgumentType.getString(ctx, "reason")
+                                                OpsConfirmRegistry.promptConfirmation(
+                                                    source = ctx.source,
+                                                    summary = "의회 설정 변경: $key = $value",
+                                                    reason = reason,
+                                                    authorize = ::hasCouncilConfigPermission,
+                                                    confirmPrefix = "/hub council"
+                                                ) { liveSrc ->
+                                                    setParameter(liveSrc, key, value, reason.trim(), includeDevDebug = false)
+                                                }
+                                            }
+                                    )
+                            )
+                    )
+            )
+            .then(
+                Commands.literal("audit")
+                    .executes { ctx -> listAuditLogs(ctx.source, paramKey = null, includeDevDebug = false) }
+                    .then(
+                        Commands.argument("paramKey", StringArgumentType.string())
+                            .executes { ctx ->
+                                listAuditLogs(ctx.source, StringArgumentType.getString(ctx, "paramKey"), includeDevDebug = false)
+                            }
+                    )
+            )
+
     private fun hasOperatorPermission(source: CommandSourceStack): Boolean =
-        SuitCommandAuthz.isCouncil(source) ||
-            SuitCommandAuthz.isAdmin(source) ||
+        SuitCommandAuthz.isAdmin(source) ||
             SuitCommandAuthz.canExecuteNode(source, "suit.ops.config")
 
     private fun hasFullAdminPermission(source: CommandSourceStack): Boolean =
         SuitCommandAuthz.isAdmin(source) ||
             SuitCommandAuthz.canExecuteNode(source, "suit.ops.config.admin")
 
-    private fun listParameters(source: CommandSourceStack, categoryFilter: String?): Int {
-        val showDevDebug = hasFullAdminPermission(source)
+    private fun hasCouncilConfigPermission(source: CommandSourceStack): Boolean =
+        SuitCommandAuthz.isCouncil(source) || SuitCommandAuthz.isAdmin(source)
+
+    private fun listParameters(source: CommandSourceStack, categoryFilter: String?, includeDevDebug: Boolean): Int {
         val normalizedCategory = categoryFilter?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
         val all = DynamicParameterRegistry.listCachedParameters()
         val visible = all.filter { rec ->
-            (showDevDebug || rec.accessTier != ParameterAccessTier.DEV_DEBUG) &&
+            (includeDevDebug || rec.accessTier != ParameterAccessTier.DEV_DEBUG) &&
                 (normalizedCategory == null || rec.category.equals(normalizedCategory, ignoreCase = true))
         }
 
@@ -136,10 +200,9 @@ object SuitConfigCommand {
         return 1
     }
 
-    private fun getParameter(source: CommandSourceStack, paramKey: String): Int {
-        val showDevDebug = hasFullAdminPermission(source)
+    private fun getParameter(source: CommandSourceStack, paramKey: String, includeDevDebug: Boolean): Int {
         val record = DynamicParameterRegistry.listCachedParameters()
-            .firstOrNull { it.paramKey == paramKey && (showDevDebug || it.accessTier != ParameterAccessTier.DEV_DEBUG) }
+            .firstOrNull { it.paramKey == paramKey && (includeDevDebug || it.accessTier != ParameterAccessTier.DEV_DEBUG) }
         if (record == null) {
             source.sendFailure(Component.literal("[Suit Config] 존재하지 않거나 열람 권한이 없는 설정 키입니다: $paramKey"))
             return 0
@@ -174,7 +237,8 @@ object SuitConfigCommand {
         source: CommandSourceStack,
         paramKey: String,
         rawValue: String,
-        reason: String
+        reason: String,
+        includeDevDebug: Boolean
     ): Int {
         if (SuitCoreRuntime.isShuttingDown) {
             source.sendFailure(Component.literal("[Suit Config] 서버 종료 중에는 설정을 변경할 수 없습니다."))
@@ -185,7 +249,7 @@ object SuitConfigCommand {
             source.sendFailure(Component.literal("[Suit Config] 데이터베이스가 아직 준비되지 않았습니다."))
             return 0
         }
-        val allowedTiers = if (hasFullAdminPermission(source)) {
+        val allowedTiers = if (includeDevDebug) {
             setOf(ParameterAccessTier.COUNCIL, ParameterAccessTier.DEV_DEBUG)
         } else {
             setOf(ParameterAccessTier.COUNCIL)
@@ -228,13 +292,12 @@ object SuitConfigCommand {
         return 1
     }
 
-    private fun listAuditLogs(source: CommandSourceStack, paramKey: String?): Int {
+    private fun listAuditLogs(source: CommandSourceStack, paramKey: String?, includeDevDebug: Boolean): Int {
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
             source.sendFailure(Component.literal("[Suit Config] 데이터베이스가 아직 준비되지 않았습니다."))
             return 0
         }
-        val includeDevDebug = hasFullAdminPermission(source)
         val server = source.server
         SuitCoreRuntime.ioScope.launch {
             try {

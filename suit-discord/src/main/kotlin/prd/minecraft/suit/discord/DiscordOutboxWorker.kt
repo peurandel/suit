@@ -124,6 +124,8 @@ class DiscordOutboxWorker(
 
             val resp = try {
                 restClient.execute(row.httpMethod, row.endpointPath, row.payloadJson)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (ex: Exception) {
                 DiscordHttpResponse(statusCode = 599, body = ex.message.orEmpty())
             }

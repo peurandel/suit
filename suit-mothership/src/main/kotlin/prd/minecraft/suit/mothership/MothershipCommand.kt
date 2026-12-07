@@ -34,15 +34,12 @@ object MothershipCommand {
             }
             1
         }
-        SuitCommandRegistry.registerHubBranch {
-            Commands.literal("council")
-                .executes { ctx ->
-                    ctx.source.sendSuccess(
-                        { Component.literal("[Hub 의회] 모선 의회 거버넌스 안건은 1인 1표(mothership:main#council_member)로 처리됩니다.").withStyle(ChatFormatting.LIGHT_PURPLE) },
-                        false
-                    )
-                    1
-                }
+        SuitCommandRegistry.setHubCouncilRootExecutor { src ->
+            src.sendSuccess(
+                { Component.literal("[Hub 의회] 모선 의회 거버넌스 안건은 1인 1표(mothership:main#council_member)로 처리됩니다.").withStyle(ChatFormatting.LIGHT_PURPLE) },
+                false
+            )
+            1
         }
         SuitCommandRegistry.registerHubBranch {
             Commands.literal("shipyard")
@@ -72,6 +69,8 @@ object MothershipCommand {
                 examples = listOf(
                     "/hub" to "모선 허브 통합 GUI 열기 (별칭: /warp)",
                     "/hub council" to "모선 의회 안내",
+                    "/hub council config" to "의회 동적 설정 조회/변경 (`council_member`)",
+                    "/hub council sanction" to "의회 CIVIC 제재 발급 (`judiciary`)",
                     "/hub shipyard" to "모선 조선소 안내",
                     "/hub research" to "글로벌 연구 노드 현황 (`:suit-research` 로드 시)"
                 )

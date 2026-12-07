@@ -1,5 +1,7 @@
 package prd.minecraft.suit.zone.mixin
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation
 import net.minecraft.core.BlockPos
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.world.entity.Entity
@@ -9,7 +11,6 @@ import org.spongepowered.asm.mixin.Mixin
 import org.spongepowered.asm.mixin.Unique
 import org.spongepowered.asm.mixin.injection.At
 import org.spongepowered.asm.mixin.injection.Inject
-import org.spongepowered.asm.mixin.injection.Redirect
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo
 import prd.minecraft.suit.zone.world.ZoneBoundaryGuard
 import java.util.UUID
@@ -24,7 +25,7 @@ abstract class ZoneExplosionMixin {
     @Unique
     private val suitShieldedZonesHit: MutableSet<UUID> = HashSet()
 
-    @Redirect(
+    @WrapOperation(
         method = ["hurtEntities"],
         at = [At(
             value = "INVOKE",
@@ -34,14 +35,15 @@ abstract class ZoneExplosionMixin {
     private fun suitFilterExplodedEntities(
         level: ServerLevel,
         source: Entity?,
-        aabb: AABB
+        aabb: AABB,
+        original: Operation<List<Entity>>
     ): List<Entity> {
         val self = this as Any as ServerExplosion
         val center = self.center()
         val radius = self.radius().toDouble().coerceAtLeast(1.0)
         val maxDistSq = (radius * 2.0) * (radius * 2.0)
         val causer = self.indirectSourceEntity as? net.minecraft.server.level.ServerPlayer
-        val raw = level.getEntities(source, aabb)
+        val raw = original.call(level, source, aabb)
         if (raw.isEmpty()) return raw
         val filtered = ArrayList<Entity>(raw.size)
         for (entity in raw) {

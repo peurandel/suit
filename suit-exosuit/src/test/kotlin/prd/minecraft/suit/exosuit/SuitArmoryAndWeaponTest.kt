@@ -1,11 +1,22 @@
 package prd.minecraft.suit.exosuit
 
 import com.mojang.brigadier.CommandDispatcher
+import com.mojang.brigadier.exceptions.CommandSyntaxException
 import net.minecraft.SharedConstants
+import net.minecraft.commands.CommandSource
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.nbt.CompoundTag
+import net.minecraft.network.chat.Component
 import net.minecraft.server.Bootstrap
+import net.minecraft.server.MinecraftServer
+import net.minecraft.server.level.ServerLevel
+import net.minecraft.server.level.ServerPlayer
+import net.minecraft.server.permissions.PermissionSet
+import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.EquipmentSlot
+import net.minecraft.world.inventory.ContainerInput
+import net.minecraft.world.phys.Vec2
+import net.minecraft.world.phys.Vec3
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -15,7 +26,14 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import prd.minecraft.suit.core.authz.AuthzTuple
+import prd.minecraft.suit.core.authz.SuitAuthzEngine
+import prd.minecraft.suit.core.authz.Zookie
+import prd.minecraft.suit.core.command.OpsConfirmRegistry
+import prd.minecraft.suit.core.gui.ContainerAccessLevel
 import prd.minecraft.suit.exosuit.command.SuitCommand
+import prd.minecraft.suit.exosuit.gui.ArmoryBlueprintGui
+import prd.minecraft.suit.exosuit.gui.SuitArmoryGui
 import java.util.UUID
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -385,6 +403,7 @@ class SuitArmoryAndWeaponTest {
 
         val opsSuit = dispatcher.root.getChild("ops").getChild("suit")
         assertNotNull(opsSuit)
+        assertNotNull(opsSuit.getChild("mint").getChild("blueprintId").getChild("reason"))
         assertNotNull(opsSuit.getChild("armory").getChild("give"))
         assertNotNull(opsSuit.getChild("core"))
         assertNotNull(opsSuit.getChild("part").getChild("reload"))
@@ -400,5 +419,216 @@ class SuitArmoryAndWeaponTest {
         assertNotNull(devSuit.getChild("fire"))
         assertNotNull(devSuit.getChild("tactical"))
         assertNotNull(devSuit.getChild("impulse"))
+
+        // /ops suit mint requires blueprintId + non-blank reason + 15s OpsConfirmRegistry confirmation
+        val messages = mutableListOf<String>()
+        val recSource = object : CommandSource {
+            override fun sendSystemMessage(component: Component) {
+                messages.add(component.string)
+            }
+            override fun acceptsSuccess(): Boolean = true
+            override fun acceptsFailure(): Boolean = true
+            override fun shouldInformAdmins(): Boolean = false
+        }
+        val consoleSrc = CommandSourceStack::class.java
+            .getConstructor(
+                CommandSource::class.java,
+                Vec3::class.java,
+                Vec2::class.java,
+                ServerLevel::class.java,
+                PermissionSet::class.java,
+                Component::class.java,
+                MinecraftServer::class.java
+            )
+            .newInstance(
+                recSource,
+                Vec3.ZERO,
+                Vec2.ZERO,
+                null,
+                PermissionSet.ALL_PERMISSIONS,
+                Component.literal("Server"),
+                null
+            )
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        val adminUuid = UUID.randomUUID()
+        val adminPlayer = (unsafe.allocateInstance(ServerPlayer::class.java) as ServerPlayer).apply {
+            setUUID(adminUuid)
+        }
+        val playerSrc = CommandSourceStack::class.java
+            .getConstructor(
+                CommandSource::class.java,
+                Vec3::class.java,
+                Vec2::class.java,
+                ServerLevel::class.java,
+                PermissionSet::class.java,
+                MinecraftServer::class.java,
+                Entity::class.java
+            )
+            .newInstance(
+                recSource,
+                Vec3.ZERO,
+                Vec2.ZERO,
+                null,
+                PermissionSet.ALL_PERMISSIONS,
+                null,
+                adminPlayer
+            )
+        SuitAuthzEngine.registerCoreNamespaces()
+        SuitAuthzEngine.snapshotCache.replaceForTest(
+            tuples = listOf(AuthzTuple("server", "global", "staff_admin", "user", adminUuid.toString(), zookieSeq = 1L)),
+            zookie = Zookie(1L)
+        )
+        OpsConfirmRegistry.clear()
+        try {
+            assertThrows(CommandSyntaxException::class.java) {
+                dispatcher.execute("ops suit mint", consoleSrc)
+            }
+            assertThrows(CommandSyntaxException::class.java) {
+                dispatcher.execute("ops suit mint standard_mk1", consoleSrc)
+            }
+            // Console source must fail BEFORE creating a 15s confirm token
+            assertThrows(CommandSyntaxException::class.java) {
+                dispatcher.execute("ops suit mint standard_mk1 emergency audit test", consoleSrc)
+            }
+            assertTrue(messages.none { it.contains("/ops confirm ") }, "Console /ops suit mint must not create confirm token")
+
+            // Unregistered blueprintId must fail BEFORE creating a 15s confirm token
+            assertEquals(0, dispatcher.execute("ops suit mint missing_bp_id emergency audit test", playerSrc))
+            assertTrue(messages.none { it.contains("/ops confirm ") }, "Invalid blueprintId must not create confirm token")
+
+            assertEquals(0, dispatcher.execute("ops suit mint standard_mk1   ", playerSrc))
+            assertTrue(messages.none { it.contains("/ops confirm ") })
+
+            assertEquals(1, dispatcher.execute("ops suit mint standard_mk1 emergency audit test", playerSrc))
+            assertTrue(messages.any { it.contains("/ops confirm ") }, "Expected 15s confirmation token prompt in $messages")
+        } finally {
+            OpsConfirmRegistry.clear()
+            SuitAuthzEngine.snapshotCache.clearForTest()
+        }
+    }
+
+    @Test
+    fun `SuitDeploymentController gates isNearArmoryStation strictly to ARMORY_GANTRY mode`() {
+        var probes = 0
+        for (mode in SuitDeploymentMode.entries) {
+            if (mode == SuitDeploymentMode.ARMORY_GANTRY) continue
+            assertFalse(
+                SuitDeploymentController.resolveNearArmoryStationForMode(mode) {
+                    probes++
+                    true
+                },
+                "Non-gantry mode $mode must not scan blocks for ArmoryStation"
+            )
+        }
+        assertEquals(0, probes)
+
+        assertTrue(
+            SuitDeploymentController.resolveNearArmoryStationForMode(SuitDeploymentMode.ARMORY_GANTRY) {
+                probes++
+                true
+            }
+        )
+        assertEquals(1, probes)
+
+        val gantryAssembly = SuitAssemblyComposer.composePreset(SuitPartCatalog.PRESET_HEAVY)
+        val gantryCarrier = SuitCarrierData(
+            identity = SuitCarrierIdentity(UUID.randomUUID(), gantryAssembly.modelId, 1, gantryAssembly.displayName),
+            bakedSpec = gantryAssembly.bakedSpec,
+            runtimeState = SuitFlightState.initial(gantryAssembly.bakedSpec, 0L),
+            loadout = gantryAssembly.loadout,
+            deploymentMode = SuitDeploymentMode.ARMORY_GANTRY
+        )
+        val outdoorDecision = SuitDeploymentController.evaluateEquipOrUnequip(
+            carrier = gantryCarrier,
+            actorUuid = UUID.randomUUID(),
+            inArmoryStation = false,
+            heldCipherKeyUuids = emptySet()
+        )
+        assertFalse(outdoorDecision.allowed)
+        assertEquals(DeploymentRejection.REQUIRES_ARMORY_STATION, outdoorDecision.rejection)
+    }
+
+    @Test
+    fun `ArmoryBlueprintGui WITHDRAW_ONLY and DENY guard blocks saved blueprint and official preset auto-fill`() {
+        var applyCalls = 0
+        var deniedCalls = 0
+        var successCalls = 0
+
+        for (blockedAccess in listOf(ContainerAccessLevel.WITHDRAW_ONLY, ContainerAccessLevel.DENY)) {
+            val ok = ArmoryBlueprintGui.executeAutoFillWithAccess(
+                access = blockedAccess,
+                isEditable = true,
+                apply = {
+                    applyCalls++
+                    PresetAutoPlaceReport(emptyList(), emptyList())
+                },
+                onSuccess = { successCalls++ },
+                onDeniedAccess = { deniedCalls++ }
+            )
+            assertFalse(ok, "Auto-fill must be blocked under $blockedAccess")
+        }
+        assertEquals(0, applyCalls)
+        assertEquals(0, successCalls)
+        assertEquals(2, deniedCalls)
+
+        val allowedOk = ArmoryBlueprintGui.executeAutoFillWithAccess(
+            access = ContainerAccessLevel.ALLOW_FULL,
+            isEditable = true,
+            apply = {
+                applyCalls++
+                PresetAutoPlaceReport(listOf(SuitPartCatalog.CORE_STANDARD_MK1_ID), emptyList())
+            },
+            onSuccess = { successCalls++ },
+            onDeniedAccess = { deniedCalls++ }
+        )
+        assertTrue(allowedOk)
+        assertEquals(1, applyCalls)
+        assertEquals(1, successCalls)
+        assertEquals(2, deniedCalls)
+    }
+
+    @Test
+    fun `Armory GUI pure click-action, deposit-access, slot-mapping, and non-editable auto-fill guards behave strictly`() {
+        for (input in ContainerInput.entries) {
+            val expectedAllowed = input == ContainerInput.PICKUP || input == ContainerInput.QUICK_MOVE
+            assertEquals(
+                expectedAllowed,
+                SuitArmoryGui.isAllowedClickAction(input),
+                "ContainerInput.$input click gate mismatch"
+            )
+        }
+
+        assertTrue(SuitArmoryGui.canDepositUnderAccess(ContainerAccessLevel.ALLOW_FULL))
+        assertFalse(SuitArmoryGui.canDepositUnderAccess(ContainerAccessLevel.WITHDRAW_ONLY))
+        assertFalse(SuitArmoryGui.canDepositUnderAccess(ContainerAccessLevel.DENY))
+
+        assertNull(SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(-1))
+        assertNull(SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(53))
+        assertEquals(9, SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(54))
+        assertEquals(35, SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(80))
+        assertEquals(0, SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(81))
+        assertEquals(8, SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(89))
+        assertNull(SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(90))
+
+        var applyCalls = 0
+        var deniedCalls = 0
+        var successCalls = 0
+        for (access in ContainerAccessLevel.entries) {
+            val ok = ArmoryBlueprintGui.executeAutoFillWithAccess(
+                access = access,
+                isEditable = false,
+                apply = {
+                    applyCalls++
+                    PresetAutoPlaceReport(emptyList(), emptyList())
+                },
+                onSuccess = { successCalls++ },
+                onDeniedAccess = { deniedCalls++ }
+            )
+            assertFalse(ok, "Closed/non-editable auto-fill must be a no-op under $access")
+        }
+        assertEquals(0, applyCalls)
+        assertEquals(0, successCalls)
+        assertEquals(0, deniedCalls)
     }
 }

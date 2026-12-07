@@ -19,6 +19,7 @@ import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.Level
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.gui.ContainerAccessLevel
 import prd.minecraft.suit.core.gui.SuitInputGui
 import prd.minecraft.suit.core.inventory.InventoryDelivery
 import prd.minecraft.suit.database.DatabaseManager
@@ -56,6 +57,7 @@ class ArmoryBlueprintGui internal constructor(
     private var loading: Boolean = true
     private var pendingDeleteId: UUID? = null
     private var loadGeneration: Long = 0L
+    private var activeClickAccess: ContainerAccessLevel? = null
 
     init {
         title = Component.literal("무기고 — 설계 청사진 (공식 3 · 내 저장 18 · 공유)")
@@ -83,9 +85,14 @@ class ArmoryBlueprintGui internal constructor(
         }
     }
 
-    override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean {
+    override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean = false
+
+    override fun click(index: Int, type: ClickType, action: ContainerInput): Boolean {
+        if (!isOpen) return false
+        val access = SuitArmoryGui.evaluateClickAccessAndCloseIfDenied(this, viewer, stationPos, stationLevelKey) ?: return false
         if (!session.escrow.isEditable) return false
-        if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return false
+        if (!SuitArmoryGui.isAllowedClickAction(action)) return false
+        if (index < 0) return false
         if (index >= 54) {
             val invSlot = SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(index) ?: return false
             val stack = viewer.inventory.getItem(invSlot)
@@ -93,19 +100,29 @@ class ArmoryBlueprintGui internal constructor(
             if (type.isRight) {
                 savePayloadToDbAsync(paperPayload.name, paperPayload, reopenAfter = false)
             } else {
-                if (prd.minecraft.suit.core.gui.SuitGuiApi.isWithdrawOnlySession(viewer.uuid)) {
-                    viewer.sendOverlayMessage(
-                        Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
-                    )
-                    return false
-                }
-                val report = session.applyBlueprintPayloadFromInventory(paperPayload, viewer.inventory)
-                notifyAutoPlaceReport(paperPayload.name, report)
-                renderBlueprints()
+                executeAutoFillWithAccess(
+                    access = access,
+                    isEditable = isOpen && session.escrow.isEditable,
+                    apply = { session.applyBlueprintPayloadFromInventory(paperPayload, viewer.inventory) },
+                    onSuccess = { report ->
+                        notifyAutoPlaceReport(paperPayload.name, report)
+                        renderBlueprints()
+                    },
+                    onDeniedAccess = {
+                        viewer.sendOverlayMessage(
+                            Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
+                        )
+                    }
+                )
             }
             return false
         }
-        return super.onAnyClick(index, type, action)
+        activeClickAccess = access
+        return try {
+            super.click(index, type, action)
+        } finally {
+            activeClickAccess = null
+        }
     }
 
     override fun onManualClose() {
@@ -234,6 +251,7 @@ class ArmoryBlueprintGui internal constructor(
                     )
                     if (isPendingDelete) builder.glow()
                     builder.setCallback { _, clickType, _, _ ->
+                        if (!isOpen || !session.escrow.isEditable) return@setCallback
                         if (clickType.shift) {
                             pendingDeleteId = null
                             sendSavedBlueprintShareMessage(viewer, record)
@@ -249,10 +267,27 @@ class ArmoryBlueprintGui internal constructor(
                             if (pendingDeleteId != null) {
                                 pendingDeleteId = null
                                 renderBlueprints()
-                            } else if (session.escrow.isEditable) {
-                                val report = session.applyBlueprintPayloadFromInventory(record.payload, viewer.inventory)
-                                notifyAutoPlaceReport(record.name, report)
-                                renderBlueprints()
+                            } else {
+                                val access = activeClickAccess
+                                    ?: SuitArmoryGui.evaluateClickAccessAndCloseIfDenied(
+                                        this, viewer, stationPos, stationLevelKey
+                                    )
+                                    ?: return@setCallback
+                                executeAutoFillWithAccess(
+                                    access = access,
+                                    isEditable = isOpen && session.escrow.isEditable,
+                                    apply = { session.applyBlueprintPayloadFromInventory(record.payload, viewer.inventory) },
+                                    onSuccess = { report ->
+                                        notifyAutoPlaceReport(record.name, report)
+                                        renderBlueprints()
+                                    },
+                                    onDeniedAccess = {
+                                        viewer.sendOverlayMessage(
+                                            Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 청사진 자동 배치를 사용할 수 없습니다.")
+                                                .withStyle(ChatFormatting.RED)
+                                        )
+                                    }
+                                )
                             }
                         }
                     }
@@ -267,7 +302,11 @@ class ArmoryBlueprintGui internal constructor(
             GuiElementBuilder(Items.ARROW)
                 .setName(Component.literal("무기고 메인으로 돌아가기").withStyle(ChatFormatting.YELLOW))
                 .addLoreLine(Component.literal("에스크로 세션을 유지한 채 복귀합니다.").withStyle(ChatFormatting.GRAY))
-                .setCallback(Runnable { SuitArmoryGui.reopenMain(this) })
+                .setCallback(Runnable {
+                    if (isOpen && session.escrow.isEditable) {
+                        SuitArmoryGui.reopenMain(this)
+                    }
+                })
                 .build()
         )
 
@@ -279,7 +318,7 @@ class ArmoryBlueprintGui internal constructor(
                 .addLoreLine(Component.literal("표지판에 이름(1..16자)을 입력해 개인 DB(최대 18칸)에 저장").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("저장 시 디스코드 공유용 청사진 ID(UUID)가 발급됩니다.").withStyle(ChatFormatting.AQUA))
                 .setCallback(Runnable {
-                    if (!session.escrow.isEditable) return@Runnable
+                    if (!isOpen || !session.escrow.isEditable) return@Runnable
                     val preview = session.exportCurrentBlueprintPayload("preview")
                     if (preview.isEmpty()) {
                         viewer.sendOverlayMessage(
@@ -294,8 +333,14 @@ class ArmoryBlueprintGui internal constructor(
                         promptLines = listOf("^^^^^^^^^^^^^^^", "청사진 이름 (1~16자)", "빈칸 완료 시 취소"),
                         maxLength = 16,
                         onSubmit = { enteredName ->
-                            val payload = session.exportCurrentBlueprintPayload(enteredName)
-                            savePayloadToDbAsync(enteredName, payload, reopenAfter = true)
+                            if (!session.escrow.isEditable) {
+                                session.finishSubGuiSwitch()
+                            } else if (!SuitArmoryGui.isStationContextValid(viewer, stationPos, stationLevelKey)) {
+                                reopenBlueprintGui()
+                            } else {
+                                val payload = session.exportCurrentBlueprintPayload(enteredName)
+                                savePayloadToDbAsync(enteredName, payload, reopenAfter = true)
+                            }
                         },
                         onCancel = { reopenBlueprintGui() }
                     )
@@ -321,7 +366,11 @@ class ArmoryBlueprintGui internal constructor(
                 .setName(Component.literal("물리 청사진 종이 발급 (거래/공유용)").withStyle(ChatFormatting.AQUA))
                 .addLoreLine(Component.literal("인벤토리의 일반 종이 1장을 소모해 설계 종이 아이템 발급").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("무료 부품 생성 불가 · 적용 시 보유 실물 부품만 배치").withStyle(ChatFormatting.YELLOW))
-                .setCallback(Runnable { mintBlueprintPaper() })
+                .setCallback(Runnable {
+                    if (isOpen && session.escrow.isEditable) {
+                        mintBlueprintPaper()
+                    }
+                })
                 .build()
         )
 
@@ -332,7 +381,11 @@ class ArmoryBlueprintGui internal constructor(
                 .setName(Component.literal("SLB1: 공유 코드 내보내기").withStyle(ChatFormatting.YELLOW))
                 .addLoreLine(Component.literal("저장 없이 현재 배치를 SLB1: 코드로 즉시 공유합니다.").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("저장된 청사진은 Shift+클릭으로 짧은 ID(UUID) 공유 가능").withStyle(ChatFormatting.AQUA))
-                .setCallback(Runnable { exportShareCodeToChat() })
+                .setCallback(Runnable {
+                    if (isOpen && session.escrow.isEditable) {
+                        exportShareCodeToChat()
+                    }
+                })
                 .build()
         )
 
@@ -344,6 +397,7 @@ class ArmoryBlueprintGui internal constructor(
                 .addLoreLine(Component.literal("디스코드 등에서 공유받은 청사진 ID(UUID)나 SLB1: 코드를").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("종이 없이 /suit blueprint import <ID|코드> 로 즉시 등록!").withStyle(ChatFormatting.YELLOW))
                 .setCallback(Runnable {
+                    if (!isOpen || !session.escrow.isEditable) return@Runnable
                     val suggestBtn = Component.literal("[클릭하여 /suit blueprint import 입력]")
                         .withStyle(
                             Style.EMPTY
@@ -378,11 +432,27 @@ class ArmoryBlueprintGui internal constructor(
             .addLoreLine(Component.literal("클릭 시 보유 중인 실물 부품만 자동 배치 (무료 생성 불가)").withStyle(ChatFormatting.YELLOW))
         appendChecklistLore(builder, payload)
         builder.setCallback(Runnable {
-            if (session.escrow.isEditable) {
-                val report = session.applyPresetFromInventory(preset, viewer.inventory)
-                notifyAutoPlaceReport(preset.displayName, report)
-                renderBlueprints()
-            }
+            if (!isOpen || !session.escrow.isEditable) return@Runnable
+            val access = activeClickAccess
+                ?: SuitArmoryGui.evaluateClickAccessAndCloseIfDenied(
+                    this, viewer, stationPos, stationLevelKey
+                )
+                ?: return@Runnable
+            executeAutoFillWithAccess(
+                access = access,
+                isEditable = isOpen && session.escrow.isEditable,
+                apply = { session.applyPresetFromInventory(preset, viewer.inventory) },
+                onSuccess = { report ->
+                    notifyAutoPlaceReport(preset.displayName, report)
+                    renderBlueprints()
+                },
+                onDeniedAccess = {
+                    viewer.sendOverlayMessage(
+                        Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 프리셋 자동 배치를 사용할 수 없습니다.")
+                            .withStyle(ChatFormatting.RED)
+                    )
+                }
+            )
         })
         setSlot(guiSlot, builder.build())
     }
@@ -420,8 +490,12 @@ class ArmoryBlueprintGui internal constructor(
     }
 
     private fun reopenBlueprintGui() {
-        if (!session.escrow.isEditable) return
+        if (!session.escrow.isEditable) {
+            session.finishSubGuiSwitch()
+            return
+        }
         if (!SuitArmoryGui.isStationContextValid(viewer, stationPos, stationLevelKey)) {
+            session.finishSubGuiSwitch()
             viewer.sendSystemMessage(
                 Component.literal("[Suit Armory] 무기고 설비에서 멀어지거나 설비가 제거되어 세션을 종료합니다.")
                     .withStyle(ChatFormatting.YELLOW)
@@ -510,7 +584,7 @@ class ArmoryBlueprintGui internal constructor(
     }
 
     private fun mintBlueprintPaper() {
-        if (!session.escrow.isEditable) return
+        if (!isOpen || !session.escrow.isEditable) return
         val payload = session.exportCurrentBlueprintPayload(defaultBlueprintName())
         if (payload.isEmpty()) {
             viewer.sendOverlayMessage(
@@ -545,6 +619,7 @@ class ArmoryBlueprintGui internal constructor(
     }
 
     private fun exportShareCodeToChat() {
+        if (!isOpen || !session.escrow.isEditable) return
         val payload = session.exportCurrentBlueprintPayload(defaultBlueprintName())
         if (payload.isEmpty()) {
             viewer.sendOverlayMessage(
@@ -588,6 +663,22 @@ class ArmoryBlueprintGui internal constructor(
     }
 
     companion object {
+        internal inline fun <R> executeAutoFillWithAccess(
+            access: ContainerAccessLevel,
+            isEditable: Boolean,
+            apply: () -> R,
+            onSuccess: (R) -> Unit,
+            onDeniedAccess: () -> Unit
+        ): Boolean {
+            if (!isEditable) return false
+            if (!SuitArmoryGui.canDepositUnderAccess(access)) {
+                onDeniedAccess()
+                return false
+            }
+            onSuccess(apply())
+            return true
+        }
+
         internal fun sendSavedBlueprintShareMessage(
             player: ServerPlayer,
             record: SuitLoadoutBlueprintRecord,

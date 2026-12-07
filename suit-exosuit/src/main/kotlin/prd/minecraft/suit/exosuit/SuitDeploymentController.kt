@@ -120,6 +120,7 @@ object SuitDeploymentController {
             for (dy in -3..3) {
                 for (dz in -4..4) {
                     mutable.set(origin.x + dx, origin.y + dy, origin.z + dz)
+                    if (!level.isLoaded(mutable)) continue
                     if (level.getBlockState(mutable).block is ArmoryStationBlock) {
                         return true
                     }
@@ -128,6 +129,11 @@ object SuitDeploymentController {
         }
         return false
     }
+
+    internal inline fun resolveNearArmoryStationForMode(
+        mode: SuitDeploymentMode,
+        probeNearArmory: () -> Boolean
+    ): Boolean = mode == SuitDeploymentMode.ARMORY_GANTRY && probeNearArmory()
 
     /**
      * Server-side enforcement helper wiring [evaluateEquipOrUnequip] into Mixins and Combat Mode Slot-9.
@@ -140,7 +146,7 @@ object SuitDeploymentController {
         val decision = evaluateEquipOrUnequip(
             carrier = carrier,
             actorUuid = player.uuid,
-            inArmoryStation = isNearArmoryStation(player),
+            inArmoryStation = resolveNearArmoryStationForMode(carrier.deploymentMode) { isNearArmoryStation(player) },
             heldCipherKeyUuids = CipherKeyAuthorization.collectHeldKeyUuids(player)
         )
         if (!decision.allowed && notify) {

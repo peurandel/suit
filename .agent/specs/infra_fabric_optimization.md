@@ -1,70 +1,98 @@
-# 마인크래프트 Fabric 1.21+ 최적화 및 서버 관리 종합 분석 보고서
+# Minecraft `26.3` Fabric 서버 스택 · 최적화 · 운영 가드레일 명세 (`ADR-024`)
 
 ## 1. 개요
 
-본 문서는 마인크래프트 Java Edition 1.21+ Fabric 전용 서버(Dedicated Server) 환경을 안정적이고 효율적으로 운영하기 위해, 논의된 핵심 최적화 모드 및 서버 사이드 관리 모드의 동작 메커니즘, 트레이드오프(제약/부작용), 그리고 최적의 아키텍처 구성을 체계적으로 정리한 보고서입니다.
+본 문서는 **Minecraft `26.3` (Unobfuscated) + Fabric Loader `0.20.1` + Java `25`** 기반의 Suit 전용 서버(`14`개 독립 Fabric JAR, 바닐라 클라이언트 100% 무모드 접속)를 안정적 20 TPS와 무복제·무우회 보안 경계 위에서 운영하기 위한 **외부 모드 스택(`ADR-024` CBT 15종 린 프로파일)**, **제거/유예/격리 기준**, **JVM 튜닝**, 및 **Suit 네이티브 스레드·성능·호환성 하드닝**을 정의한다.
 
-## 2. 최적화 모드별 분석 및 채택 여부
+- **핵심 원칙**:
+  1. **바닐라 클라이언트 무결성**: 모든 라이브 모드는 순수 서버 사이드(또는 바닐라 접속을 막지 않는 선택적 프로토콜)만 허용한다.
+  2. **단일 권한 원장 (`INV-AUTHZ-001`)**: 외부 모드의 모든 특권 명령은 `:suit-core` Zanzibar (`core V2~V3`) + `FabricPermissionsBridge` (`PRIVILEGED_ROOTS` `TriState.FALSE` OP 폴백 차단)가 일원 통제한다.
+  3. **청크 엔진 업스트림 무포크 (`ADR-024`)**: 바닐라 청크 + `ScalableLux` 업스트림을 유지하며, 향후 `:suit-vessel-core` 함선/개인정 동적 공허 차원은 `NucleoidMC/fantasy` 런타임 차원으로 구성한다.
 
-| 모드명 | 핵심 최적화 메커니즘 | 주요 제한 사항 및 부작용 | 도입 판정 |
-| --- | --- | --- | --- |
-| ModernFix-mVUS | • ModernFix의 공식 포크(Fabric 및 비공식 마이너 버전 지원 빌드) • 온디맨드 동적 모델 로딩으로 시작 시간 단축 및 힙 메모리 절감 • 구버전 버그 백포팅 및 리소스 누수 방지 | • 포크 특성상 상위 마이너 버전 강제 이식에 따른 불안정성 잠재 • 동적 모델 로딩 활성화 시 일부 커스텀 텍스처 깨짐 가능성 | 조건부 채택 (필요 버전/환경에 따라 선별 적용) |
-| C2ME (Concurrent Chunk Management Engine) | • 청크 I/O 및 WorldGen(월드 생성) 연산을 비동기/멀티스레드로 분산 • 고속 이동 시 발생하는 청크 멈춤(Stuttering) 및 TPS 저하 억제 | • 대형 지형 생성 모드와 병행 시 스레드 경합(Race Condition)으로 인한 청크 깨짐/단차 발생 위험 • CPU 코어 수에 맞춘 스레드 수동 튜닝 권장 | 채택 (설정 튜닝 및 백업 병행 필수) |
-| Alternate Current | • 바닐라 레드스톤 와이어 업데이트 알고리즘을 BFS 기반 유향 순회로 대체 • 신호 세기 변화 시 발생하는 불필요한 블록 업데이트 연산 대폭 감축 | • 바닐라 특유의 업데이트 순서(Update Order)나 준연결성/BUD를 활용하는 정밀 테크니컬 회로 오작동 | 조건부 채택 (고난도 특수 회로 미운용 시 적극 권장) |
-| ScalableLux | • 개선된 자료구조를 적용하여 블록/하늘빛 조명 전파 연산 가속 • 청크 생성 및 블록 갱신 랙 경감 | • Starlight/Phosphor 등 동일 계열 조명 모드와 치명적 충돌 • 1.20+ 바닐라 조명 엔진 개편으로 인해 구버전 대비 체감 개선폭 축소 | 선택적 채택 (단독 조명 모드로만 사용) |
-| ServerCore | • 서버 틱 저하 감지 시 동적 시뮬레이션/렌더링 거리 축소 • 유휴 엔티티 틱 건너뛰기(Tick skipping) 및 청크 언로드 제어 | • 동적 거리 축소 시 대규모 팜, 깔때기, 작물 성장 등 자동화 설비가 일시 정지될 수 있음 | 채택 (기본 설정을 완화하여 자동화 보호) |
-| FerriteCore | • 블록 상태(BlockState) 속성 및 이웃 캐시 객체 중복 제거/압축 • JVM 자바 힙 메모리(RAM Footprint) 점유율 대폭 축소 | • 순수 메모리 절약 모드로 단독 적용 시 직접적인 프레임/TPS 상승률은 미미함 | 필수 채택 (안정성 극상, 모드팩 필수) |
-| Footprint | • 60초 미만으로 짧게 거쳐간 청크를 디스크에 저장하지 않고 버림 | • 치명적 트레이드오프: 재방문 시 CPU 월드젠 연산 재수행으로 심각한 틱 랙 유발 • 엔티티 중복 스폰 기지 버그 존재 | 제외 (배제) |
-| LazyAI | • 플레이어와 먼 거리에 있는 몹의 길찾기/목표 탐색 연산 주기 지연 | • 몹 팜 효율 급감 및 적대적 몹 반응 둔화 등 바닐라 몹 생태계 왜곡 | 제외 (배제) |
+---
 
-## 3. 고속 이동(비행/겉날개) 및 청크 관리 전략
+## 2. 라이브 CBT 15종 린(Lean) 외부 모드 스택 (`ADR-024`)
 
-서버에서 겉날개 비행 등 고속 탐색이 일어날 때 랙이 발생하는 근본 원인은 '실시간 지형 생성(WorldGen)에 필요한 막대한 CPU 연산'입니다.
+선행 기반 모드 2종(`fabric-api`, `fabric-language-kotlin`)과 라이브 운영·최적화·보안·UX 모드 13종(총 **15종**, + 선택 `simple-voice-chat` 1종)으로 구성한다. 배포 매니페스트 및 상세 운영 SOP는 [ops/docker-compose.prod.yml](../../ops/docker-compose.prod.yml) 및 [ops/DR_RUNBOOK.md](../../ops/DR_RUNBOOK.md)를 따른다.
 
-- Footprint 모드 배제 이유: 디스크 용량은 절약되지만, 연산량이 많은 청크 생성을 반복 유발하여 CPU 부하를 가중시킵니다.
+| 분류 | 모드명 (`Modrinth ID`) | 핵심 역할 | CBT 설정 · 보안 가드레일 |
+|---|---|---|---|
+| **필수 기반 (2)** | `fabric-api`, `fabric-language-kotlin` | Fabric API `0.167.0+26.3` 및 Kotlin `2.4.21` 런타임 | `docker-compose.prod.yml` 기본 베이스 |
+| **엔진·네트워크·조명 (5)** | `lithium` | 틱·AI·블록·호퍼 일반 서버 최적화 | Suit 호퍼 Mixin `priority = 500`으로 `HEAD` 선점 충돌 방지 |
+| | `ferrite-core` | `BlockState` 및 이웃 캐시 중복 제거로 JVM 힙 점유율 대폭 절감 | 필수 채택 (무부작용) |
+| | `krypton` | Netty 네이티브 전송·패킷 압축/버퍼 최적화 | 패킷 부하 완화 (Polymer/전투 트레이서와 호환) |
+| | `scalablelux` | 블록/하늘빛 조명 전파 가속 | 단독 조명 모드로만 사용 (`Starlight`/`Moonrise` 배타) |
+| | `servercore` | 동적 시뮬레이션/뷰 거리 조절로 20 TPS 방어 | `config/servercore/config.toml`: `dynamic.enabled = true`, **`activation_range.enabled = false`** (자동화/엔티티 왜곡 방지) |
+| **프로파일링·지형 경계 (3)** | `spark` | CPU/GC/틱 프로파일링 및 힙 덤프 진단 | `spark.*` 권한은 `core V3` `staff_admin` 전용 (`PRIVILEGED_ROOTS`) |
+| | `chunky` | 스폰/행성 반경 사전 생성(Pre-generation) | `chunky.*` 권한은 `staff_admin` 전용 |
+| | `chunkyborder` | 행성·모선 원형/사각형 하드 월드 경계 | **`wrap` 모드 절대 금지** (`ZoneBoundaryGuard`/`LagCompensationBuffer` 16m 가드·`GrimAC`·고속 비행 `syncLoad` 보호). `chunkyborder.bypass.*`는 `staff_admin` 자동 부여 제외 |
+| **로깅·안티치트·안티엑스레이 (3)** | `ledger` | SQLite 블록·컨테이너·엔티티 감사 및 롤백 | `backup-dual-store.sh` `--exclude='world/ledger.sqlite*'` 필수; `config/ledger.toml`에 **`suit:armory_station`, `suit:nbt_storage`, `minecraft:armor_stand` 블랙리스트** 의무화; `staff_moderator`는 `inspect\|search\|preview\|page`만 허용, `rollback`/`restore`/`purge`는 `staff_admin` + `preview` SOP 필수 (`ledger-databases` PG 연동 금지) |
+| | `anti-xray` | 광물 패킷 난독화 | 전역 `enabled = false`, **행성 차원만 `enabled = true` + `engineMode = 1`** (모선/함선 공허 차원 OFF) |
+| | `grimac` | 이동·전투 패킷 안티치트 | CBT 기간 **`alert-only` 고정** (`setback`/`kick`/`ban` 제거 — Exosuit Impulse 비행/SF 전투 오탐 조율). `grim.alerts`는 `staff_moderator+`, `grim.exempt*`/`grim.nosetback`/`grim.nomodifypacket`은 `staff_owner`만 변경 가능 |
+| **채팅·TAB UI (2)** | `styled-chat`, `styledplayerlist` | 서버 사이드 채팅 서식 및 TAB 요약 헤더/푸터 | `<rainbow>`/`<gradient>` 플레이어 사용 차단 (`PRIVILEGED_ROOTS`: `styledchat`, `styledplayerlist` OP 폴백 차단) 및 `OpsStaffTools.isVanished` 숨김 연동 |
+| **선택 Opt-in (+1)** | `simple-voice-chat` *(선택)* | 근접 음성 채팅 (미설치 바닐라 유저 정상 접속) | 기본 OFF; 활성화 시에만 `docker-compose.prod.yml`의 `24454/udp` 포트 주석 해제. `PRIVILEGED_ROOTS`는 `voicechat.admin`만 잠금(`voicechat.speak\|listen\|groups` 플레이어 기본 허용 유지) |
 
-- 근본 해결책 (Chunky 모드 도입):
+---
 
-  - 서버 가동 초기 또는 유휴 시간대에 스폰 반경 5,000~10,000블록을 Chunky 모드로 사전 생성(Pre-generation)합니다.
+## 3. 명시적 제거(CUT) · 시즌 1 유예(DEFER) · 오프라인/스테이징 격리 모드
 
-  - 사전 생성을 완료하면 비행 시 연산 부하가 '실시간 CPU 연산'에서 '단순 디스크 읽기(I/O)'로 전환되어 TPS 드랍이 원천 차단됩니다.
+### 3.1 영구 제거 / Suit 자체 대체 (CUT)
 
-- 런타임 가속 (C2ME): 사전 생성 범위를 벗어난 미개척지 이동 시, C2ME가 멀티스레드로 I/O 및 지형 생성을 비동기 처리하여 메인 스레드 멈춤을 방지합니다.
+| 모드명 | 판정 | 근거 및 대체 수단 |
+|---|---|---|
+| **LuckPerms** | **CUT (자체 대체)** | `:suit-core` Zanzibar ReBAC 단일 원장(`core V2~V3`) + `FabricPermissionsBridge` (`fabric-permissions-api-v0` `0.7.2`, `PRIVILEGED_ROOTS` `TriState.FALSE`)로 100% 대체 (`ADR-021`, `ADR-024`) |
+| **Discord Integration** | **CUT (자체 대체)** | `:suit-discord` 무의존 Java 25 `HttpClient` + PostgreSQL `discord_outbox` (`FOR UPDATE SKIP LOCKED`) + OTP 1:1 연동 + `MC UUID + Zookie` 이중 검증으로 대체 (`ADR-021`) |
+| **FTB Essentials / Essential Commands** | **CUT (자체 대체)** | `/hub`, `/menu`, `/settings`, `/ops`, `/ship` 등 `:suit-core`·`:suit-ops`·`:suit-mothership` 네이티브 3계층 명령어로 대체 (`ADR-023`, `ADR-024`) |
+| **TabTPS** | **CUT** | `design_language_spec.md` 평시 비움 HUD·단일 ActionBar·단일 BossBar 규율과 충돌하며 `spark`·`/ops status`·Prometheus 메트릭과 중복 (`ADR-024`) |
+| **Axiom** | **CUT** | 상업 운영 서버 라이선스 이슈로 배제 — 스테이징 건축은 GPL-3.0 **`WorldEdit` 단독** 표준화 (`ADR-024`) |
+| **ModernFix / ModernFix-mVUS** | **CUT** | Minecraft `26.3` 환경 미지원 및 불필요 (`FerriteCore` + `Lithium` + Java 25 Compact Object Headers로 충분) |
+| **Footprint / LazyAI** | **CUT** | 단기 방문 청크 폐기로 인한 월드젠 재연산 틱 랙·엔티티 중복(`Footprint`) 및 바닐라 몹 생태계 왜곡(`LazyAI`) |
+| **Moonrise / Async / MCMT / TickThread** | **CUT** | Polymer 청크 패킷 킥 이슈(`#226`), `ScalableLux`/`Fantasy` 비호환(`Moonrise`), 서버 스레드 단일 소유권 `INV-THR-002` 정면 침해(멀티스레드 틱 모드) |
 
-## 4. Fabric 1.21+ 권장 서버 사이드 관리 모드 구성
+### 3.2 시즌 1+ 유예 (DEFER)
 
-클라이언트 설치가 전혀 필요 없는 순수 서버 사이드(Server-side) 모드들로, 일반 바닐라 클라이언트로 접속하는 유저와 완벽하게 호환됩니다.
+- **`Polydex`**: CBT 제거 → 시즌 1 `:suit-industry` 투입 시 WAILA BossBar/사이드바 OFF 조건으로만 도입 검토.
+- **`BlueMap`**: CBT 간이 허브 기준 불필요 → 시즌 1 투입 시 모선 정적 뷰 전용, 실시간 플레이어 마커 OFF, 행성/함선 차원 자동 렌더링 OFF 조건 강제 (`bluemap.*`는 `core V3` `staff_admin` 전용).
+- **`Alternate Current`**: `factory_logic_spec.md`의 소형 생활 레드스톤 허용 기조를 존중해 유예 — `spark` 실측에서 레드스톤 틱 병목이 확인될 때만 도입.
 
-### 1) 보안, 롤백 및 로깅
+### 3.3 오프라인·스테이징 전용 격리 프로파일 (라이브 투입 금지)
 
-- Ledger: 블록 설치/파괴, 상자 입출력, 엔티티 피격, 폭발 등 모든 이벤트를 SQLite에 기록하고 필요 시 특정 플레이어/시간대 단위로 원상 복구(Rollback)를 지원합니다.
+- **오프라인 사전생성 전용 (라이브 절대 금지)**: `fabric-api,lithium,ferrite-core,scalablelux,c2me-fabric,zfastnoise,structure-layout-optimizer,chunky,spark`
+  - **`C2ME` 라이브 금지 근거 (`ADR-024`)**: `NbtStorageBlock`·`ArmoryStationBlockEntity` 등 청크 NBT에 실물 자산을 보관하는 블록이 `save-all flush` 시점에 비동기 청크 직렬화 경합에 노출되는 위험을 원천 차단한다. 행성 `region` 사전 생성 완료 후 `C2ME`를 제거하고 라이브 프로파일로 기동한다.
+- **스테이징 건축 전용 (라이브 금지)**: `fabric-api,fabric-language-kotlin,worldedit,carpet,spark` (`WorldEdit` GPL-3.0 단독).
 
-- LuckPerms: 명령어 실행 권한과 그룹/랭크(관리자, 일반 유저 등)를 관리합니다. 웹 에디터(GUI)를 통해 브라우저에서 편리하게 권한 노드를 수정할 수 있습니다.
+---
 
-### 2) 성능 프로파일링 및 진단
+## 4. Suit 네이티브 스레드 경계 · 성능 · 호환성 하드닝 (`ADR-024`)
 
-- spark: 실시간 TPS 저하 원인, 틱 소모 지점, 메모리 누수 스택 트레이스를 측정하여 웹 보고서 형태로 출력하는 필수 진단 모드입니다.
+외부 모드 최적화에 의존하지 않고 Suit 코드베이스 자체에서 20 TPS, `INV-THR-001 ~ 003`, 외부 모드 Mixin 공존성을 보장하기 위해 아래 하드닝이 전 모듈에 구현·검증되었다([2026-12-07-stack-hardening-redteam-audit.md](../audit/2026-12-07-stack-hardening-redteam-audit.md)):
 
-### 3) 디스코드(Discord) 연동
+1. **미로드 청크 동기 로드(`syncLoad`) 차단 & 고고도 안전성**:
+   - `LoadedChunkRaycast.clipLoaded` 및 `CombatWorldRuntime.isExplosionOccludedAlongSegment`가 `level.isOutsideBuildHeight(pos) || level.isLoaded(pos)`를 판정하여 수평 미로드 청크 경계에서는 `syncLoad`를 차단(fail-closed)하면서도 고고도(`y > maxY`) Exosuit 광선·비행·HE 폭발을 정상 처리한다.
+   - `ZoneEnforcementController` `UseItemCallback`은 수평 미로드 `hitPos`에서 `InteractionResult.FAIL`을 반환해 바닐라 `BucketItem`/`BoatItem`의 `level.clip` 동기 로드를 차단한다.
+2. **지연 폭발 DDA & 핫패스 할당 제거**:
+   - 폭발 엄폐 검증을 기존 729~2,197블록 3D 큐브 스캔에서 대상별 1D 지연 DDA(`isExplosionOccludedAlongSegment`, `traverseDda` `step == 0` 클램핑)로 전환해 반경 내 대상이 없을 때 블록 스캔 0건을 달성했다.
+   - `CombatDamageContext`는 nullable `ThreadLocal` + `activeFrames` `AtomicInteger` 고속 탈출로 일반 바닐라 몹 피격 시 `ThreadLocal`/`ArrayDeque` 할당을 제거했다.
+   - `DimensionKeyCache`는 `MapMaker().weakKeys().makeMap()`으로 MC `26.3` `ResourceKey.VALUES` 약한 인터닝을 보존해 임시 함선/탐사 차원 누수를 차단한다.
+   - `NbtStorageCodec`은 128-슬롯 `WeakReference<CustomData>` 참조 동일성(`===`) 캐시로 패킷 동기화당 `copyTag()` 복제를 제거했다(`CUSTOM_NAME` 베이크 미사용).
+3. **Mixin 외부 호환성 & MC `26.3` 프로토콜 정합화 (29/29 Mixins)**:
+   - 전체 29종 Mixin에서 `@Redirect` **0건** 달성 — 구역 Mixin 4종(`ZoneExplosionMixin`, `ZoneFallingBlockMixin`, `ZoneLavaMixin`, `ZoneWitherGriefMixin`)을 `@WrapOperation`으로 전환.
+   - `ZoneHopperMixin.java`·`ZoneMinecartHopperMixin.java`에 `priority = 500`을 부여해 `Lithium` 등 최적화 모드의 `HEAD` 조기 반환보다 먼저 구역 경계 검사를 실행.
+   - `ShulkerBoxNestingGuardMixin.java`는 bare `@Override canPlaceItem` 없이 `@Inject(method = "canPlaceItemThroughFace")`만 사용해 타 모드 호환성과 빈 바닐라 컨테이너 셜커 투입을 보장.
+   - `ServerGamePacketListenerCombatMixin`의 `ackBlockChangesUpTo(packet.sequence)`와 `SuitWeaponController`/`ZoneEnforcementTicker`의 `player.syncVelocity = true`로 MC `26.3` 클라이언트 예측 정지·속도 미동기화를 해소.
+4. **비동기 I/O 및 DB 풀 규율**:
+   - `DiscordRestClient`는 `HttpClient.sendAsync` 논블로킹·취소 전파 + 종료 시 동기 `shutdownNow()` + 데몬 스레드 `close()`로 서버 스레드 정지 위험을 제거했다.
+   - `DatabaseHandle`은 `Dispatchers.IO` 직접 실행을 유지해 HikariCP `connectionTimeout = 10s` 부하 차단과 `suit_db_pool_waiting_threads` Prometheus 관측성을 보존한다.
 
-- Discord Integration (by ErdbeerbaerLP):
+---
 
-  - 인게임 채팅 ↔ 디스코드 채널 간 양방향 실시간 채팅 미러링
+## 5. Java 25 JVM 프리셋 및 운영 체크리스트
 
-  - 서버 시작/종료, 유저 접속/퇴장, 사망 및 발전 과제 실시간 알림
-
-  - 디스코드 채널 내 /list, /tps 상태 확인 및 관리자 전용 콘솔 원격 제어 지원
-
-### 4) 유저 편의 기능
-
-- FTB Essentials 또는 Essential Commands: 바닐라 클라이언트 유저도 채팅 명령어로 /tpa(텔레포트 요청), /sethome, /home, /spawn, /warp 등의 기능을 원활히 사용할 수 있도록 지원합니다.
-
-## 5. 결론 및 권장 적용 로드맵
-
-- 1단계 (엔진 최적화): FerriteCore + ModernFix-mVUS + C2ME + ServerCore + (회로 성향에 따라) Alternate Current 설치
-
-- 2단계 (지형 사전 구축): Chunky 모드를 사용하여 주요 활동 반경 사전 생성 진행 후 월드 백업
-
-- 3단계 (서버 관리/보안 체계 구축): Ledger + LuckPerms + spark 설치로 테러 방지 및 부하 모니터링 환경 완비
-
-- 4단계 (커뮤니티 연동): Discord Integration 모드로 디스코드 봇 토큰 및 채널 ID를 연결하여 인게임-디스코드 실시간 통신 활성화
+- **기본 힙 & 객체 헤더 (`ops/docker-compose.prod.yml`)**: `MC_MEMORY=8G`, `JVM_XX_OPTS=-XX:+UseCompactObjectHeaders` (Java 25 정식 기능, 힙 오버헤드 절감).
+- **GC 프리셋**:
+  - **CBT 8~12G (G1GC)**: `-XX:+UseCompactObjectHeaders -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=100 -XX:+UnlockExperimentalVMOptions -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M`
+  - **스케일 16G+ (Generational ZGC)**: `-XX:+UseCompactObjectHeaders -XX:+UseZGC -XX:-ZUncommit -XX:+AlwaysPreTouch -XX:+DisableExplicitGC`
+- **백업·DR 및 사전 배포 절차**:
+  1. 오프라인 사전생성 프로파일(`C2ME` + `Chunky`)로 행성 반경 사전 생성 후 `C2ME` 제거.
+  2. 라이브 CBT 15종 프로파일 + `14`개 Suit JAR(`verifyModuleJars` 통과) 배포, `config/ledger.toml`·`servercore`·`antixray`·`GrimAC`·`Chunky Border` 가드레일 검증.
+  3. [ops/scripts/backup-dual-store.sh](../../ops/scripts/backup-dual-store.sh)(`world/ledger.sqlite*` 제외) + PostgreSQL WAL/PITR 아카이빙 활성화 ([ops/DR_RUNBOOK.md](../../ops/DR_RUNBOOK.md)).

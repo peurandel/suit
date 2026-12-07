@@ -1,6 +1,6 @@
-# [설계 명세] 우주 SF 판타지 서버 통합 시스템 기획서 (v2.4 — `ADR-011 ~ ADR-020` 반영)
+# [설계 명세] 우주 SF 판타지 서버 통합 시스템 기획서 (v2.5 — `ADR-011 ~ ADR-024` 반영)
 
-> **기준 정체성 (`ADR-012`, `ADR-017`, `ADR-020`)**: 기술 개척과 경제 순환을 중심으로 생존·약탈, 산업·경제, 건축·언론·정치가 공존하는 **살아있는 SF 가상 사회**. 3계층 독립 Fabric JAR 8모듈(`Phase 3M` 완료) 기반 위에서 **Core 1 + Service 10 + Feature 5 = 표준 16개 독립 Fabric JAR** ([modular_jar_architecture_spec.md](modular_jar_architecture_spec.md))으로 확장하며, 실행 순서·MC `26.3` 동결·EULA SF 무장 기준은 `ADR-020` 및 [roadmap.md](../plans/roadmap.md)를 따른다.
+> **기준 정체성 (`ADR-012`, `ADR-017`, `ADR-020 ~ ADR-024`)**: 기술 개척과 경제 순환을 중심으로 생존·약탈, 산업·경제, 건축·언론·정치가 공존하는 **살아있는 SF 가상 사회**. **현재 구현 14개 독립 Fabric JAR (Core 1 + Service 11 + Feature 2 — `:suit-ops`·`:suit-discord` 포함)** 기반 위에서 Phase 4 확장 4모듈을 더해 **전체 카탈로그 18개 독립 Fabric JAR** ([modular_jar_architecture_spec.md](modular_jar_architecture_spec.md), [STRUCTURE.md](../../STRUCTURE.md))으로 확장하며, 실행 순서·MC `26.3` 동결·EULA SF 무장·CBT 15종 린 스택 기준은 `ADR-020 ~ ADR-024` 및 [roadmap.md](../plans/roadmap.md)를 따른다.
 
 ## 1. 슈트(Suit) 및 다목적 외골격 메커니즘
 
@@ -8,7 +8,7 @@
 
 - 다목적 외골격 플랫폼 & 수평 중심 발전 (`ADR-012`): 슈트는 비행·환경 생명유지·전투(포구/전술)뿐 아니라 무기고 파츠(`behavior_key`) 조합에 따라 **채굴(광산 레이저·광맥 스캐너)·건축(정밀 호버·도달 보조)·공병(수리 빔·야전 보급)·탐사** 세팅까지 분화하는 다목적 장비다. 기술 발전은 **수평적 기능·상성 확장 중심 + 완만한 수직 상한** 원칙을 따른다(슈트 단독 우주 항해/차원 도약 금지 유지).
 
-- 슈트 내부 저장소 (`[opt: suit-storage]`, `ADR-018`): `suit-storage` 모듈이 함께 로드되면 슈트 파츠로 Item-Component 기반 내부 저장소(중첩 깊이 1 제한, DB 라운드트립 0건)를 장착할 수 있으며, 슈트 파괴/드롭 시 수명을 공유한다.
+- 슈트 내부 저장소 & 설치형 NBT `Storage` (`[opt: suit-storage]`, `ADR-018`, `ADR-023`, `ADR-024`): `suit-storage` 모듈이 함께 로드되면 슈트 파츠로 Item-Component 기반 내부 저장소(중첩 깊이 1·64 KiB 제한, DB 라운드트립 0건)를 장착할 수 있으며, 월드 설치형 셜커 회수 `NbtStorageBlock`과 `ShulkerBoxNestingGuardMixin`(비공백 중첩 컨테이너 차단·빈 바닐라 상자/호퍼/번들 셜커 투입 허용)을 함께 제공한다.
 
 - 암호화·복호화 보안 체계: 암호화된 슈트(`encryption_uuid`, `encryption_strength`)는 동일한 `encryption_uuid`를 가진 **물리 '암호화 키 아이템'** 소지자만 기동 가능하며, 적 길드는 복호화 코드(`decryption_power`)로 `decryption_progress`를 채워 동일 `encryption_uuid` 키 아이템을 해독·획득하거나, 원소유 길드가 새 암호로 재설정(Rekey)해 방어할 수 있다.
 
@@ -16,19 +16,19 @@
 
 - 소모성 밸런스(유리 대포): 진입 장벽 완화 및 빠른 회전율을 위해 슈트 제작 단가를 낮추고, 압도적 스펙 격차보다는 전술·기동력 중심의 전투 환경 조성.
 
-- 비행 및 조작: 겉날개/Impulse 기반 비행 및 슈트 착용 중 `웅크리기 + F` 전투 모드 토글(서버사이드 가상 핫바 오버레이 우클릭 발동)로 야생 인벤토리와 충돌 없이 무장·전술·유틸·해제를 조작.
+- 비행 및 조작 (`ADR-022`, `ADR-024`): 겉날개/Impulse 기반 비행(`syncVelocity = true` 자기 속도 동기화) 및 슈트 착용 중 `웅크리기 + F` 전투 모드 토글(서버사이드 가상 통합 핫바 `1~8` + `9=도킹`, 0무장 허용·동일 `MUZZLE` 쿨다운 공유, `ackBlockChangesUpTo` 예측 정지 방지)로 야생 인벤토리와 충돌 없이 무장·전술·유틸·해제를 조작.
 
-- 무기고(Armory) 설비, 4대 전개 모드 및 나노입자 (`ADR-011` 개정): 일반 유저는 모선 또는 길드 함선 내 Polymer 무기고 설비 블록(`Armory Station`)에서 거래 가능한 실물 코어·기능 부품·4부위 실물 갑옷(코어별 갑옷 제약 적용)을 투입해 조립·튜닝(기본 탈부착 회수+수수료, 코어/부품별 영구 봉인·파괴 예외 지원)한다. 코어 속성으로 4대 전개 모드(`ARMORY_GANTRY`, `ARMOR_STAND_DOCK`, `REMOTE_PARTS_SUMMON`, `NANO_DEPLOY`) 및 나노 코어 전용 제3 자원 나노입자를 지원하며, 안전구역 밖에서 타인이 파괴한 암호화 거치 아머스탠드(`ARMOR_STAND_DOCK`)는 잠긴 캐리어 아이템으로 드롭되어 길드 복호화 대상 자산으로 연결된다.
+- 무기고(Armory) 영구 워크스페이스, 4대 전개 모드 및 나노입자 (`ADR-011`, `ADR-022`, `ADR-023`, `ADR-024`): 일반 유저는 모선 또는 길드 함선 내 Polymer 무기고 설비 블록(`ArmoryStationBlockEntity`)에서 거래 가능한 실물 코어·기능 부품·4부위 실물 갑옷(코어별 갑옷 제약 적용)을 투입해 조립·튜닝한다. 워크스페이스는 블록별 영구 보관·동시 편집 1인 락·8블록 도달/무상태 구역 검증(`SuitGuiApi.evaluateBlockContainerAccess`)·`takeWorkspace()` 1-위치 보존 원칙을 지키며, 3화면 무기고(`SuitArmoryGui`·27칸 `ArmorySoftwareGui`·개인 18칸 `ArmoryBlueprintGui`, `SLB1:`/종이/ID `UUID`)를 제공한다. 코어 속성으로 4대 전개 모드(`ARMORY_GANTRY`, `ARMOR_STAND_DOCK`, `REMOTE_PARTS_SUMMON`, `NANO_DEPLOY`) 및 나노입자를 지원하며, 안전구역 밖에서 타인이 파괴한 암호화 거치 아머스탠드는 잠긴 캐리어 아이템으로 드롭된다.
 
-- 통합 SF 탄도 전투 (`ADR-014`, `ADR-020` `M3`): 외골격 슈트 포구 무장·독립 보병 SF 무장·포탑·함선 무장은 `:suit-combat`의 EULA 준수 서버사이드 단일 SF 탄도 파이프라인(비현실적 SF 에너지·레일·플라즈마·음향·나노 무장 전용, 가상 탄도체·부위 히트박스·`armor_ignore`·엄폐물 관통·SF 탄약/재장전/5부착물·i-frame 우회·핑 보정, ADS/반동 손맛은 전역 후 어댑터 튜닝)으로 통합하며, `:suit-social` O(1) IFF 및 `:suit-zone` 플라즈마 방어막 배율 흡수를 일관 경유한다.
+- 통합 SF 탄도 전투 v2 (`ADR-014`, `ADR-020`, `ADR-023`, `ADR-024`): 외골격 슈트 탄도 포구·독립 보병 SF 무장·포탑·함선 무장은 `:suit-combat`의 EULA 준수 서버사이드 단일 SF 탄도 파이프라인(비현실적 SF 에너지·레일·플라즈마·음향·나노 무장 전용, 가상 탄도체·3상태 각도 관통/도탄·4방향 ERA·HE/APHE 비관통 신관·링크탄·산탄 펠릿·서브틱 상한·수중/`rho(y)`·2단계 재장전·지연 폭발 DDA·고고도 `y > maxY` 레이캐스트/폭발 안전·i-frame 우회·150ms 핑 보정)으로 통합하며, `:suit-social` O(1) IFF 및 `:suit-zone` 플라즈마 방어막 배율 흡수를 일관 경유한다.
 
 ## 2. 모선(Mothership), Storage(Cargo), 연구(Research), 금융·경제 및 거버넌스 시스템
 
-- 계층형 약탈 경계 및 모선 개인 Cargo (`ADR-012`, `ADR-015`, `ADR-016`, `ADR-018`):
+- 계층형 약탈 경계 및 모선 개인 Cargo (`ADR-012`, `ADR-015`, `ADR-016`, `ADR-018`, `ADR-023`):
   - 야생 및 외부 행성의 기지·창고·시설은 원칙적으로 **무보호 약탈 대상**이다.
   - **행성 길드 거점 예외 (`ADR-015`/`ADR-016`)**: 길드가 보호구역(`GUILD_OUTPOST`)으로 등록한 행성 거점은 길드 함선과 동일한 동적 5상태 머신(`SAFE_HARBOR` / `RESTRICTED` / `SHIELD_ENGAGED` / `DUEL_COMBAT` / `BREACHED`)을 적용하며, 판돈 결투 또는 외교 `WAR` 유예 종료 + Shield Timer 취약 시간대에서 프로토스 플라즈마 방어막(`SHIELD_ENGAGED`) 교전을 거쳐 실드 붕괴 시 `BREACHED`(선체 보존형 약탈)로 전환된다. 보존 문화재는 물리 보호 없이 사후 응징만 적용한다.
   - **절대 보호 예외 & 모선 개인 Cargo (`ADR-018`, 구 소형 개인 락커 대체·확장)**: 모선 안전구역 내 **중앙은행 계좌 원장**, **바자 정산함**, 그리고 모든 유저에게 첫 접속 시 할당되는 **모선 개인 Cargo(`suit-storage`)**는 타 플레이어·길드의 습격/피습 시에도 **영구 약탈 불가**다. 단, 모선 개인 Cargo 용량은 모선 공헌도·작위에 따라 동적 확장되며, 중범죄·문화재 훼손 등 **모선 공권력 범죄 판정 시에는 용량 축소(초과분 `WITHDRAW_ONLY` 반출 전용 동결) · 일시 접근 정지(압류) · 몰수(감사 로그 후 모선 국고/공공 비정형 경매장 귀속)** 제재를 받는다.
-  - **2계층 Storage 체계 (`suit-storage`)**: DB 가상 Cargo/선반은 바닐라 아이템·Polymer 슈트/부품·Typed 가상 리소스를 PostgreSQL SSOT와 3단계 `AVAILABLE -> DELIVERING -> DELIVERED` 예약으로 보관한다(바자 체결 에스크로/정산함은 세계관 컨셉상 모선 Cargo로 서술하되 DB 원장은 기존 테이블 분리 유지). 가방·슈트 내부 창고 등 Item-Component 저장소는 `CUSTOM_DATA`에 저장하며 중첩 깊이 1을 강제한다.
+  - **2계층 `Cargo`(DB) vs `Storage`(NBT) 분리 (`suit-storage`, `ADR-018`, `ADR-023`, `ADR-024`)**: 모선/길드 가상 `Cargo`는 바닐라 아이템·Polymer 슈트/부품·Typed 가상 리소스를 PostgreSQL SSOT와 3단계 `AVAILABLE -> DELIVERING -> DELIVERED` 예약으로 보관한다(바자 체결 에스크로/정산함은 기존 테이블 분리 유지). 월드 설치형 `Storage`(`NbtStorageBlock`, 셜커식 회수) 및 가방·슈트 내부 창고는 `CUSTOM_DATA["suit_storage"]`에 저장하며 중첩 깊이 1·64 KiB 상한과 128-슬롯 `WeakReference<CustomData>` 캐시를 적용한다.
 
 - 모선 전용 시즌 연구소 (`suit-research`, `ADR-018`):
   - 시즌 내 시간 흐름에 따라 전 서버의 기술·서비스·부품·터렛 티어·함선 등급·행성 워프 좌표를 순차 개방하는 모선 전용 서비스이자 시즌 진행 지표(`ResearchGate` SPI).
@@ -56,8 +56,9 @@
 
   - 판매 제안(Sell Order)은 물리적 적재(컨셉상 모선 Cargo 이관) 개념을 적용하여 시간에 비례한 보관료 및 운임비를 부과하되, DB 락 경합 및 도메인 불변조건(INV-IDN-002, INV-CONS-003) 보호를 위해 실시간 차감 대신 체결(Fill) 또는 취소(Cancel) 시점에 경과 시간을 계산하여 정산 대금에서 일괄 공제(최대 100% 상한)하는 지연 정산 모델을 적용.
 
-- 의회(Council) 개인 기반 거버넌스 및 동적 변수 제어 (`ADR-012`):
-  - 거대 길드의 정치 독점을 차단하기 위해 **길드(산업·군사·경제 조직 — `:social` RBAC/외교/용병)**와 **의회 정치(개인 1인 1표 또는 개인 명성 기반 투표)**를 명확히 분리한다.
+- 의회(Council) 개인 기반 거버넌스, Zanzibar 권한 일원화 및 동적 변수 제어 (`ADR-012`, `ADR-021`, `ADR-023`, `ADR-024`):
+  - 거대 길드의 정치 독점을 차단하기 위해 **길드(산업·군사·경제 조직 — `:suit-social` RBAC/외교/용병)**와 **의회 정치(개인 1인 1표, `mothership_treasury` 공공 국고 기반)**를 명확히 분리한다.
+  - 전역 권한은 `:suit-core` Zanzibar ReBAC 단일 원장(`core V2~V3`, `FabricPermissionsBridge` `PRIVILEGED_ROOTS` `TriState.FALSE` OP 폴백 차단)으로 일원화하며, 명령어 체제는 **유저 루트 + `/hub council`(시민 의회·사법관 거버넌스 — `/hub council config|sanction|confirm|cancel`) / 스태프 전용 `/ops`(`/admin`, 15초 확인·감사 사유 필수) / 개발 전용 `/suitdev`(PROD 잠금)** 3계층으로 분리한다.
   - 기준금리, 지급준비율, 바자 수수료율(예: 1%~50% 가변), 보관료율, 모선 항로, 안전구역, 실드 배터리 단가, 연구 Pacing Cap 및 개발자 물리/디버그 상수는 `system_parameters` DB + 무잠금 인메모리 스냅샷 엔진을 통해 서버 재시작/리로딩 없이 즉시 반영되며, 정책 변수는 감사 로그 기록과 함께 유저에게 공시한다.
 
 - 모선 레이드 및 복구 축제:
@@ -166,18 +167,17 @@
   - 플레이어당 동시 출격 상한(기본 2~4기, 연구/지휘 모듈 확장)을 강제하며, 격파 시 착용 중 확정 사망과 동일하게 **코어 영구 파괴 + 갑옷/`RECOVERABLE` 부품 1회 드롭(`INV-DEATH-LOOT-ONCE`)**이 적용된다.
 - **단일 전투·IFF·구역 파이프라인 강제**: 모든 터렛·스파이더·자율 슈트의 공격과 자폭은 `suit-combat` `CombatResolutionPipeline`, `suit-social` `SocialIffResolver`, `suit-zone` `ZonePolicyEvaluator`/`ZoneShieldCombatEngine`을 예외 없이 경유한다.
 
-## 9. 서버 사이드 모드 아키텍처 (구: 추가할 모드 통합)
+## 9. 서버 사이드 모드 아키텍처 (`ADR-021`, `ADR-024` — MC `26.3` · Java `25` · CBT 15종 린 스택)
 
-바닐라 클라이언트 무결성을 유지하기 위해 클라이언트 모드 설치가 불필요한 순수 Fabric 서버 사이드 모드 및 라이브러리 구성을 표준으로 채택한다. (현재 구현 기준: Minecraft `26.3`, Java `25`, Kotlin `2.4.21` — `ADR-006`; `Phase 3M` 이후 Core 1 + Service 10 + Feature 5 독립 JAR 배포 — `ADR-017`)
+바닐라 클라이언트 무결성을 유지하기 위해 클라이언트 모드 설치가 불필요한 순수 Fabric 서버 사이드 모드 및 라이브러리 구성을 표준으로 채택한다. (현재 구현 기준: Minecraft `26.3` Unobfuscated, Java `25`, Kotlin `2.4.21` — `ADR-006`; **14개 독립 Fabric JAR** 구현 완료 / Phase 4 포함 전체 카탈로그 18모듈 — `ADR-017 ~ ADR-024`; 상세 가드레일: [infra_fabric_optimization.md](infra_fabric_optimization.md))
 
-| 분류 | 모드 / 라이브러리명 | 핵심 역할 및 도입 목적 | 적용 방침 |
+| 분류 | 모드 / 라이브러리명 | 핵심 역할 및 도입 목적 | 적용 방침 (`ADR-024`) |
 | --- | --- | --- | --- |
-| 커스텀 컨텐츠 투영 | Polymer + sgui | 서버사이드 커스텀 아이템/블록/HUD 패킷 투영 및 바자/정산함/Cargo/뉴스/무기고 GUI 구현 | 필수 코어 라이브러리 |
-| 엔진/메모리 최적화 | FerriteCore | BlockState 속성 중복 제거를 통한 JVM 힙 메모리 점유율 대폭 축소 | 필수 채택 |
-| 엔진/메모리 최적화 | C2ME | 청크 I/O 및 월드 생성(WorldGen) 멀티스레드 비동기 분산 처리 (고속 비행 랙 억제) | 채택 (스레드 수동 튜닝 및 백업 병행) |
-| 엔진/메모리 최적화 | ServerCore | 틱 저하 시 동적 시뮬레이션 거리 제어 및 유휴 엔티티 틱 스킵 | 채택 (자동화 설비 보호 설정 완화) |
-| 엔진/메모리 최적화 | ModernFix-mVUS / Alternate Current / ScalableLux | 동적 모델 로딩, BFS 기반 레드스톤 연산 감축, 조명 연산 가속 | 조건부/선택적 채택 |
-| 청크 사전 생성 | Chunky | 스폰 및 행성 주요 반경(5,000~10,000블록) 사전 생성으로 비행 시 CPU 월드젠 부하를 디스크 I/O로 전환 | 필수 운영 도구 |
-| 보안/권한/진단 | Ledger / LuckPerms / spark | SQLite 기반 블록·인벤토리 롤백 로깅, 권한 노드 관리, 실시간 TPS 및 메모리 프로파일링 | 필수 관리 도구 |
-| 커뮤니티/편의 | Discord Integration / FTB Essentials | 인게임-디스코드 양방향 채팅·알림·뉴스 연동 및 기본 편의 명령어(/tpa, /home, /spawn) 제공 | 필수 편의 도구 |
-| 도입 배제 (제외) | Footprint / LazyAI | 재방문 시 월드젠 재연산으로 인한 극심한 CPU 틱 랙 유발(Footprint), 몹 팜 및 생태계 왜곡(LazyAI) | 전면 배제 |
+| 커스텀 컨텐츠·권한 코어 (내장 JiJ) | Polymer + sgui + `fabric-permissions-api-v0` | 서버사이드 커스텀 아이템/블록/HUD 패킷 투영, GUI 구현, `:suit-core` Zanzibar 권한 브릿지 (`JiJ` 13 JAR 내장 — 외부 15종 집계 제외) | 필수 코어 라이브러리 |
+| 필수 기반 (2) | `fabric-api`, `fabric-language-kotlin` | Fabric API `0.167.0+26.3` 및 Kotlin `2.4.21` 런타임 | CBT 라이브 필수 채택 (`2` 기반 + `13` 런타임 = `15`종) |
+| 엔진·네트워크·조명 (5) | `lithium`, `ferrite-core`, `krypton`, `scalablelux`, `servercore` | 틱·메모리·Netty·조명·동적 거리 최적화 (`ServerCore` `dynamic=true`/`activation_range=false`, Suit 호퍼 Mixin `priority=500`) | CBT 라이브 필수 채택 |
+| 프로파일링·경계·보안 (6) | `spark`, `chunky`, `chunkyborder`, `ledger`, `anti-xray`, `grimac` | 진단, 사전 생성, 하드 경계(**`wrap` 금지**), SQLite 롤백(`backup-dual-store.sh` 제외·블랙리스트 3종), 행성 전용 광물 난독화(`engineMode=1`), `alert-only` 안티치트 | CBT 라이브 필수 채택 (`core V3` Zanzibar 통제) |
+| 채팅·TAB·선택 음성 (2+1) | `styled-chat`, `styledplayerlist` *(+ 선택 `simple-voice-chat`)* | 채팅/TAB 서식(`<rainbow>`/`<gradient>` 차단·Vanish 연동) + 선택적 근접 음성(기본 OFF, 사용 시에만 UDP `24454` 개방) | CBT 라이브 채택 (`simple-voice-chat` Opt-in) |
+| 오프라인·스테이징 전용 | `C2ME`(+`zfastnoise`/`structure-layout-optimizer`), `WorldEdit`(GPL-3.0) | 행성 오프라인 사전생성(`C2ME` 라이브 금지 — NBT 블록 `save-all flush` 보호) 및 스테이징 건축(`Axiom` 배제) | 비라이브 격리 프로파일 |
+| 시즌 1+ 유예 (DEFER) | `Polydex`, `BlueMap`, `Alternate Current` | `:suit-industry` 레시피(`WAILA OFF`), 모선 정적 맵(플레이어 마커 OFF), 실측 레드스톤 병목 시 도입 | 시즌 1 이후 조건부 검토 |
+| 자체 대체 · 영구 배제 (CUT) | `LuckPerms`(→Zanzibar), `Discord Integration`(→`:suit-discord`), `FTB Essentials`(→3계층 명령어), `TabTPS`, `ModernFix`, `Axiom`, `Footprint`, `LazyAI`, `Moonrise`, `Async`/`MCMT`/`TickThread` | Suit 자체 모듈로 완전 대체되거나 HUD/라이선스/Polymer/스레드 경계(`INV-THR-002`)를 침해하는 모드 | 영구 배제 / CUT |

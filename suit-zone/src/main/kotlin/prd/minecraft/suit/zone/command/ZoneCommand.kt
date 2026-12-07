@@ -17,6 +17,9 @@ import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.command.CommandCooldownThrottle
+import prd.minecraft.suit.core.command.OpsConfirmRegistry
+import prd.minecraft.suit.core.command.SuitCommandAuthz
+import prd.minecraft.suit.core.world.DimensionKeyCache
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.social.SocialRuntime
 import prd.minecraft.suit.thread.ServerSessionGuard
@@ -266,14 +269,14 @@ object ZoneCommand {
                             )
                     )
             )
-            .then(buildCreateLiteral())
-            .then(buildSubzoneLiteral())
+            .then(buildCreateLiteral(isOpsAdmin = false))
+            .then(buildSubzoneLiteral(isOpsAdmin = false))
             .then(
                 Commands.literal("delete")
                     .then(
                         Commands.argument("key", StringArgumentType.word())
                             .executes { ctx ->
-                                handleDelete(ctx.source, StringArgumentType.getString(ctx, "key"))
+                                handleDelete(ctx.source, StringArgumentType.getString(ctx, "key"), isOpsAdmin = false)
                             }
                     )
             )
@@ -282,9 +285,9 @@ object ZoneCommand {
 
         prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
             Commands.literal("zone")
-                .requires { src -> prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(src) }
-                .then(buildCreateLiteral())
-                .then(buildSubzoneLiteral())
+                .requires { src -> SuitCommandAuthz.isAdmin(src) }
+                .then(buildCreateLiteral(isOpsAdmin = true))
+                .then(buildSubzoneLiteral(isOpsAdmin = true))
                 .then(
                     Commands.literal("delete")
                         .then(
@@ -296,13 +299,13 @@ object ZoneCommand {
                                             val reason = StringArgumentType.getString(ctx, "reason")
                                             val src = ctx.source
                                             src.playerOrException
-                                            prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
+                                            OpsConfirmRegistry.promptConfirmation(
                                                 source = src,
                                                 summary = "보호구역 삭제: $key",
                                                 reason = reason,
-                                                authorize = { live -> prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(live) }
+                                                authorize = { live -> SuitCommandAuthz.isAdmin(live) }
                                             ) { liveSrc ->
-                                                handleDelete(liveSrc, key, reason.trim())
+                                                handleDelete(liveSrc, key, reason.trim(), isOpsAdmin = true)
                                             }
                                         }
                                 )
@@ -314,19 +317,36 @@ object ZoneCommand {
                             Commands.argument("key", StringArgumentType.word())
                                 .then(
                                     Commands.argument("state", StringArgumentType.word())
-                                        .executes { ctx ->
-                                            handleState(ctx.source, StringArgumentType.getString(ctx, "key"), StringArgumentType.getString(ctx, "state"), "MANUAL", null)
-                                        }
                                         .then(
-                                            Commands.argument("reason", StringArgumentType.word())
-                                                .executes { ctx ->
-                                                    handleState(ctx.source, StringArgumentType.getString(ctx, "key"), StringArgumentType.getString(ctx, "state"), StringArgumentType.getString(ctx, "reason"), null)
-                                                }
+                                            Commands.argument("stateReason", StringArgumentType.word())
                                                 .then(
-                                                    Commands.argument("minutes", IntegerArgumentType.integer(1, 10080))
-                                                        .executes { ctx ->
-                                                            handleState(ctx.source, StringArgumentType.getString(ctx, "key"), StringArgumentType.getString(ctx, "state"), StringArgumentType.getString(ctx, "reason"), IntegerArgumentType.getInteger(ctx, "minutes"))
-                                                        }
+                                                    Commands.argument("minutes", IntegerArgumentType.integer(0, 10080))
+                                                        .then(
+                                                            Commands.argument("reason", StringArgumentType.greedyString())
+                                                                .executes { ctx ->
+                                                                    val src = ctx.source
+                                                                    val player = src.playerOrException
+                                                                    val key = StringArgumentType.getString(ctx, "key")
+                                                                    val rawState = StringArgumentType.getString(ctx, "state")
+                                                                    val rawStateReason = StringArgumentType.getString(ctx, "stateReason")
+                                                                    val mins = IntegerArgumentType.getInteger(ctx, "minutes").takeIf { it > 0 }
+                                                                    val auditReason = StringArgumentType.getString(ctx, "reason")
+                                                                    if (runCatching { ZoneOperationalState.valueOf(rawState.uppercase()) }.isFailure) {
+                                                                        return@executes failSync(player, "유효하지 않은 상태입니다 (SAFE_HARBOR, RESTRICTED, SHIELD_ENGAGED, DUEL_COMBAT, BREACHED).")
+                                                                    }
+                                                                    if (runCatching { ZoneStateReason.valueOf(rawStateReason.uppercase()) }.isFailure) {
+                                                                        return@executes failSync(player, "유효하지 않은 사유입니다 (MANUAL, DUEL, WAR_SHIELD_TIMER, ADMIN_OVERRIDE).")
+                                                                    }
+                                                                    OpsConfirmRegistry.promptConfirmation(
+                                                                        source = src,
+                                                                        summary = "구역 상태 전환: $key -> ${rawState.uppercase()} (${rawStateReason.uppercase()}, ${mins ?: 0}분)",
+                                                                        reason = auditReason,
+                                                                        authorize = { live -> SuitCommandAuthz.isAdmin(live) }
+                                                                    ) { liveSrc ->
+                                                                        handleState(liveSrc, key, rawState, rawStateReason, mins, auditReason.trim())
+                                                                    }
+                                                                }
+                                                        )
                                                 )
                                         )
                                 )
@@ -340,14 +360,27 @@ object ZoneCommand {
                                     Commands.argument("key", StringArgumentType.word())
                                         .then(
                                             Commands.argument("maxHp", LongArgumentType.longArg(0L, ZoneService.MAX_SHIELD_HP))
-                                                .executes { ctx ->
-                                                    handleShieldConfig(ctx.source, StringArgumentType.getString(ctx, "key"), LongArgumentType.getLong(ctx, "maxHp"), false)
-                                                }
                                                 .then(
                                                     Commands.argument("invulnerable", BoolArgumentType.bool())
-                                                        .executes { ctx ->
-                                                            handleShieldConfig(ctx.source, StringArgumentType.getString(ctx, "key"), LongArgumentType.getLong(ctx, "maxHp"), BoolArgumentType.getBool(ctx, "invulnerable"))
-                                                        }
+                                                        .then(
+                                                            Commands.argument("reason", StringArgumentType.greedyString())
+                                                                .executes { ctx ->
+                                                                    val src = ctx.source
+                                                                    src.playerOrException
+                                                                    val key = StringArgumentType.getString(ctx, "key")
+                                                                    val maxHp = LongArgumentType.getLong(ctx, "maxHp")
+                                                                    val invulnerable = BoolArgumentType.getBool(ctx, "invulnerable")
+                                                                    val auditReason = StringArgumentType.getString(ctx, "reason")
+                                                                    OpsConfirmRegistry.promptConfirmation(
+                                                                        source = src,
+                                                                        summary = "방어막 구성 변경: $key (maxHp=$maxHp, invulnerable=$invulnerable)",
+                                                                        reason = auditReason,
+                                                                        authorize = { live -> SuitCommandAuthz.isAdmin(live) }
+                                                                    ) { liveSrc ->
+                                                                        handleShieldConfig(liveSrc, key, maxHp, invulnerable, auditReason.trim())
+                                                                    }
+                                                                }
+                                                        )
                                                 )
                                         )
                                 )
@@ -383,7 +416,7 @@ object ZoneCommand {
 
     private fun openZoneGui(player: ServerPlayer) {
         prd.minecraft.suit.core.gui.SuitGuiApi.prepareGuiOpen(player, "suit_zone_overview")
-        val dimId = player.level().dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(player.level())
         val snap = ZoneRuntime.snapshotCache.snapshot()
         val now = Instant.now()
         val here = ZoneRuntime.policyEvaluator.zonesAt(dimId, player.x, player.y, player.z)
@@ -429,7 +462,7 @@ object ZoneCommand {
 
     private fun handleInfo(source: CommandSourceStack): Int {
         val player = source.playerOrException
-        val dimId = player.level().dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(player.level())
         val now = Instant.now()
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
         val zones = ZoneRuntime.policyEvaluator.zonesAt(dimId, player.x, player.y, player.z)
@@ -474,7 +507,7 @@ object ZoneCommand {
 
     private fun handleList(source: CommandSourceStack): Int {
         val player = source.playerOrException
-        val dimId = player.level().dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(player.level())
         val zones = ZoneRuntime.snapshotCache.snapshot().zonesById.values
             .filter { it.dimensionId == dimId }
             .sortedByDescending { it.priority }
@@ -511,13 +544,14 @@ object ZoneCommand {
         key: String,
         rawType: String,
         x1: Int, y1: Int, z1: Int,
-        x2: Int, y2: Int, z2: Int
+        x2: Int, y2: Int, z2: Int,
+        isOpsAdmin: Boolean = false
     ): Int {
         val player = source.playerOrException
         val zoneType = runCatching { ZoneType.valueOf(rawType.uppercase()) }.getOrNull()
             ?: return failSync(player, "유효하지 않은 구역 타입입니다 (MOTHERSHIP, ADMIN_PUBLIC, GUILD_SHIP, GUILD_OUTPOST).")
         val handle = DatabaseManager.handleOrNull() ?: return failSync(player, "데이터베이스가 준비되지 않았습니다.")
-        val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
+        val isAdmin = isOpsAdmin && ZoneEnforcementController.isZoneAdmin(player)
         val ownerGuildId = if (zoneType.isGuildOwned()) SocialRuntime.iffResolver.guildIdOf(player.uuid) else null
         if (zoneType.isGuildOwned() && ownerGuildId == null) {
             return failSync(player, "길드 소속 플레이어만 길드 구역을 생성할 수 있습니다.")
@@ -526,7 +560,7 @@ object ZoneCommand {
             minOf(x1, x2), minOf(y1, y2), minOf(z1, z2),
             maxOf(x1, x2), maxOf(y1, y2), maxOf(z1, z2)
         )
-        val dimId = player.level().dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(player.level())
         val server = source.server
         val actorUuid = player.uuid
 
@@ -555,7 +589,8 @@ object ZoneCommand {
         key: String,
         rawRole: String,
         x1: Int, y1: Int, z1: Int,
-        x2: Int, y2: Int, z2: Int
+        x2: Int, y2: Int, z2: Int,
+        isOpsAdmin: Boolean = false
     ): Int {
         val player = source.playerOrException
         val role = runCatching { SubzoneRole.valueOf(rawRole.uppercase()) }.getOrNull()
@@ -563,7 +598,7 @@ object ZoneCommand {
         val parent = ZoneRuntime.snapshotCache.snapshot().zoneByKey(parentKey)
             ?: return failSync(player, "부모 구역 '$parentKey'을(를) 찾을 수 없습니다.")
         val handle = DatabaseManager.handleOrNull() ?: return failSync(player, "데이터베이스가 준비되지 않았습니다.")
-        val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
+        val isAdmin = isOpsAdmin && ZoneEnforcementController.isZoneAdmin(player)
         val bounds = ZoneBounds.Aabb3D(
             minOf(x1, x2), minOf(y1, y2), minOf(z1, z2),
             maxOf(x1, x2), maxOf(y1, y2), maxOf(z1, z2)
@@ -589,7 +624,7 @@ object ZoneCommand {
         }
     }
 
-    private fun buildCreateLiteral() =
+    private fun buildCreateLiteral(isOpsAdmin: Boolean) =
         Commands.literal("create")
             .then(
                 Commands.argument("key", StringArgumentType.word())
@@ -617,7 +652,8 @@ object ZoneCommand {
                                                                                     IntegerArgumentType.getInteger(ctx, "z1"),
                                                                                     IntegerArgumentType.getInteger(ctx, "x2"),
                                                                                     IntegerArgumentType.getInteger(ctx, "y2"),
-                                                                                    IntegerArgumentType.getInteger(ctx, "z2")
+                                                                                    IntegerArgumentType.getInteger(ctx, "z2"),
+                                                                                    isOpsAdmin = isOpsAdmin
                                                                                 )
                                                                             }
                                                                     )
@@ -629,7 +665,7 @@ object ZoneCommand {
                     )
             )
 
-    private fun buildSubzoneLiteral() =
+    private fun buildSubzoneLiteral(isOpsAdmin: Boolean) =
         Commands.literal("subzone")
             .then(
                 Commands.argument("parentKey", StringArgumentType.word())
@@ -660,7 +696,8 @@ object ZoneCommand {
                                                                                             IntegerArgumentType.getInteger(ctx, "z1"),
                                                                                             IntegerArgumentType.getInteger(ctx, "x2"),
                                                                                             IntegerArgumentType.getInteger(ctx, "y2"),
-                                                                                            IntegerArgumentType.getInteger(ctx, "z2")
+                                                                                            IntegerArgumentType.getInteger(ctx, "z2"),
+                                                                                            isOpsAdmin = isOpsAdmin
                                                                                         )
                                                                                     }
                                                                             )
@@ -673,12 +710,12 @@ object ZoneCommand {
                     )
             )
 
-    private fun handleDelete(source: CommandSourceStack, key: String, reason: String = ""): Int {
+    private fun handleDelete(source: CommandSourceStack, key: String, reason: String = "", isOpsAdmin: Boolean = false): Int {
         val player = source.playerOrException
         val zone = ZoneRuntime.snapshotCache.snapshot().zoneByKey(key)
             ?: return failSync(player, "구역 '$key'을(를) 찾을 수 없습니다.")
         val handle = DatabaseManager.handleOrNull() ?: return failSync(player, "데이터베이스가 준비되지 않았습니다.")
-        val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
+        val isAdmin = isOpsAdmin && ZoneEnforcementController.isZoneAdmin(player)
         val server = source.server
         val actorUuid = player.uuid
 
@@ -829,15 +866,16 @@ object ZoneCommand {
         source: CommandSourceStack,
         key: String,
         rawState: String,
-        rawReason: String,
-        minutes: Int?
+        rawStateReason: String,
+        minutes: Int?,
+        auditReason: String = ""
     ): Int {
         val player = source.playerOrException
         val zone = ZoneRuntime.snapshotCache.snapshot().zoneByKey(key)
             ?: return failSync(player, "구역 '$key'을(를) 찾을 수 없습니다.")
         val state = runCatching { ZoneOperationalState.valueOf(rawState.uppercase()) }.getOrNull()
             ?: return failSync(player, "유효하지 않은 상태입니다 (SAFE_HARBOR, RESTRICTED, SHIELD_ENGAGED, DUEL_COMBAT, BREACHED).")
-        val reason = runCatching { ZoneStateReason.valueOf(rawReason.uppercase()) }.getOrNull()
+        val stateReason = runCatching { ZoneStateReason.valueOf(rawStateReason.uppercase()) }.getOrNull()
             ?: return failSync(player, "유효하지 않은 사유입니다 (MANUAL, DUEL, WAR_SHIELD_TIMER, ADMIN_OVERRIDE).")
         val handle = DatabaseManager.handleOrNull() ?: return failSync(player, "데이터베이스가 준비되지 않았습니다.")
         val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
@@ -855,9 +893,16 @@ object ZoneCommand {
                 isAdmin = isAdmin,
                 zoneId = zone.zoneId,
                 targetState = state,
-                reason = reason,
+                reason = stateReason,
                 duration = minutes?.let { Duration.ofMinutes(it.toLong()) }
-            )
+            ).also { res ->
+                if (res.success && auditReason.isNotBlank()) {
+                    SuitCoreRuntime.logger.warn(
+                        "Operator {} transitioned zone {} ({}) state={} ({}) minutes={} reason='{}'",
+                        actorUuid, key, zone.zoneId, state.name, stateReason.name, minutes ?: 0, auditReason
+                    )
+                }
+            }
         }
     }
 
@@ -992,7 +1037,8 @@ object ZoneCommand {
         source: CommandSourceStack,
         key: String,
         maxHp: Long,
-        invulnerable: Boolean
+        invulnerable: Boolean,
+        auditReason: String = ""
     ): Int {
         val player = source.playerOrException
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
@@ -1017,7 +1063,14 @@ object ZoneCommand {
                 maxHp = maxHp,
                 currentHp = maxHp,
                 invulnerable = invulnerable
-            )
+            ).also { res ->
+                if (res.success && auditReason.isNotBlank()) {
+                    SuitCoreRuntime.logger.warn(
+                        "Operator {} configured shield for zone {} ({}) maxHp={} invulnerable={} reason='{}'",
+                        actorUuid, root.zoneKey, root.zoneId, maxHp, invulnerable, auditReason
+                    )
+                }
+            }
         }
     }
 

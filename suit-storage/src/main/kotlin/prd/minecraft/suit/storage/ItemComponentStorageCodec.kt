@@ -4,15 +4,18 @@ import net.minecraft.core.component.DataComponents
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
+import net.minecraft.world.item.BundleItem
 import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.component.ItemContainerContents
 import prd.minecraft.suit.core.persistence.SuitDataCodec
 
 /**
  * Item-Component internal storage codec and nesting/payload guard (`ADR-018`, `INV-STR-003`).
  *
  * Enforces strict depth-1 nesting:
- * - No item containing `CUSTOM_DATA["suit_storage"]`, vanilla `CONTAINER` (Shulker Box),
- *   or `BUNDLE_CONTENTS` may be inserted into an Item-Component storage container.
+ * - No item containing `CUSTOM_DATA["suit_storage"]`, non-empty vanilla `CONTAINER` / `BUNDLE_CONTENTS`,
+ *   `CONTAINER_LOOT`, non-empty `BLOCK_ENTITY_DATA["Items"]`, Shulker Boxes, or Bundles may be inserted into
+ *   an Item-Component storage container.
  * - Serialized payloads deposited into PostgreSQL Cargo must obey [MAX_PAYLOAD_BYTES] (64 KiB)
  *   and must not contain nested storage containers beyond depth 1.
  */
@@ -55,16 +58,31 @@ object ItemComponentStorageCodec {
         }
 
     /**
-     * Returns `true` if [stack] itself carries an internal storage component (Suit backpack/suit storage,
-     * vanilla Shulker container, Bundle, BlockEntity container NBT, or container loot table).
+     * Returns `true` if [stack] itself carries non-empty internal storage (`CUSTOM_DATA["suit_storage"]`,
+     * non-empty `CONTAINER` / `BUNDLE_CONTENTS`, `CONTAINER_LOOT`, or `BLOCK_ENTITY_DATA` with non-empty `Items`).
+     * Empty prototype-default vanilla containers (`CHEST`, `BARREL`, `HOPPER`, `FURNACE`, `BUNDLE`, etc.) return `false`.
      */
     fun isNestedStorageItem(stack: ItemStack): Boolean {
         if (stack.isEmpty) return false
         if (SuitDataCodec.readSubCompound(stack, ROOT_KEY) != null) return true
-        if (stack.has(DataComponents.CONTAINER)) return true
-        if (stack.has(DataComponents.BUNDLE_CONTENTS)) return true
-        if (stack.has(DataComponents.BLOCK_ENTITY_DATA)) return true
+        val container = stack.get(DataComponents.CONTAINER)
+        if (container != null &&
+            container != ItemContainerContents.EMPTY &&
+            container.nonEmptyItems().iterator().hasNext()
+        ) {
+            return true
+        }
+        val bundle = stack.get(DataComponents.BUNDLE_CONTENTS)
+        if (bundle != null && !bundle.isEmpty) return true
         if (stack.has(DataComponents.CONTAINER_LOOT)) return true
+        val blockEntityData = stack.get(DataComponents.BLOCK_ENTITY_DATA)
+        if (blockEntityData != null) {
+            val tag = blockEntityData.copyTagWithoutId()
+            val items = tag.getList("Items").orElse(null)
+            if (items != null && !items.isEmpty()) return true
+            val suitItems = tag.getList(NbtStorageCodec.BE_ITEMS_KEY).orElse(null)
+            if (suitItems != null && !suitItems.isEmpty()) return true
+        }
         return false
     }
 
@@ -83,7 +101,10 @@ object ItemComponentStorageCodec {
         val slotsCheck = validateMaxSlots(maxSlots)
         if (!slotsCheck.allowed) return slotsCheck
         if (targetSlot !in 0 until maxSlots) return ValidationResult.reject("유효하지 않은 슬롯 범위입니다.")
-        if (isNestedStorageItem(candidate)) {
+        if (!candidate.item.canFitInsideContainerItems() ||
+            candidate.item is BundleItem ||
+            isNestedStorageItem(candidate)
+        ) {
             return ValidationResult.reject("보관함 내부에 다른 가방·슈트 창고·셜커 상자를 중첩 수납할 수 없습니다 (INV-STR-003).")
         }
         if (serializedCandidateBytes < 0 || serializedCandidateBytes > MAX_PAYLOAD_BYTES) {

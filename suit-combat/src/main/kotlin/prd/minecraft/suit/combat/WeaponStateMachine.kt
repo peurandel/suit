@@ -440,6 +440,10 @@ class WeaponStateMachine(
         pendingSwapAmmoKey = null
     }
 
+    fun clearAds() {
+        adsActive = false
+    }
+
     /**
      * Backward-compatible overload returning rounds loaded on this tick (`INV-CMB-004`).
      */

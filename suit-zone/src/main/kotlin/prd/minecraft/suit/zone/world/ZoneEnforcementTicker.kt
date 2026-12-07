@@ -16,6 +16,7 @@ import net.minecraft.world.BossEvent
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.combat.CombatTagTracker
 import prd.minecraft.suit.core.module.getCapability
+import prd.minecraft.suit.core.world.DimensionKeyCache
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.zone.EntryDecision
 import prd.minecraft.suit.zone.TrespassPolicy
@@ -27,6 +28,7 @@ import prd.minecraft.suit.zone.ZoneSuitEnforcementHook
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -49,7 +51,7 @@ internal object ZoneEnforcementTicker {
         for (player in server.playerList.players) {
             if (!player.isAlive || player.isSpectator) continue
             val uuid = player.uuid
-            val dimId = player.level().dimension().identifier().toString()
+            val dimId = DimensionKeyCache.dimensionId(player.level())
             val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
             val pvpCombatTagged = CombatTagTracker.isPvpCombatTagged(uuid, monoNowMs)
 
@@ -144,6 +146,7 @@ internal object ZoneEnforcementTicker {
                     val vel = player.deltaMovement
                     player.setDeltaMovement(vel.x * 0.7, vel.y.coerceAtMost(0.05), vel.z * 0.7)
                     player.needsSync = true
+                    player.syncVelocity = true
                     ZoneEnforcementController.flightDisarmFallGraceUntilMs[uuid] = monoNowMs + FLIGHT_DISARM_FALL_GRACE_MS
                     ZoneEnforcementController.warnPlayer(player, "[${suitPolicy.primaryZone?.displayName ?: "Zone"}] 비행 제한 구역: 추진 감속 및 안전 착륙 유도 중.")
                 }
@@ -162,7 +165,7 @@ internal object ZoneEnforcementTicker {
     ): Boolean {
         val uuid = player.uuid
         val safe = ZoneEnforcementController.lastSafePos[uuid]
-        val dimId = player.level().dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(player.level())
 
         // If player just crossed from a known safe position outside this zone, push back immediately at the border
         if (safe != null && safe.dimId == dimId && !zone.bounds.contains(safe.x, safe.y, safe.z)) {
@@ -228,7 +231,7 @@ internal object ZoneEnforcementTicker {
 
     private fun pushBackOrEvict(server: MinecraftServer, player: ServerPlayer, zone: ZoneRecord, reason: String) {
         val safe = ZoneEnforcementController.lastSafePos[player.uuid]
-        val dimId = player.level().dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(player.level())
         if (safe != null && safe.dimId == dimId && !zone.bounds.contains(safe.x, safe.y, safe.z)) {
             if (player.isPassenger) player.stopRiding()
             player.teleportTo(safe.x, safe.y, safe.z)
@@ -248,6 +251,7 @@ internal object ZoneEnforcementTicker {
                 if (player.isPassenger) player.stopRiding()
                 player.setDeltaMovement((dx / norm) * 0.8, 0.2, (dz / norm) * 0.8)
                 player.needsSync = true
+                player.syncVelocity = true
             }
         }
         ZoneEnforcementController.warnPlayer(player, reason)
@@ -289,7 +293,7 @@ internal object ZoneEnforcementTicker {
                 continue
             }
             val level = player.level()
-            val dimId = level.dimension().identifier().toString()
+            val dimId = DimensionKeyCache.dimensionId(level)
             val nearby = collectNearbyZones(dimId, player.x, player.z, snapshot, virtualFallback)
             var sentForViewer = 0
             for (zone in nearby.take(4)) {
@@ -331,6 +335,59 @@ internal object ZoneEnforcementTicker {
         }
     }
 
+    private data class ShieldBarRenderState(
+        val state: ZoneOperationalState,
+        val displayName: String,
+        val invulnerable: Boolean,
+        val hpForLabel: Long,
+        val maxHpForLabel: Long,
+        val lockoutSec: Long,
+        val progress: Float
+    )
+
+    private val shieldBarStates = ConcurrentHashMap<UUID, ShieldBarRenderState>()
+
+    internal fun clearState() {
+        shieldBarStates.clear()
+    }
+
+    private fun buildShieldBossBarTitle(
+        displayName: String,
+        state: ZoneOperationalState,
+        invulnerable: Boolean,
+        liveHp: Long,
+        maxHp: Long,
+        lockoutSec: Long
+    ): Component = if (state == ZoneOperationalState.SHIELD_ENGAGED) {
+        if (invulnerable) {
+            Component.literal("[SHIELD] $displayName — OVERCHARGED (INVULNERABLE)").withStyle(ChatFormatting.AQUA)
+        } else {
+            val pct = (liveHp * 100L / maxHp).coerceIn(0L, 100L)
+            Component.literal("[SHIELD] $displayName — $liveHp / $maxHp HP ($pct%)").withStyle(ChatFormatting.AQUA)
+        }
+    } else {
+        val statusText = if (lockoutSec > 0L) {
+            "과부하 락아웃 ${lockoutSec}초"
+        } else {
+            "재가동 대기 (/zone shield recharge >= 25%)"
+        }
+        Component.literal("[BREACHED] $displayName — $statusText").withStyle(ChatFormatting.RED)
+    }
+
+    private fun isWithinShieldBarRange(x: Double, z: Double, bounds: prd.minecraft.suit.zone.ZoneBounds): Boolean {
+        val dx = when {
+            x < bounds.minBlockX.toDouble() -> bounds.minBlockX.toDouble() - x
+            x > bounds.maxBlockX + 1.0 -> x - (bounds.maxBlockX + 1.0)
+            else -> 0.0
+        }
+        val dz = when {
+            z < bounds.minBlockZ.toDouble() -> bounds.minBlockZ.toDouble() - z
+            z > bounds.maxBlockZ + 1.0 -> z - (bounds.maxBlockZ + 1.0)
+            else -> 0.0
+        }
+        return dx * dx + dz * dz <= SHIELD_BOSSBAR_RANGE_BLOCKS * SHIELD_BOSSBAR_RANGE_BLOCKS
+    }
+
     /**
      * Renders real-time Protoss Plasma Shield BossBars (`SHIELD_ENGAGED` / `BREACHED`) for players within 64 blocks (`ADR-016`, `O-09`).
      */
@@ -344,6 +401,7 @@ internal object ZoneEnforcementTicker {
                 }
                 ZoneEnforcementController.shieldBossBars.clear()
             }
+            shieldBarStates.clear()
             return
         }
 
@@ -363,57 +421,100 @@ internal object ZoneEnforcementTicker {
             val liveHp = engine.currentHp(zone.zoneId)
             val maxHp = engine.maxHp(zone.zoneId).coerceAtLeast(1L)
             val ratio = (liveHp.toFloat() / maxHp.toFloat()).coerceIn(0.0f, 1.0f)
-            val pct = (liveHp * 100L / maxHp).coerceIn(0L, 100L)
-
-            val (title, color, overlay, progress) = if (state == ZoneOperationalState.SHIELD_ENGAGED) {
-                val label = if (schedule.shieldInvulnerable) {
-                    Component.literal("[SHIELD] ${zone.displayName} — OVERCHARGED (INVULNERABLE)").withStyle(ChatFormatting.AQUA)
-                } else {
-                    Component.literal("[SHIELD] ${zone.displayName} — $liveHp / $maxHp HP ($pct%)").withStyle(ChatFormatting.AQUA)
-                }
-                Quadruple(label, BossEvent.BossBarColor.BLUE, BossEvent.BossBarOverlay.NOTCHED_10, if (schedule.shieldInvulnerable) 1.0f else ratio)
-            } else {
+            val invulnerable = state == ZoneOperationalState.SHIELD_ENGAGED && schedule.shieldInvulnerable
+            val progress = if (invulnerable) 1.0f else ratio
+            val hpForLabel = if (state == ZoneOperationalState.SHIELD_ENGAGED && !invulnerable) liveHp else -1L
+            val maxHpForLabel = if (state == ZoneOperationalState.SHIELD_ENGAGED && !invulnerable) maxHp else -1L
+            val lockoutSec = if (state == ZoneOperationalState.BREACHED) {
                 val lockedUntil = schedule.shieldRebootLockedUntil
-                val statusText = if (lockedUntil != null && now.isBefore(lockedUntil)) {
-                    val sec = Duration.between(now, lockedUntil).seconds.coerceAtLeast(1L)
-                    "과부하 락아웃 ${sec}초"
+                if (lockedUntil != null && now.isBefore(lockedUntil)) {
+                    Duration.between(now, lockedUntil).seconds.coerceAtLeast(1L)
                 } else {
-                    "재가동 대기 (/zone shield recharge >= 25%)"
+                    0L
                 }
-                val label = Component.literal("[BREACHED] ${zone.displayName} — $statusText").withStyle(ChatFormatting.RED)
-                Quadruple(label, BossEvent.BossBarColor.RED, BossEvent.BossBarOverlay.PROGRESS, ratio)
+            } else {
+                -1L
             }
 
-            val bar = ZoneEnforcementController.shieldBossBars.computeIfAbsent(zone.zoneId) {
-                ServerBossEvent(zone.zoneId, title, color, overlay)
+            val nextState = ShieldBarRenderState(
+                state = state,
+                displayName = zone.displayName,
+                invulnerable = invulnerable,
+                hpForLabel = hpForLabel,
+                maxHpForLabel = maxHpForLabel,
+                lockoutSec = lockoutSec,
+                progress = progress
+            )
+            val color = if (state == ZoneOperationalState.SHIELD_ENGAGED) {
+                BossEvent.BossBarColor.BLUE
+            } else {
+                BossEvent.BossBarColor.RED
             }
-            bar.setName(title)
-            bar.setColor(color)
-            bar.setOverlay(overlay)
-            bar.setProgress(progress)
+            val overlay = if (state == ZoneOperationalState.SHIELD_ENGAGED) {
+                BossEvent.BossBarOverlay.NOTCHED_10
+            } else {
+                BossEvent.BossBarOverlay.PROGRESS
+            }
+
+            val existingBar = ZoneEnforcementController.shieldBossBars[zone.zoneId]
+            val bar = if (existingBar == null) {
+                val title = buildShieldBossBarTitle(zone.displayName, state, invulnerable, liveHp, maxHp, lockoutSec)
+                ServerBossEvent(zone.zoneId, title, color, overlay).also { created ->
+                    if (progress != 1.0f) {
+                        created.setProgress(progress)
+                    }
+                    ZoneEnforcementController.shieldBossBars[zone.zoneId] = created
+                    shieldBarStates[zone.zoneId] = nextState
+                }
+            } else {
+                val prev = shieldBarStates[zone.zoneId]
+                val titleChanged = prev == null ||
+                    prev.state != nextState.state ||
+                    prev.displayName != nextState.displayName ||
+                    prev.invulnerable != nextState.invulnerable ||
+                    prev.hpForLabel != nextState.hpForLabel ||
+                    prev.maxHpForLabel != nextState.maxHpForLabel ||
+                    prev.lockoutSec != nextState.lockoutSec
+                if (titleChanged) {
+                    existingBar.setName(buildShieldBossBarTitle(zone.displayName, state, invulnerable, liveHp, maxHp, lockoutSec))
+                }
+                if (prev == null || prev.state != nextState.state) {
+                    existingBar.setColor(color)
+                    existingBar.setOverlay(overlay)
+                }
+                if (prev == null || prev.progress != nextState.progress) {
+                    existingBar.setProgress(progress)
+                }
+                if (prev != nextState) {
+                    shieldBarStates[zone.zoneId] = nextState
+                }
+                existingBar
+            }
 
             val bounds = zone.bounds
-            val desired = HashSet<UUID>()
-            for (player in server.playerList.players) {
-                if (player.level().dimension().identifier().toString() != zone.dimensionId) continue
-                val dx = when {
-                    player.x < bounds.minBlockX.toDouble() -> bounds.minBlockX.toDouble() - player.x
-                    player.x > bounds.maxBlockX + 1.0 -> player.x - (bounds.maxBlockX + 1.0)
-                    else -> 0.0
-                }
-                val dz = when {
-                    player.z < bounds.minBlockZ.toDouble() -> bounds.minBlockZ.toDouble() - player.z
-                    player.z > bounds.maxBlockZ + 1.0 -> player.z - (bounds.maxBlockZ + 1.0)
-                    else -> 0.0
-                }
-                if (dx * dx + dz * dz <= SHIELD_BOSSBAR_RANGE_BLOCKS * SHIELD_BOSSBAR_RANGE_BLOCKS) {
-                    desired.add(player.uuid)
-                    bar.addPlayer(player)
+            // Prune stale/disconnected/respawned-old-instance players BEFORE addPlayer so Entity.equals(id) does not retain oldPlayer.
+            var toRemove: MutableList<ServerPlayer>? = null
+            for (attached in bar.players) {
+                val live = server.playerList.getPlayer(attached.uuid)
+                val keep = live === attached &&
+                    DimensionKeyCache.dimensionId(attached.level()) == zone.dimensionId &&
+                    isWithinShieldBarRange(attached.x, attached.z, bounds)
+                if (!keep) {
+                    val list = toRemove ?: ArrayList<ServerPlayer>(2)
+                    toRemove = list
+                    list.add(attached)
                 }
             }
-            for (attached in bar.players.toList()) {
-                if (attached.uuid !in desired) {
-                    bar.removePlayer(attached)
+            val removals = toRemove
+            if (removals != null) {
+                for (detached in removals) {
+                    bar.removePlayer(detached)
+                }
+            }
+            for (player in server.playerList.players) {
+                if (DimensionKeyCache.dimensionId(player.level()) != zone.dimensionId) continue
+                if (isWithinShieldBarRange(player.x, player.z, bounds)) {
+                    bar.addPlayer(player)
                 }
             }
         }
@@ -424,11 +525,10 @@ internal object ZoneEnforcementTicker {
             if (zoneId !in activeZoneIds) {
                 bar.removeAllPlayers()
                 iter.remove()
+                shieldBarStates.remove(zoneId)
             }
         }
     }
-
-    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     fun flushDirtyShieldCheckpoints() {
         if (SuitCoreRuntime.isShuttingDown) return

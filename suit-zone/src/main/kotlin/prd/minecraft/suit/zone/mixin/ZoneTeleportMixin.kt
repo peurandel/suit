@@ -7,6 +7,7 @@ import org.spongepowered.asm.mixin.Mixin
 import org.spongepowered.asm.mixin.injection.At
 import org.spongepowered.asm.mixin.injection.Inject
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo
+import prd.minecraft.suit.core.world.DimensionKeyCache
 import prd.minecraft.suit.zone.world.ZoneBoundaryGuard
 
 /**
@@ -18,7 +19,7 @@ abstract class ZoneTeleportMixin {
     private fun suitBlockZoneEnderPearl(result: HitResult, ci: CallbackInfo) {
         val self = this as Any as ThrownEnderpearl
         val owner = self.owner as? ServerPlayer ?: return
-        val pearlDimId = self.level().dimension().identifier().toString()
+        val pearlDimId = DimensionKeyCache.dimensionId(self.level())
         if (!ZoneBoundaryGuard.allowEnderPearlTeleport(owner, result.location, pearlDimId)) {
             self.discard()
             ci.cancel()

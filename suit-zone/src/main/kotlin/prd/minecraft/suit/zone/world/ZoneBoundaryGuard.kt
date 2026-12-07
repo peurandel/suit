@@ -4,7 +4,6 @@ import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.network.chat.Component
-import net.minecraft.resources.ResourceKey
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.Container
@@ -33,13 +32,13 @@ import net.minecraft.world.phys.EntityHitResult
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.core.world.DimensionKeyCache
 import prd.minecraft.suit.zone.BoundaryActionKind
 import prd.minecraft.suit.zone.ContainerAccessDecision
 import prd.minecraft.suit.zone.ZoneRuntime
 import prd.minecraft.suit.zone.ZoneShieldDamageKind
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pure deterministic click & expiry filter enforcing `WITHDRAW_ONLY` container access during
@@ -100,12 +99,8 @@ object ZoneWithdrawOnlyGuard {
  * Static Mixin bridge for `:zone-protection` physical boundary & container guards (`INV-ZONE-001`, `INV-ZONE-005`).
  */
 object ZoneBoundaryGuard {
-    private val dimIdCache = ConcurrentHashMap<ResourceKey<Level>, String>()
-
-    internal fun dimId(level: Level): String =
-        dimIdCache.computeIfAbsent(level.dimension()) { it.identifier().toString() }
-
     fun connectedDoubleChestPartner(level: Level, pos: BlockPos): BlockPos? {
+        if (!level.isLoaded(pos)) return null
         val state = level.getBlockState(pos)
         if (state.hasProperty(ChestBlock.TYPE) && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
             return pos.relative(ChestBlock.getConnectedDirection(state))
@@ -122,7 +117,7 @@ object ZoneBoundaryGuard {
         toDestroy: List<BlockPos>
     ): Boolean {
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(level)
         val evaluator = ZoneRuntime.policyEvaluator
         val px = pistonPos.x + 0.5
         val py = pistonPos.y + 0.5
@@ -153,7 +148,7 @@ object ZoneBoundaryGuard {
 
     fun allowDispenser(level: Level, dispenserPos: BlockPos, targetPos: BlockPos): Boolean {
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(level)
         val evaluator = ZoneRuntime.policyEvaluator
         if (!evaluator.evaluateBoundaryCross(
                 dimId,
@@ -186,7 +181,7 @@ object ZoneBoundaryGuard {
         shieldedZonesHit: MutableSet<UUID> = HashSet(),
         causer: ServerPlayer? = null
     ): Boolean {
-        val dimId = level.dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(level)
         val decision = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
             dimId,
             center.x, center.y, center.z,
@@ -222,7 +217,7 @@ object ZoneBoundaryGuard {
         inBlastRange: Boolean = true,
         causer: ServerPlayer? = null
     ): Boolean {
-        val dimId = level.dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(level)
         val decision = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
             dimId,
             center.x, center.y, center.z,
@@ -251,7 +246,7 @@ object ZoneBoundaryGuard {
 
     fun allowFireAt(level: Level, pos: BlockPos): Boolean {
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(level)
         return ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
             dimId,
             pos.x + 0.5, pos.y + 0.5, pos.z + 0.5,
@@ -263,7 +258,7 @@ object ZoneBoundaryGuard {
     fun allowFluidFlow(levelAccessor: LevelAccessor, fromPos: BlockPos, toPos: BlockPos): Boolean {
         val level = levelAccessor as? Level ?: return true
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(level)
         return ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
             dimId,
             fromPos.x + 0.5, fromPos.y + 0.5, fromPos.z + 0.5,
@@ -274,7 +269,7 @@ object ZoneBoundaryGuard {
 
     fun allowSpongeAbsorb(level: Level, spongePos: BlockPos): Boolean {
         if (level.isClientSide) return true
-        val dimId = dimId(level)
+        val dimId = DimensionKeyCache.dimensionId(level)
         val sx = spongePos.x + 0.5
         val sy = spongePos.y + 0.5
         val sz = spongePos.z + 0.5
@@ -328,7 +323,7 @@ object ZoneBoundaryGuard {
 
     fun allowMobGriefBlock(level: Level, pos: BlockPos): Boolean {
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(level)
         return ZoneRuntime.policyEvaluator.evaluateEnvironmentBlockModify(
             dimId,
             pos.x + 0.5, pos.y + 0.5, pos.z + 0.5
@@ -337,7 +332,7 @@ object ZoneBoundaryGuard {
 
     fun allowHopperTransfer(level: Level, fromPos: BlockPos, toPos: BlockPos): Boolean {
         if (level.isClientSide) return true
-        val dimId = dimId(level)
+        val dimId = DimensionKeyCache.dimensionId(level)
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
         val virtualFallback = ZoneRuntime.snapshotCache.currentVirtualMothership()
         // O-08: Fast-path wilderness hoppers before calling level.getBlockState() for double-chest partners!
@@ -375,7 +370,7 @@ object ZoneBoundaryGuard {
 
     fun allowHopperSuck(level: Level, hopper: Hopper): Boolean {
         if (level.isClientSide) return true
-        val dimId = dimId(level)
+        val dimId = DimensionKeyCache.dimensionId(level)
         if (hopper is MinecartHopper) {
             val hx = hopper.levelX
             val hy = hopper.levelY
@@ -413,7 +408,7 @@ object ZoneBoundaryGuard {
     fun allowProjectileImpact(projectile: Projectile, hitResult: HitResult): Boolean {
         val level = projectile.level()
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(level)
         val owner = projectile.owner as? ServerPlayer
         if (owner != null && ZoneEnforcementController.isZoneAdmin(owner)) return true
 
@@ -423,7 +418,9 @@ object ZoneBoundaryGuard {
         val fromX = originDuck?.suitOriginX() ?: owner?.x ?: projectile.x
         val fromY = originDuck?.suitOriginY() ?: owner?.y ?: projectile.y
         val fromZ = originDuck?.suitOriginZ() ?: owner?.z ?: projectile.z
-        val fromDim = originDuck?.suitOriginDimension() ?: owner?.level()?.dimension()?.identifier()?.toString() ?: dimId
+        val fromDim = originDuck?.suitOriginDimension()
+            ?: owner?.level()?.let { DimensionKeyCache.dimensionId(it) }
+            ?: dimId
 
         // Audit AUD-17: Only genuine siege projectiles count as SIEGE_EXPLOSION; exclude 0-damage snowballs/eggs/
         // wind-charges/ownerless non-siege dispenser spam and friendly guild owners from draining shields.
@@ -522,7 +519,7 @@ object ZoneBoundaryGuard {
     fun allowEnderPearlTeleport(
         player: ServerPlayer,
         targetPos: Vec3,
-        targetDimensionId: String = player.level().dimension().identifier().toString()
+        targetDimensionId: String = DimensionKeyCache.dimensionId(player.level())
     ): Boolean {
         if (ZoneEnforcementController.isZoneAdmin(player)) return true
         val combatTagged = CombatTagTracker.isPvpCombatTagged(player.uuid)
@@ -543,7 +540,7 @@ object ZoneBoundaryGuard {
 
     fun allowChorusTeleport(player: ServerPlayer, diameter: Float): Boolean {
         if (ZoneEnforcementController.isZoneAdmin(player)) return true
-        val dimId = player.level().dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(player.level())
         val combatTagged = CombatTagTracker.isPvpCombatTagged(player.uuid)
         // Check current point and 8 compass perimeter points at radius so chorus fruit cannot clip into protected/restricted zones.
         val radius = (diameter / 2.0).coerceAtLeast(1.0)
@@ -577,7 +574,7 @@ object ZoneBoundaryGuard {
      */
     fun allowExactRandomTeleport(player: ServerPlayer, toX: Double, toY: Double, toZ: Double): Boolean {
         if (ZoneEnforcementController.isZoneAdmin(player)) return true
-        val dimId = player.level().dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(player.level())
         val combatTagged = CombatTagTracker.isPvpCombatTagged(player.uuid)
         val decision = ZoneRuntime.policyEvaluator.isZoneProtectedAgainstTeleport(
             playerUuid = player.uuid,
@@ -601,7 +598,7 @@ object ZoneBoundaryGuard {
     fun allowHorseInventoryOpen(player: ServerPlayer, horse: AbstractHorse): Boolean {
         val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
         if (isAdmin) return true
-        val dimId = horse.level().dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(horse.level())
         val pos = horse.blockPosition()
         return when (val decision = ZoneRuntime.policyEvaluator.evaluateContainerAccess(
             actorUuid = player.uuid,
@@ -645,7 +642,7 @@ object ZoneBoundaryGuard {
     fun allowItemPickupDrop(player: ServerPlayer, x: Double, y: Double, z: Double, notify: Boolean = true): Boolean {
         val decision = ZoneRuntime.policyEvaluator.evaluateItemPickupDrop(
             actorUuid = player.uuid,
-            dimensionId = player.level().dimension().identifier().toString(),
+            dimensionId = DimensionKeyCache.dimensionId(player.level()),
             x = x,
             y = y,
             z = z,

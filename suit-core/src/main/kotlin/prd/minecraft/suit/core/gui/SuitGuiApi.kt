@@ -1,14 +1,22 @@
 package prd.minecraft.suit.core.gui
 
+import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.Style
 import net.minecraft.network.chat.TextColor
 import net.minecraft.server.MinecraftServer
+import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.event.GuiBeforeOpenEvent
 import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
+
+enum class ContainerAccessLevel {
+    ALLOW_FULL,
+    WITHDRAW_ONLY,
+    DENY
+}
 
 /**
  * Core GUI / Interaction API (`ADR-017` Core API #7).
@@ -24,6 +32,15 @@ object SuitGuiApi {
 
     interface ZoneContainerAccessPort {
         fun isWithdrawOnly(playerUuid: UUID): Boolean
+
+        fun evaluateBlockContainerAccess(
+            player: ServerPlayer,
+            level: ServerLevel,
+            pos: BlockPos?
+        ): ContainerAccessLevel =
+            if (pos == null) ContainerAccessLevel.ALLOW_FULL
+            else if (isWithdrawOnly(player.uuid)) ContainerAccessLevel.WITHDRAW_ONLY
+            else ContainerAccessLevel.ALLOW_FULL
     }
 
     @Volatile
@@ -31,6 +48,14 @@ object SuitGuiApi {
 
     fun isWithdrawOnlySession(playerUuid: UUID): Boolean =
         zoneContainerAccessPort?.isWithdrawOnly(playerUuid) == true
+
+    fun evaluateBlockContainerAccess(
+        player: ServerPlayer,
+        level: ServerLevel,
+        pos: BlockPos?
+    ): ContainerAccessLevel =
+        zoneContainerAccessPort?.evaluateBlockContainerAccess(player, level, pos)
+            ?: ContainerAccessLevel.ALLOW_FULL
 
     /**
      * Dispatches [GuiBeforeOpenEvent] synchronously on the server thread before opening any sgui screen

@@ -4,6 +4,7 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
+import net.minecraft.core.component.DataComponents
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.network.chat.Component
 import net.minecraft.network.protocol.game.ClientboundPlayerRotationPacket
@@ -20,12 +21,14 @@ import net.minecraft.world.entity.ai.attributes.AttributeModifier
 import net.minecraft.world.entity.ai.attributes.Attributes
 import net.minecraft.world.entity.decoration.ArmorStand
 import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.component.CustomData
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.core.world.DimensionKeyCache
 import prd.minecraft.suit.social.IffContext
 import prd.minecraft.suit.social.SocialRuntime
 import prd.minecraft.suit.zone.ZoneOperationalState
@@ -40,7 +43,6 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sign
 
 /**
  * Soft SPI registered by `:suit-exosuit` during bootstrap so `:suit-combat` can query Exosuit armor,
@@ -70,16 +72,19 @@ interface ExosuitArmorProvider {
  */
 object CombatWorldRuntime {
     const val MAX_ACTIVE_PROJECTILES: Int = 1_500
+    const val MAX_TRACER_PARTICLES_PER_TICK: Int = 160
     const val HOLD_FIRE_TIMEOUT_MS: Long = 250L
     const val MAX_EXPLOSION_BLOCK_HARDNESS: Float = 3.5f
     private const val TICK_DURATION_MS: Double = 50.0
-    private const val MAX_DDA_STEPS: Int = 420
+    internal const val MAX_DDA_STEPS: Int = 420
     private const val HITSCAN_VISUAL_MAX_RANGE: Double = 128.0
     private val WEAPON_WEIGHT_MODIFIER_ID: Identifier = Identifier.parse("suit:combat_weapon_weight")
 
-    private data class HeldSession(
+    internal data class HeldSession(
         var slotIndex: Int,
         var stackRef: ItemStack,
+        var customDataRef: CustomData? = null,
+        var registrySnapshotRef: CombatDefinitionRegistry.Snapshot? = null,
         var instanceId: String,
         var weaponKey: String,
         var attachmentSignature: String,
@@ -112,9 +117,15 @@ object CombatWorldRuntime {
     private val registered = AtomicBoolean(false)
     private val heldSessions = ConcurrentHashMap<UUID, HeldSession>()
     private val swapLockoutsByPlayer = ConcurrentHashMap<UUID, ConcurrentHashMap<String, PersistedSwapLockout>>()
-    private val activeProjectiles = ArrayList<VirtualProjectileEngine.VirtualProjectile>(128)
-    private val pendingNextTickProjectiles = ArrayList<VirtualProjectileEngine.VirtualProjectile>(128)
+    private var activeProjectiles = ArrayList<VirtualProjectileEngine.VirtualProjectile>(128)
+    private var steppingProjectiles = ArrayList<VirtualProjectileEngine.VirtualProjectile>(128)
+    private var pendingNextTickProjectiles = ArrayList<VirtualProjectileEngine.VirtualProjectile>(128)
     private val activeDots = ArrayList<ActiveDot>(32)
+    private var tracerBudgetTick: Int = Int.MIN_VALUE
+    private var tracerParticlesUsedThisTick: Int = 0
+    private var levelCacheTick: Int = Int.MIN_VALUE
+    private var levelCacheServer: MinecraftServer? = null
+    private val tickLevelMap = HashMap<String, ServerLevel>(8)
 
     private val pipeline: CombatResolutionPipeline by lazy {
         CombatResolutionPipeline(
@@ -150,8 +161,14 @@ object CombatWorldRuntime {
         heldSessions.clear()
         swapLockoutsByPlayer.clear()
         activeProjectiles.clear()
+        steppingProjectiles.clear()
         pendingNextTickProjectiles.clear()
         activeDots.clear()
+        tracerBudgetTick = Int.MIN_VALUE
+        tracerParticlesUsedThisTick = 0
+        levelCacheTick = Int.MIN_VALUE
+        levelCacheServer = null
+        tickLevelMap.clear()
         CombatRuntime.recoilAggregator.clearAll()
         CombatRuntime.sharedCooldowns.clear()
         CombatRuntime.lagCompensationBuffer.clear()
@@ -222,7 +239,7 @@ object CombatWorldRuntime {
         val sm = session.machine
         val ammoPort = PlayerInventoryAmmoPort(player.inventory)
         val started = sm.startReload(nowMs, ammoPort)
-        syncStackState(stack, sm)
+        syncStackState(player.uuid, stack, sm)
         if (started) {
             sendGunHud(player, sm, "재장전 중...")
         } else if (sm.isReloading()) {
@@ -240,7 +257,7 @@ object CombatWorldRuntime {
         val nowMs = CombatTagTracker.monotonicMillis()
         val session = ensureSession(player, stack, nowMs) ?: return false
         val mode = session.machine.cycleFireMode()
-        syncStackState(stack, session.machine)
+        syncStackState(player.uuid, stack, session.machine)
         sendGunHud(player, session.machine, "발사모드: ${mode.name}")
         return true
     }
@@ -253,7 +270,7 @@ object CombatWorldRuntime {
         val session = ensureSession(player, stack, nowMs) ?: return false
         val ammoPort = PlayerInventoryAmmoPort(player.inventory)
         val nextKey = session.machine.cycleCompatibleAmmo(nowMs, ammoPort)
-        syncStackState(stack, session.machine)
+        syncStackState(player.uuid, stack, session.machine)
         if (nextKey != null) {
             val name = CombatRuntime.definitionRegistry.ammo(nextKey)?.displayName ?: nextKey
             sendGunHud(player, session.machine, "탄종 교체: $name")
@@ -315,7 +332,7 @@ object CombatWorldRuntime {
                 )
             )
         )
-        val dimId = level.dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(level)
         val maxTicks = if (ammoDef.hitscan) {
             1
         } else {
@@ -356,7 +373,7 @@ object CombatWorldRuntime {
                 }
                 continue
             }
-            val dimId = player.level().dimension().identifier().toString()
+            val dimId = DimensionKeyCache.dimensionId(player.level())
             val bb = player.boundingBox
             CombatRuntime.lagCompensationBuffer.recordSample(
                 entityId = player.uuid,
@@ -364,30 +381,50 @@ object CombatWorldRuntime {
                 box = AabbBox(bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ),
                 dimensionId = dimId
             )
-            tickPlayerHeldWeapon(player, nowMs)
-            flushPlayerRecoil(player, nowMs)
+            tickAndFlushPlayerRecoil(
+                playerUuid = player.uuid,
+                nowMs = nowMs,
+                tickWeapon = { tickPlayerHeldWeapon(player, nowMs) },
+                onFlush = { pitchUpDeg, yawDeg ->
+                    // MC pitch: negative xRot tilts camera upward; no auto-return packet sent (`ADR-023` §6.3)
+                    player.connection.send(
+                        ClientboundPlayerRotationPacket(yawDeg.toFloat(), true, (-pitchUpDeg).toFloat(), true)
+                    )
+                }
+            )
         }
 
-        // 2. Step projectiles from previous ticks ONLY; tick-0 continuations wait in pendingNextTickProjectiles
+        // 2. Step projectiles from previous ticks ONLY using double-buffered lists (zero toList() copy)
         if (activeProjectiles.isNotEmpty()) {
-            val snapshotList = activeProjectiles.toList()
+            val batch = activeProjectiles
+            activeProjectiles = steppingProjectiles
+            steppingProjectiles = batch
             activeProjectiles.clear()
-            for (proj in snapshotList) {
-                val level = findLevel(server, proj.dimensionId) ?: continue
-                val shooter = server.playerList.getPlayer(proj.shooterUuid)
-                val latencyMs = shooter?.connection?.latency()?.toLong()?.coerceAtLeast(0L) ?: 0L
-                stepAndEnqueueProjectile(level, shooter, proj, nowMs, nowInstant, latencyMs)
+            try {
+                for (i in 0 until batch.size) {
+                    val proj = batch[i]
+                    val level = findLevel(server, proj.dimensionId) ?: continue
+                    val shooter = server.playerList.getPlayer(proj.shooterUuid)
+                    val latencyMs = shooter?.connection?.latency()?.toLong()?.coerceAtLeast(0L) ?: 0L
+                    stepAndEnqueueProjectile(level, shooter, proj, nowMs, nowInstant, latencyMs)
+                }
+            } finally {
+                batch.clear()
             }
         }
         if (pendingNextTickProjectiles.isNotEmpty()) {
-            val remaining = (MAX_ACTIVE_PROJECTILES - activeProjectiles.size).coerceAtLeast(0)
-            if (remaining > 0) {
+            if (pendingNextTickProjectiles.size <= MAX_ACTIVE_PROJECTILES && activeProjectiles.isEmpty()) {
+                val swap = activeProjectiles
+                activeProjectiles = pendingNextTickProjectiles
+                pendingNextTickProjectiles = swap
+            } else {
+                val remaining = (MAX_ACTIVE_PROJECTILES - activeProjectiles.size).coerceAtLeast(0)
                 val take = min(remaining, pendingNextTickProjectiles.size)
                 for (i in 0 until take) {
                     activeProjectiles.add(pendingNextTickProjectiles[i])
                 }
+                pendingNextTickProjectiles.clear()
             }
-            pendingNextTickProjectiles.clear()
         }
 
         // 3. Tick active CORROSIVE DoTs
@@ -418,6 +455,45 @@ object CombatWorldRuntime {
         }
     }
 
+    internal fun cancelHeldSessionTriggerAndCharge(
+        playerUuid: UUID,
+        nowMs: Long = CombatTagTracker.monotonicMillis()
+    ): Boolean {
+        val existing = heldSessions.remove(playerUuid) ?: return false
+        val sm = existing.machine
+        existing.triggerDown = false
+        existing.chargeFiredInPull = false
+        sm.cancelCharge()
+        sm.releaseTrigger()
+        // Save post-feed reload/bolt lockouts BEFORE cancelReload() clears reloadFed/reloadingUntilMs.
+        saveSwapLockouts(playerUuid, existing.weaponKey, sm, nowMs)
+        sm.cancelReload()
+        sm.clearAds()
+        sm.advanceHeat(nowMs, isHeld = true)
+        syncStackState(playerUuid, existing.stackRef, sm)
+        existing.lastTickMs = nowMs
+        return true
+    }
+
+    internal fun hasHeldSessionForTest(playerUuid: UUID): Boolean =
+        heldSessions.containsKey(playerUuid)
+
+    internal fun heldSessionTriggerDownForTest(playerUuid: UUID): Boolean? =
+        heldSessions[playerUuid]?.triggerDown
+
+    internal fun heldSessionChargingForTest(playerUuid: UUID): Boolean? =
+        heldSessions[playerUuid]?.machine?.isCharging()
+
+    internal fun cutoffHeldSessionIfInCombatMode(
+        playerUuid: UUID,
+        inCombatMode: Boolean,
+        nowMs: Long = CombatTagTracker.monotonicMillis()
+    ): Boolean {
+        if (!inCombatMode) return false
+        cancelHeldSessionTriggerAndCharge(playerUuid, nowMs)
+        return true
+    }
+
     private fun tickPlayerHeldWeapon(player: ServerPlayer, nowMs: Long) {
         val stack = player.mainHandItem
         if (!SfWeaponItem.isWeaponStack(stack)) {
@@ -427,7 +503,20 @@ object CombatWorldRuntime {
             }
             return
         }
-        val session = ensureSession(player, stack, nowMs) ?: return
+        // Prevent hidden real-hotbar SF gun from firing, releasing charge, or ticking reload during Exosuit Combat Mode
+        if (cutoffHeldSessionIfInCombatMode(
+                playerUuid = player.uuid,
+                inCombatMode = CombatRuntime.exosuitArmorProvider?.isInCombatMode(player) == true,
+                nowMs = nowMs
+            )
+        ) {
+            clearWeightModifier(player)
+            return
+        }
+        val session = ensureSession(player, stack, nowMs) ?: run {
+            clearWeightModifier(player)
+            return
+        }
         val sm = session.machine
         val rawDelta = if (session.lastTickMs == Long.MIN_VALUE) TICK_DURATION_MS.toLong() else (nowMs - session.lastTickMs)
         val deltaMs = if (rawDelta <= 0L) 0.0 else rawDelta.coerceAtMost(200L).toDouble()
@@ -442,7 +531,7 @@ object CombatWorldRuntime {
         val ammoPort = PlayerInventoryAmmoPort(player.inventory)
         val reloadRes = sm.tickReloadDetailed(nowMs, ammoPort)
         if (reloadRes.roundsLoaded > 0 || reloadRes.roundsReturned > 0 || reloadRes.completed || reloadRes.rejectedReason != null) {
-            syncStackState(stack, sm)
+            syncStackState(player.uuid, stack, sm)
             if (reloadRes.rejectedReason != null) {
                 sendGunHud(player, sm, "탄종 교체 취소(인벤 가득 참)")
             } else if (reloadRes.completed) {
@@ -513,7 +602,7 @@ object CombatWorldRuntime {
         bypassRpmCheck: Boolean = false
     ): Boolean {
         val level = player.level()
-        val dimId = level.dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(level)
         if (isShooterBlockedBySafezone(player, dimId)) {
             player.sendOverlayMessage(Component.literal("[Combat] 안전구역 내에서는 발사할 수 없습니다.").withStyle(ChatFormatting.YELLOW))
             return false
@@ -541,7 +630,7 @@ object CombatWorldRuntime {
             return false
         }
 
-        syncStackState(stack, sm)
+        syncStackState(player.uuid, stack, sm)
         CombatTagTracker.recordCombatActivity(player.uuid, nowMs)
 
         val ammoDef = CombatRuntime.definitionRegistry.ammo(shot.activeAmmoKey) ?: return false
@@ -588,14 +677,27 @@ object CombatWorldRuntime {
         return true
     }
 
-    private fun flushPlayerRecoil(player: ServerPlayer, nowMs: Long) {
-        if (!CombatRuntime.playerPreferencePort.isCameraRecoilKickEnabled(player.uuid)) return
-        val delta = CombatRuntime.recoilAggregator.pollFlush(player.uuid, nowMs) ?: return
-        val (pitchUpDeg, yawDeg) = delta
-        // MC pitch: negative xRot tilts camera upward; no auto-return packet sent (`ADR-023` §6.3)
-        player.connection.send(
-            ClientboundPlayerRotationPacket(yawDeg.toFloat(), true, (-pitchUpDeg).toFloat(), true)
-        )
+    internal inline fun tickAndFlushPlayerRecoil(
+        playerUuid: UUID,
+        nowMs: Long,
+        tickWeapon: () -> Unit,
+        onFlush: (pitchUpDeg: Double, yawDeg: Double) -> Unit
+    ): Boolean {
+        tickWeapon()
+        if (CombatRuntime.recoilAggregator.isEmpty()) return false
+        val delta = pollPendingRecoilForFlush(playerUuid, nowMs) ?: return false
+        onFlush(delta.first, delta.second)
+        return true
+    }
+
+    internal fun pollPendingRecoilForFlush(playerUuid: UUID, nowMs: Long): Pair<Double, Double>? {
+        val agg = CombatRuntime.recoilAggregator
+        if (!agg.hasEntry(playerUuid)) return null
+        if (!CombatRuntime.playerPreferencePort.isCameraRecoilKickEnabled(playerUuid)) {
+            agg.clear(playerUuid)
+            return null
+        }
+        return agg.pollFlush(playerUuid, nowMs)
     }
 
     private fun stepAndEnqueueProjectile(
@@ -640,13 +742,13 @@ object CombatWorldRuntime {
             atmosphere = atmosphere,
             iffPassthrough = true,
             hitscanMaxRangeMeters = hitscanRange,
-            explosionBlocksProvider = { center, radius -> sampleBlocksAroundPoint(level, center, radius) },
             onEraConsumed = { targetId, eraDir ->
                 val victim = level.getEntity(targetId) as? ServerPlayer
                 if (victim != null) {
                     CombatRuntime.exosuitArmorProvider?.consumeEraCassette(victim, eraDir)
                 }
-            }
+            },
+            isOccluded = { from, to -> isExplosionOccludedAlongSegment(level, from, to) }
         )
 
         spawnTracerParticles(level, result.trace.startPos, result.trace.endPos, proj.ammo.hitscan)
@@ -758,111 +860,132 @@ object CombatWorldRuntime {
 
     // ---- World Samplers (3D DDA + AABB Query) ----
 
-    private fun sampleBlocksAlongSegment(
-        level: ServerLevel,
+    internal inline fun traverseDda(
         start: Vec3d,
-        end: Vec3d
-    ): List<VirtualProjectileEngine.BlockObstacle> {
-        val out = ArrayList<VirtualProjectileEngine.BlockObstacle>(16)
-        val visited = HashSet<Long>(32)
+        end: Vec3d,
+        visitor: (x: Int, y: Int, z: Int) -> Boolean
+    ) {
         val dx = end.x - start.x
         val dy = end.y - start.y
         val dz = end.z - start.z
         var x = floor(start.x).toInt()
         var y = floor(start.y).toInt()
         var z = floor(start.z).toInt()
-        val endX = floor(end.x).toInt()
-        val endY = floor(end.y).toInt()
-        val endZ = floor(end.z).toInt()
 
-        val stepX = sign(dx).toInt()
-        val stepY = sign(dy).toInt()
-        val stepZ = sign(dz).toInt()
-        val tDeltaX = if (abs(dx) > 1e-9) abs(1.0 / dx) else Double.POSITIVE_INFINITY
-        val tDeltaY = if (abs(dy) > 1e-9) abs(1.0 / dy) else Double.POSITIVE_INFINITY
-        val tDeltaZ = if (abs(dz) > 1e-9) abs(1.0 / dz) else Double.POSITIVE_INFINITY
-        var tMaxX = if (stepX > 0) ((x + 1.0 - start.x) / dx) else if (stepX < 0) ((start.x - x) / -dx) else Double.POSITIVE_INFINITY
-        var tMaxY = if (stepY > 0) ((y + 1.0 - start.y) / dy) else if (stepY < 0) ((start.y - y) / -dy) else Double.POSITIVE_INFINITY
-        var tMaxZ = if (stepZ > 0) ((z + 1.0 - start.z) / dz) else if (stepZ < 0) ((start.z - z) / -dz) else Double.POSITIVE_INFINITY
+        val stepX = if (dx > 1e-9) 1 else if (dx < -1e-9) -1 else 0
+        val stepY = if (dy > 1e-9) 1 else if (dy < -1e-9) -1 else 0
+        val stepZ = if (dz > 1e-9) 1 else if (dz < -1e-9) -1 else 0
+        val endX = if (stepX == 0) x else floor(end.x).toInt()
+        val endY = if (stepY == 0) y else floor(end.y).toInt()
+        val endZ = if (stepZ == 0) z else floor(end.z).toInt()
+        val tDeltaX = if (stepX != 0) abs(1.0 / dx) else Double.POSITIVE_INFINITY
+        val tDeltaY = if (stepY != 0) abs(1.0 / dy) else Double.POSITIVE_INFINITY
+        val tDeltaZ = if (stepZ != 0) abs(1.0 / dz) else Double.POSITIVE_INFINITY
+        var tMaxX = if (x == endX) Double.POSITIVE_INFINITY else if (stepX > 0) ((x + 1.0 - start.x) / dx) else ((start.x - x) / -dx)
+        var tMaxY = if (y == endY) Double.POSITIVE_INFINITY else if (stepY > 0) ((y + 1.0 - start.y) / dy) else ((start.y - y) / -dy)
+        var tMaxZ = if (z == endZ) Double.POSITIVE_INFINITY else if (stepZ > 0) ((z + 1.0 - start.z) / dz) else ((start.z - z) / -dz)
 
         val maxSteps = (abs(endX - x) + abs(endY - y) + abs(endZ - z) + 2).coerceIn(1, MAX_DDA_STEPS)
-        val cursor = BlockPos.MutableBlockPos()
         for (i in 0 until maxSteps) {
-            addBlockIfRelevant(level, cursor.set(x, y, z), visited, out)
+            if (!visitor(x, y, z)) break
             if (x == endX && y == endY && z == endZ) break
             if (tMaxX < tMaxY) {
                 if (tMaxX < tMaxZ) {
-                    x += stepX; tMaxX += tDeltaX
+                    x += stepX
+                    tMaxX = if (x == endX) Double.POSITIVE_INFINITY else tMaxX + tDeltaX
                 } else {
-                    z += stepZ; tMaxZ += tDeltaZ
+                    z += stepZ
+                    tMaxZ = if (z == endZ) Double.POSITIVE_INFINITY else tMaxZ + tDeltaZ
                 }
             } else {
                 if (tMaxY < tMaxZ) {
-                    y += stepY; tMaxY += tDeltaY
+                    y += stepY
+                    tMaxY = if (y == endY) Double.POSITIVE_INFINITY else tMaxY + tDeltaY
                 } else {
-                    z += stepZ; tMaxZ += tDeltaZ
+                    z += stepZ
+                    tMaxZ = if (z == endZ) Double.POSITIVE_INFINITY else tMaxZ + tDeltaZ
                 }
             }
         }
-        return out
     }
 
-    private fun sampleBlocksAroundPoint(
+    private fun sampleBlocksAlongSegment(
         level: ServerLevel,
-        center: Vec3d,
-        radius: Double
+        start: Vec3d,
+        end: Vec3d
     ): List<VirtualProjectileEngine.BlockObstacle> {
-        if (!radius.isFinite() || radius <= 0.0) return emptyList()
-        val out = ArrayList<VirtualProjectileEngine.BlockObstacle>(32)
-        val visited = HashSet<Long>(64)
-        val cx = floor(center.x).toInt()
-        val cy = floor(center.y).toInt()
-        val cz = floor(center.z).toInt()
-        val r = ceil(radius.coerceAtMost(6.0)).toInt()
+        val out = ArrayList<VirtualProjectileEngine.BlockObstacle>(16)
         val cursor = BlockPos.MutableBlockPos()
-        for (bx in (cx - r)..(cx + r)) {
-            for (by in (cy - r)..(cy + r)) {
-                for (bz in (cz - r)..(cz + r)) {
-                    addBlockIfRelevant(level, cursor.set(bx, by, bz), visited, out)
+        traverseDda(start, end) { x, y, z ->
+            cursor.set(x, y, z)
+            if (level.isLoaded(cursor)) {
+                val state = level.getBlockState(cursor)
+                if (!state.isAir) {
+                    val mat = classifyBlockMaterial(state, level, cursor)
+                    if (mat != MaterialClass.AIR) {
+                        val mutable = mat == MaterialClass.GLASS_OR_FOLIAGE && !state.`is`(BlockTags.LEAVES)
+                        out.add(VirtualProjectileEngine.BlockObstacle(x, y, z, mat, mutableOnPierce = mutable))
+                    }
                 }
             }
+            true
         }
         return out
     }
 
-    private fun addBlockIfRelevant(
+    private fun isExplosionOccludedAlongSegment(
         level: ServerLevel,
-        pos: BlockPos.MutableBlockPos,
-        visited: HashSet<Long>,
-        out: MutableList<VirtualProjectileEngine.BlockObstacle>
-    ) {
-        val packed = pos.asLong()
-        if (!visited.add(packed) || !level.isLoaded(pos)) return
-        val state = level.getBlockState(pos)
-        if (state.isAir) return
-        val (mat, mutable) = classifyBlockMaterial(state, level, pos)
-        if (mat != MaterialClass.AIR) {
-            out.add(VirtualProjectileEngine.BlockObstacle(pos.x, pos.y, pos.z, mat, mutableOnPierce = mutable))
+        from: Vec3d,
+        to: Vec3d
+    ): Boolean {
+        val dx = to.x - from.x
+        val dy = to.y - from.y
+        val dz = to.z - from.z
+        if ((dx * dx + dy * dy + dz * dz) < 1e-12) return false
+        val cursor = BlockPos.MutableBlockPos()
+        var occluded = false
+        traverseDda(from, to) { x, y, z ->
+            cursor.set(x, y, z)
+            if (!level.isOutsideBuildHeight(cursor) && !level.isLoaded(cursor)) {
+                occluded = true
+                return@traverseDda false
+            }
+            val state = level.getBlockState(cursor)
+            if (!state.isAir) {
+                val mat = classifyBlockMaterial(state, level, cursor)
+                if (mat == MaterialClass.ARMORED_SOLID || mat == MaterialClass.SOFT_METAL) {
+                    val bx = x.toDouble()
+                    val by = y.toDouble()
+                    val bz = z.toDouble()
+                    val t = AabbBox.intersectAabbRaw(from.x, from.y, from.z, dx, dy, dz, bx, by, bz, bx + 1.0, by + 1.0, bz + 1.0)
+                    if (t > 1e-4 && t < 1.0 - 1e-4) {
+                        occluded = true
+                        return@traverseDda false
+                    }
+                }
+            }
+            true
         }
+        return occluded
     }
 
-    private fun classifyBlockMaterial(state: BlockState, level: ServerLevel, pos: BlockPos): Pair<MaterialClass, Boolean> {
-        if (state.fluidState.`is`(FluidTags.WATER)) return MaterialClass.WATER to false
-        if (state.getCollisionShape(level, pos).isEmpty) return MaterialClass.AIR to false
+    private fun classifyBlockMaterial(state: BlockState, level: ServerLevel, pos: BlockPos): MaterialClass {
+        if (state.fluidState.`is`(FluidTags.WATER)) return MaterialClass.WATER
+        if (state.getCollisionShape(level, pos).isEmpty) return MaterialClass.AIR
         if (state.`is`(BlockTags.IMPERMEABLE) || state.`is`(Blocks.GLASS_PANE) || state.block.descriptionId.contains("glass")) {
-            return MaterialClass.GLASS_OR_FOLIAGE to true
+            return MaterialClass.GLASS_OR_FOLIAGE
         }
         if (state.`is`(BlockTags.LEAVES)) {
-            return MaterialClass.GLASS_OR_FOLIAGE to false
+            return MaterialClass.GLASS_OR_FOLIAGE
         }
         if (state.`is`(BlockTags.PLANKS) || state.`is`(BlockTags.LOGS) || state.`is`(BlockTags.FENCES) || state.`is`(BlockTags.WOODEN_DOORS)) {
-            return MaterialClass.WOOD_OR_FENCE to false
+            return MaterialClass.WOOD_OR_FENCE
         }
         val hardness = state.getDestroySpeed(level, pos)
         return when {
-            hardness < 0.0f || hardness >= 5.0f -> MaterialClass.ARMORED_SOLID to false
-            hardness >= 2.0f -> MaterialClass.SOFT_METAL to false
-            else -> MaterialClass.WOOD_OR_FENCE to false
+            hardness < 0.0f || hardness >= 5.0f -> MaterialClass.ARMORED_SOLID
+            hardness >= 2.0f -> MaterialClass.SOFT_METAL
+            else -> MaterialClass.WOOD_OR_FENCE
         }
     }
 
@@ -942,6 +1065,7 @@ object CombatWorldRuntime {
         val cx = floor(center.x).toInt()
         val cy = floor(center.y).toInt()
         val cz = floor(center.z).toInt()
+        val pos = BlockPos.MutableBlockPos()
         for (bx in (cx - r)..(cx + r)) {
             for (by in (cy - r)..(cy + r)) {
                 for (bz in (cz - r)..(cz + r)) {
@@ -949,7 +1073,7 @@ object CombatWorldRuntime {
                         (by + 0.5 - center.y).let { it * it } +
                         (bz + 0.5 - center.z).let { it * it }
                     if (dSq > rSq) continue
-                    val pos = BlockPos(bx, by, bz)
+                    pos.set(bx, by, bz)
                     if (!level.isLoaded(pos)) continue
                     val state = level.getBlockState(pos)
                     if (state.isAir || level.getBlockEntity(pos) != null) continue
@@ -965,7 +1089,7 @@ object CombatWorldRuntime {
                         actorX = center.x, actorY = center.y, actorZ = center.z
                     ).allowed
                     if (allowed) {
-                        level.destroyBlock(pos, false, shooter)
+                        level.destroyBlock(pos.immutable(), false, shooter)
                     }
                 }
             }
@@ -987,24 +1111,56 @@ object CombatWorldRuntime {
         entry.boltUntilMs = maxOf(entry.boltUntilMs, boltEnd)
     }
 
-    private fun ensureSession(player: ServerPlayer, stack: ItemStack, nowMs: Long): HeldSession? {
-        val persisted = SfWeaponItem.readState(stack) ?: return null
+    private fun ensureSession(player: ServerPlayer, stack: ItemStack, nowMs: Long): HeldSession? =
+        ensureHeldSession(player.uuid, player.inventory.selectedSlot, stack, nowMs)
+
+    internal fun ensureHeldSession(
+        playerUuid: UUID,
+        slot: Int,
+        stack: ItemStack,
+        nowMs: Long
+    ): HeldSession? {
+        val currentCustomData = stack.get(DataComponents.CUSTOM_DATA)
         val snap = CombatRuntime.definitionRegistry.snapshot()
-        val weapon = snap.weaponsByKey[persisted.weaponKey] ?: return null
-        val slot = player.inventory.selectedSlot
-        val attSig = persisted.attachmentKeys.entries.sortedBy { it.key.ordinal }.joinToString(",") { "${it.key}=${it.value}" }
-        val existing = heldSessions[player.uuid]
+        val existing = heldSessions[playerUuid]
+        if (existing != null &&
+            existing.stackRef === stack &&
+            existing.customDataRef === currentCustomData &&
+            existing.slotIndex == slot &&
+            existing.registrySnapshotRef === snap
+        ) {
+            return existing
+        }
+        val persisted = SfWeaponItem.readState(stack) ?: run {
+            heldSessions.remove(playerUuid)?.let { old ->
+                saveSwapLockouts(playerUuid, old.weaponKey, old.machine, nowMs)
+            }
+            return null
+        }
+        val weapon = snap.weaponsByKey[persisted.weaponKey] ?: run {
+            heldSessions.remove(playerUuid)?.let { old ->
+                saveSwapLockouts(playerUuid, old.weaponKey, old.machine, nowMs)
+            }
+            return null
+        }
+        val attSig = if (persisted.attachmentKeys.isEmpty()) {
+            ""
+        } else {
+            persisted.attachmentKeys.entries.sortedBy { it.key.ordinal }.joinToString(",") { "${it.key}=${it.value}" }
+        }
         if (existing != null &&
             existing.stackRef === stack &&
             existing.slotIndex == slot &&
+            existing.registrySnapshotRef === snap &&
             existing.weaponKey == persisted.weaponKey &&
             existing.attachmentSignature == attSig &&
             existing.instanceId == persisted.instanceId
         ) {
+            existing.customDataRef = currentCustomData
             return existing
         }
         if (existing != null) {
-            saveSwapLockouts(player.uuid, existing.weaponKey, existing.machine, nowMs)
+            saveSwapLockouts(playerUuid, existing.weaponKey, existing.machine, nowMs)
         }
         val stats = SfWeaponItem.composeStats(weapon, persisted.attachmentKeys, snap)
         val sm = WeaponStateMachine(
@@ -1012,7 +1168,7 @@ object CombatWorldRuntime {
             ammoKey = persisted.ammoKey,
             initialRounds = persisted.rounds,
             sharedCooldowns = CombatRuntime.sharedCooldowns,
-            cooldownGroupKey = "${player.uuid}:${weapon.weaponKey}"
+            cooldownGroupKey = "$playerUuid:${weapon.weaponKey}"
         )
         sm.restorePersistedState(
             savedAmmoKey = persisted.ammoKey,
@@ -1022,24 +1178,30 @@ object CombatWorldRuntime {
             savedHeatAtMs = persisted.lastHeatUpdatedMs,
             savedOverheated = persisted.overheated
         )
-        swapLockoutsByPlayer[player.uuid]?.get(weapon.weaponKey)?.let { lock ->
+        swapLockoutsByPlayer[playerUuid]?.get(weapon.weaponKey)?.let { lock ->
             sm.restoreSwapLockouts(lock.savedCooldownEndMs, lock.boltUntilMs)
         }
         sm.onEquip(nowMs)
         val created = HeldSession(
             slotIndex = slot,
             stackRef = stack,
+            customDataRef = currentCustomData,
+            registrySnapshotRef = snap,
             instanceId = persisted.instanceId,
             weaponKey = weapon.weaponKey,
             attachmentSignature = attSig,
             machine = sm,
             lastTickMs = nowMs
         )
-        heldSessions[player.uuid] = created
+        heldSessions[playerUuid] = created
         return created
     }
 
-    private fun syncStackState(stack: ItemStack, sm: WeaponStateMachine) {
+    internal fun syncHeldSessionStackState(playerUuid: UUID, stack: ItemStack, sm: WeaponStateMachine) {
+        syncStackState(playerUuid, stack, sm)
+    }
+
+    private fun syncStackState(playerUuid: UUID, stack: ItemStack, sm: WeaponStateMachine) {
         val current = SfWeaponItem.readState(stack) ?: return
         SfWeaponItem.writeState(
             stack,
@@ -1052,6 +1214,11 @@ object CombatWorldRuntime {
                 overheated = sm.overheated
             )
         )
+        heldSessions[playerUuid]?.let { session ->
+            if (session.stackRef === stack) {
+                session.customDataRef = stack.get(DataComponents.CUSTOM_DATA)
+            }
+        }
     }
 
     private fun applyWeightModifier(player: ServerPlayer, speedMultiplier: Double) {
@@ -1095,7 +1262,7 @@ object CombatWorldRuntime {
                 return false
             }
         }
-        val attackerDim = shooter?.level()?.dimension()?.identifier()?.toString() ?: dot.originDimId
+        val attackerDim = shooter?.let { DimensionKeyCache.dimensionId(it.level()) } ?: dot.originDimId
         val attackerX = shooter?.x ?: dot.originX
         val attackerY = shooter?.y ?: dot.originY
         val attackerZ = shooter?.z ?: dot.originZ
@@ -1121,8 +1288,23 @@ object CombatWorldRuntime {
     private fun spawnTracerParticles(level: ServerLevel, start: Vec3d, end: Vec3d, hitscan: Boolean) {
         val dist = start.distanceTo(end)
         if (dist < 0.25) return
-        val step = if (hitscan) 2.5 else 3.0
-        val count = (dist / step).toInt().coerceIn(1, 16)
+        val tick = level.server.tickCount
+        if (tracerBudgetTick != tick) {
+            tracerBudgetTick = tick
+            tracerParticlesUsedThisTick = 0
+        }
+        val remaining = MAX_TRACER_PARTICLES_PER_TICK - tracerParticlesUsedThisTick
+        if (remaining <= 0) return
+        val activeLoad = maxOf(activeProjectiles.size, steppingProjectiles.size)
+        val strideScale = when {
+            activeLoad > 512 -> 4.0
+            activeLoad > 256 -> 3.0
+            activeLoad > 64 -> 2.0
+            else -> 1.0
+        }
+        val step = (if (hitscan) 2.5 else 3.0) * strideScale
+        val count = (dist / step).toInt().coerceIn(1, 16).coerceAtMost(remaining)
+        tracerParticlesUsedThisTick += count
         val particle = if (hitscan) ParticleTypes.ELECTRIC_SPARK else ParticleTypes.CRIT
         for (i in 1..count) {
             val t = i.toDouble() / count.toDouble()
@@ -1142,9 +1324,15 @@ object CombatWorldRuntime {
     }
 
     private fun findLevel(server: MinecraftServer, dimensionId: String): ServerLevel? {
-        for (level in server.allLevels) {
-            if (level.dimension().identifier().toString() == dimensionId) return level
+        val tick = server.tickCount
+        if (levelCacheServer !== server || levelCacheTick != tick) {
+            tickLevelMap.clear()
+            for (level in server.allLevels) {
+                tickLevelMap[DimensionKeyCache.dimensionId(level)] = level
+            }
+            levelCacheServer = server
+            levelCacheTick = tick
         }
-        return null
+        return tickLevelMap[dimensionId]
     }
 }

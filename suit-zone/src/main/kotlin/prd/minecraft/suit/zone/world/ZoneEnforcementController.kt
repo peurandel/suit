@@ -75,6 +75,9 @@ import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.core.gui.ContainerAccessLevel
+import prd.minecraft.suit.core.world.DimensionKeyCache
+import prd.minecraft.suit.core.world.LoadedChunkRaycast
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.zone.BoundaryActionKind
 import prd.minecraft.suit.zone.ContainerAccessDecision
@@ -265,6 +268,7 @@ object ZoneEnforcementController {
             bar.removeAllPlayers()
         }
         shieldBossBars.clear()
+        ZoneEnforcementTicker.clearState()
         explosionShieldHitTick = Long.MIN_VALUE
         explosionShieldHitsThisTick.clear()
     }
@@ -346,12 +350,37 @@ object ZoneEnforcementController {
             object : prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessPort {
                 override fun isWithdrawOnly(playerUuid: UUID): Boolean =
                     activeWithdrawOnlySession(playerUuid) != null
+
+                override fun evaluateBlockContainerAccess(
+                    player: ServerPlayer,
+                    level: ServerLevel,
+                    pos: BlockPos?
+                ): ContainerAccessLevel {
+                    if (pos == null || isZoneAdmin(player)) {
+                        return ContainerAccessLevel.ALLOW_FULL
+                    }
+                    return when (
+                        ZoneRuntime.policyEvaluator.evaluateContainerAccess(
+                            actorUuid = player.uuid,
+                            dimensionId = DimensionKeyCache.dimensionId(level),
+                            bx = pos.x,
+                            by = pos.y,
+                            bz = pos.z,
+                            isAdminBypass = false,
+                            now = Instant.now()
+                        )
+                    ) {
+                        is ContainerAccessDecision.AllowFull -> ContainerAccessLevel.ALLOW_FULL
+                        is ContainerAccessDecision.AllowWithdrawOnly -> ContainerAccessLevel.WITHDRAW_ONLY
+                        is ContainerAccessDecision.Deny -> ContainerAccessLevel.DENY
+                    }
+                }
             }
 
         // 1. Block break protection (hull preservation, EVICTION_GRACE, RBAC/ACL, Protoss Shield absorption)
         PlayerBlockBreakEvents.BEFORE.register { level, player, pos, state, _ ->
             if (player !is ServerPlayer) return@register true
-            val dimId = level.dimension().identifier().toString()
+            val dimId = DimensionKeyCache.dimensionId(level)
             val decision = ZoneRuntime.policyEvaluator.evaluateBlockBreak(
                 actorUuid = player.uuid,
                 dimensionId = dimId,
@@ -386,7 +415,7 @@ object ZoneEnforcementController {
         UseBlockCallback.EVENT.register { player, level, hand, hitResult ->
             if (level.isClientSide || player !is ServerPlayer) return@register InteractionResult.PASS
             val pos = hitResult.blockPos
-            val dimId = level.dimension().identifier().toString()
+            val dimId = DimensionKeyCache.dimensionId(level)
             val isAdmin = isZoneAdmin(player)
             val blockEntity = level.getBlockEntity(pos)
             val state = level.getBlockState(pos)
@@ -555,10 +584,16 @@ object ZoneEnforcementController {
             val reach = player.blockInteractionRange().coerceAtLeast(5.0)
             val eye = player.eyePosition
             val end = eye.add(player.lookAngle.scale(reach))
-            val hit = level.clip(ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player))
+            val hit = LoadedChunkRaycast.clipLoaded(
+                level,
+                ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player)
+            )
             if (hit.type == HitResult.Type.BLOCK) {
-                val dimId = level.dimension().identifier().toString()
                 val hitPos = hit.blockPos
+                if (!level.isOutsideBuildHeight(hitPos) && !level.isLoaded(hitPos)) {
+                    return@register InteractionResult.FAIL
+                }
+                val dimId = DimensionKeyCache.dimensionId(level)
                 val adjPos = hitPos.relative(hit.direction)
                 val hitDecision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
                     actorUuid = player.uuid,
@@ -604,7 +639,7 @@ object ZoneEnforcementController {
             }
 
             val level = entity.level()
-            val dimId = level.dimension().identifier().toString()
+            val dimId = DimensionKeyCache.dimensionId(level)
             val rawAttacker = damageSource.entity
             val attacker = (rawAttacker as? ServerPlayer)
                 ?: ((rawAttacker as? OwnableEntity)?.owner as? ServerPlayer)
@@ -653,7 +688,7 @@ object ZoneEnforcementController {
             val decision = ZoneRuntime.policyEvaluator.evaluateEntityDamage(
                 attackerUuid = attacker?.uuid,
                 victimUuid = (entity as? ServerPlayer)?.uuid,
-                attackerDim = attacker?.level()?.dimension()?.identifier()?.toString(),
+                attackerDim = attacker?.level()?.let { DimensionKeyCache.dimensionId(it) },
                 attackerX = attacker?.x,
                 attackerY = attacker?.y,
                 attackerZ = attacker?.z,
@@ -687,7 +722,7 @@ object ZoneEnforcementController {
         // 4. Direct AttackEntity & UseEntity protection (ItemFrames, ArmorStands, ChestBoats/Minecarts, Mules, Villagers, Pets)
         AttackEntityCallback.EVENT.register { player, level, _, entity, _ ->
             if (level.isClientSide || player !is ServerPlayer) return@register InteractionResult.PASS
-            val dimId = level.dimension().identifier().toString()
+            val dimId = DimensionKeyCache.dimensionId(level)
             val decision = ZoneRuntime.policyEvaluator.evaluateEntityDamage(
                 attackerUuid = player.uuid,
                 victimUuid = (entity as? ServerPlayer)?.uuid,
@@ -724,7 +759,7 @@ object ZoneEnforcementController {
 
         UseEntityCallback.EVENT.register { player, level, hand, entity, _ ->
             if (level.isClientSide || player !is ServerPlayer) return@register InteractionResult.PASS
-            val dimId = level.dimension().identifier().toString()
+            val dimId = DimensionKeyCache.dimensionId(level)
             val isAdmin = isZoneAdmin(player)
             if (entity is ArmorStand || entity is ItemFrame) {
                 // ArmorStand & ItemFrame allow removing/rotating equipped items — require BUILD, NOT INTERACT!

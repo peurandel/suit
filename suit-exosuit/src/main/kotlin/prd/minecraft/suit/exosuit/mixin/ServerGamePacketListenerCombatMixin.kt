@@ -31,6 +31,9 @@ abstract class ServerGamePacketListenerCombatMixin {
     @Shadow
     lateinit var player: ServerPlayer
 
+    @Shadow
+    abstract fun ackBlockChangesUpTo(sequence: Int)
+
     @Inject(
         method = ["handlePlayerAction"],
         at = [
@@ -61,9 +64,13 @@ abstract class ServerGamePacketListenerCombatMixin {
             when (packet.action) {
                 ServerboundPlayerActionPacket.Action.DROP_ITEM,
                 ServerboundPlayerActionPacket.Action.DROP_ALL_ITEMS,
-                ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND,
+                ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND -> {
+                    SuitCombatModeController.reprojectVirtualHotbar(player)
+                    ci.cancel()
+                }
                 ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK -> {
                     SuitCombatModeController.reprojectVirtualHotbar(player)
+                    ackBlockChangesUpTo(packet.sequence)
                     ci.cancel()
                 }
                 else -> Unit
@@ -87,6 +94,7 @@ abstract class ServerGamePacketListenerCombatMixin {
         // M-6: Suppress same-tick follow-up UseItem packets after UseItemOn or Slot-9 Combat Mode exit
         // so weapons cannot double-fire and hidden real items in Slot 9 cannot be consumed on unequip.
         if (SuitCombatModeController.shouldSuppressSameTickUseItem(player.uuid, currentTick)) {
+            ackBlockChangesUpTo(packet.sequence)
             ci.cancel()
             return
         }
@@ -96,11 +104,13 @@ abstract class ServerGamePacketListenerCombatMixin {
             return
         }
         if (packet.hand != InteractionHand.MAIN_HAND) {
+            ackBlockChangesUpTo(packet.sequence)
             ci.cancel()
             return
         }
         SuitCombatModeController.recordCombatRightClickTick(player.uuid, currentTick)
         if (SuitCombatModeController.handleCombatRightClick(player) || !SuitCombatModeController.isInCombatMode(player.uuid)) {
+            ackBlockChangesUpTo(packet.sequence)
             ci.cancel()
         }
     }
@@ -123,12 +133,14 @@ abstract class ServerGamePacketListenerCombatMixin {
             return
         }
         if (packet.hand != InteractionHand.MAIN_HAND) {
+            ackBlockChangesUpTo(packet.sequence)
             ci.cancel()
             return
         }
         val currentTick = player.level().server.tickCount
         SuitCombatModeController.recordCombatRightClickTick(player.uuid, currentTick)
         if (SuitCombatModeController.handleCombatRightClick(player) || !SuitCombatModeController.isInCombatMode(player.uuid)) {
+            ackBlockChangesUpTo(packet.sequence)
             ci.cancel()
         }
     }

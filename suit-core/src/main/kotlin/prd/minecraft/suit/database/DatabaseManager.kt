@@ -188,7 +188,7 @@ class DatabaseHandle private constructor(
         get() = open.get() && !dataSource.isClosed
 
     /**
-     * Executes a database transaction on Dispatchers.IO (INV-THR-001).
+     * Executes a database transaction on `Dispatchers.IO` (INV-THR-001).
      */
     suspend fun <T> dbQuery(block: JdbcTransaction.() -> T): T {
         ServerSessionGuard.checkNotOnBoundServerThread("DatabaseHandle.dbQuery")
@@ -201,7 +201,7 @@ class DatabaseHandle private constructor(
     }
 
     /**
-     * Executes a single read-only JDBC query on Dispatchers.IO without Exposed BEGIN/COMMIT round-trips (`OPT-04`, `INV-THR-001`).
+     * Executes a single read-only JDBC query on `Dispatchers.IO` without Exposed BEGIN/COMMIT round-trips (`OPT-04`, `INV-THR-001`).
      */
     suspend fun <T> readOnlyJdbc(block: (Connection) -> T): T {
         ServerSessionGuard.checkNotOnBoundServerThread("DatabaseHandle.readOnlyJdbc")

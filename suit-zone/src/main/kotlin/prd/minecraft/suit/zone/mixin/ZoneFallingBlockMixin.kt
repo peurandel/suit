@@ -1,12 +1,13 @@
 package prd.minecraft.suit.zone.mixin
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation
 import net.minecraft.core.BlockPos
 import net.minecraft.world.entity.item.FallingBlockEntity
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.state.BlockState
 import org.spongepowered.asm.mixin.Mixin
 import org.spongepowered.asm.mixin.injection.At
-import org.spongepowered.asm.mixin.injection.Redirect
 import prd.minecraft.suit.zone.world.ZoneBoundaryGuard
 
 /**
@@ -15,7 +16,7 @@ import prd.minecraft.suit.zone.world.ZoneBoundaryGuard
  */
 @Mixin(FallingBlockEntity::class)
 abstract class ZoneFallingBlockMixin {
-    @Redirect(
+    @WrapOperation(
         method = ["tick"],
         at = [At(
             value = "INVOKE",
@@ -25,12 +26,13 @@ abstract class ZoneFallingBlockMixin {
     private fun suitBlockProtectedFallingBlockLanding(
         level: Level,
         pos: BlockPos,
-        state: BlockState
+        state: BlockState,
+        original: Operation<Boolean>
     ): Boolean {
         val self = this as Any as FallingBlockEntity
         if (state == self.blockState && !ZoneBoundaryGuard.allowMobGriefBlock(level, pos)) {
             return false
         }
-        return level.setBlockAndUpdate(pos, state)
+        return original.call(level, pos, state)
     }
 }

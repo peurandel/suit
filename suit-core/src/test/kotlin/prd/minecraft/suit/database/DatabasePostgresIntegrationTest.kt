@@ -146,12 +146,14 @@ class DatabasePostgresIntegrationTest {
     }
 
     @Test
-    fun `Core V1 rollback SQL cleanly drops core tables and forward SQL re-applies cleanly`() = runBlocking {
+    fun `Core V1-V3 rollback SQL cleanly drops core tables and forward SQL re-applies cleanly`() = runBlocking {
         val cfg = requireNotNull(baseConfig)
         val rollbackSchema = "suit_core_rb_" + UUID.randomUUID().toString().replace("-", "").take(10)
         val rbHandle = DatabaseHandle.connect(cfg.copy(schema = rollbackSchema), runMigrations = true)
         try {
             val cl = javaClass.classLoader
+            val v3RollbackSql = cl.getResourceAsStream("db/rollback/core/V3__rollback.sql")!!
+                .bufferedReader().use { it.readText() }
             val v2RollbackSql = cl.getResourceAsStream("db/rollback/core/V2__rollback.sql")!!
                 .bufferedReader().use { it.readText() }
             val v1RollbackSql = cl.getResourceAsStream("db/rollback/core/V1__rollback_core_users_and_parameters.sql")!!
@@ -160,14 +162,20 @@ class DatabasePostgresIntegrationTest {
                 .bufferedReader().use { it.readText() }
             val v2ForwardSql = cl.getResourceAsStream("db/migration/core/V2__create_zanzibar_authz_tables.sql")!!
                 .bufferedReader().use { it.readText() }
+            val v3ForwardSql = cl.getResourceAsStream("db/migration/core/V3__seed_external_mod_zanzibar_permissions.sql")!!
+                .bufferedReader().use { it.readText() }
 
             rbHandle.dbQuery {
                 val conn = connection.connection as java.sql.Connection
                 conn.createStatement().use { stmt ->
+                    stmt.execute(v3RollbackSql)
                     stmt.execute(v2RollbackSql)
                     stmt.execute(v1RollbackSql)
                     stmt.execute(v1ForwardSql)
                     stmt.execute(v2ForwardSql)
+                    stmt.execute(v3ForwardSql)
+                    // Running V3 forward SQL a second time must be 100% idempotent
+                    stmt.execute(v3ForwardSql)
                 }
             }
             val snap = DynamicParameterRegistry.loadFromDatabase(rbHandle)
@@ -177,6 +185,169 @@ class DatabasePostgresIntegrationTest {
             DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
                 conn.createStatement().use { stmt ->
                     stmt.execute("DROP SCHEMA IF EXISTS \"$rollbackSchema\" CASCADE")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `INV-AUTHZ-001 Core V3 seeds explicit external mod permission bundles, preserves non-zero zookie, and rolls back idempotently`() = runBlocking {
+        val cfg = requireNotNull(baseConfig)
+        val v3Schema = "suit_core_v3_" + UUID.randomUUID().toString().replace("-", "").take(10)
+        val v3Handle = DatabaseHandle.connect(cfg.copy(schema = v3Schema), runMigrations = true)
+        try {
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.registry.clearForTest()
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.registerCoreNamespaces()
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.preloadFromDatabase(v3Handle)
+            assertTrue(prd.minecraft.suit.core.authz.SuitAuthzEngine.currentZookie().seq > 0L)
+
+            val adminUuid = UUID.randomUUID()
+            val modUuid = UUID.randomUUID()
+            val customTupleUuid = UUID.randomUUID()
+            v3Handle.dbQuery {
+                val conn = connection.connection as java.sql.Connection
+                prd.minecraft.suit.core.authz.SuitAuthzEngine.writeTuplesInConnection(
+                    conn,
+                    listOf(
+                        prd.minecraft.suit.core.authz.TupleMutation.Upsert(
+                            prd.minecraft.suit.core.authz.AuthzObject("server", "global"),
+                            "staff_admin",
+                            prd.minecraft.suit.core.authz.AuthzSubject.user(adminUuid)
+                        ),
+                        prd.minecraft.suit.core.authz.TupleMutation.Upsert(
+                            prd.minecraft.suit.core.authz.AuthzObject("server", "global"),
+                            "staff_moderator",
+                            prd.minecraft.suit.core.authz.AuthzSubject.user(modUuid)
+                        ),
+                        prd.minecraft.suit.core.authz.TupleMutation.Upsert(
+                            prd.minecraft.suit.core.authz.AuthzObject("command", "custom.perm"),
+                            "execute",
+                            prd.minecraft.suit.core.authz.AuthzSubject.user(customTupleUuid)
+                        )
+                    ),
+                    null,
+                    "v3 seed verify"
+                )
+            }
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.snapshotCache.refreshFromDatabase(v3Handle)
+
+            // Admin gets seeded bundles (including bare 'spark' and inherited mod bundles)
+            for (allowed in listOf("suit.ops.sanction", "spark", "spark.profiler", "chunky.start", "chunky.command.border", "servercore.status", "ledger.commands.rollback", "bluemap.render", "grim.alerts")) {
+                assertTrue(
+                    prd.minecraft.suit.core.authz.SuitAuthzEngine.checkCommand(adminUuid, allowed),
+                    "staff_admin should allow $allowed"
+                )
+            }
+            // Admin is explicitly denied dangerous bypass/owner and ungranted CBT mod nodes (TriState.FALSE)
+            for (excluded in listOf(
+                "grim.exempt",
+                "grim.nosetback",
+                "grim.nomodifypacket",
+                "chunkyborder.bypass.place",
+                "suit.owner",
+                "styledchat.reload",
+                "styledplayerlist.reload",
+                "voicechat.admin"
+            )) {
+                assertFalse(
+                    prd.minecraft.suit.core.authz.SuitAuthzEngine.checkCommand(adminUuid, excluded),
+                    "staff_admin must NOT allow $excluded"
+                )
+                assertEquals(
+                    net.fabricmc.fabric.api.util.TriState.FALSE,
+                    prd.minecraft.suit.core.authz.FabricPermissionsBridge.evaluatePlayerPermission(adminUuid, excluded)
+                )
+            }
+            assertEquals(
+                net.fabricmc.fabric.api.util.TriState.DEFAULT,
+                prd.minecraft.suit.core.authz.FabricPermissionsBridge.evaluatePlayerPermission(adminUuid, "voicechat.speak")
+            )
+
+            // Moderator gets only moderator subset (including ledger.commands.page for pagination)
+            for (allowedMod in listOf("ledger.commands.inspect", "ledger.commands.search", "ledger.commands.preview", "ledger.commands.page", "grim.alerts")) {
+                assertTrue(
+                    prd.minecraft.suit.core.authz.SuitAuthzEngine.checkCommand(modUuid, allowedMod),
+                    "staff_moderator should allow $allowedMod"
+                )
+            }
+            for (deniedMod in listOf("ledger.commands.rollback", "spark", "chunky.start", "suit.ops.sanction", "grim.exempt", "styledchat.reload", "voicechat.admin")) {
+                assertFalse(
+                    prd.minecraft.suit.core.authz.SuitAuthzEngine.checkCommand(modUuid, deniedMod),
+                    "staff_moderator must NOT allow $deniedMod"
+                )
+            }
+
+            // Rollback V3 removes only V3 seeded rows and leaves custom tuples untouched
+            val cl = javaClass.classLoader
+            val v3RollbackSql = cl.getResourceAsStream("db/rollback/core/V3__rollback.sql")!!.bufferedReader().use { it.readText() }
+            val v3ForwardSql = cl.getResourceAsStream("db/migration/core/V3__seed_external_mod_zanzibar_permissions.sql")!!.bufferedReader().use { it.readText() }
+
+            // Verify /hub council config mounts WITHOUT :suit-mothership, allows COUNCIL parameters, and rejects DEV_DEBUG parameters
+            DynamicParameterRegistry.loadFromDatabase(v3Handle)
+            net.minecraft.SharedConstants.tryDetectVersion()
+            net.minecraft.server.Bootstrap.bootStrap()
+            val cfgDispatcher = com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>()
+            prd.minecraft.suit.core.command.SuitCommandRegistry.beginRegistration()
+            prd.minecraft.suit.core.command.SuitConfigCommand.register(cfgDispatcher)
+            prd.minecraft.suit.core.command.SuitCommandRegistry.flushRoots(cfgDispatcher, prodMode = false)
+            val consoleSrc = prd.minecraft.suit.core.command.testCommandSourceStack()
+            assertNotNull(cfgDispatcher.root.getChild("hub").getChild("council").getChild("config"))
+            assertEquals(
+                0,
+                cfgDispatcher.execute("hub council config get discord.public_chat_bridge.enabled", consoleSrc),
+                "/hub council config get must reject DEV_DEBUG parameter"
+            )
+            assertEquals(
+                1,
+                cfgDispatcher.execute("hub council config get mothership.safezone.radius", consoleSrc),
+                "/hub council config get must allow COUNCIL parameter"
+            )
+            val nonConsoleSrc = prd.minecraft.suit.core.command.testCommandSourceStack(
+                permissions = net.minecraft.server.permissions.PermissionSet.NO_PERMISSIONS,
+                textName = "Plain"
+            )
+            assertFalse(cfgDispatcher.root.getChild("ops").getChild("config").canUse(nonConsoleSrc))
+            v3Handle.dbQuery {
+                val conn = connection.connection as java.sql.Connection
+                conn.createStatement().use { stmt -> stmt.execute(v3RollbackSql) }
+            }
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.snapshotCache.refreshFromDatabase(v3Handle)
+            assertFalse(prd.minecraft.suit.core.authz.SuitAuthzEngine.checkCommand(adminUuid, "spark.profiler"))
+            assertFalse(prd.minecraft.suit.core.authz.SuitAuthzEngine.checkCommand(modUuid, "ledger.commands.page"))
+            assertTrue(prd.minecraft.suit.core.authz.SuitAuthzEngine.checkCommand(customTupleUuid, "custom.perm"))
+
+            // Re-up V3 restores seeded permissions cleanly
+            v3Handle.dbQuery {
+                val conn = connection.connection as java.sql.Connection
+                conn.createStatement().use { stmt -> stmt.execute(v3ForwardSql) }
+            }
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.snapshotCache.refreshFromDatabase(v3Handle)
+            assertTrue(prd.minecraft.suit.core.authz.SuitAuthzEngine.checkCommand(adminUuid, "spark.profiler"))
+            assertTrue(prd.minecraft.suit.core.authz.SuitAuthzEngine.checkCommand(modUuid, "ledger.commands.page"))
+
+            // Mixed-case command grant via SuitCorePermCommand normalizes to lowercase so evaluateCommand matches
+            DatabaseManager.publishHandle(v3Handle, cfg)
+            try {
+                prd.minecraft.suit.core.command.SuitCorePermCommand.persistGrant(
+                    rawObject = "command:Spark.MixedCase",
+                    relation = "Execute",
+                    rawSubject = "User:$modUuid",
+                    ttlSeconds = 0L,
+                    actorUuid = null,
+                    reason = "mixed-case normalization test"
+                )
+                assertTrue(prd.minecraft.suit.core.authz.SuitAuthzEngine.checkCommand(modUuid, "spark.mixedcase"))
+            } finally {
+                DatabaseManager.shutdown()
+            }
+        } finally {
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.snapshotCache.clearForTest()
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.registry.clearForTest()
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.registerCoreNamespaces()
+            v3Handle.close()
+            DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
+                conn.createStatement().use { stmt ->
+                    stmt.execute("DROP SCHEMA IF EXISTS \"$v3Schema\" CASCADE")
                 }
             }
         }

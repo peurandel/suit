@@ -1,6 +1,7 @@
 package prd.minecraft.suit.exosuit
 
 import net.minecraft.ChatFormatting
+import net.minecraft.core.BlockPos
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerLevel
@@ -16,6 +17,8 @@ import net.minecraft.world.level.ClipContext
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
+import prd.minecraft.suit.core.world.DimensionKeyCache
+import prd.minecraft.suit.core.world.LoadedChunkRaycast
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -429,7 +432,7 @@ object SuitWeaponController {
             return false
         }
         val level = player.level()
-        val dimId = level.dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(level)
         val behavior = part.behaviorKey?.uppercase() ?: BEHAVIOR_RAYCAST_RAIL
 
         if (behavior == SuitUtilityController.BEHAVIOR_UTILITY_MINING_LASER) {
@@ -668,12 +671,13 @@ object SuitWeaponController {
 
         // Block mining path: clip block target, check Plasma Shield absorption first, then zone/bedrock/container guards.
         val blockEnd = eyePos.add(look.scale(range))
-        val blockHit = level.clip(ClipContext(eyePos, blockEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
+        val blockHit = LoadedChunkRaycast.clipLoaded(level, ClipContext(eyePos, blockEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
         if (blockHit.type != HitResult.Type.BLOCK) {
             player.sendOverlayMessage(Component.literal("[${part.displayName}] 사거리 내 채굴 대상이 없습니다.").withStyle(ChatFormatting.GRAY))
             return false
         }
         val blockPos = blockHit.blockPos
+        if (!level.isLoaded(blockPos)) return false
         val blockState = level.getBlockState(blockPos)
         val isAdmin = prd.minecraft.suit.zone.world.ZoneEnforcementController.isZoneAdmin(player)
         val breakDecision = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateBlockBreak(
@@ -861,7 +865,7 @@ object SuitWeaponController {
         }
 
         val level = player.level()
-        val dimId = level.dimension().identifier().toString()
+        val dimId = DimensionKeyCache.dimensionId(level)
         if (SuitBehaviorRegistry.isOffensivePart(part)) {
             shooterSafezoneBlockReason(player, dimId)?.let { reason ->
                 player.sendOverlayMessage(Component.literal(reason).withStyle(ChatFormatting.YELLOW))
@@ -885,7 +889,7 @@ object SuitWeaponController {
             val look = player.lookAngle
             val maxDist = if (part.weaponRange > 0.0) part.weaponRange else 12.0
             val end = eye.add(look.scale(maxDist))
-            val clip = level.clip(ClipContext(eye, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
+            val clip = LoadedChunkRaycast.clipLoaded(level, ClipContext(eye, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
             val rayHitDistance = if (clip.type == HitResult.Type.MISS) maxDist else clip.location.distanceTo(eye)
             // Always validate with STANDING dimensions and dimension logicalHeight (blocks Nether roof > 128).
             val dims = player.getDimensions(Pose.STANDING)
@@ -904,9 +908,9 @@ object SuitWeaponController {
                 bboxWidth = dims.width.toDouble(),
                 bboxHeight = dims.height.toDouble(),
                 isWithinWorldBorder = { box -> level.worldBorder.isWithinBounds(box) },
-                hasNoCollision = { box -> level.noCollision(player, box) },
+                hasNoCollision = { box -> isAabbCornersLoaded(level, box) && level.noCollision(player, box) },
                 hasClearPath = { fromEye, toCenter ->
-                    val pathClip = level.clip(ClipContext(fromEye, toCenter, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
+                    val pathClip = LoadedChunkRaycast.clipLoaded(level, ClipContext(fromEye, toCenter, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
                     pathClip.type == HitResult.Type.MISS
                 }
             )
@@ -1033,7 +1037,7 @@ object SuitWeaponController {
                     // Audit H-07: Enforce spherical radius and solid-wall LOS BEFORE IFF / safezone / draining shields!
                     val targetCenter = target.boundingBox.center
                     val unobstructed = isWithinUnobstructedAoe(center, targetCenter, radius) { from, to ->
-                        level.clip(ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
+                        LoadedChunkRaycast.clipLoaded(level, ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
                             .type == HitResult.Type.MISS
                     }
                     if (!unobstructed) continue
@@ -1143,6 +1147,7 @@ object SuitWeaponController {
                 val vel = player.deltaMovement
                 player.setDeltaMovement(vel.x * 0.5, 0.0, vel.z * 0.5)
                 player.needsSync = true
+                player.syncVelocity = true
                 player.sendOverlayMessage(Component.literal("[${part.displayName}] 정밀 자세 유지 활성화 (${ticks / 20}초)").withStyle(ChatFormatting.AQUA))
             }
 
@@ -1228,6 +1233,19 @@ object SuitWeaponController {
         lastPruneMonoNs.set(0L)
     }
 
+    private fun isAabbCornersLoaded(level: ServerLevel, box: AABB): Boolean {
+        val minX = kotlin.math.floor(box.minX).toInt()
+        val maxX = kotlin.math.floor(box.maxX).toInt()
+        val minZ = kotlin.math.floor(box.minZ).toInt()
+        val maxZ = kotlin.math.floor(box.maxZ).toInt()
+        val y = kotlin.math.floor(box.minY).toInt().coerceIn(level.minY, level.maxY - 1)
+        val cursor = BlockPos.MutableBlockPos()
+        return level.isLoaded(cursor.set(minX, y, minZ)) &&
+            level.isLoaded(cursor.set(maxX, y, minZ)) &&
+            level.isLoaded(cursor.set(minX, y, maxZ)) &&
+            level.isLoaded(cursor.set(maxX, y, maxZ))
+    }
+
     private data class RayHit(val hitPos: Vec3, val hitEntity: LivingEntity?)
 
     private fun traceRay(
@@ -1238,7 +1256,7 @@ object SuitWeaponController {
         maxDistance: Double
     ): RayHit {
         val end = start.add(direction.scale(maxDistance))
-        val blockHit = level.clip(ClipContext(start, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, shooter))
+        val blockHit = LoadedChunkRaycast.clipLoaded(level, ClipContext(start, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, shooter))
         var bestPos = if (blockHit.type == HitResult.Type.MISS) end else blockHit.location
         var bestDistSq = start.distanceToSqr(bestPos)
         var bestEntity: LivingEntity? = null

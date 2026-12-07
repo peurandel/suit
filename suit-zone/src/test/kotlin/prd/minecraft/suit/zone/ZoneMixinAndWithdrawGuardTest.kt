@@ -194,4 +194,108 @@ class ZoneMixinAndWithdrawGuardTest {
             CombatTagTracker.clearPlayer(playerUuid)
         }
     }
+
+    @Test
+    fun `converted zone Mixins use WrapOperation instead of Redirect and hopper Mixins enforce priority 500`() {
+        val wrappedMixins = listOf(
+            "ZoneExplosionMixin",
+            "ZoneFallingBlockMixin",
+            "ZoneLavaMixin",
+            "ZoneWitherGriefMixin"
+        )
+        for (name in wrappedMixins) {
+            val clazz = Class.forName("prd.minecraft.suit.zone.mixin.$name")
+            val wrapAnnotations = clazz.declaredMethods.mapNotNull {
+                it.getAnnotation(com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation::class.java)
+            }
+            assertTrue(wrapAnnotations.isNotEmpty(), "$name must declare @WrapOperation")
+            if (name == "ZoneLavaMixin") {
+                assertEquals(2, wrapAnnotations.single().require, "ZoneLavaMixin must require both randomTick call sites")
+            }
+            val bytes = requireNotNull(
+                this::class.java.classLoader.getResourceAsStream("prd/minecraft/suit/zone/mixin/$name.class")
+            ).use { it.readBytes() }
+            val text = String(bytes, Charsets.ISO_8859_1)
+            assertFalse(
+                text.contains("org/spongepowered/asm/mixin/injection/Redirect"),
+                "$name must not retain @Redirect"
+            )
+        }
+
+        // CONSTANT_Integer(500) = tag 0x03 + big-endian 0x000001F4 in compiled class constant pool
+        val priority500Constant = byteArrayOf(0x03, 0x00, 0x00, 0x01, 0xF4.toByte())
+        for (hopperMixin in listOf("ZoneHopperMixin", "ZoneMinecartHopperMixin")) {
+            val bytes = requireNotNull(
+                this::class.java.classLoader.getResourceAsStream("prd/minecraft/suit/zone/mixin/$hopperMixin.class")
+            ).use { it.readBytes() }
+            val text = String(bytes, Charsets.ISO_8859_1)
+            assertTrue(text.contains("priority"), "$hopperMixin must declare explicit Mixin priority")
+            assertTrue(
+                containsBytes(bytes, priority500Constant),
+                "$hopperMixin must encode priority = 500 in Mixin annotation"
+            )
+        }
+    }
+
+    @Test
+    fun `ops zone state and shield config require non-blank reason and user zone retains create subzone delete`() {
+        net.minecraft.SharedConstants.tryDetectVersion()
+        net.minecraft.server.Bootstrap.bootStrap()
+        val dispatcher = com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>()
+        val consoleSrc = net.minecraft.commands.CommandSourceStack::class.java
+            .getConstructor(
+                net.minecraft.commands.CommandSource::class.java,
+                net.minecraft.world.phys.Vec3::class.java,
+                net.minecraft.world.phys.Vec2::class.java,
+                net.minecraft.server.level.ServerLevel::class.java,
+                net.minecraft.server.permissions.PermissionSet::class.java,
+                net.minecraft.network.chat.Component::class.java,
+                net.minecraft.server.MinecraftServer::class.java
+            )
+            .newInstance(
+                net.minecraft.commands.CommandSource.NULL,
+                net.minecraft.world.phys.Vec3.ZERO,
+                net.minecraft.world.phys.Vec2.ZERO,
+                null,
+                net.minecraft.server.permissions.PermissionSet.ALL_PERMISSIONS,
+                net.minecraft.network.chat.Component.literal("Server"),
+                null
+            )
+
+        prd.minecraft.suit.core.command.SuitCommandRegistry.beginRegistration()
+        try {
+            ZoneCommand.register(dispatcher)
+            prd.minecraft.suit.core.command.SuitCommandRegistry.flushRoots(dispatcher, prodMode = true, devEnvValue = null)
+
+            val zoneRoot = dispatcher.root.getChild("zone")
+            assertTrue(zoneRoot.getChild("create") != null)
+            assertTrue(zoneRoot.getChild("subzone") != null)
+            assertTrue(zoneRoot.getChild("delete") != null)
+
+            // /ops zone state requires <key> <state> <stateReason> <minutes> <reason>
+            val missingStateReason = dispatcher.parse("ops zone state hub BREACHED ADMIN_OVERRIDE 10", consoleSrc)
+            assertNull(missingStateReason.context.command, "/ops zone state must reject omitted audit reason")
+            val validState = dispatcher.parse("ops zone state hub BREACHED ADMIN_OVERRIDE 10 siege drill", consoleSrc)
+            assertTrue(validState.context.command != null && validState.exceptions.isEmpty())
+
+            // /ops zone shield config requires <key> <maxHp> <invulnerable> <reason>
+            val missingShieldReason = dispatcher.parse("ops zone shield config hub 50000 false", consoleSrc)
+            assertNull(missingShieldReason.context.command, "/ops zone shield config must reject omitted audit reason")
+            val validShield = dispatcher.parse("ops zone shield config hub 50000 false cataclysm test", consoleSrc)
+            assertTrue(validShield.context.command != null && validShield.exceptions.isEmpty())
+        } finally {
+            prd.minecraft.suit.core.command.SuitCommandRegistry.beginRegistration()
+        }
+    }
+
+    private fun containsBytes(haystack: ByteArray, needle: ByteArray): Boolean {
+        if (needle.isEmpty() || haystack.size < needle.size) return false
+        outer@ for (i in 0..(haystack.size - needle.size)) {
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) continue@outer
+            }
+            return true
+        }
+        return false
+    }
 }

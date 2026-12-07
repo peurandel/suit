@@ -114,17 +114,25 @@ object OpsCommand {
                                         .then(
                                             Commands.argument("reason", StringArgumentType.greedyString())
                                                 .executes { ctx ->
-                                                    val type = StringArgumentType.getString(ctx, "type")
+                                                    val rawType = StringArgumentType.getString(ctx, "type")
+                                                    val parsed = SanctionType.fromNameOrNull(rawType) ?: run {
+                                                        ctx.source.sendFailure(Component.literal("[Ops] 알 수 없는 제재 유형: $rawType"))
+                                                        return@executes 0
+                                                    }
                                                     val target = StringArgumentType.getString(ctx, "targetUuid")
                                                     val mins = LongArgumentType.getLong(ctx, "durationMinutes")
                                                     val reason = StringArgumentType.getString(ctx, "reason")
+                                                    opsSanctionDenialReason(ctx.source, parsed, mins)?.let { msg ->
+                                                        ctx.source.sendFailure(Component.literal(msg))
+                                                        return@executes 0
+                                                    }
                                                     OpsConfirmRegistry.promptConfirmation(
                                                         source = ctx.source,
-                                                        summary = "제재 발급: $type -> $target (${mins}분)",
+                                                        summary = "제재 발급: ${parsed.name} -> $target (${mins}분)",
                                                         reason = reason,
-                                                        authorize = ::hasSanctionPermission
+                                                        authorize = { liveSrc -> canIssueOpsSanction(liveSrc, parsed, mins) }
                                                     ) { liveSrc ->
-                                                        issueSanction(liveSrc, type, target, mins, reason.trim())
+                                                        issueSanction(liveSrc, parsed.name, target, mins, reason.trim())
                                                     }
                                                 }
                                         )
@@ -132,6 +140,7 @@ object OpsCommand {
                         )
                 )
         }
+        SuitCommandRegistry.registerHubCouncilBranch { buildCouncilSanctionSubcommand() }
         SuitCommandRegistry.registerOpsBranch {
             Commands.literal("stale")
                 .requires(::hasAdminOpsPermission)
@@ -301,6 +310,51 @@ object OpsCommand {
         gui.open()
     }
 
+    internal fun buildCouncilSanctionSubcommand(): com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> =
+        Commands.literal("sanction")
+            .requires(::hasCouncilSanctionPermission)
+            .then(
+                Commands.argument("type", StringArgumentType.word())
+                    .then(
+                        Commands.argument("targetUuid", StringArgumentType.string())
+                            .then(
+                                Commands.argument("durationMinutes", LongArgumentType.longArg(0L))
+                                    .then(
+                                        Commands.argument("reason", StringArgumentType.greedyString())
+                                            .executes { ctx ->
+                                                val rawType = StringArgumentType.getString(ctx, "type")
+                                                val parsed = SanctionType.fromNameOrNull(rawType)
+                                                if (parsed == null || parsed.track != SanctionTrack.CIVIC) {
+                                                    ctx.source.sendFailure(
+                                                        Component.literal("[Hub 의회] /hub council sanction은 CIVIC 트랙 제재만 허용합니다: $rawType")
+                                                    )
+                                                    return@executes 0
+                                                }
+                                                val target = StringArgumentType.getString(ctx, "targetUuid")
+                                                val mins = LongArgumentType.getLong(ctx, "durationMinutes")
+                                                val reason = StringArgumentType.getString(ctx, "reason")
+                                                OpsConfirmRegistry.promptConfirmation(
+                                                    source = ctx.source,
+                                                    summary = "의회 제재 발급: ${parsed.name} -> $target (${mins}분)",
+                                                    reason = reason,
+                                                    authorize = ::hasCouncilSanctionPermission,
+                                                    confirmPrefix = "/hub council"
+                                                ) { liveSrc ->
+                                                    issueSanction(
+                                                        liveSrc,
+                                                        parsed.name,
+                                                        target,
+                                                        mins,
+                                                        reason.trim(),
+                                                        requiredTrack = SanctionTrack.CIVIC
+                                                    )
+                                                }
+                                            }
+                                    )
+                            )
+                    )
+            )
+
     private fun hasAnyOpsPermission(source: CommandSourceStack): Boolean =
         SuitCommandAuthz.isModerator(source)
 
@@ -308,7 +362,33 @@ object OpsCommand {
         SuitCommandAuthz.isAdmin(source)
 
     private fun hasSanctionPermission(source: CommandSourceStack): Boolean =
-        SuitCommandAuthz.isModerator(source) || SuitCommandAuthz.isJudiciary(source)
+        SuitCommandAuthz.isModerator(source)
+
+    private fun hasCouncilSanctionPermission(source: CommandSourceStack): Boolean =
+        SuitCommandAuthz.isJudiciary(source) || SuitCommandAuthz.isAdmin(source)
+
+    private fun opsSanctionDenialReason(
+        source: CommandSourceStack,
+        type: SanctionType,
+        durationMinutes: Long
+    ): String? {
+        if (type.track != SanctionTrack.SYSTEM) {
+            return "[Ops] ${type.name} 제재는 /ops sanction에서 발급할 수 없습니다. /hub council sanction을 사용하세요."
+        }
+        if (!hasSanctionPermission(source)) {
+            return "[Ops] SYSTEM 트랙 제재 발급 권한(staff_moderator)이 없습니다."
+        }
+        if (type == SanctionType.SYSTEM_BAN && durationMinutes == 0L && !SuitCommandAuthz.isAdmin(source)) {
+            return "[Ops] 영구 SYSTEM_BAN(duration=0)은 staff_admin 이상만 발급할 수 있습니다."
+        }
+        return null
+    }
+
+    internal fun canIssueOpsSanction(
+        source: CommandSourceStack,
+        type: SanctionType,
+        durationMinutes: Long
+    ): Boolean = opsSanctionDenialReason(source, type, durationMinutes) == null
 
     private fun listCircuitBreakers(source: CommandSourceStack): Int {
         source.sendSuccess({ Component.literal("[Ops] 서킷 브레이커 현황:").withStyle(ChatFormatting.AQUA) }, false)
@@ -347,16 +427,27 @@ object OpsCommand {
         return 1
     }
 
-    private fun issueSanction(
+    internal fun issueSanction(
         source: CommandSourceStack,
         rawType: String,
         rawTargetUuid: String,
         durationMinutes: Long,
-        reason: String
+        reason: String,
+        requiredTrack: SanctionTrack? = null
     ): Int {
         val type = SanctionType.fromNameOrNull(rawType) ?: run {
             source.sendFailure(Component.literal("[Ops] 알 수 없는 제재 유형: $rawType"))
             return 0
+        }
+        if (requiredTrack != null && type.track != requiredTrack) {
+            source.sendFailure(Component.literal("[Hub 의회] 허용되지 않은 제재 트랙입니다: ${type.name}"))
+            return 0
+        }
+        if (requiredTrack == null) {
+            opsSanctionDenialReason(source, type, durationMinutes)?.let { msg ->
+                source.sendFailure(Component.literal(msg))
+                return 0
+            }
         }
         val targetUuid = runCatching { UUID.fromString(rawTargetUuid.trim()) }.getOrElse {
             source.sendFailure(Component.literal("[Ops] 잘못된 UUID: $rawTargetUuid"))

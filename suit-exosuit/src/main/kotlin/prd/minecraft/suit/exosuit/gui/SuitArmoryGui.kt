@@ -27,7 +27,10 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.level.gamerules.GameRules
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.gui.ContainerAccessLevel
+import prd.minecraft.suit.core.gui.SuitGuiApi
 import prd.minecraft.suit.core.inventory.InventoryDelivery
+import prd.minecraft.suit.core.world.DimensionKeyCache
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.exosuit.ArmorConstraintValidator
 import prd.minecraft.suit.exosuit.ArmoryCommitCoordinator
@@ -129,11 +132,16 @@ class SuitArmoryGui internal constructor(
         }
     }
 
-    override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean {
+    override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean = false
+
+    override fun click(index: Int, type: ClickType, action: ContainerInput): Boolean {
+        if (!isOpen) return false
+        val access = evaluateClickAccessAndCloseIfDenied(this, viewer, stationPos, stationLevelKey) ?: return false
         if (!session.escrow.isEditable) return false
-        if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return false
+        if (!isAllowedClickAction(action)) return false
+        if (index < 0) return false
         if (index >= 54) {
-            if (prd.minecraft.suit.core.gui.SuitGuiApi.isWithdrawOnlySession(viewer.uuid)) {
+            if (!canDepositUnderAccess(access)) {
                 viewer.sendOverlayMessage(
                     Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
                 )
@@ -157,7 +165,7 @@ class SuitArmoryGui internal constructor(
             }
             return false
         }
-        return super.onAnyClick(index, type, action)
+        return super.click(index, type, action)
     }
 
     override fun onManualClose() {
@@ -234,6 +242,7 @@ class SuitArmoryGui internal constructor(
                         )
                         .addLoreLine(Component.literal("하단 인벤토리에서 무장/전술 부품 클릭 투입").withStyle(ChatFormatting.GRAY))
                         .setCallback(Runnable {
+                            if (!isOpen || !session.escrow.isEditable) return@Runnable
                             val from = pendingSwapSlot
                             if (from != null && session.swapActiveSlots(from, i)) {
                                 pendingSwapSlot = null
@@ -267,6 +276,7 @@ class SuitArmoryGui internal constructor(
                     }
                     if (isSwapOrigin) builder.glow()
                     builder.setCallback { _, clickType, _, _ ->
+                        if (!isOpen || !session.escrow.isEditable) return@setCallback
                         val from = pendingSwapSlot
                         if (!isOverCapacity && clickType.isRight) {
                             pendingSwapSlot = if (from == i) null else i
@@ -317,7 +327,7 @@ class SuitArmoryGui internal constructor(
                 .addLoreLine(Component.literal("청사진 저장 · 공유 코드(SLB1:) · 물리 종이 발급 · 자동 배치").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("에스크로 세션을 유지한 채 전환됩니다.").withStyle(ChatFormatting.YELLOW))
                 .setCallback(Runnable {
-                    if (session.escrow.isEditable) {
+                    if (isOpen && session.escrow.isEditable) {
                         switchToSubGui(this, ArmoryBlueprintGui(viewer, session, stationPos, stationLevelKey, lockToken))
                     }
                 })
@@ -372,7 +382,7 @@ class SuitArmoryGui internal constructor(
                 .addLoreLine(Component.literal("최대 27칸 전용 소프트웨어 칩 창을 엽니다.").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("에스크로 세션을 유지한 채 전환됩니다.").withStyle(ChatFormatting.YELLOW))
                 .setCallback(Runnable {
-                    if (session.escrow.isEditable) {
+                    if (isOpen && session.escrow.isEditable) {
                         switchToSubGui(this, ArmorySoftwareGui(viewer, session, stationPos, stationLevelKey, lockToken))
                     }
                 })
@@ -385,7 +395,7 @@ class SuitArmoryGui internal constructor(
             GuiElementBuilder(Items.REDSTONE_BLOCK)
                 .setName(Component.literal("취소 및 투입 아이템 전체 반환").withStyle(ChatFormatting.RED))
                 .setCallback(Runnable {
-                    if (!session.isCommitting) {
+                    if (isOpen && !session.isCommitting) {
                         isExplicitCancel = true
                         close()
                     }
@@ -410,7 +420,7 @@ class SuitArmoryGui internal constructor(
                     ).withStyle(ChatFormatting.GRAY)
                 )
                 .setCallback(Runnable {
-                    if (plan != null && !session.isCommitting) {
+                    if (isOpen && plan != null && !session.isCommitting) {
                         submitCommit()
                     }
                 })
@@ -438,7 +448,7 @@ class SuitArmoryGui internal constructor(
                 )
             }
             builder.setCallback(Runnable {
-                if (session.escrow.isEditable) {
+                if (isOpen && session.escrow.isEditable) {
                     val returned = session.removePrimary()
                     val overflow = insertIntoInventoryReturningOverflow(viewer, returned)
                     if (overflow.isNotEmpty()) {
@@ -526,7 +536,7 @@ class SuitArmoryGui internal constructor(
         remove: () -> ItemStack
     ) {
         executeSingleSlotRetrieval(
-            isEditable = session.escrow.isEditable,
+            isEditable = isOpen && session.escrow.isEditable,
             peek = peek,
             canFit = { stack -> InventoryDelivery.canFitAll(viewer.inventory, stack, stack.count) },
             remove = { remove().takeIf { !it.isEmpty } },
@@ -549,14 +559,7 @@ class SuitArmoryGui internal constructor(
     }
 
     private fun submitCommit() {
-        if (!isStationContextValid(viewer, stationPos, stationLevelKey)) {
-            viewer.sendSystemMessage(
-                Component.literal("[Suit Armory] 무기고 설비 검증에 실패하여 커밋할 수 없습니다.")
-                    .withStyle(ChatFormatting.RED)
-            )
-            close()
-            return
-        }
+        if (!isOpen || !session.escrow.isEditable) return
         val existingCarrier = session.escrow.existingCarrierSnapshot()
         if (existingCarrier != null && existingCarrier.cipher.isEncrypted) {
             val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(viewer)
@@ -633,35 +636,79 @@ class SuitArmoryGui internal constructor(
             return if (relative < 27) relative + 9 else relative - 27
         }
 
+        internal fun isAllowedClickAction(action: ContainerInput): Boolean =
+            action == ContainerInput.PICKUP || action == ContainerInput.QUICK_MOVE
+
+        internal fun canDepositUnderAccess(access: ContainerAccessLevel): Boolean =
+            access == ContainerAccessLevel.ALLOW_FULL
+
+        internal fun evaluateStationContextAccess(
+            viewer: ServerPlayer,
+            stationPos: BlockPos?,
+            stationLevelKey: ResourceKey<Level>?
+        ): ContainerAccessLevel? {
+            if (!ServerSessionGuard.isLivePlayer(viewer) || viewer.isSpectator) return null
+            val level = viewer.level()
+            if (stationPos != null || stationLevelKey != null) {
+                val pos = stationPos ?: return null
+                val expectedDim = stationLevelKey ?: return null
+                if (level.dimension() != expectedDim) return null
+                val dx = viewer.x - (pos.x + 0.5)
+                val dy = viewer.y - (pos.y + 0.5)
+                val dz = viewer.z - (pos.z + 0.5)
+                if ((dx * dx + dy * dy + dz * dz) > MAX_STATION_DISTANCE_SQ) return null
+                if (!level.isLoaded(pos)) return null
+                if (level.getBlockState(pos).block !is ArmoryStationBlock) return null
+                val params = DynamicParameterRegistry.snapshot()
+                if (params.armoryRequireZone) {
+                    val dimId = DimensionKeyCache.dimensionId(level)
+                    val policy = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateSuitPolicy(
+                        playerUuid = viewer.uuid,
+                        dimensionId = dimId,
+                        x = pos.x + 0.5,
+                        y = pos.y + 0.5,
+                        z = pos.z + 0.5,
+                        isAdminBypass = prd.minecraft.suit.zone.world.ZoneEnforcementController.isZoneAdmin(viewer)
+                    )
+                    if (!policy.armoryStationAllowed) return null
+                }
+            }
+            return SuitGuiApi.evaluateBlockContainerAccess(viewer, level, stationPos)
+        }
+
+        internal fun evaluateClickAccessAndCloseIfDenied(
+            gui: SimpleGui,
+            viewer: ServerPlayer,
+            stationPos: BlockPos?,
+            stationLevelKey: ResourceKey<Level>?
+        ): ContainerAccessLevel? {
+            val access = evaluateStationContextAccess(viewer, stationPos, stationLevelKey)
+            if (access == null) {
+                viewer.sendSystemMessage(
+                    Component.literal("[Suit Armory] 무기고 접근 권한이 없거나 설비에서 멀어져 세션을 종료합니다.")
+                        .withStyle(ChatFormatting.RED)
+                )
+                gui.close()
+                return null
+            }
+            if (access == ContainerAccessLevel.DENY) {
+                viewer.sendSystemMessage(
+                    Component.literal("[Zone] 구역 컨테이너 접근 권한이 거부되어 무기고를 종료합니다.")
+                        .withStyle(ChatFormatting.RED)
+                )
+                gui.close()
+                return null
+            }
+            return access
+        }
+
         internal fun isStationContextValid(
             viewer: ServerPlayer,
             stationPos: BlockPos?,
             stationLevelKey: ResourceKey<Level>?
         ): Boolean {
-            if (!ServerSessionGuard.isLivePlayer(viewer) || viewer.isSpectator) return false
-            val pos = stationPos ?: return true
-            val expectedDim = stationLevelKey ?: return true
-            val level = viewer.level()
-            if (level.dimension() != expectedDim) return false
-            val dx = viewer.x - (pos.x + 0.5)
-            val dy = viewer.y - (pos.y + 0.5)
-            val dz = viewer.z - (pos.z + 0.5)
-            if ((dx * dx + dy * dy + dz * dz) > MAX_STATION_DISTANCE_SQ) return false
-            if (level.getBlockState(pos).block !is ArmoryStationBlock) return false
-            val params = DynamicParameterRegistry.snapshot()
-            if (params.armoryRequireZone) {
-                val dimId = level.dimension().identifier().toString()
-                val policy = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.evaluateSuitPolicy(
-                    playerUuid = viewer.uuid,
-                    dimensionId = dimId,
-                    x = pos.x + 0.5,
-                    y = pos.y + 0.5,
-                    z = pos.z + 0.5,
-                    isAdminBypass = prd.minecraft.suit.zone.world.ZoneEnforcementController.isZoneAdmin(viewer)
-                )
-                if (!policy.armoryStationAllowed) return false
-            }
-            return true
+            val access = evaluateStationContextAccess(viewer, stationPos, stationLevelKey) ?: return false
+            return access != ContainerAccessLevel.DENY
         }
 
         /**
@@ -947,6 +994,14 @@ class SuitArmoryGui internal constructor(
             if (!ServerSessionGuard.isLivePlayer(player) || player.isSpectator) {
                 player.sendSystemMessage(
                     Component.literal("[Suit Armory] 사망/관전 또는 비정상 세션 상태에서는 무기고를 열 수 없습니다.")
+                        .withStyle(ChatFormatting.RED)
+                )
+                return
+            }
+            val openAccess = evaluateStationContextAccess(player, stationPos, stationLevelKey)
+            if (openAccess == null || openAccess == ContainerAccessLevel.DENY) {
+                player.sendSystemMessage(
+                    Component.literal("[Suit Armory] 무기고 설비 접근 권한이 없거나 거리가 너무 멉니다.")
                         .withStyle(ChatFormatting.RED)
                 )
                 return
