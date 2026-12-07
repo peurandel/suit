@@ -4,6 +4,9 @@
 - **작성일**: 2026-11-27 (최종 검증: 2026-11-28)
 - **관련 로드맵 Phase**: Phase 2.5 (코어 기반 구축) & Phase 3 (복호화·재설정·명령어 확장 계획)
 
+> [!NOTE] 구현 기준선 안내 (`develop` @ `3400638`)
+> 본 문서는 Phase 2.5 역사적 스펙 원문입니다. 현재는 명령어(`SuitBlueprintSubcommand`·`SuitCipherSubcommand`, `/suit`·`/ops suit`·`/suitdev suit`)가 완비되었으며, `Suit.ioScope` → `SuitCoreRuntime.ioScope`, 단일 Flyway `V4` → 독립 14도메인 Flyway(`system_parameters`는 `:suit-core`, `suit_blueprints`는 `exosuit V1`)로 이관되었습니다. 설계도 포맷은 본문의 완제품 스펙 `SBP1:`(`suit_blueprints`)과 PR #26 `ADR-022` 무기고 로드아웃 청사진 **`SLB1:`**(`suit_loadout_blueprints`, 개인 18칸)이 공존합니다. *(길드 복호화 전용 월드 설비 블록/GUI는 미구현)*
+
 ---
 
 ## 1. 목적 및 범위 (Scope)

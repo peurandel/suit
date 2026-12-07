@@ -1,5 +1,16 @@
 # [기획] SF 슈트 커스텀 및 특수 무기 체계 설계서 (v1.1)
 
+> [!NOTE]
+> **구현 기준선 동기화 (`develop` @ `3400638`, PR #26~#30 반영)** — 아래 본문은 v1.1 원형 기획서(및 §10 추록)를 보존하며, 실제 코드(`:suit-exosuit` 독립 Flyway `V1~V5`, `:suit-combat` `V1~V2`)와의 주요 차이는 다음과 같습니다.
+>
+> | 항목 | 본문(v1.1) 기술 | 실제 구현 상태 (`develop` @ `3400638`) |
+> |---|---|---|
+> | **전술/무장 슬롯 (§1, §3)** | 전술 액티브 **최대 2개** 고정 | **`[변경 구현]`** `exosuit V5`(PR #26 `ADR-022`): 통합 가상 핫바 **`activeSlots[0..7]`(1~8번, 0무장·중복 `MUZZLE` 공유 쿨다운 허용)** + 소프트웨어 베이 27칸 |
+> | **구현 완료 포구·전술 부품 (`suit_part_definitions` 28종)** | 포구 4종 · 전술 12종 | **`[구현 완료]`** 포구 **`4+1`종**(`muzzle_etc_rail`, `muzzle_rotary_venturi`, `muzzle_acoustic_cavitation`, `muzzle_nano_corrosive` + `V4` `muzzle_mining_laser`), 전술 **`4+3`종**(`tactical_corrosive_shell`, `tactical_phase_blink`, `tactical_nano_coating`, `tactical_thermal_feedback` + `V4` `tac_ore_scanner`, `tac_precision_hover`, `tac_repair_beam`) |
+> | **ERA / STF 장갑 (§2.1)** | 4방향 ERA · 고속 STF | **`[부분 구현]`** `:suit-combat` `VirtualProjectileEngine` 엔진 지원 완료; `:suit-exosuit` `ExosuitArmorProvider`는 `baseThickness`/`ricochetAngle`만 배선(`eraCassettesMask=0`, `stfVelocityMitigation=0.0`, `consumeEraCassette=false` 기본값 대기) |
+> | **설계도 코덱 (§9)** | `SBP1:` | **`[이중 체계]`** `SBP1:`(완제품 슈트 설계도, `suit_blueprints`) + PR #26 `SLB1:`(무기고 파츠 로드아웃 청사진, `suit_loadout_blueprints` 개인 18칸) |
+> | **미구현 v1.1 항목** | §2.1·§3·§4·§5.2·§8 | **`[미구현 — 설계 확정/향후 계획]`** ① **외장 장갑 우선 파괴 / 비상 사출 / 블랙박스**(§2.1 — 현재 확정 사망 시 코어 `DESTROYED` + 4부위 갑옷·`RECOVERABLE` 부품 1회 드롭 `INV-DEATH-LOOT-ONCE`), ② **추가 전술 모듈 8종**(서보 잠금 유도탄·시즈 포격기·거미 대공 지뢰·와이어 그래플·충격파 착지·반사 방패·홀로그램 분신·중력 우물탄, §3), ③ **기능성 전술 에어로졸 3종**(채프·나노 수복·부식 연무, §4.1) 및 §4.2 특수 화살/가젯/CIWS/부유 드론/보급 비콘, ④ **인챈트 전용 국소 부분 방어막**(§5.2), ⑤ **무법자 누더기 리그(Scrap Modular Rig, 4비트 비트마스크)**(§8) |
+
 # 1. 시스템 개요 및 설계 철학
 
 본 문서는 서버 내 핵심 콘텐츠인 외골격 비행 슈트(Exosuit)의 5대 코어 부품 커스텀 메커니즘과, 슈트 장착형 및 독립 휴대/배치형 특수 무기(Special Weapons & Tactical Gadgets) 체계의 종합 사양을 규정한다.

@@ -1,5 +1,8 @@
 # Suit System & Space Navigation Spec (`ADR-011 ~ ADR-019` 개정)
 
+> [!NOTE] 구현 기준선 안내 (`develop` @ `3400638`)
+> 본 문서는 상위 비전·항해 스펙 원문입니다. 현재 **14개 프로덕션 모듈**(독립 14도메인 Flyway: `:suit-core` `SuitCoreRuntime`, `:suit-vessel-core`, `:suit-mothership`, `:suit-guild-ships`, `:suit-storage`[DB `Cargo` + PR #29 NBT `Storage`], `:suit-research`, `:suit-news-quest`, `:suit-exosuit` `V1~V5`[`SBP1:` + PR #26 `SLB1:`] 등)이 구현 완료되었으며, `:suit-industry`는 `[설계 확정]`([factory_logic_spec.md](factory_logic_spec.md)), `:suit-planets`·`:suit-robotics`·`:suit-construction`·공장 AI(Hermes LLM)는 `ADR-020` `[향후 계획]` 상태입니다.
+
 ## 1. 개요 (Overview)
 
 본 문서는 바자(Bazaar) 경제, 공장 AI 및 길드 함선 산업 설비와 연동되는 **다목적 외골격 슈트(Suit)** 시스템과 **공통 함선 기반(`suit-vessel-core`) · 3계층 우주 함선 · 등급별 행성 항해 아키텍처**를 정의한다.

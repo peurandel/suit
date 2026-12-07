@@ -4,6 +4,9 @@
 - **작성일**: 2026-11-27
 - **관련 로드맵 Phase**: Phase 2
 
+> [!NOTE] 구현 기준선 안내 (`develop` @ `3400638`)
+> 본 문서는 Phase 2 MVP 역사적 스펙 원문입니다. 현재 코드베이스(`ADR-017`, PR #30)에서는 `ServerLivingEntityEvents.ALLOW_DEATH` → `ServerPlayerDeathMixin`(`ServerPlayer.die` `HEAD`), `Suit.ioScope` → `SuitCoreRuntime.ioScope`, `BazaarCoordinator.runOnValidatedPlayer` → `ServerSessionGuard`, `/suit admin ...` → `/ops suit ...`, `/suit impulse` → `/suitdev suit impulse`, 단일 Flyway `V3` → 독립 14도메인 Flyway(`flyway_history_exosuit` `V1~V5`)로 이관되었습니다.
+
 ## 1. 목적 및 범위 (Scope)
 - Phase 1의 바자 경제 위에 **'자원 채집 → 바자 거래(2% 거래세) → 표준 슈트 Mk.1 구매·지급 → Impulse 비행 → 착용 사망 시 영구 파괴(Permadeath)'**의 최소 플레이 루프(Vertical Slice)를 구축한다.
 - **비범위 (Out of Scope)**: 슈트 5대 파츠 세부 파생형(ERA, 크라이오 등), 특수 무기·가젯, 비정형 경매장, 공장 AI, 길드 함선 인스턴스(모두 Phase 3).

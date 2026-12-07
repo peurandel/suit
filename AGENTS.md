@@ -14,7 +14,7 @@
 - **언어 / 런타임**: Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`) + Coroutines (`SupervisorJob + Dispatchers.IO`)
 - **데이터베이스**: PostgreSQL 16 + Exposed ORM `1.6.1` + Flyway `11.20.3` + HikariCP `6.2.1` (`SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD`)
 - **서버 UI**: Polymer & sgui
-- **멀티모듈 DAG & 패키지 루트**: 3계층 독립 Fabric JAR 10모듈 (`:suit-core` ← `:suit-social` / `:suit-zone` / `:suit-combat` / `:suit-economy` / `:suit-storage` / `:suit-vessel-core` / `:suit-mothership` / `:suit-research` ← `:suit-exosuit` + 테스트 전용 `:suit-integration-tests`, 루트 패키지 `prd.minecraft.suit` — 상세 모듈 지도는 [STRUCTURE.md](STRUCTURE.md) 참조)
+- **멀티모듈 DAG & 패키지 루트**: 3계층 독립 Fabric JAR 14모듈(Core 1 + Service 11 + Feature 2: `:suit-core` ← `:suit-social` / `:suit-zone` / `:suit-combat` / `:suit-economy` / `:suit-storage` / `:suit-vessel-core` / `:suit-mothership` / `:suit-research` / `:suit-news-quest` / `:suit-ops` / `:suit-discord` ← `:suit-exosuit` / `:suit-guild-ships` + 테스트 전용 `:suit-integration-tests`, 루트 패키지 `prd.minecraft.suit` — 상세 모듈 지도는 [STRUCTURE.md](STRUCTURE.md) 참조)
 
 ---
 
@@ -23,15 +23,17 @@
 코드를 수정하거나 설계를 제안하기 전에 아래 순서대로 문서를 읽고 현재 상태를 파악합니다.
 
 1. **모든 작업 공통**:
-   - `STRUCTURE.md` (10모듈 독립 JAR DAG·핵심 파일·빌드/테스트 명령 1장 요약)
+   - `STRUCTURE.md` (14모듈 독립 JAR DAG·핵심 파일·빌드/테스트 명령 1장 요약)
    - `.agent/memory/context.md` (현재 구현 및 검증 상태)
    - `.agent/plans/roadmap.md` (단계별 로드맵 및 남은 태스크)
    - `.agent/architecture.md` (인증·스레드·트랜잭션·스키마·모듈 경계)
 2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 / 보호구역 / 전투 / 모듈 작업**:
-   - `.agent/invariants.md` (48개 `INV-*` 불변조건 및 추적표)
+   - `.agent/invariants.md` (60개 `INV-*` 불변조건 및 추적표)
    - `.agent/testing.md` (DoD 및 필수 동시성 테스트 트리거)
    - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 감사 기준선 및 전 항목 해결 이력)
    - `.agent/audit/2026-12-03-full-codebase-audit.md` (5모듈 전수 감사 57건 — 5인 검증 게이트 + Victory Audit 기준선 및 전 항목 57/57 해결 이력)
+   - `.agent/audit/2026-12-05-full-codebase-audit.md` (12모듈 전수 감사 69건 — `AUD-01 ~ AUD-69` 전 항목 69/69 해결 이력)
+   - `.agent/audit/2026-12-06-full-codebase-audit.md` (5인 스웜 전수 감사 20건 — `#1 ~ #20` 전 항목 해결 이력)
 3. **Git 브랜치·커밋·동기화·릴리스 작업**:
    - `.agent/git/workflow.md`
 

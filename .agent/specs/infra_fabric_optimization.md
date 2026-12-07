@@ -1,5 +1,7 @@
 # 마인크래프트 Fabric 1.21+ 최적화 및 서버 관리 종합 분석 보고서
 
+> **[구현 기준선 동기화 — `develop` @ `3400638`]** 이 문서는 초기 MC `1.21+` 기준 참고 보고서이며, 현재 Suit 기준 플랫폼은 MC `26.3`입니다. 본문의 **`LuckPerms`** 및 **`Discord Integration`(양방향 실시간 채팅·접속 미러링)** 권장은 **`ADR-021`에 의해 대체(Superseded)**되었습니다(`:suit-core` 내장 Zanzibar ReBAC + `fabric-permissions-api-v0` · 무의존 `:suit-discord`, 메타게이밍 방지를 위해 `discord.public_chat_bridge.enabled=false` · `discord.presence_feed.enabled=false` 기본 고정). 외부 운영 스택은 **`Spark` · `Ledger` · `Chunky`**(+ 최적화 모드 `FerriteCore` · `C2ME` · `ServerCore`)만 병행합니다.
+
 ## 1. 개요
 
 본 문서는 마인크래프트 Java Edition 1.21+ Fabric 전용 서버(Dedicated Server) 환경을 안정적이고 효율적으로 운영하기 위해, 논의된 핵심 최적화 모드 및 서버 사이드 관리 모드의 동작 메커니즘, 트레이드오프(제약/부작용), 그리고 최적의 아키텍처 구성을 체계적으로 정리한 보고서입니다.
@@ -39,7 +41,7 @@
 
 - Ledger: 블록 설치/파괴, 상자 입출력, 엔티티 피격, 폭발 등 모든 이벤트를 SQLite에 기록하고 필요 시 특정 플레이어/시간대 단위로 원상 복구(Rollback)를 지원합니다.
 
-- LuckPerms: 명령어 실행 권한과 그룹/랭크(관리자, 일반 유저 등)를 관리합니다. 웹 에디터(GUI)를 통해 브라우저에서 편리하게 권한 노드를 수정할 수 있습니다.
+- LuckPerms: 명령어 실행 권한과 그룹/랭크(관리자, 일반 유저 등)를 관리합니다. 웹 에디터(GUI)를 통해 브라우저에서 편리하게 권한 노드를 수정할 수 있습니다. *(⚠️ `ADR-021` 대체: `:suit-core` 내장 Zanzibar ReBAC + `fabric-permissions-api-v0`로 대체됨)*
 
 ### 2) 성능 프로파일링 및 진단
 
@@ -47,7 +49,7 @@
 
 ### 3) 디스코드(Discord) 연동
 
-- Discord Integration (by ErdbeerbaerLP):
+- Discord Integration (by ErdbeerbaerLP): *(⚠️ `ADR-021` 대체: 무의존 `:suit-discord`로 대체됨 — 아래 양방향 실시간 채팅·접속 미러링은 메타게이밍 방지를 위해 `public_chat_bridge=false`, `presence_feed=false` 기본 고정)*
 
   - 인게임 채팅 ↔ 디스코드 채널 간 양방향 실시간 채팅 미러링
 
@@ -65,6 +67,6 @@
 
 - 2단계 (지형 사전 구축): Chunky 모드를 사용하여 주요 활동 반경 사전 생성 진행 후 월드 백업
 
-- 3단계 (서버 관리/보안 체계 구축): Ledger + LuckPerms + spark 설치로 테러 방지 및 부하 모니터링 환경 완비
+- 3단계 (서버 관리/보안 체계 구축): Ledger + LuckPerms + spark 설치로 테러 방지 및 부하 모니터링 환경 완비 *(`ADR-021` 기준: `LuckPerms` 제외 — 외부 스택은 `Ledger` + `Spark` + `Chunky`만 유지, 권한은 `:suit-core` Zanzibar)*
 
-- 4단계 (커뮤니티 연동): Discord Integration 모드로 디스코드 봇 토큰 및 채널 ID를 연결하여 인게임-디스코드 실시간 통신 활성화
+- 4단계 (커뮤니티 연동): Discord Integration 모드로 디스코드 봇 토큰 및 채널 ID를 연결하여 인게임-디스코드 실시간 통신 활성화 *(`ADR-021` 기준: 무의존 `:suit-discord`로 대체, `public_chat_bridge=false` · `presence_feed=false`)*

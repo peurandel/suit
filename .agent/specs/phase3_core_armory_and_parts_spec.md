@@ -1,10 +1,18 @@
 # Feature Spec: Phase 3A — 물리 코어·부품·4부위 갑옷 무기고 워크벤치, 4대 전개 모드, 나노입자 및 전투 모드 핫바 체계
 
-- **상태**: `Phase 3A-1` (`64/64`) 및 `Phase 3A-1.5` (`ADR-013`, `81/81`) 구현·검증 완료 / `Phase 3A-2` 구현 대기 (`Phase 3P Stage 3` 완료 후 착수, `ADR-012` 다목적 유틸 모듈 반영)
-- **작성일**: 2026-11-29 (철학 재정렬 개정) / 2026-12-02 (`ADR-012 ~ ADR-016` 동기화)
-- **관련 로드맵 Phase**: Phase 3A (`Phase 3A-1`/`3A-1.5` 완료 → `Phase 3P Stage 3` 후 `Phase 3A-2` 4대 전개 모드·나노입자·비전투 유틸 슈트 모듈 기초)
+- **상태**: `Phase 3A-1` (`64/64`) · `Phase 3A-1.5` (`ADR-013`, `81/81`) 완료 / `Phase 3A-2` **순수 엔진·DB(`exosuit V4`)·유틸 4종·`ARMORY_GANTRY` 완료, 일부 월드·UI 배선 대기** (`develop` @ `3400638`)
+- **작성일**: 2026-11-29 (철학 재정렬 개정) / 2026-12-02 (`ADR-012 ~ ADR-016` 동기화) / 2026-12-07 (`develop` @ `3400638` 기준선 동기화)
+- **관련 로드맵 Phase**: Phase 3A (`3A-1`/`3A-1.5` 완료, `3A-2` 도메인·DB 완료, 후속 PR #26 `ADR-022` · PR #29 · PR #30 반영)
 - **상위 기획서**: [suit_and_weapon_design_v1.1.md](suit_and_weapon_design_v1.1.md), [system_design_v2.md](system_design_v2.md), [phase2_5_data_driven_and_cipher_spec.md](phase2_5_data_driven_and_cipher_spec.md)
-- **선행 결정 기록**: [ADR-011 ~ ADR-016](../memory/decisions.md) (물리 무기고·마스터 비전·단일 TX 하드닝·5모듈 플랫폼·보호구역/플라즈마 방어막)
+- **선행 결정 기록**: [ADR-011 ~ ADR-016](../memory/decisions.md) · `ADR-017` · `ADR-020` · `ADR-022` · `ADR-023`
+
+> [!NOTE]
+> **구현 기준선 동기화 (`develop` @ `3400638`)**:
+> - **영구 워크벤치 (PR #29 @ `10049c3`)**: `ArmoryStationBlock`이 `ArmoryStationBlockEntity`로 전환되어 GUI 닫기/접속종료/종료 시 미적용 작업 공간이 **블록에 영구 보관**됩니다(1-place 보존, `SingleBlockEditorLock` 토큰 락). **명시적 취소 버튼(`isExplicitCancel = true`)**만 인벤토리로 반환하며, 블록 파괴 시 강제 종료·드레인 후 1회 드롭됩니다.
+> - **통합 가상 핫바 (PR #26 `ADR-022`)**: 전투 모드 핫바가 `activeSlots[0..7]`(1~8번 자유 배치, `0`무장 허용, 동일 `MUZZLE` 중복 장착 및 `lastMuzzleFireByPartId` 공유 쿨다운) + `8`(9번)=해제/도킹, 소프트웨어 베이 **27칸**, `SLB1:` 개인 청사진 **18칸**으로 확장되었습니다.
+> - **명령어 (PR #30 @ `3400638`)**: `/suit armory`·`/suit fire`·`/suit tactical` → **`/suitdev suit armory|fire|tactical`**(비PROD 전용), `/suit admin ...` → **`/ops suit ...`**로 3계층 분리되었습니다.
+> - **스키마 (`ADR-017`)**: 본문의 구 단일 `V5`/`V6` → 독립 `flyway_history_exosuit` **`V2`/`V3`**로 이관(현재 **`V1~V5`**; `V4` 도킹·유틸 4종, `V5` `activeSlots`·`suit_loadout_blueprints`). `Suit.ioScope` → `SuitCoreRuntime.ioScope`.
+> - **Phase 3A-2 엔진 vs 월드 배선**: `SuitUtilityController`(4종)·`ARMORY_GANTRY` 가드 배선 완료; `SuitNanoparticleEngine`은 `retractNanoArmor`만 배선(`remainingDurabilityRatios = 1.0` 하드코딩, 나노 카트리지 아이템·다이얼 UI 미배선), `SuitDockService`는 DB/동시성만 완료(월드 아머스탠드 리스너 대기), `REMOTE_PARTS_SUMMON` Display 연출은 `ADR-020` CBT 유예.
 
 ---
 
@@ -69,30 +77,30 @@
 - [x] `REQ-3A1-002` (물리 코어 & 부품 빈티지): 코어와 기능 부품은 모두 거래 가능한 물리 아이템으로 발급되며, 발급 시점 스펙(`baked_part_spec`)을 아이템 NBT에 영구 박제한다.
 - [x] `REQ-3A1-003` (4부위 실물 갑옷 & 코어별 갑옷 제약): 무기고에서 4부위 실물 갑옷(투구·흉갑·각반·부츠)을 직접 투입하고, 코어의 `ArmorConstraint` 규칙에 맞지 않는 갑옷 투입을 즉시 거부한다.
 - [x] `REQ-3A1-004` (코어별 가변 슬롯): 기본 4기능 슬롯 + 코어 정의에 따른 전술 액티브 슬롯(기본 2개, 가변) 및 소프트웨어/패시브 칩 슬롯을 워크벤치와 런타임에 동적 반영한다.
-- [x] `REQ-3A1-005` (Polymer 무기고 설비 & 트랜잭션 세션): Polymer 무기고 설비 블록 우클릭으로 개인별 `sgui` 워크벤치를 열고, 닫거나 취소할 때 미적용 투입 코어·부품·갑옷을 유실/복사 없이 플레이어 인벤토리로 안전 반환한다(`/suit armory`는 OP 전용).
+- [x] `REQ-3A1-005` (Polymer 무기고 설비 & 트랜잭션 세션): Polymer 무기고 설비 블록 우클릭으로 `sgui` 워크벤치를 연다. *(`[현황]` PR #29 이후 일반 닫기·접속종료 시 `ArmoryStationBlockEntity`에 영구 보관, 명시적 취소 버튼만 인벤토리 반환; PR #30 이후 명령어는 `/suitdev suit armory`)*
 - [x] `REQ-3A1-006` (탈부착 회수·봉인·튜닝 수수료·프리셋 가이드): `MUTABLE_AT_ARMORY` 슈트는 튜닝 수수료 지불로 재편집 및 `RECOVERABLE` 부품 100% 회수가 가능하고, `SEALED_ON_SHIP` 슈트는 출하 즉시 영구 봉인된다. 프리셋 버튼은 보유 부품 체크리스트 안내 및 인벤토리 보유분 자동 배치만 수행한다.
 - [x] `REQ-3A1-007` (출하 스냅샷 DB+NBT 영속화): 출하/튜닝 확정 시 확정된 `baked_spec_json`, `loadout_json`, `armor_snapshot`, `sealed` 상태를 PostgreSQL `suits`와 캐리어 NBT에 동시 기록하여 지연 수령(`/suit claim`) 시 재계산 변질을 차단한다.
-- [x] `REQ-3A1-008` (전투 모드 핫바 우클릭): 슈트 착용 중 `웅크리기 + F`로 야생 모드 ↔ 전투 모드를 토글하며, 서버사이드 가상 핫바 오버레이(`1=포구, 2..N=전술, 9=해제` — `ADR-015` 통일 표기로는 `1=주장비`) 우클릭으로 포구·전술·해제를 발동한다.
+- [x] `REQ-3A1-008` (전투 모드 핫바 우클릭): 슈트 착용 중 `웅크리기 + F`로 야생 모드 ↔ 전투 모드를 토글하며, 서버사이드 가상 핫바 오버레이 우클릭으로 발동한다. *(`[현황 — PR #26 ADR-022]` `1..8 = activeSlots[0..7]` 자유 배치, 0무장·중복 `MUZZLE` 공유 쿨다운 허용, `9 = 해제/도킹`)*
 - [x] `REQ-3A1-009` (확정 사망 코어 파괴 + 갑옷/부품 1회 드롭): `ServerPlayer.die` `HEAD` 확정 사망 시 코어(`suit_uuid`)만 `ACTIVE -> DESTROYED` 영구 파괴하고, 장착 중이던 4부위 실물 갑옷과 `RECOVERABLE` 기능 부품을 중복 없이 1회 전리품 드롭한다.
 
-### Phase 3A-2 (대기)
-- [ ] `REQ-3A2-001` (나노입자 제3 자원): 나노 코어 계열 전용 `nano / max_nano` 상태·HUD·지연 보충 및 바자 나노 카트리지 충전 아이템을 구현한다.
-- [ ] `REQ-3A2-002` (나노 내구도 다이얼 & `NANO_DEPLOY`): 무기고에서 부위별 내구도↔나노 비용(`armorcost`)을 조절하고, 단일 코어 우클릭 전개 및 해제 시 잔여 내구도 나노 환수를 구현한다.
-- [ ] `REQ-3A2-003` (`ARMOR_STAND_DOCK` 거치 & 노획): 슈트를 월드 아머스탠드로 통째로 벗고 입는 도킹·영속 보존, 암호키 기반 접근 제어, 안전구역 밖 타인 파괴 시 잠긴 캐리어 아이템 드롭(길드 복호화 연동)을 구현한다.
-- [ ] `REQ-3A2-004` (`ARMORY_GANTRY` 설비 전용 착탈): 구형 아머리 전용 코어의 야외 탈착/착용을 차단하고 무기고 설비 블록 내 착탈 버튼을 제공한다.
-- [ ] `REQ-3A2-005` (`REMOTE_PARTS_SUMMON` Mk.42 원격 호출): 흉갑 코어 기준 호출 시 4마리 아머스탠드/Display 파츠가 날아와 순차 착장되는 서버사이드 연출 및 안전 중단/복구 로직을 구현한다.
-- [ ] `REQ-3A2-006` (다목적 비전투 유틸리티 모듈 기초 — `ADR-012`): 채굴(광산 레이저·광맥 스캐너), 건축(정밀 호버/도달 보조), 공병(수리 빔) 등 비전투 `behavior_key` 실행기와 DB 시드를 추가해 슈트의 다목적 운용을 개통한다.
+### Phase 3A-2 (순수 엔진·DB `exosuit V4` 완료 / 일부 월드·UI 배선 대기)
+- [ ] `REQ-3A2-001` (나노입자 제3 자원): 나노 코어 계열 전용 `nano / max_nano` 상태·HUD·지연 보충 및 바자 나노 카트리지 충전 아이템. *(`[현황]` `SuitNanoparticleEngine` 순수 엔진·`INV-NANO-001` 테스트 완료; 전용 카트리지 Polymer 아이템 `SuitItems.kt` 미등록 및 `rechargeFromCartridge`·`fieldRepairPiece` 미배선)*
+- [ ] `REQ-3A2-002` (나노 내구도 다이얼 & `NANO_DEPLOY`): 부위별 내구도↔나노 비용 다이얼(`ArmorDurabilityDial`), 단일 코어 우클릭 전개 및 해제 시 잔여 내구도 환수. *(`[현황]` `retractNanoArmor`만 `SuitCombatModeController.kt:355` 배선[`remainingDurabilityRatios = 1.0` 하드코딩]; `deployNanoArmor`·무기고 `-10/+10` 다이얼 UI 대기)*
+- [ ] `REQ-3A2-003` (`ARMOR_STAND_DOCK` 거치 & 노획): 슈트 아머스탠드 도킹·영속 보존, 암호키 접근 제어, 타인 파괴 시 잠긴 캐리어 드롭. *(`[현황]` `SuitDockService` + `suit_docked_stands` `exosuit V4` DB/동시성 완료; 실제 월드 아머스탠드 스폰·우클릭 리스너 대기)*
+- [x] `REQ-3A2-004` (`ARMORY_GANTRY` 설비 전용 착탈): 구형 아머리 전용 코어의 야외 탈착/착용 차단 (`SuitDeploymentController.checkEquipOrUnequipForPlayer`가 `ArmorSlotCipherMixin`·`EquippableSwapMixin`·`SuitCombatModeController`에 배선 완료).
+- [ ] `REQ-3A2-005` (`REMOTE_PARTS_SUMMON` Mk.42 원격 호출): 흉갑 코어 호출 시 4마리 Display/아머스탠드 파츠 비행 착장 연출. *(`[현황]` `SuitDeploymentController` 상태 머신 완료; Display 비행 연출은 `ADR-020` 전역 후 CBT 유예)*
+- [x] `REQ-3A2-006` (다목적 비전투 유틸리티 모듈 기초 — `ADR-012`): `exosuit V4` 시드 4종(`muzzle_mining_laser`, `tac_ore_scanner`, `tac_precision_hover`, `tac_repair_beam`) 및 `SuitUtilityController` → `SuitWeaponController` 배선 완료.
 
 ---
 
 ## 3. 아키텍처·동시성·복구 경계
 
 - **스레드 경계 (`INV-THR-001 ~ 003`)**:
-  - `suit_part_definitions` 조회, `suits` 조립/튜닝/봉인 커밋, 튜닝 수수료 `users.balance` 차감은 모두 `Suit.ioScope`(`Dispatchers.IO`)에서 실행한다.
+  - `suit_part_definitions` 조회, `suits` 조립/튜닝/봉인 커밋, 튜닝 수수료 `users.balance` 차감은 모두 `SuitCoreRuntime.ioScope` *(구 `Suit.ioScope`)*(`Dispatchers.IO`)에서 실행한다.
   - 서버 스레드는 `SuitPartRegistry.snapshot()` (`AtomicReference`)만 O(1) 무잠금으로 읽으며, 워크벤치 인벤토리 입출력, 4부위 갑옷 착탈, 가상 핫바 패킷 전송, 레이캐스트, 아머스탠드 스폰/제거는 100% 서버 스레드(`server.execute`) 및 세션 재검증(`ServerSessionGuard`) 하에 실행한다.
 - **무기고 트랜잭션 & 부품 보존 경계 (`INV-PART-CONSERVATION`)**:
-  - 워크벤치 슬롯에 투입된 물리 아이템은 GUI가 열려 있는 동안 서버 스레드 개인 세션에 에스크로되며, **DB 커밋(수수료 차감 + `suits` 조립/튜닝 기록) 전에 아이템을 소멸시키지 않는다.**
-  - DB 커밋이 실패하거나 플레이어가 연결 종료/GUI 닫기를 수행하면 미적용 투입 아이템 전체를 인벤토리로 반환(공간 부족 시 발밑 안전 드롭 또는 정산함 폴백)한다.
+  - 워크벤치 슬롯에 투입된 물리 아이템은 GUI가 열려 있는 동안 서버 스레드 단일 편집자 세션(`SingleBlockEditorLock` 토큰 바인딩)에 에스크로되며, **DB 커밋(수수료 차감 + `suits` 조립/튜닝 기록) 전에 아이템을 소멸시키지 않는다.**
+  - DB 커밋이 실패하거나 **명시적 취소 버튼(`isExplicitCancel = true`)**을 누르면 미적용 투입 아이템 전체를 인벤토리로 반환(공간 부족 시 발밑 안전 드롭 또는 정산함 폴백)한다. *(`[현황 — PR #29]` 일반 GUI 닫기·접속종료·서버 종료 시에는 `ArmoryStationBlockEntity`에 `PersistedArmoryWorkspace`로 영구 보관되며, 블록 파괴 시 강제 종료·드레인 후 1회 드롭된다.)*
   - 동일 코어(`core_uuid`/`suit_uuid`)에 대한 동시 조립/봉인/튜닝 요청은 PostgreSQL `FOR UPDATE` 행 잠금으로 직렬화한다.
 - **전투 모드 Zero-Inventory-Mutation (`INV-COMBAT-HUD-SAFE`)**:
   - 전투 모드 중 실제 `player.inventory`의 0~8 슬롯 아이템은 단 한 틱도 이동·교체·삭제하지 않는다.
@@ -134,21 +142,21 @@
 
 ### 5.2. 전투 모드 핫바 조작 (`웅크리기 + F`)
 - 슈트 착용 중 `웅크리기 + F`(Swap Hands) 입력 시 전투 모드 진입/해제 토글 + 사운드·액션바 피드백.
-- 전투 모드 가상 핫바 (`ADR-015` 통일 표기):
-  - `1번`: 주장비 아이콘 (우클릭 발동 — 현재 구현은 주무장 포구 사격, `Phase 3A-2`부터 유틸 주모듈 배치 가능)
-  - `2번 ~ (1+K)번`: 코어 전술/유틸 슬롯 #1..#K 아이콘 (우클릭 발동)
-  - `9번`: 슈트 해제 / 도킹 / 나노 수납 아이콘 (우클릭 또는 웅크리기+우클릭 실행)
+- 전투 모드 가상 핫바 (`ADR-015` 초기 표기 → **PR #26 `ADR-022` 확장**):
+  - `1~8번` (`activeSlots[0..7]`): 포구·전술·유틸 모듈 자유 배치 *(0무장 허용, 동일 `MUZZLE` 중복 장착 시 `lastMuzzleFireByPartId` 공유 쿨다운; 구 초기안 `1=주장비, 2..(1+K)=전술` 대체)*
+  - `9번` (인덱스 `8`): 슈트 해제 / 도킹 / 나노 수납 아이콘 (우클릭 또는 웅크리기+우클릭 실행)
 - 비전투 모드에서는 100% 일반 마인크래프트 야생 인벤토리·오프핸드 그대로 사용.
 
-### 5.3. 명령어 체계 정리
-- **일반 유저**: `/suit info`, `/suit claim`, `/suit config list|get`, `/suit blueprint list|info`, `/suit cipher info`, `/suit part list`, `/suit core list` (실물 코어·부품 획득은 바자/제작/거래 및 초기 테스트용 상점 연동)
-- **OP 전용 (테스트·운영)**: `/suit armory`, `/suit admin armory give` (무기고 설비 블록 지급), `/suit admin core mint <coreId>`, `/suit admin part give <partId> [count]`, `/suit admin part reload|import|export`, `/suit fire`, `/suit tactical <slot>`
+### 5.3. 명령어 체계 정리 *(PR #30 @ `3400638` 3계층 분리 반영)*
+- **일반 유저 (`/suit`)**: `/suit buy|claim|info|blueprint|cipher|core|part` *(실물 코어·부품 획득은 바자/제작/거래 및 상점 연동)*
+- **운영 전용 (`/ops suit`, 구 `/suit admin`)**: `/ops suit mint|blueprint|cipher|armory|core|part|stale split`
+- **개발 전용 (`/suitdev suit`, 비PROD 전용, 구 `/suit armory|fire|tactical`)**: `/suitdev suit impulse|armory|fire|tactical`
 
 ---
 
-## 6. 스키마 변경 및 롤백 계획 (`Flyway V5` 재설계안)
+## 6. 스키마 변경 및 롤백 계획 *(구 단일 `V5`/`V6` → 독립 `flyway_history_exosuit` **`V2`/`V3`**, 현재 **`V1~V5`**)*
 
-> 현재 `feature/phase3-core-armory-and-parts`의 기존 `V5` 초안은 미커밋 상태이므로, `Phase 3A-1` 구현 착수 시 아래 스키마로 `V5__create_suit_cores_and_armory.sql` 및 대응 롤백 SQL을 대체 작성한다.
+> *역사적 초안 기록*: 아래 `V5` 설계는 `ADR-017` 이후 `suit-exosuit/src/main/resources/db/migration/exosuit/V2__create_suit_cores_and_armory.sql`(+ `V3` 상호 `DEFERRABLE` FK/`armory_deliveries`, `V4` `suit_docked_stands`·유틸 4종, `V5` `activeSlots`·`suit_loadout_blueprints`) 및 대응 `db/rollback/exosuit/V1~V5`로 이관·구현 완료되었습니다.
 
 1. **`suit_part_definitions` (신규 — 완전 데이터 주도 코어·부품·무기·전술·소프트웨어 레지스트리)**:
    - `part_id VARCHAR(64) PK`, `revision INTEGER NOT NULL DEFAULT 1`, `slot_type VARCHAR(24) NOT NULL` (`CORE`, `ARMOR`, `PROPULSION`, `FRAME`, `MUZZLE`, `TACTICAL`, `SOFTWARE`), `display_name TEXT`, `summary TEXT`, `behavior_key VARCHAR(64) NULL`, `detach_policy VARCHAR(24) NOT NULL DEFAULT 'RECOVERABLE'`, `spec_json JSONB NOT NULL` (물리 보정치·무기/전술 수치·코어 전용 `deployment_mode`/`mutability_policy`/`armor_constraints`/`tactical_slot_count`/`software_slot_count`/`uses_nanoparticles`/`tuning_fee_coins`), `active BOOLEAN NOT NULL DEFAULT TRUE`, `created_at`, `updated_at`.
