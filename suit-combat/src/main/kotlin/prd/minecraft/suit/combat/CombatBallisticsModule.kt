@@ -61,7 +61,17 @@ class CombatModuleBootstrap : SuitModuleBootstrap {
     }
 
     override fun onInitialize(context: SuitModuleContext) {
+        CombatRuntime.playerPreferencePort = CombatPlayerPreferencePort { uuid ->
+            prd.minecraft.suit.core.command.PlayerSettingsStore.isRecoilKickEnabled(uuid)
+        }
         CombatWorldRuntime.register()
+    }
+
+    override fun onRegisterCommands(
+        dispatcher: com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>,
+        context: SuitModuleContext
+    ) {
+        CombatCommand.register()
     }
 
     override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {

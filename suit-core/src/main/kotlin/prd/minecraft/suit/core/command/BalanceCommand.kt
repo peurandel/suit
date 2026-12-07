@@ -18,9 +18,8 @@ object BalanceCommand {
     internal val cooldown = CommandCooldownThrottle(cooldownMs = 1_000L)
 
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
-        dispatcher.register(
-            Commands.literal("balance")
-                .executes { ctx ->
+        SuitCommandRegistry.registerWithAliases(dispatcher, "balance", listOf("bal")) {
+            executes { ctx ->
                     val player = ctx.source.playerOrException
                     val playerUuid = player.uuid
                     val remainingMs = cooldown.tryAcquire(playerUuid)
@@ -60,6 +59,6 @@ object BalanceCommand {
                     }
                     1
                 }
-        )
+        }
     }
 }

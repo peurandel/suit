@@ -9,37 +9,47 @@ import kotlinx.coroutines.launch
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
-import net.minecraft.server.permissions.Permissions
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.bazaar.BazaarCoordinator
 import prd.minecraft.suit.bazaar.BazaarItemResolver
 import prd.minecraft.suit.bazaar.BazaarReadGuard
-import prd.minecraft.suit.bazaar.EconomyModule
-import prd.minecraft.suit.core.persistence.StaleDeliveryMonitor
-import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.bazaar.gui.BazaarMarketGui
 import prd.minecraft.suit.bazaar.gui.BazaarSettlementGui
 
 /**
- * `/bazaar` command tree:
- * - `/bazaar` -> opens sgui Bazaar Market UI
- * - `/bazaar buy <item> <qty> [maxPrice]`
- * - `/bazaar sell <item> <qty> [minPrice]`
- * - `/bazaar order buy|sell <item> <qty> <unitPrice>`
- * - `/bazaar orders`
- * - `/bazaar cancel <orderId>`
- * - `/bazaar history` -> opens sgui Settlement Inbox / Trade Log UI
- * - `/bazaar claim [settlementId]`
- * - `/bazaar admin register <item> <displayName> [category]`
- * - `/bazaar admin stale list [minutes]`
- * - `/bazaar admin stale resolve <settlementId> <confirm-delivered|reopen-available>`
- *
+ * `/bazaar` (`/bz`) player command tree + `/ops bazaar register` admin branch (`ADR-023`).
+ * Stale delivery audit/resolution is unified under `/ops stale` (`suit-ops`).
  * Security: All player actions derive actor UUID strictly from `source.playerOrException.uuid` (INV-IDN-001).
  */
 object BazaarCommand {
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
-        val root = Commands.literal("bazaar")
-            .executes { ctx ->
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerMenuEntry(
+            prd.minecraft.suit.core.command.MenuEntry(
+                id = "bazaar",
+                label = "바자 거래소 (/bazaar)",
+                description = "실시간 주문서 · 즉시 매수/매도 · 정산함",
+                icon = { net.minecraft.world.item.Items.EMERALD },
+                order = 10,
+                onClick = { player -> BazaarMarketGui.openFor(player) }
+            )
+        )
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerHelpTopic(
+            prd.minecraft.suit.core.command.HelpTopic(
+                topic = "bazaar",
+                title = "바자 거래소 (/bazaar, /bz)",
+                summary = "PostgreSQL 단일 원장 기반 즉시 거래 및 지정가 주문서입니다.",
+                examples = listOf(
+                    "/bazaar" to "바자 거래소 GUI 열기 (별칭: /bz)",
+                    "/bazaar buy " to "즉시 구매: /bazaar buy <item> <qty> [maxPrice]",
+                    "/bazaar sell " to "즉시 판매: /bazaar sell <item> <qty> [minPrice]",
+                    "/bazaar orders" to "내 활성 주문 조회",
+                    "/bazaar claim" to "정산 코인/아이템 일괄 수령"
+                )
+            )
+        )
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch { buildOpsBazaarSubtree() }
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerWithAliases(dispatcher, "bazaar", listOf("bz")) {
+            executes { ctx ->
                 val player = ctx.source.playerOrException
                 BazaarMarketGui.openFor(player)
                 1
@@ -234,17 +244,12 @@ object BazaarCommand {
                             }
                     )
             )
-            .then(buildAdminSubtree())
-
-        dispatcher.register(root)
+        }
     }
 
-    private fun buildAdminSubtree() =
-        Commands.literal("admin")
-            .requires { source ->
-                source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
-                    source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
-            }
+    private fun buildOpsBazaarSubtree() =
+        Commands.literal("bazaar")
+            .requires { src -> prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(src) }
             .then(
                 Commands.literal("register")
                     .then(
@@ -267,47 +272,6 @@ object BazaarCommand {
                                                     StringArgumentType.getString(ctx, "item"),
                                                     StringArgumentType.getString(ctx, "displayName"),
                                                     StringArgumentType.getString(ctx, "category")
-                                                )
-                                            }
-                                    )
-                            )
-                    )
-            )
-            .then(
-                Commands.literal("stale")
-                    .then(
-                        Commands.literal("list")
-                            .executes { ctx ->
-                                listStaleDeliveries(ctx.source, StaleDeliveryMonitor.DEFAULT_STALE_THRESHOLD_MINUTES)
-                            }
-                            .then(
-                                Commands.argument("minutes", LongArgumentType.longArg(0L, prd.minecraft.suit.bazaar.BazaarService.MAX_STALE_MINUTES))
-                                    .executes { ctx ->
-                                        listStaleDeliveries(ctx.source, LongArgumentType.getLong(ctx, "minutes"))
-                                    }
-                            )
-                    )
-                    .then(
-                        Commands.literal("resolve")
-                            .then(
-                                Commands.argument("settlementId", LongArgumentType.longArg(1L))
-                                    .then(
-                                        Commands.literal("confirm-delivered")
-                                            .executes { ctx ->
-                                                resolveStaleDelivery(
-                                                    ctx.source,
-                                                    LongArgumentType.getLong(ctx, "settlementId"),
-                                                    StaleResolutionAction.CONFIRM_DELIVERED
-                                                )
-                                            }
-                                    )
-                                    .then(
-                                        Commands.literal("reopen-available")
-                                            .executes { ctx ->
-                                                resolveStaleDelivery(
-                                                    ctx.source,
-                                                    LongArgumentType.getLong(ctx, "settlementId"),
-                                                    StaleResolutionAction.REOPEN_AVAILABLE
                                                 )
                                             }
                                     )
@@ -353,91 +317,6 @@ object BazaarCommand {
                 SuitCoreRuntime.logger.error("Failed to register bazaar item {}", itemId, ex)
                 server.execute {
                     source.sendFailure(Component.literal("[Bazaar Admin] 품목 등록 실패: ${ex.message ?: "오류"}"))
-                }
-            }
-        }
-        return 1
-    }
-
-    private fun listStaleDeliveries(source: CommandSourceStack, minutes: Long): Int {
-        val service = BazaarCoordinator.serviceOrNull()
-        if (service == null) {
-            source.sendFailure(Component.literal("[Bazaar Admin] 데이터베이스가 아직 준비되지 않았습니다."))
-            return 0
-        }
-        val server = source.server
-        SuitCoreRuntime.ioScope.launch {
-            try {
-                val stale = service.findStaleDeliveries(minutes)
-                server.execute {
-                    if (stale.isEmpty()) {
-                        source.sendSuccess(
-                            { Component.literal("[Bazaar Admin] ${minutes}분 이상 고착된 DELIVERING 정산이 없습니다.") },
-                            false
-                        )
-                    } else {
-                        source.sendSuccess(
-                            { Component.literal("[Bazaar Admin] 고착 DELIVERING 정산 ${stale.size}건 (${minutes}분 초과):") },
-                            false
-                        )
-                        for (record in stale) {
-                            source.sendSuccess(
-                                { Component.literal("  ${EconomyModule.formatStaleSummary(record)}") },
-                                false
-                            )
-                        }
-                    }
-                }
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: Exception) {
-                SuitCoreRuntime.logger.error("Failed to list stale deliveries", ex)
-                server.execute {
-                    source.sendFailure(Component.literal("[Bazaar Admin] Stale 목록 조회 실패: ${ex.message ?: "오류"}"))
-                }
-            }
-        }
-        return 1
-    }
-
-    private fun resolveStaleDelivery(
-        source: CommandSourceStack,
-        settlementId: Long,
-        action: StaleResolutionAction
-    ): Int {
-        val service = BazaarCoordinator.serviceOrNull()
-        if (service == null) {
-            source.sendFailure(Component.literal("[Bazaar Admin] 데이터베이스가 아직 준비되지 않았습니다."))
-            return 0
-        }
-        val minAgeMinutes = StaleDeliveryMonitor.DEFAULT_STALE_THRESHOLD_MINUTES
-        val operator = source.textName
-        val server = source.server
-        SuitCoreRuntime.ioScope.launch {
-            try {
-                val updated = service.resolveStaleDelivery(settlementId, action, minAgeMinutes = minAgeMinutes)
-                server.execute {
-                    if (updated) {
-                        SuitCoreRuntime.logger.warn(
-                            "Operator {} manually resolved stale bazaar settlement #{} with action={} (minAgeMinutes={})",
-                            operator, settlementId, action, minAgeMinutes
-                        )
-                        source.sendSuccess(
-                            { Component.literal("[Bazaar Admin] 정산 #$settlementId 수동 복구 완료: $action") },
-                            true
-                        )
-                    } else {
-                        source.sendFailure(
-                            Component.literal("[Bazaar Admin] 정산 #$settlementId 을(를) 처리할 수 없습니다. (DELIVERING 상태가 아니거나 ${minAgeMinutes}분 미만 진행 중)")
-                        )
-                    }
-                }
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: Exception) {
-                SuitCoreRuntime.logger.error("Failed to resolve stale delivery {}", settlementId, ex)
-                server.execute {
-                    source.sendFailure(Component.literal("[Bazaar Admin] 수동 복구 실패: ${ex.message ?: "오류"}"))
                 }
             }
         }

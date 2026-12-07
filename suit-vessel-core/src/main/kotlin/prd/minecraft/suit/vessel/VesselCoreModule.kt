@@ -38,4 +38,11 @@ class VesselCoreBootstrap : SuitModuleBootstrap {
     override val tier: ModuleTier = ModuleTier.SERVICE
     override val requiredModules: List<String> = VesselCoreModule.requiredModules
     override val migrationSpec = VesselCoreModule.MIGRATION_SPEC
+
+    override fun onRegisterCommands(
+        dispatcher: com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>,
+        context: prd.minecraft.suit.core.module.SuitModuleContext
+    ) {
+        VesselCommand.register()
+    }
 }

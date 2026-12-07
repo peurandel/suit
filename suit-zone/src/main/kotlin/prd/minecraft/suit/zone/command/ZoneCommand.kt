@@ -49,6 +49,10 @@ object ZoneCommand {
 
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         val root = Commands.literal("zone")
+            .executes { ctx ->
+                openZoneGui(ctx.source.playerOrException)
+                1
+            }
             .then(Commands.literal("info").executes { ctx -> handleInfo(ctx.source) })
             .then(Commands.literal("list").executes { ctx -> handleList(ctx.source) })
             .then(
@@ -57,97 +61,6 @@ object ZoneCommand {
                     .then(
                         Commands.argument("seconds", IntegerArgumentType.integer(5, 120))
                             .executes { ctx -> handleView(ctx.source, IntegerArgumentType.getInteger(ctx, "seconds")) }
-                    )
-            )
-            .then(
-                Commands.literal("create")
-                    .then(
-                        Commands.argument("key", StringArgumentType.word())
-                            .then(
-                                Commands.argument("type", StringArgumentType.word())
-                                    .then(
-                                        Commands.argument("x1", IntegerArgumentType.integer())
-                                            .then(
-                                                Commands.argument("y1", IntegerArgumentType.integer())
-                                                    .then(
-                                                        Commands.argument("z1", IntegerArgumentType.integer())
-                                                            .then(
-                                                                Commands.argument("x2", IntegerArgumentType.integer())
-                                                                    .then(
-                                                                        Commands.argument("y2", IntegerArgumentType.integer())
-                                                                            .then(
-                                                                                Commands.argument("z2", IntegerArgumentType.integer())
-                                                                                    .executes { ctx ->
-                                                                                        handleCreate(
-                                                                                            ctx.source,
-                                                                                            StringArgumentType.getString(ctx, "key"),
-                                                                                            StringArgumentType.getString(ctx, "type"),
-                                                                                            IntegerArgumentType.getInteger(ctx, "x1"),
-                                                                                            IntegerArgumentType.getInteger(ctx, "y1"),
-                                                                                            IntegerArgumentType.getInteger(ctx, "z1"),
-                                                                                            IntegerArgumentType.getInteger(ctx, "x2"),
-                                                                                            IntegerArgumentType.getInteger(ctx, "y2"),
-                                                                                            IntegerArgumentType.getInteger(ctx, "z2")
-                                                                                        )
-                                                                                    }
-                                                                            )
-                                                                    )
-                                                            )
-                                                    )
-                                            )
-                                    )
-                            )
-                    )
-            )
-            .then(
-                Commands.literal("subzone")
-                    .then(
-                        Commands.argument("parentKey", StringArgumentType.word())
-                            .then(
-                                Commands.argument("key", StringArgumentType.word())
-                                    .then(
-                                        Commands.argument("role", StringArgumentType.word())
-                                            .then(
-                                                Commands.argument("x1", IntegerArgumentType.integer())
-                                                    .then(
-                                                        Commands.argument("y1", IntegerArgumentType.integer())
-                                                            .then(
-                                                                Commands.argument("z1", IntegerArgumentType.integer())
-                                                                    .then(
-                                                                        Commands.argument("x2", IntegerArgumentType.integer())
-                                                                            .then(
-                                                                                Commands.argument("y2", IntegerArgumentType.integer())
-                                                                                    .then(
-                                                                                        Commands.argument("z2", IntegerArgumentType.integer())
-                                                                                            .executes { ctx ->
-                                                                                                handleSubzone(
-                                                                                                    ctx.source,
-                                                                                                    StringArgumentType.getString(ctx, "parentKey"),
-                                                                                                    StringArgumentType.getString(ctx, "key"),
-                                                                                                    StringArgumentType.getString(ctx, "role"),
-                                                                                                    IntegerArgumentType.getInteger(ctx, "x1"),
-                                                                                                    IntegerArgumentType.getInteger(ctx, "y1"),
-                                                                                                    IntegerArgumentType.getInteger(ctx, "z1"),
-                                                                                                    IntegerArgumentType.getInteger(ctx, "x2"),
-                                                                                                    IntegerArgumentType.getInteger(ctx, "y2"),
-                                                                                                    IntegerArgumentType.getInteger(ctx, "z2")
-                                                                                                )
-                                                                                            }
-                                                                                    )
-                                                                            )
-                                                                    )
-                                                            )
-                                                    )
-                                            )
-                                    )
-                            )
-                    )
-            )
-            .then(
-                Commands.literal("delete")
-                    .then(
-                        Commands.argument("key", StringArgumentType.word())
-                            .executes { ctx -> handleDelete(ctx.source, StringArgumentType.getString(ctx, "key")) }
                     )
             )
             .then(
@@ -179,7 +92,7 @@ object ZoneCommand {
                                     .then(
                                         Commands.argument("target", StringArgumentType.word())
                                             .then(
-                                                Commands.argument("permissions", StringArgumentType.word())
+                                                Commands.argument("permissions", StringArgumentType.string())
                                                     .executes { ctx ->
                                                         handleAcl(
                                                             ctx.source,
@@ -209,48 +122,6 @@ object ZoneCommand {
                     )
             )
             .then(
-                Commands.literal("state")
-                    .then(
-                        Commands.argument("key", StringArgumentType.word())
-                            .then(
-                                Commands.argument("state", StringArgumentType.word())
-                                    .executes { ctx ->
-                                        handleState(
-                                            ctx.source,
-                                            StringArgumentType.getString(ctx, "key"),
-                                            StringArgumentType.getString(ctx, "state"),
-                                            "MANUAL",
-                                            null
-                                        )
-                                    }
-                                    .then(
-                                        Commands.argument("reason", StringArgumentType.word())
-                                            .executes { ctx ->
-                                                handleState(
-                                                    ctx.source,
-                                                    StringArgumentType.getString(ctx, "key"),
-                                                    StringArgumentType.getString(ctx, "state"),
-                                                    StringArgumentType.getString(ctx, "reason"),
-                                                    null
-                                                )
-                                            }
-                                            .then(
-                                                Commands.argument("minutes", IntegerArgumentType.integer(1, 10080))
-                                                    .executes { ctx ->
-                                                        handleState(
-                                                            ctx.source,
-                                                            StringArgumentType.getString(ctx, "key"),
-                                                            StringArgumentType.getString(ctx, "state"),
-                                                            StringArgumentType.getString(ctx, "reason"),
-                                                            IntegerArgumentType.getInteger(ctx, "minutes")
-                                                        )
-                                                    }
-                                            )
-                                    )
-                            )
-                    )
-            )
-            .then(
                 Commands.literal("shield")
                     .then(
                         Commands.literal("status")
@@ -274,34 +145,6 @@ object ZoneCommand {
                                                     LongArgumentType.getLong(ctx, "hp")
                                                 )
                                             }
-                                    )
-                            )
-                    )
-                    .then(
-                        Commands.literal("config")
-                            .then(
-                                Commands.argument("key", StringArgumentType.word())
-                                    .then(
-                                        Commands.argument("maxHp", LongArgumentType.longArg(0L, ZoneService.MAX_SHIELD_HP))
-                                            .executes { ctx ->
-                                                handleShieldConfig(
-                                                    ctx.source,
-                                                    StringArgumentType.getString(ctx, "key"),
-                                                    LongArgumentType.getLong(ctx, "maxHp"),
-                                                    false
-                                                )
-                                            }
-                                            .then(
-                                                Commands.argument("invulnerable", BoolArgumentType.bool())
-                                                    .executes { ctx ->
-                                                        handleShieldConfig(
-                                                            ctx.source,
-                                                            StringArgumentType.getString(ctx, "key"),
-                                                            LongArgumentType.getLong(ctx, "maxHp"),
-                                                            BoolArgumentType.getBool(ctx, "invulnerable")
-                                                        )
-                                                    }
-                                            )
                                     )
                             )
                     )
@@ -423,8 +266,165 @@ object ZoneCommand {
                             )
                     )
             )
+            .then(buildCreateLiteral())
+            .then(buildSubzoneLiteral())
+            .then(
+                Commands.literal("delete")
+                    .then(
+                        Commands.argument("key", StringArgumentType.word())
+                            .executes { ctx ->
+                                handleDelete(ctx.source, StringArgumentType.getString(ctx, "key"))
+                            }
+                    )
+            )
 
         dispatcher.register(root)
+
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("zone")
+                .requires { src -> prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(src) }
+                .then(buildCreateLiteral())
+                .then(buildSubzoneLiteral())
+                .then(
+                    Commands.literal("delete")
+                        .then(
+                            Commands.argument("key", StringArgumentType.word())
+                                .then(
+                                    Commands.argument("reason", StringArgumentType.greedyString())
+                                        .executes { ctx ->
+                                            val key = StringArgumentType.getString(ctx, "key")
+                                            val reason = StringArgumentType.getString(ctx, "reason")
+                                            val src = ctx.source
+                                            src.playerOrException
+                                            prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
+                                                source = src,
+                                                summary = "보호구역 삭제: $key",
+                                                reason = reason,
+                                                authorize = { live -> prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(live) }
+                                            ) { liveSrc ->
+                                                handleDelete(liveSrc, key, reason.trim())
+                                            }
+                                        }
+                                )
+                        )
+                )
+                .then(
+                    Commands.literal("state")
+                        .then(
+                            Commands.argument("key", StringArgumentType.word())
+                                .then(
+                                    Commands.argument("state", StringArgumentType.word())
+                                        .executes { ctx ->
+                                            handleState(ctx.source, StringArgumentType.getString(ctx, "key"), StringArgumentType.getString(ctx, "state"), "MANUAL", null)
+                                        }
+                                        .then(
+                                            Commands.argument("reason", StringArgumentType.word())
+                                                .executes { ctx ->
+                                                    handleState(ctx.source, StringArgumentType.getString(ctx, "key"), StringArgumentType.getString(ctx, "state"), StringArgumentType.getString(ctx, "reason"), null)
+                                                }
+                                                .then(
+                                                    Commands.argument("minutes", IntegerArgumentType.integer(1, 10080))
+                                                        .executes { ctx ->
+                                                            handleState(ctx.source, StringArgumentType.getString(ctx, "key"), StringArgumentType.getString(ctx, "state"), StringArgumentType.getString(ctx, "reason"), IntegerArgumentType.getInteger(ctx, "minutes"))
+                                                        }
+                                                )
+                                        )
+                                )
+                        )
+                )
+                .then(
+                    Commands.literal("shield")
+                        .then(
+                            Commands.literal("config")
+                                .then(
+                                    Commands.argument("key", StringArgumentType.word())
+                                        .then(
+                                            Commands.argument("maxHp", LongArgumentType.longArg(0L, ZoneService.MAX_SHIELD_HP))
+                                                .executes { ctx ->
+                                                    handleShieldConfig(ctx.source, StringArgumentType.getString(ctx, "key"), LongArgumentType.getLong(ctx, "maxHp"), false)
+                                                }
+                                                .then(
+                                                    Commands.argument("invulnerable", BoolArgumentType.bool())
+                                                        .executes { ctx ->
+                                                            handleShieldConfig(ctx.source, StringArgumentType.getString(ctx, "key"), LongArgumentType.getLong(ctx, "maxHp"), BoolArgumentType.getBool(ctx, "invulnerable"))
+                                                        }
+                                                )
+                                        )
+                                )
+                        )
+                )
+        }
+
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerHelpTopic(
+            prd.minecraft.suit.core.command.HelpTopic(
+                topic = "zone",
+                title = "보호구역 & 실드 (/zone)",
+                summary = "구역 조회, 경계 시각화, 키워드 ACL(build|break|container|interact|all), 임대·실드 관리입니다.",
+                examples = listOf(
+                    "/zone" to "구역 요약 GUI 열기",
+                    "/zone info" to "현재 위치 보호구역 정보",
+                    "/zone view 30" to "30초간 구역 경계 파티클 표시",
+                    "/zone acl " to "ACL 설정: /zone acl <key> <type> <target> <build,break,container,interact|all>",
+                    "/zone shield status " to "구역 플라즈마 실드 상태"
+                )
+            )
+        )
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerMenuEntry(
+            prd.minecraft.suit.core.command.MenuEntry(
+                id = "zone",
+                label = "보호구역 (/zone)",
+                description = "현재 구역 상태 · 경계 보기 · 실드",
+                icon = { net.minecraft.world.item.Items.SHIELD },
+                order = 30,
+                onClick = { p -> openZoneGui(p) }
+            )
+        )
+    }
+
+    private fun openZoneGui(player: ServerPlayer) {
+        prd.minecraft.suit.core.gui.SuitGuiApi.prepareGuiOpen(player, "suit_zone_overview")
+        val dimId = player.level().dimension().identifier().toString()
+        val snap = ZoneRuntime.snapshotCache.snapshot()
+        val now = Instant.now()
+        val here = ZoneRuntime.policyEvaluator.zonesAt(dimId, player.x, player.y, player.z)
+        val gui = object : eu.pb4.sgui.api.gui.SimpleGui(net.minecraft.world.inventory.MenuType.GENERIC_9x3, player, false) {
+            init {
+                title = Component.literal("보호구역 현황 (/zone)")
+                val primary = here.firstOrNull()
+                setSlot(
+                    11,
+                    eu.pb4.sgui.api.elements.GuiElementBuilder(net.minecraft.world.item.Items.COMPASS)
+                        .setName(Component.literal(primary?.displayName ?: "야생 (미보호 구역)").withStyle(ChatFormatting.AQUA))
+                        .addLoreLine(Component.literal(if (primary != null) "상태: ${ZoneRuntime.policyEvaluator.effectiveOperationalState(primary, snap, now)}" else "모든 일반 행동 허용").withStyle(ChatFormatting.GRAY))
+                        .setCallback(Runnable {
+                            close()
+                            handleInfo(player.createCommandSourceStack())
+                        })
+                        .build()
+                )
+                setSlot(
+                    13,
+                    eu.pb4.sgui.api.elements.GuiElementBuilder(net.minecraft.world.item.Items.GLOWSTONE_DUST)
+                        .setName(Component.literal("경계 파티클 보기 (30초)").withStyle(ChatFormatting.YELLOW))
+                        .setCallback(Runnable {
+                            close()
+                            handleView(player.createCommandSourceStack(), 30)
+                        })
+                        .build()
+                )
+                setSlot(
+                    15,
+                    eu.pb4.sgui.api.elements.GuiElementBuilder(net.minecraft.world.item.Items.PAPER)
+                        .setName(Component.literal("전체 구역 목록 (${snap.zonesById.size}개)").withStyle(ChatFormatting.GREEN))
+                        .setCallback(Runnable {
+                            close()
+                            handleList(player.createCommandSourceStack())
+                        })
+                        .build()
+                )
+            }
+        }
+        gui.open()
     }
 
     private fun handleInfo(source: CommandSourceStack): Int {
@@ -589,7 +589,91 @@ object ZoneCommand {
         }
     }
 
-    private fun handleDelete(source: CommandSourceStack, key: String): Int {
+    private fun buildCreateLiteral() =
+        Commands.literal("create")
+            .then(
+                Commands.argument("key", StringArgumentType.word())
+                    .then(
+                        Commands.argument("type", StringArgumentType.word())
+                            .then(
+                                Commands.argument("x1", IntegerArgumentType.integer())
+                                    .then(
+                                        Commands.argument("y1", IntegerArgumentType.integer())
+                                            .then(
+                                                Commands.argument("z1", IntegerArgumentType.integer())
+                                                    .then(
+                                                        Commands.argument("x2", IntegerArgumentType.integer())
+                                                            .then(
+                                                                Commands.argument("y2", IntegerArgumentType.integer())
+                                                                    .then(
+                                                                        Commands.argument("z2", IntegerArgumentType.integer())
+                                                                            .executes { ctx ->
+                                                                                handleCreate(
+                                                                                    ctx.source,
+                                                                                    StringArgumentType.getString(ctx, "key"),
+                                                                                    StringArgumentType.getString(ctx, "type"),
+                                                                                    IntegerArgumentType.getInteger(ctx, "x1"),
+                                                                                    IntegerArgumentType.getInteger(ctx, "y1"),
+                                                                                    IntegerArgumentType.getInteger(ctx, "z1"),
+                                                                                    IntegerArgumentType.getInteger(ctx, "x2"),
+                                                                                    IntegerArgumentType.getInteger(ctx, "y2"),
+                                                                                    IntegerArgumentType.getInteger(ctx, "z2")
+                                                                                )
+                                                                            }
+                                                                    )
+                                                            )
+                                                    )
+                                            )
+                                    )
+                            )
+                    )
+            )
+
+    private fun buildSubzoneLiteral() =
+        Commands.literal("subzone")
+            .then(
+                Commands.argument("parentKey", StringArgumentType.word())
+                    .then(
+                        Commands.argument("key", StringArgumentType.word())
+                            .then(
+                                Commands.argument("role", StringArgumentType.word())
+                                    .then(
+                                        Commands.argument("x1", IntegerArgumentType.integer())
+                                            .then(
+                                                Commands.argument("y1", IntegerArgumentType.integer())
+                                                    .then(
+                                                        Commands.argument("z1", IntegerArgumentType.integer())
+                                                            .then(
+                                                                Commands.argument("x2", IntegerArgumentType.integer())
+                                                                    .then(
+                                                                        Commands.argument("y2", IntegerArgumentType.integer())
+                                                                            .then(
+                                                                                Commands.argument("z2", IntegerArgumentType.integer())
+                                                                                    .executes { ctx ->
+                                                                                        handleSubzone(
+                                                                                            ctx.source,
+                                                                                            StringArgumentType.getString(ctx, "parentKey"),
+                                                                                            StringArgumentType.getString(ctx, "key"),
+                                                                                            StringArgumentType.getString(ctx, "role"),
+                                                                                            IntegerArgumentType.getInteger(ctx, "x1"),
+                                                                                            IntegerArgumentType.getInteger(ctx, "y1"),
+                                                                                            IntegerArgumentType.getInteger(ctx, "z1"),
+                                                                                            IntegerArgumentType.getInteger(ctx, "x2"),
+                                                                                            IntegerArgumentType.getInteger(ctx, "y2"),
+                                                                                            IntegerArgumentType.getInteger(ctx, "z2")
+                                                                                        )
+                                                                                    }
+                                                                            )
+                                                                    )
+                                                            )
+                                                    )
+                                            )
+                                    )
+                            )
+                    )
+            )
+
+    private fun handleDelete(source: CommandSourceStack, key: String, reason: String = ""): Int {
         val player = source.playerOrException
         val zone = ZoneRuntime.snapshotCache.snapshot().zoneByKey(key)
             ?: return failSync(player, "구역 '$key'을(를) 찾을 수 없습니다.")
@@ -604,7 +688,14 @@ object ZoneCommand {
             errorLog = "Failed to delete zone $key",
             errorUserMessage = "구역 삭제 중 오류가 발생했습니다."
         ) {
-            ZoneRuntime.createService(handle).deleteZone(actorUuid, isAdmin, zone.zoneId)
+            ZoneRuntime.createService(handle).deleteZone(actorUuid, isAdmin, zone.zoneId).also { res ->
+                if (res.success && reason.isNotBlank()) {
+                    SuitCoreRuntime.logger.warn(
+                        "Operator {} deleted zone {} ({}) reason='{}'",
+                        actorUuid, key, zone.zoneId, reason
+                    )
+                }
+            }
         }
     }
 
@@ -634,10 +725,15 @@ object ZoneCommand {
     internal fun parsePermissionMask(rawPermissions: String): Long? {
         val tokens = rawPermissions.split(',').map { it.trim().uppercase() }.filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return null
+        if (tokens.size == 1 && tokens[0] == "NONE") return 0L
         var mask = 0L
         for (token in tokens) {
             if (token == "ALL") {
                 mask = ZonePermission.ALL_MASK
+                continue
+            }
+            if (token == "BREAK") {
+                mask = mask or ZonePermission.BUILD.bit
                 continue
             }
             val perm = runCatching { ZonePermission.valueOf(token) }.getOrNull() ?: return null

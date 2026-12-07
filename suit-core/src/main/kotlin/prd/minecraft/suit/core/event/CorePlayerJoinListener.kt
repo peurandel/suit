@@ -76,6 +76,8 @@ object CorePlayerJoinListener {
 
         ServerPlayConnectionEvents.DISCONNECT.register { handler, server ->
             val player = handler.player
+            prd.minecraft.suit.core.command.OpsConfirmRegistry.clearActor(player.uuid)
+            prd.minecraft.suit.core.command.PlayerSettingsStore.remove(player.uuid)
             SuitCoreRuntime.events.postSync(PlayerDisconnectedEvent(server, player, player.uuid))
         }
 

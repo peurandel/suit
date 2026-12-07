@@ -10,13 +10,9 @@ import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.server.permissions.Permissions
 import net.minecraft.world.entity.EquipmentSlot
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.inventory.InventoryDelivery
-import prd.minecraft.suit.core.persistence.StaleDeliveryMonitor
-import prd.minecraft.suit.exosuit.ExosuitModule
-import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
@@ -36,17 +32,10 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * `/suit` command tree:
- * - `/suit buy` -> Phase 2 MVP direct purchase (core + armory assembly deferred to Phase 3 parts)
- * - `/suit claim` -> claims pending AVAILABLE suits into main inventory
- * - `/suit impulse` -> triggers Impulse thruster jump
- * - `/suit info` -> shows equipped carrier suit status & player's suit records
- * - `/suit config ...` -> dynamic system/governance parameter inspection & OP updates
- * - `/suit blueprint ...` -> permanent blueprint library inspection & OP management
- * - `/suit cipher ...` -> suit cipher inspection & OP decryption/rekey/unlock verification
- * - `/suit admin mint [blueprintId]` -> operator-only direct mint from blueprint + 3-step delivery
- * - `/suit admin cipher key <uuid> [label]` -> operator-only physical cipher key mint
- * - `/suit admin stale list|resolve` -> read-only stale DELIVERING audit & manual resolution (INV-CNC-005)
+ * `/suit` player command tree + `/ops suit` admin branch + `/suitdev suit` dev branch (`ADR-023`):
+ * - `/suit buy|claim|info|blueprint|cipher|core|part`
+ * - `/ops suit mint|blueprint|cipher|armory|core|part|stale split`
+ * - `/suitdev suit impulse|armory|fire|tactical` (non-PROD / `SUIT_DEV_COMMANDS=true`)
  */
 object SuitCommand {
     private val activeSuitClaimPlayers = ConcurrentHashMap.newKeySet<UUID>()
@@ -224,17 +213,6 @@ object SuitCommand {
                         }
                 )
                 .then(
-                    Commands.literal("impulse")
-                        .requires { source ->
-                            source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
-                                source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
-                        }
-                        .executes { ctx ->
-                            val player = ctx.source.playerOrException
-                            if (SuitFlightController.tryTriggerImpulse(player)) 1 else 0
-                        }
-                )
-                .then(
                     Commands.literal("info")
                         .executes { ctx ->
                             val player = ctx.source.playerOrException
@@ -303,80 +281,97 @@ object SuitCommand {
                             1
                         }
                 )
-                .then(prd.minecraft.suit.core.command.SuitConfigCommand.buildSubcommand())
                 .then(SuitBlueprintSubcommand.build())
                 .then(SuitCipherSubcommand.build())
                 .then(SuitArmorySubcommand.buildCore())
                 .then(SuitArmorySubcommand.buildPart())
-                .then(SuitArmorySubcommand.buildArmory())
-                .then(SuitArmorySubcommand.buildFire())
-                .then(SuitArmorySubcommand.buildTactical())
+        )
+
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("suit")
+                .requires { src -> prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(src) }
                 .then(
-                    Commands.literal("admin")
-                        .requires { source ->
-                            source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
-                                source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
-                        }
+                    Commands.literal("mint")
+                        .executes { ctx -> mintSuitFromBlueprintCommand(ctx.source, SuitBlueprint.STANDARD_MK1.blueprintId) }
                         .then(
-                            Commands.literal("mint")
-                                .executes { ctx ->
-                                    mintSuitFromBlueprintCommand(
-                                        ctx.source,
-                                        SuitBlueprint.STANDARD_MK1.blueprintId
-                                    )
-                                }
-                                .then(
-                                    Commands.argument("blueprintId", StringArgumentType.word())
-                                        .executes { ctx ->
-                                            mintSuitFromBlueprintCommand(
-                                                ctx.source,
-                                                StringArgumentType.getString(ctx, "blueprintId")
-                                            )
-                                        }
-                                )
+                            Commands.argument("blueprintId", StringArgumentType.word())
+                                .executes { ctx -> mintSuitFromBlueprintCommand(ctx.source, StringArgumentType.getString(ctx, "blueprintId")) }
                         )
-                        .then(SuitCipherSubcommand.buildAdminCipher())
-                        .then(SuitArmorySubcommand.buildAdminArmory())
-                        .then(SuitArmorySubcommand.buildAdminCore())
-                        .then(SuitArmorySubcommand.buildAdminPart())
+                )
+                .then(SuitBlueprintSubcommand.buildOps())
+                .then(SuitCipherSubcommand.buildAdminCipher())
+                .then(SuitArmorySubcommand.buildAdminArmory())
+                .then(SuitArmorySubcommand.buildAdminCore())
+                .then(SuitArmorySubcommand.buildAdminPart())
+                .then(
+                    Commands.literal("stale")
                         .then(
-                            Commands.literal("stale")
+                            Commands.literal("split")
                                 .then(
-                                    Commands.literal("list")
-                                        .executes { ctx ->
-                                            listStaleSuits(ctx.source)
-                                        }
-                                )
-                                .then(
-                                    Commands.literal("resolve")
+                                    Commands.argument("deliveryId", StringArgumentType.word())
                                         .then(
-                                            Commands.argument("suitUuid", StringArgumentType.word())
+                                            Commands.argument("remainingIndices", StringArgumentType.string())
                                                 .then(
-                                                    Commands.argument("action", StringArgumentType.word())
+                                                    Commands.argument("reason", StringArgumentType.greedyString())
                                                         .executes { ctx ->
-                                                            resolveStaleSuit(
-                                                                ctx.source,
-                                                                StringArgumentType.getString(ctx, "suitUuid"),
-                                                                StringArgumentType.getString(ctx, "action"),
-                                                                rawRemainingIndices = null
-                                                            )
+                                                            val deliveryId = StringArgumentType.getString(ctx, "deliveryId")
+                                                            val indices = StringArgumentType.getString(ctx, "remainingIndices")
+                                                            val reason = StringArgumentType.getString(ctx, "reason")
+                                                            prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
+                                                                source = ctx.source,
+                                                                summary = "무기고 Stale 부분 분할 복구: $deliveryId (indices=$indices)",
+                                                                reason = reason,
+                                                                authorize = { live -> prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(live) }
+                                                            ) { liveSrc ->
+                                                                resolveStaleArmorySplit(liveSrc, deliveryId, indices, reason.trim())
+                                                            }
                                                         }
-                                                        .then(
-                                                            Commands.argument("remainingIndices", StringArgumentType.greedyString())
-                                                                .executes { ctx ->
-                                                                    resolveStaleSuit(
-                                                                        ctx.source,
-                                                                        StringArgumentType.getString(ctx, "suitUuid"),
-                                                                        StringArgumentType.getString(ctx, "action"),
-                                                                        rawRemainingIndices = StringArgumentType.getString(ctx, "remainingIndices")
-                                                                    )
-                                                                }
-                                                        )
                                                 )
                                         )
                                 )
                         )
                 )
+        }
+
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerDevBranch {
+            Commands.literal("suit")
+                .then(
+                    Commands.literal("impulse")
+                        .executes { ctx ->
+                            if (SuitFlightController.tryTriggerImpulse(ctx.source.playerOrException)) 1 else 0
+                        }
+                )
+                .then(SuitArmorySubcommand.buildArmory())
+                .then(SuitArmorySubcommand.buildFire())
+                .then(SuitArmorySubcommand.buildTactical())
+        }
+
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerHelpTopic(
+            prd.minecraft.suit.core.command.HelpTopic(
+                topic = "suit",
+                title = "엑소슈트 & 청사진 (/suit)",
+                summary = "슈트 상태 조회, 미수령 슈트 수령, 코어/부품 목록, 로드아웃 청사진(UUID/SLB1:) 가져오기입니다.",
+                examples = listOf(
+                    "/suit info" to "장착 중 슈트 상태 및 최근 이력",
+                    "/suit claim" to "미수령 슈트/무기고 패키지 수령",
+                    "/suit core list" to "슈트 코어 목록 조회",
+                    "/suit part list" to "기능 부품 목록 조회",
+                    "/suit blueprint info " to "설계도 또는 공유 청사진 UUID 조회",
+                    "/suit blueprint import " to "클립보드 청사진(UUID / SLB1:) 가져오기"
+                )
+            )
+        )
+        prd.minecraft.suit.core.command.SuitCommandRegistry.registerMenuEntry(
+            prd.minecraft.suit.core.command.MenuEntry(
+                id = "suit",
+                label = "엑소슈트 정보 (/suit)",
+                description = "장착 상태 · 미수령 수령 · 청사진",
+                icon = { net.minecraft.world.item.Items.NETHERITE_CHESTPLATE },
+                order = 20,
+                onClick = { p ->
+                    p.level().server.commands.performPrefixedCommand(p.createCommandSourceStack(), "suit info")
+                }
+            )
         )
     }
 
@@ -736,71 +731,13 @@ object SuitCommand {
         }
     }
 
-    private fun listStaleSuits(source: CommandSourceStack): Int {
-        val handle = DatabaseManager.handleOrNull()
-        if (handle == null) {
-            source.sendFailure(Component.literal("[Suit Admin] 데이터베이스가 준비되지 않았습니다."))
-            return 0
-        }
-        val minutes = DynamicParameterRegistry.snapshot().staleThresholdMinutes
-            .coerceIn(0L, SuitService.MAX_STALE_MINUTES)
-        val server = source.server
-        SuitCoreRuntime.ioScope.launch {
-            try {
-                val staleSuits = SuitService(handle).findStaleSuitDeliveries(minutes)
-                val staleArmory = SuitArmoryService(handle).findStaleArmoryDeliveries(minutes)
-                server.execute {
-                    if (staleSuits.isEmpty() && staleArmory.isEmpty()) {
-                        source.sendSuccess(
-                            { Component.literal("[Suit Admin] ${minutes}분 초과 stale DELIVERING 슈트/무기고 물품이 없습니다.") },
-                            false
-                        )
-                    } else {
-                        if (staleSuits.isNotEmpty()) {
-                            source.sendSuccess(
-                                { Component.literal("[Suit Admin] Stale DELIVERING 슈트 ${staleSuits.size}건:") },
-                                false
-                            )
-                            for (record in staleSuits) {
-                                source.sendSuccess(
-                                    { Component.literal("  ${ExosuitModule.formatStaleSuitSummary(record)}") },
-                                    false
-                                )
-                            }
-                        }
-                        if (staleArmory.isNotEmpty()) {
-                            source.sendSuccess(
-                                { Component.literal("[Suit Admin] Stale DELIVERING 무기고 물품 ${staleArmory.size}건:") },
-                                false
-                            )
-                            for (record in staleArmory) {
-                                source.sendSuccess(
-                                    { Component.literal("  ${ExosuitModule.formatStaleArmorySummary(record)}") },
-                                    false
-                                )
-                            }
-                        }
-                    }
-                }
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: Exception) {
-                SuitCoreRuntime.logger.error("Failed to list stale suit deliveries", ex)
-                server.execute {
-                    source.sendFailure(Component.literal("[Suit Admin] stale 슈트 조회 중 오류가 발생했습니다."))
-                }
-            }
-        }
-        return 1
-    }
-
-    private fun resolveStaleSuit(
+    private fun resolveStaleArmorySplit(
         source: CommandSourceStack,
         rawUuid: String,
-        rawAction: String,
-        rawRemainingIndices: String? = null
+        rawRemainingIndices: String,
+        reason: String
     ): Int {
-        val targetUuid = runCatching { UUID.fromString(rawUuid) }.getOrNull()
+        val targetUuid = runCatching { UUID.fromString(rawUuid.trim()) }.getOrNull()
         if (targetUuid == null) {
             source.sendFailure(Component.literal("[Suit Admin] 유효하지 않은 UUID입니다: $rawUuid"))
             return 0
@@ -810,132 +747,70 @@ object SuitCommand {
             source.sendFailure(Component.literal("[Suit Admin] 데이터베이스가 준비되지 않았습니다."))
             return 0
         }
+        val tokens = rawRemainingIndices
+            .split(',', ' ')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) {
+            source.sendFailure(
+                Component.literal("[Suit Admin] 사용법: /ops suit stale split <deliveryId> <미지급인덱스,예:\"1,2\"> <reason>")
+            )
+            return 0
+        }
+        val parsedIndices = linkedSetOf<Int>()
+        for (token in tokens) {
+            val idx = token.toIntOrNull()
+            if (idx == null || idx < 0) {
+                source.sendFailure(Component.literal("[Suit Admin] 유효하지 않은 인덱스입니다: $token (0 이상 정수)"))
+                return 0
+            }
+            parsedIndices.add(idx)
+        }
         val minAgeMinutes = DynamicParameterRegistry.snapshot().staleThresholdMinutes
             .coerceIn(1L, SuitService.MAX_STALE_MINUTES)
         val operatorUuid = source.player?.uuid
         val server = source.server
-
-        if (rawAction.equals("split", ignoreCase = true) || rawAction.equals("split_partial", ignoreCase = true)) {
-            val tokens = rawRemainingIndices
-                ?.split(',', ' ')
-                ?.map { it.trim() }
-                ?.filter { it.isNotEmpty() }
-                .orEmpty()
-            if (tokens.isEmpty()) {
-                source.sendFailure(
-                    Component.literal("[Suit Admin] split 사용법: /suit admin stale resolve <deliveryId> split <미지급인덱스,예:1,2>")
-                )
-                return 0
-            }
-            val parsedIndices = linkedSetOf<Int>()
-            for (token in tokens) {
-                val idx = token.toIntOrNull()
-                if (idx == null || idx < 0) {
-                    source.sendFailure(Component.literal("[Suit Admin] 유효하지 않은 인덱스입니다: $token (0 이상 정수)"))
-                    return 0
-                }
-                parsedIndices.add(idx)
-            }
-            SuitCoreRuntime.ioScope.launch {
-                try {
-                    val childId = SuitArmoryService(handle).resolveStaleArmoryDeliveryPartial(
-                        deliveryId = targetUuid,
-                        remainingIndices = parsedIndices,
-                        minAgeMinutes = minAgeMinutes
-                    )
-                    if (childId != null) {
-                        SuitCoreRuntime.logger.warn(
-                            "Operator {} manually partial-split stale armory delivery {} (remainingIndices={}, childDeliveryId={})",
-                            operatorUuid ?: "CONSOLE/SYSTEM", targetUuid, parsedIndices, childId
-                        )
-                    }
-                    server.execute {
-                        if (childId != null) {
-                            source.sendSuccess(
-                                {
-                                    Component.literal(
-                                        "[Suit Admin] 무기고 물품 $targetUuid 부분 복구 완료: 원 행 DELIVERED 확정 + 미지급 인덱스 ${parsedIndices.sorted()} → 신규 AVAILABLE 행 $childId 생성"
-                                    )
-                                },
-                                true
-                            )
-                        } else {
-                            source.sendFailure(
-                                Component.literal(
-                                    "[Suit Admin] $targetUuid 을(를) 부분 복구할 수 없습니다. (DELIVERING 무기고 행이 아니거나 최소 대기 시간 ${minAgeMinutes}분 미경과)"
-                                )
-                            )
-                        }
-                    }
-                } catch (ex: CancellationException) {
-                    throw ex
-                } catch (ex: IllegalArgumentException) {
-                    server.execute {
-                        source.sendFailure(Component.literal("[Suit Admin] 부분 복구 거부: ${ex.message}"))
-                    }
-                } catch (ex: Exception) {
-                    SuitCoreRuntime.logger.error("Failed to partial-split stale armory delivery {}", targetUuid, ex)
-                    server.execute {
-                        source.sendFailure(Component.literal("[Suit Admin] stale 부분 복구 중 오류가 발생했습니다."))
-                    }
-                }
-            }
-            return 1
-        }
-
-        val action = when (rawAction.lowercase()) {
-            "confirm", "confirm_delivered" -> StaleResolutionAction.CONFIRM_DELIVERED
-            "reopen", "reopen_available" -> StaleResolutionAction.REOPEN_AVAILABLE
-            else -> {
-                source.sendFailure(Component.literal("[Suit Admin] action은 confirm, reopen 또는 split 이어야 합니다."))
-                return 0
-            }
-        }
-
         SuitCoreRuntime.ioScope.launch {
             try {
-                val resolvedSuit = SuitService(handle).resolveStaleSuitDelivery(
-                    suitUuid = targetUuid,
-                    action = action,
-                    minAgeMinutes = minAgeMinutes,
-                    operatorUuid = operatorUuid
+                val childId = SuitArmoryService(handle).resolveStaleArmoryDeliveryPartial(
+                    deliveryId = targetUuid,
+                    remainingIndices = parsedIndices,
+                    minAgeMinutes = minAgeMinutes
                 )
-                val resolvedArmory = if (!resolvedSuit) {
-                    SuitArmoryService(handle).resolveStaleArmoryDelivery(
-                        deliveryId = targetUuid,
-                        action = action,
-                        minAgeMinutes = minAgeMinutes
-                    )
-                } else {
-                    false
-                }
-                if (resolvedArmory) {
+                if (childId != null) {
                     SuitCoreRuntime.logger.warn(
-                        "Operator {} manually resolved stale armory delivery {} with {}",
-                        operatorUuid ?: "CONSOLE/SYSTEM", targetUuid, action
+                        "Operator {} manually partial-split stale armory delivery {} (remainingIndices={}, childDeliveryId={}, reason='{}')",
+                        operatorUuid ?: "CONSOLE/SYSTEM", targetUuid, parsedIndices, childId, reason
                     )
                 }
                 server.execute {
-                    if (resolvedSuit || resolvedArmory) {
-                        val kind = if (resolvedSuit) "슈트" else "무기고 물품"
+                    if (childId != null) {
                         source.sendSuccess(
-                            { Component.literal("[Suit Admin] $kind $targetUuid 정산 상태를 $action 으로 수동 처리했습니다.") },
+                            {
+                                Component.literal(
+                                    "[Suit Admin] 무기고 물품 $targetUuid 부분 복구 완료: 원 행 DELIVERED 확정 + 미지급 인덱스 ${parsedIndices.sorted()} → 신규 AVAILABLE 행 $childId 생성"
+                                )
+                            },
                             true
                         )
                     } else {
                         source.sendFailure(
                             Component.literal(
-                                "[Suit Admin] $targetUuid 을(를) 처리할 수 없습니다. (DELIVERING 상태가 아니거나 최소 대기 시간 ${minAgeMinutes}분 미경과 또는 없음)"
+                                "[Suit Admin] $targetUuid 을(를) 부분 복구할 수 없습니다. (DELIVERING 무기고 행이 아니거나 최소 대기 시간 ${minAgeMinutes}분 미경과)"
                             )
                         )
                     }
                 }
             } catch (ex: CancellationException) {
                 throw ex
-            } catch (ex: Exception) {
-                SuitCoreRuntime.logger.error("Failed to resolve stale suit/armory delivery {}", targetUuid, ex)
+            } catch (ex: IllegalArgumentException) {
                 server.execute {
-                    source.sendFailure(Component.literal("[Suit Admin] stale 정산 처리 중 오류가 발생했습니다."))
+                    source.sendFailure(Component.literal("[Suit Admin] 부분 복구 거부: ${ex.message}"))
+                }
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error("Failed to partial-split stale armory delivery {}", targetUuid, ex)
+                server.execute {
+                    source.sendFailure(Component.literal("[Suit Admin] stale 부분 복구 중 오류가 발생했습니다."))
                 }
             }
         }

@@ -362,9 +362,12 @@ class SuitArmoryAndWeaponTest {
     }
 
     @Test
-    fun `suit command registers Phase 3A-1 core, part, armory, fire, tactical, and admin subcommands`() {
+    fun `suit command registers 3-tier core, part, ops suit, and suitdev suit trees cleanly`() {
         val dispatcher = CommandDispatcher<CommandSourceStack>()
+        prd.minecraft.suit.core.command.SuitCommandRegistry.beginRegistration()
         SuitCommand.register(dispatcher)
+        prd.minecraft.suit.core.command.SuitCommandRegistry.flushRoots(dispatcher, prodMode = false)
+
         val suitNode = dispatcher.root.getChild("suit")
         assertNotNull(suitNode)
         assertNotNull(suitNode.getChild("core"))
@@ -372,17 +375,30 @@ class SuitArmoryAndWeaponTest {
         assertNotNull(suitNode.getChild("core").getChild("list"))
         assertNotNull(suitNode.getChild("part"))
         assertNotNull(suitNode.getChild("part").getChild("list"))
-        assertNotNull(suitNode.getChild("armory"))
-        assertNotNull(suitNode.getChild("fire"))
-        assertNotNull(suitNode.getChild("tactical"))
+        // Legacy duplicates removed from player /suit root
+        assertNull(suitNode.getChild("armory"))
+        assertNull(suitNode.getChild("fire"))
+        assertNull(suitNode.getChild("tactical"))
+        assertNull(suitNode.getChild("impulse"))
+        assertNull(suitNode.getChild("admin"))
+        assertNull(suitNode.getChild("config"))
 
-        val adminNode = suitNode.getChild("admin")
-        assertNotNull(adminNode.getChild("armory"))
-        assertNotNull(adminNode.getChild("armory").getChild("give"))
-        assertNotNull(adminNode.getChild("core"))
-        assertNotNull(adminNode.getChild("part"))
-        assertNotNull(adminNode.getChild("part").getChild("reload"))
-        assertNotNull(adminNode.getChild("part").getChild("export"))
-        assertNotNull(adminNode.getChild("part").getChild("import"))
+        val opsSuit = dispatcher.root.getChild("ops").getChild("suit")
+        assertNotNull(opsSuit)
+        assertNotNull(opsSuit.getChild("armory").getChild("give"))
+        assertNotNull(opsSuit.getChild("core"))
+        assertNotNull(opsSuit.getChild("part").getChild("reload"))
+        assertNotNull(opsSuit.getChild("part").getChild("export"))
+        assertNotNull(opsSuit.getChild("part").getChild("import"))
+        assertNotNull(opsSuit.getChild("stale").getChild("split")) // Armory partial split preserved (INV-CNC-005)
+        assertNull(opsSuit.getChild("stale").getChild("list")) // Unified under /ops stale
+        assertNull(opsSuit.getChild("stale").getChild("resolve")) // Unified under /ops stale
+
+        val devSuit = dispatcher.root.getChild("suitdev").getChild("suit")
+        assertNotNull(devSuit)
+        assertNotNull(devSuit.getChild("armory"))
+        assertNotNull(devSuit.getChild("fire"))
+        assertNotNull(devSuit.getChild("tactical"))
+        assertNotNull(devSuit.getChild("impulse"))
     }
 }

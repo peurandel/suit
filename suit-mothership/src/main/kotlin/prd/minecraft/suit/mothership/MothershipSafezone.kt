@@ -87,10 +87,17 @@ class MothershipModuleBootstrap : SuitModuleBootstrap {
     override fun onInitialize(context: SuitModuleContext) {
         MothershipSafezone.register()
         val hub = InMemoryMothershipHubService().apply {
-            mountService(MothershipHubMount(MothershipHubServiceKind.COUNCIL, MothershipModule.MODULE_ID, "모선 의회", "/mothership council"))
-            mountService(MothershipHubMount(MothershipHubServiceKind.SHIPYARD, MothershipModule.MODULE_ID, "모선 조선소", "/mothership shipyard"))
+            mountService(MothershipHubMount(MothershipHubServiceKind.COUNCIL, MothershipModule.MODULE_ID, "모선 의회", "/hub council"))
+            mountService(MothershipHubMount(MothershipHubServiceKind.SHIPYARD, MothershipModule.MODULE_ID, "모선 조선소", "/hub shipyard"))
         }
         context.capabilities.registerCapability<MothershipHubService>(hub)
         context.capabilities.registerCapability<MothershipTreasuryPort>(LazyMothershipTreasuryPort)
+    }
+
+    override fun onRegisterCommands(
+        dispatcher: com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>,
+        context: SuitModuleContext
+    ) {
+        MothershipCommand.register(context)
     }
 }

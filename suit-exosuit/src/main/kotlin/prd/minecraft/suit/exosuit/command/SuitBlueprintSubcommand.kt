@@ -8,17 +8,12 @@ import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
-import net.minecraft.server.permissions.Permissions
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.exosuit.SuitBlueprintRegistry
 
 /**
- * `/suit blueprint` command tree for permanent suit blueprint library management.
- *
- * Permissions:
- * - `list`, `info`: open to all players (lock-free cached snapshot read, `INV-THR-001`).
- * - `import`, `export`, `retire`, `reload`: operator-only (`COMMANDS_GAMEMASTER` / `COMMANDS_ADMIN`).
+ * `/suit blueprint` (player) and `/ops suit blueprint` (admin) command builders (`ADR-023`).
  */
 object SuitBlueprintSubcommand {
 
@@ -42,13 +37,34 @@ object SuitBlueprintSubcommand {
                     .then(
                         Commands.argument("encoded", StringArgumentType.greedyString())
                             .executes { ctx ->
+                                val raw = StringArgumentType.getString(ctx, "encoded").trim()
+                                val isSlb1 = raw.startsWith(prd.minecraft.suit.exosuit.SuitLoadoutBlueprintCodec.PREFIX)
+                                val isUuid = prd.minecraft.suit.exosuit.SuitLoadoutBlueprintCodec.parseUuidOrNull(raw) != null
+                                if (!isSlb1 && !isUuid) {
+                                    ctx.source.sendFailure(
+                                        Component.literal("[Suit Blueprint] 플레이어 명령은 청사진 ID(UUID) 또는 SLB1: 코드만 지원합니다. 영구 설계도(SBP1:)는 `/ops suit blueprint import`를 사용하세요.")
+                                    )
+                                    return@executes 0
+                                }
+                                importBlueprint(ctx.source, raw)
+                            }
+                    )
+            )
+
+    fun buildOps(): LiteralArgumentBuilder<CommandSourceStack> =
+        Commands.literal("blueprint")
+            .requires(::hasAdminPermission)
+            .then(
+                Commands.literal("import")
+                    .then(
+                        Commands.argument("encoded", StringArgumentType.greedyString())
+                            .executes { ctx ->
                                 importBlueprint(ctx.source, StringArgumentType.getString(ctx, "encoded").trim())
                             }
                     )
             )
             .then(
                 Commands.literal("export")
-                    .requires(::hasAdminPermission)
                     .then(
                         Commands.argument("blueprintId", StringArgumentType.word())
                             .executes { ctx ->
@@ -58,23 +74,32 @@ object SuitBlueprintSubcommand {
             )
             .then(
                 Commands.literal("retire")
-                    .requires(::hasAdminPermission)
                     .then(
                         Commands.argument("blueprintId", StringArgumentType.word())
-                            .executes { ctx ->
-                                retireBlueprint(ctx.source, StringArgumentType.getString(ctx, "blueprintId"))
-                            }
+                            .then(
+                                Commands.argument("reason", StringArgumentType.greedyString())
+                                    .executes { ctx ->
+                                        val bpId = StringArgumentType.getString(ctx, "blueprintId")
+                                        val reason = StringArgumentType.getString(ctx, "reason")
+                                        prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
+                                            source = ctx.source,
+                                            summary = "영구 설계도 단종: $bpId",
+                                            reason = reason,
+                                            authorize = ::hasAdminPermission
+                                        ) { liveSrc ->
+                                            retireBlueprint(liveSrc, bpId, reason.trim())
+                                        }
+                                    }
+                            )
                     )
             )
             .then(
                 Commands.literal("reload")
-                    .requires(::hasAdminPermission)
                     .executes { ctx -> reloadBlueprints(ctx.source) }
             )
 
     private fun hasAdminPermission(source: CommandSourceStack): Boolean =
-        source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
-            source.permissions().hasPermission(Permissions.COMMANDS_ADMIN)
+        prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(source)
 
     private fun listBlueprints(source: CommandSourceStack): Int {
         val blueprints = SuitBlueprintRegistry.listCached().sortedBy { it.blueprintId }
@@ -338,7 +363,7 @@ object SuitBlueprintSubcommand {
         return 1
     }
 
-    private fun retireBlueprint(source: CommandSourceStack, blueprintId: String): Int {
+    private fun retireBlueprint(source: CommandSourceStack, blueprintId: String, reason: String): Int {
         if (SuitCoreRuntime.isShuttingDown) {
             source.sendFailure(Component.literal("[Suit Blueprint] 서버 종료 중에는 설계도를 단종 처리할 수 없습니다."))
             return 0
@@ -348,10 +373,17 @@ object SuitBlueprintSubcommand {
             source.sendFailure(Component.literal("[Suit Blueprint] 데이터베이스가 아직 준비되지 않았습니다."))
             return 0
         }
+        val operator = source.player?.uuid ?: source.textName
         val server = source.server
         SuitCoreRuntime.ioScope.launch {
             try {
                 val retired = SuitBlueprintRegistry.retireBlueprint(handle, blueprintId)
+                if (retired) {
+                    SuitCoreRuntime.logger.warn(
+                        "Operator {} retired blueprint {} reason='{}'",
+                        operator, blueprintId, reason
+                    )
+                }
                 server.execute {
                     if (retired) {
                         source.sendSuccess(

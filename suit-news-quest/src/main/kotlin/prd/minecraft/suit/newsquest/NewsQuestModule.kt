@@ -32,4 +32,11 @@ class NewsQuestModuleBootstrap : SuitModuleBootstrap {
     override fun onInitialize(context: SuitModuleContext) {
         context.capabilities.registerCapability<EventQuestCampaignPort>(LazyEventQuestCampaignPort)
     }
+
+    override fun onRegisterCommands(
+        dispatcher: com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>,
+        context: SuitModuleContext
+    ) {
+        QuestCommand.register(dispatcher)
+    }
 }

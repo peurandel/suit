@@ -135,6 +135,13 @@ class SocialModuleBootstrap : SuitModuleBootstrap {
         }
     }
 
+    override fun onRegisterCommands(
+        dispatcher: com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>,
+        context: SuitModuleContext
+    ) {
+        SocialCommand.register(dispatcher)
+    }
+
     override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {
         SocialRuntime.preloadFromDatabase(handle)
     }

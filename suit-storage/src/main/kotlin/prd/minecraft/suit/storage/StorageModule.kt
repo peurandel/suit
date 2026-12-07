@@ -83,6 +83,13 @@ class StorageModuleBootstrap : SuitModuleBootstrap {
         })
     }
 
+    override fun onRegisterCommands(
+        dispatcher: com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>,
+        context: SuitModuleContext
+    ) {
+        StorageCommand.register(dispatcher)
+    }
+
     override fun onServerStoppingBeforeDrain(server: net.minecraft.server.MinecraftServer, context: SuitModuleContext) {
         NbtStorageGui.closeAllOnShutdown()
     }

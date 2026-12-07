@@ -16,7 +16,6 @@ import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerBossEvent
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.server.permissions.Permissions
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
 import net.minecraft.tags.BlockTags
@@ -126,11 +125,8 @@ object ZoneEnforcementController {
     private var explosionShieldHitTick: Long = Long.MIN_VALUE
     private val explosionShieldHitsThisTick = HashSet<Pair<UUID, Long>>()
 
-    fun isZoneAdmin(player: ServerPlayer): Boolean {
-        val perms = player.permissions()
-        return perms.hasPermission(Permissions.COMMANDS_GAMEMASTER) ||
-            perms.hasPermission(Permissions.COMMANDS_ADMIN)
-    }
+    fun isZoneAdmin(player: ServerPlayer): Boolean =
+        prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(player)
 
     fun isNonHostileProtectedEntity(entity: Entity): Boolean {
         if (entity is ServerPlayer) return false

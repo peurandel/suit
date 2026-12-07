@@ -5,12 +5,10 @@ import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import me.lucko.fabric.api.permissions.v0.Permissions
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
-import net.minecraft.server.permissions.Permissions as McPermissions
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.authz.AuthzExplainNode
 import prd.minecraft.suit.core.authz.AuthzObject
@@ -18,18 +16,19 @@ import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.authz.TupleMutation
 import java.time.Instant
+import java.util.UUID
 
 /**
- * `/suitcore perm check|grant|revoke` administration commands backed by Zanzibar (`REQ-AUTHZ-001 ~ 005`).
+ * `/ops perm check|grant|revoke` administration commands backed by Zanzibar (`REQ-AUTHZ-001 ~ 005`, `ADR-023`).
  */
 object SuitCorePermCommand {
 
+    private fun hasPermAdmin(src: CommandSourceStack): Boolean =
+        SuitCommandAuthz.isAdmin(src) || SuitCommandAuthz.canExecuteNode(src, "suit.ops.perm")
+
     fun buildSubcommand(): LiteralArgumentBuilder<CommandSourceStack> =
         Commands.literal("perm")
-            .requires { src ->
-                Permissions.getPermissionValue(src, "suitcore.perm").orElse(false) ||
-                    src.permissions().hasPermission(McPermissions.COMMANDS_ADMIN)
-            }
+            .requires(::hasPermAdmin)
             .then(
                 Commands.literal("check")
                     .then(
@@ -58,39 +57,24 @@ object SuitCorePermCommand {
                                 Commands.argument("relation", StringArgumentType.word())
                                     .then(
                                         Commands.argument("subject", StringArgumentType.string())
-                                            .executes { ctx ->
-                                                executeGrant(
-                                                    ctx.source,
-                                                    StringArgumentType.getString(ctx, "object"),
-                                                    StringArgumentType.getString(ctx, "relation"),
-                                                    StringArgumentType.getString(ctx, "subject"),
-                                                    ttlSeconds = 0L,
-                                                    reason = "in-game /suitcore perm grant"
-                                                )
-                                            }
                                             .then(
                                                 Commands.argument("ttlSeconds", LongArgumentType.longArg(0L))
-                                                    .executes { ctx ->
-                                                        executeGrant(
-                                                            ctx.source,
-                                                            StringArgumentType.getString(ctx, "object"),
-                                                            StringArgumentType.getString(ctx, "relation"),
-                                                            StringArgumentType.getString(ctx, "subject"),
-                                                            ttlSeconds = LongArgumentType.getLong(ctx, "ttlSeconds"),
-                                                            reason = "in-game /suitcore perm grant"
-                                                        )
-                                                    }
                                                     .then(
                                                         Commands.argument("reason", StringArgumentType.greedyString())
                                                             .executes { ctx ->
-                                                                executeGrant(
-                                                                    ctx.source,
-                                                                    StringArgumentType.getString(ctx, "object"),
-                                                                    StringArgumentType.getString(ctx, "relation"),
-                                                                    StringArgumentType.getString(ctx, "subject"),
-                                                                    ttlSeconds = LongArgumentType.getLong(ctx, "ttlSeconds"),
-                                                                    reason = StringArgumentType.getString(ctx, "reason")
-                                                                )
+                                                                val obj = StringArgumentType.getString(ctx, "object")
+                                                                val rel = StringArgumentType.getString(ctx, "relation")
+                                                                val sub = StringArgumentType.getString(ctx, "subject")
+                                                                val ttl = LongArgumentType.getLong(ctx, "ttlSeconds")
+                                                                val reason = StringArgumentType.getString(ctx, "reason")
+                                                                OpsConfirmRegistry.promptConfirmation(
+                                                                    source = ctx.source,
+                                                                    summary = "권한 부여: $obj#$rel @ $sub (ttl=${ttl}s)",
+                                                                    reason = reason,
+                                                                    authorize = ::hasPermAdmin
+                                                                ) { liveSrc ->
+                                                                    executeGrant(liveSrc, obj, rel, sub, ttl, reason.trim())
+                                                                }
                                                             }
                                                     )
                                             )
@@ -106,25 +90,21 @@ object SuitCorePermCommand {
                                 Commands.argument("relation", StringArgumentType.word())
                                     .then(
                                         Commands.argument("subject", StringArgumentType.string())
-                                            .executes { ctx ->
-                                                executeRevoke(
-                                                    ctx.source,
-                                                    StringArgumentType.getString(ctx, "object"),
-                                                    StringArgumentType.getString(ctx, "relation"),
-                                                    StringArgumentType.getString(ctx, "subject"),
-                                                    reason = "in-game /suitcore perm revoke"
-                                                )
-                                            }
                                             .then(
                                                 Commands.argument("reason", StringArgumentType.greedyString())
                                                     .executes { ctx ->
-                                                        executeRevoke(
-                                                            ctx.source,
-                                                            StringArgumentType.getString(ctx, "object"),
-                                                            StringArgumentType.getString(ctx, "relation"),
-                                                            StringArgumentType.getString(ctx, "subject"),
-                                                            reason = StringArgumentType.getString(ctx, "reason")
-                                                        )
+                                                        val obj = StringArgumentType.getString(ctx, "object")
+                                                        val rel = StringArgumentType.getString(ctx, "relation")
+                                                        val sub = StringArgumentType.getString(ctx, "subject")
+                                                        val reason = StringArgumentType.getString(ctx, "reason")
+                                                        OpsConfirmRegistry.promptConfirmation(
+                                                            source = ctx.source,
+                                                            summary = "권한 회수: $obj#$rel @ $sub",
+                                                            reason = reason,
+                                                            authorize = ::hasPermAdmin
+                                                        ) { liveSrc ->
+                                                            executeRevoke(liveSrc, obj, rel, sub, reason.trim())
+                                                        }
                                                     }
                                             )
                                     )
@@ -172,6 +152,13 @@ object SuitCorePermCommand {
         }
     }
 
+    private fun resyncOnlineTargetCommands(source: CommandSourceStack, subject: AuthzSubject) {
+        if (subject.namespace != "user") return
+        val targetUuid = runCatching { UUID.fromString(subject.id) }.getOrNull() ?: return
+        val online = source.server.playerList.getPlayer(targetUuid) ?: return
+        source.server.commands.sendCommands(online)
+    }
+
     private fun executeGrant(
         source: CommandSourceStack,
         rawObject: String,
@@ -198,6 +185,7 @@ object SuitCorePermCommand {
                     reason
                 )
                 source.server.execute {
+                    resyncOnlineTargetCommands(source, subject)
                     source.sendSuccess(
                         {
                             Component.literal("[Authz] 부여 완료: $obj#$relation @ $subject (zookie=${zookie.seq})")
@@ -209,8 +197,9 @@ object SuitCorePermCommand {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error("Failed to grant Zanzibar tuple {}#{} @ {}", obj, relation, subject, ex)
                 source.server.execute {
-                    source.sendFailure(Component.literal("[Authz] 부여 실패: ${ex.message}"))
+                    source.sendFailure(Component.literal("[Authz] 권한 부여 중 오류가 발생했습니다."))
                 }
             }
         }
@@ -241,6 +230,7 @@ object SuitCorePermCommand {
                     reason
                 )
                 source.server.execute {
+                    resyncOnlineTargetCommands(source, subject)
                     source.sendSuccess(
                         {
                             Component.literal("[Authz] 회수 완료: $obj#$relation @ $subject (zookie=${zookie.seq})")
@@ -252,8 +242,9 @@ object SuitCorePermCommand {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error("Failed to revoke Zanzibar tuple {}#{} @ {}", obj, relation, subject, ex)
                 source.server.execute {
-                    source.sendFailure(Component.literal("[Authz] 회수 실패: ${ex.message}"))
+                    source.sendFailure(Component.literal("[Authz] 권한 회수 중 오류가 발생했습니다."))
                 }
             }
         }
