@@ -29,7 +29,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-020 | 전역 전 결정적 백엔드·CI 완결 전략(`M1~M5`) · MC `26.3` 버전 동결 · EULA SF 무장 일원화 · 전역 후 3단계 런칭 | Accepted | 본 문서 하단 |
 | ADR-021 | `:suit-core` 운영/거버넌스 Zanzibar SSOT + `ExternalRelationResolver` 위임(LuckPerms 대체) · `:suit-ops` 2트랙 운영/3계층 이벤트 스케줄러 · 캠페인 퀘스트/모선 국고 · 무의존 `:suit-discord` Outbox (`M5-3`) | Accepted & Implemented (`14 JARs`, `318/318`, `58/58 INV`) | 본 문서 하단 |
 | ADR-022 | GUI v2 & 무기고 로드아웃 재설계 — `:suit-core` `SuitInputGui`(표지판), 하이픽셀형 `BazaarMarketGui` v2, 통합 핫바 1~8(무장 0개 허용·동일 `MUZZLE` 중복 장착/쿨다운 공유), 27칸 소프트웨어 베이, `exosuit V5` 개인 청사진 18칸·종이·ID(`UUID`)·`SLB1:` | Accepted & Implemented (`14 JARs`, `335/335`, `30 migrations`) | 본 문서 하단 |
-| ADR-023 | 차기 4대 통합 스펙 — SF 총기 물리 v2(3상태 각도 관통·도탄·HE 신관·링크탄), 바닐라+ 생활형 SF 디자인 언어 & MC `26.3` `/posteffect` & 프로토스 대형 모선, 3계층 명령어(`/ops`/`/suitdev`), 모선 우선 공장 로직 & `Cargo`(DB) vs `Storage`(NBT 셜커 회수) · `Armory` 영구 워크스페이스 | Accepted (Design Baseline — 전투·명령·영구설비 분리 PR 구현, 디자인/공장/오리진은 후속) | 본 문서 하단 |
+| ADR-023 | 차기 4대 통합 스펙 — SF 총기 물리 v2(3상태 각도 관통·도탄·HE 신관·링크탄), 바닐라+ 생활형 SF 디자인 언어 & MC `26.3` `/posteffect` & 프로토스 대형 모선, 3계층 명령어(`/ops`/`/suitdev`), 모선 우선 공장 로직 & `Cargo`(DB) vs `Storage`(NBT 셜커 회수) · `Armory` 영구 워크스페이스 | Accepted & Partially Implemented (PR #28/#29/#30 머지 완료 — 디자인/공장/오리진은 후속) | 본 문서 하단 |
 
 ---
 
@@ -217,6 +217,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
   5. **무의존 `:suit-discord` + PostgreSQL Outbox & 메타게이밍 차단 (`INV-DSC-001`)**:
      - 외부 JDA 없이 **Java 25 표준 `java.net.http.HttpClient`(WebSocket/REST) + Jackson + PostgreSQL `discord_outbox`(`FOR UPDATE SKIP LOCKED`·레이트리밋 버킷)**으로 구현해 서버 틱 간섭 0과 무손실 전달을 보장한다.
      - OTP 1:1 계정 연동, Zanzibar 역할 자동 동기화, Discord Scheduled Events·뉴스/퀘스트/의회/연구 피드, `MC UUID + 최신 Zookie Zanzibar` 이중 검증 스태프 Slash 커맨드를 탑재하며, 인게임 일반 채팅·접속 레이더 미러링은 기본 비활성화(`discord.public_chat_bridge.enabled = false`)한다.
+- **구현 반영 (2026-12-07 `develop` @ `3400638`)**: PR #25(`db02d88`)로 구현 완료 — 결정 2의 `social V4`/`zone V3` 물리 백필은 이중 쓰기 방지를 위해 무잠금 `ExternalRelationResolver` 위임(`social V1~V3`, `zone V1~V2` 유지)으로 대체되었다.
 
 ---
 
@@ -234,7 +235,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 
 ## ADR-023: 차기 4대 통합 설계 기준선 — SF 총기 물리 v2 · 바닐라+ 생활형 SF 디자인 언어 · 3계층 명령어 · 모선 우선 공장 로직 & `Cargo`(DB) / `Storage`(NBT) 분리
 
-- **상태**: 채택 (Accepted — Design Baseline, `/grill-me` 37문항 전 분기 합의 `2026-12-06`; 리소스팩 에셋은 `ADR-020` 동결 유지, 신규 유저 비대칭 오리진/출신 선택은 별도 후속 설계)
+- **상태**: 채택 및 부분 구현 완료 (`Accepted & Partially Implemented` — PR #27 스펙 확정, **PR #28 전투 v2 · PR #29 설치형 NBT Storage/영구 Armory · PR #30 명령어 v2 머지 완료** @ `3400638`; `/grill-me` 37문항 전 분기 합의 `2026-12-06`; 디자인 언어 백엔드·`:suit-industry`·신규 유저 비대칭 오리진/출신 선택은 후속, 리소스팩 에셋은 `ADR-020` 동결 유지)
 - **배경**: `M5-3`(`ADR-021`)과 GUI v2(`ADR-022`, PR #26) 완료 이후 실플레이 확장을 위해 ① TaCZ 수학 기반 SF 총기 물리·장갑 관통·도탄·슈트 링크탄 구체화, ② 보편적 유저가 설명 없이 정착할 "익숙함·단순함" 디자인 언어·MC `26.3` `/posteffect`·프로토스 도시급 모선 공간 설계, ③ 개발자 중심으로 파편화된 명령어의 유저/운영자/개발자 3계층 정리, ④ 모선 단독 소유부터 시작하는 노-레드스톤 공장 로직과 `Cargo`/`Storage`/`Armory` 저장 경계를 일관되게 확정할 필요가 있었다.
 - **결정**:
   1. **SF 총기 물리 v2 ([gun_physics_v2_spec.md](../specs/gun_physics_v2_spec.md))**: 순수 바닐라 + Polymer · EULA SF 무장 유지. 보병 총기 + 슈트 탄도 포구(`RAYCAST_RAIL`/`RAYCAST_ROTARY`)를 `:suit-combat` 단일 파이프라인으로 통합(`ADR-022` `activeSlots[0..7]` · `lastMuzzleFireByPartId` 공유 쿨다운 승계, 특수 빔·음파·전술기는 `SuitWeaponController` 유지). 외부 탄도에 산탄 펠릿·서브틱 RPM·폭발 AoE·수중 급감속·`rho(y)` 진공 무항력·소이/DoT·도탄(`maxRicochets` 상한)·속도 상속을 추가하고, 블록(`AABB_FACE`)·슈트/터렛/Polymer 개체(`YAW_4_FACE` + 4방향 ERA) **3상태 각도 장갑 관통(`RICOCHET`/`BLUNT`/`PENETRATE`)**, 고폭탄 비관통 표면 기폭(`detonateOnBlunt`/`detonateOnRicochet`), 탄속 비율(`v/v_init`) 관통 연동, 스케일 보정 `eyeHeight ± 0.25*scale` 헤드샷, 아군 탄환 통과(IFF Passthrough), `FeedType`(`MAGAZINE`/`ROUND_BY_ROUND`/`BELT_FED_DIRECT` 슈트 무재장전 링크탄), 2단계 `feed/cooldown` 재장전(스왑 캔슬 방지), 차징·지연 냉각 과열·볼트액션·호환 탄종 교체, Q계열 키바인딩, `250ms` 홀드 타임아웃, 하이브리드 반동(유저 토글 시에도 서버 스프레이 동일)을 확정한다.

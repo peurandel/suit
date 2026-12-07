@@ -1,8 +1,11 @@
 # Implementation Plan: 단일 원장 Zanzibar 권한(`:suit-core`) · 운영/이벤트 스케줄러(`:suit-ops`) · 캠페인 퀘스트/국고 · 디스코드 모드(`:suit-discord`)
 
 - **관련 스펙**: [zanzibar_ops_events_discord_spec.md](../specs/zanzibar_ops_events_discord_spec.md) (`ADR-021`)
-- **브랜치**: `feature/zanzibar-ops-events-discord-spec` (스펙·계획 확정) → 구현 시 단계별 `feature/m5-3-*` 분기
+- **상태**: 구현 완료 — `Phase G1 ~ G5` PR #25 (`db02d88`) 머지 완료 (`develop` @ `3400638` 기준 동기화)
+- **브랜치**: `feature/zanzibar-ops-events-discord-spec` (스펙·계획 확정) → PR #25 `db02d88` 머지 완료
 - **작성일**: `2026-12-06`
+
+> **설계 조정 및 후속 유예 요약**: `social V4`/`zone V3` 물리 백필은 `ExternalRelationResolver` 무잠금 읽기 위임(`social V1~V3`, `zone V1~V2` 유지)으로 대체. 후속 유예: `OpsStaffTools` 엔티티/탭리스트 패킷 은신, `PrometheusMetricsExporter` TPS/틱 시간, `:suit-discord` Gateway v10 WebSocket/인바운드 웹훅·역할 자동 리스너, `/ops event`·`/ops ticket`·`/ops sanction revoke|list` CLI (`/suitcore perm`은 PR #30에서 `/ops perm`으로 이관됨).
 
 ---
 
@@ -31,7 +34,7 @@ Minecraft `26.3` 버전 동결(`ADR-020`) 상태에서 ① `:suit-core` 단일 �
 ### Phase G1 — `:suit-core` Zanzibar 운영/거버넌스/커맨드 SSOT 구축 및 `:suit-social`·`:suit-zone` `ExternalRelationResolver` 위임 통합 (✅ 완료)
 - [x] `core V2` 마이그레이션(`authz_changelog`, `authz_relation_tuples`, `authz_audit_log`) + `V2__rollback.sql` 작성.
 - [x] `ZanzibarNamespaceRegistry`(결정론적 Kotlin DSL · 부팅 시 순환 검증 fail-closed · `ExternalRelationResolver` SPI), `ZanzibarSnapshotCache`(무잠금 `AtomicReference` + `Zookie` 워터마크), `SuitAuthzApi`/`SuitAuthzEngine`(`check`, `checkAtLeast`, `explain`, `writeTuplesInTx`) 구현.
-- [x] `fabric-permissions-api-v0`(`0.7.2`) JiJ/브릿지 바인딩(`FabricPermissionsBridge`) 및 `SuitConfigCommand`/`SuitCorePermCommand` (`/suitcore perm`) 일원화.
+- [x] `fabric-permissions-api-v0`(`0.7.2`) JiJ/브릿지 바인딩(`FabricPermissionsBridge`) 및 `SuitConfigCommand`/`SuitCorePermCommand` (`/suitcore perm` — *PR #30에서 `/ops perm`으로 이관*) 일원화.
 - [x] `:suit-social`·`:suit-zone`은 기존 정규화 테이블 SSOT(FK/`ON DELETE CASCADE`/상태 머신)를 유지하고 `ExternalRelationResolver`로 무잠금 실시간 위임 조회만 연결해 이중 쓰기·고아 튜플·Split-Brain을 원천 차단(`EngineMicroBenchmarkTest` 100k 체크 포함 검증).
 
 ### Phase G2 — `:suit-ops` 독립 JAR 신설 (2트랙 사법 제재 · 4대 Stale 복구 · 서킷브레이커 · Prometheus) (✅ 완료)
@@ -60,20 +63,20 @@ Minecraft `26.3` 버전 동결(`ADR-020`) 상태에서 ① `:suit-core` 단일 �
 
 ---
 
-## 4. 검증 계획 (Definition of Done)
+## 4. 검증 계획 (Definition of Done — PR #25 `db02d88` 완료 기록 기준)
 
-- [ ] 전 모듈 단위 테스트 통과 (`./gradlew test --no-daemon`)
-- [ ] 전체 빌드·14개 독립 JAR 패키징·JiJ 검증 통과 (`./gradlew build assembleModules verifyCoreJarInJar verifyModuleJars --no-daemon`)
-- [ ] 격리 DB(`SUIT_TEST_DB_*`) 기반 동시성·마이그레이션 롤백 통합 테스트 전수 실행 (`skipped == 0` 강제)
-- [ ] Headless Server GameTest 통과 (`./gradlew :suit-integration-tests:runGameTest --no-daemon`)
-- [ ] `git diff --check` 통과 (공백·충돌 마커 0건)
+- [x] 전 모듈 단위 테스트 통과 (`./gradlew test --no-daemon` — PR #25 머지 기준 `JUnit 318/318`)
+- [x] 전체 빌드·14개 독립 JAR 패키징·JiJ 검증 통과 (`./gradlew build assembleModules verifyCoreJarInJar verifyModuleJars --no-daemon` — 14 JAR · 13 JiJ)
+- [x] 격리 DB(`SUIT_TEST_DB_*`) 기반 동시성·마이그레이션 롤백 통합 테스트 전수 실행 (`skipped == 0` 강제, PR #25 기준 14도메인 29-마이그레이션 UP/DOWN/RE-UP)
+- [x] Headless Server GameTest 통과 (`./gradlew :suit-integration-tests:runGameTest --no-daemon` — PR #25 기준 `14/14`)
+- [x] `git diff --check` 통과 (공백·충돌 마커 0건)
 
 ---
 
 ## 5. 작업 후 문서 동기화
 
-- [ ] `STRUCTURE.md` (14개 프로덕션 JAR 및 패키지 맵 반영)
-- [ ] `.agent/memory/context.md` (현재 구현·검증 수치 갱신)
-- [ ] `.agent/plans/roadmap.md` (`M5-3` 체크리스트 완료 반영)
-- [ ] `.agent/invariants.md` (`INV-AUTHZ-001~002`, `INV-OPS-001`, `INV-EVT-001`, `INV-DSC-001` `VERIFIED` 등록)
-- [ ] `.agent/memory/decisions.md` (`ADR-021` 상태 `Accepted & Implemented` 갱신)
+- [x] `STRUCTURE.md` (14개 프로덕션 JAR 및 패키지 맵 반영)
+- [x] `.agent/memory/context.md` (현재 구현·검증 수치 갱신)
+- [x] `.agent/plans/roadmap.md` (`M5-3` 체크리스트 완료 반영)
+- [x] `.agent/invariants.md` (`INV-AUTHZ-001~002`, `INV-OPS-001`, `INV-EVT-001`, `INV-DSC-001` `VERIFIED` 등록)
+- [x] `.agent/memory/decisions.md` (`ADR-021` 상태 `Accepted & Implemented` 및 `ExternalRelationResolver` 위임 반영)

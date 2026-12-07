@@ -1,19 +1,19 @@
 # Suit Production Operations & Disaster Recovery (DR) Runbook (`M5-1`, `AUD-02`, `AUD-03`, `AUD-38`)
 
-> 대상: Minecraft `26.3` Fabric (12개 독립 JAR, `SUIT_ENV=prod`) + PostgreSQL 16 (`WAL/PITR` 활성)
+> 대상: Minecraft `26.3` Fabric (14개 독립 JAR, `SUIT_ENV=prod`) + PostgreSQL 16 (`WAL/PITR` 활성)
 
 ## 1. 초기 기동
 
 ```bash
 ./gradlew assembleModules verifyModuleJars --no-daemon
-# 12개 독립 Suit JAR(build/distributions/modules/)는 COPY_MODS_SRC=/suit-modules로 자동 복사되며,
+# 14개 독립 Suit JAR(build/distributions/modules/)는 COPY_MODS_SRC=/suit-modules로 자동 복사되며,
 # 런타임 선행 모드(fabric-api, fabric-language-kotlin)는 MODRINTH_PROJECTS 환경변수로 자동 설치된다 (AUD-02).
 export SUIT_DB_PASSWORD="<strong-password>"
 export RCON_PASSWORD="<strong-rcon-password>"
 docker compose -f ops/docker-compose.prod.yml up -d
 ```
 
-- `SUIT_ENV=prod`에서는 DB 연결·12개 모듈별 Flyway 마이그레이션·fail-closed 모듈 6종(`:suit-core`, `:suit-social`, `:suit-zone`, `:suit-combat`, `:suit-research`, `:suit-guild-ships`) 프리로드가 `SERVER_STARTING` 단계에서 완료되기 전까지 플레이어 접속이 차단된다 (`INV-MOD-003`).
+- `SUIT_ENV=prod`에서는 DB 연결·14개 모듈별 Flyway 마이그레이션(31+31 SQL)·fail-closed 모듈 7종(`:suit-core`, `:suit-social`, `:suit-zone`, `:suit-combat`, `:suit-research`, `:suit-ops`, `:suit-guild-ships`) 프리로드가 `SERVER_STARTING` 단계에서 완료되기 전까지 플레이어 접속이 차단된다 (`INV-MOD-003`).
 - `ONLINE_MODE=TRUE`를 반드시 유지한다 (`INV-IDN-001`).
 - `postgres` 컨테이너는 `postgres:16-alpine`(UID/GID `70:70`)으로 실행되며, 기동 entrypoint가 `pg_wal_archive` 볼륨 소유권을 `70:70`(`0700`)으로 정렬한 뒤 `docker-entrypoint.sh`를 실행한다. `archive_command`는 `test ! -f` 없이 원자적 `.tmp` + `mv -f`를 사용하여 크래시 후 재시도 시에도 WAL 아카이빙이 영구 정지되지 않는다.
 - cron 또는 새 SSH 세션에서 `backup-dual-store.sh`·`docker compose`를 실행할 경우 `ops/.env`(`chmod 600`)에 `SUIT_DB_PASSWORD`, `RCON_PASSWORD`를 보관하거나 셸에 export해야 한다.
@@ -61,5 +61,5 @@ bash ops/scripts/backup-dual-store.sh
 ## 4. 복구 직후 필수 정합성 점검 (`INV-CNC-005`)
 
 - 크래시/복구 경계에서 `DELIVERING` 상태로 남은 행(`bazaar_settlements`, `suits`, `armory_deliveries`, `storage_deliveries`)은 **절대 자동 재지급하지 않는다**.
-- 기동 후 관리자가 `/bazaar admin stale`, `/suit admin stale` 및 `StaleDeliveryMonitor` 로그/외부 웹훅(`StaleDeliveryAlertSink`)을 확인하여 플레이어 실제 인벤토리 보유 여부를 대조한 뒤 수동 확정(`DELIVERED`) 또는 복구(`AVAILABLE`) 처리한다.
+- 기동 후 관리자가 `/ops stale` (`list` / `resolve`, 4대 도메인 통합 — 구 `/bazaar admin stale`·`/suit admin stale`은 PR #30에서 통합 제거) 및 `StaleDeliveryMonitor` 로그/외부 웹훅(`StaleDeliveryAlertSink`)을 확인하여 플레이어 실제 인벤토리 보유 여부를 대조한 뒤 수동 확정(`DELIVERED`) 또는 복구(`AVAILABLE`) 처리한다.
 - 마이그레이션 롤백이 필요한 경우 반드시 해당 모듈의 `src/main/resources/db/rollback/<domain>/V*__rollback*.sql` 계획을 먼저 검토하고 역순 실행한다 (`INV-MOD-002`).

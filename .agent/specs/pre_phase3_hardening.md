@@ -4,6 +4,9 @@
 - **작성일**: 2026-11-27
 - **관련 로드맵 Phase**: Pre-Phase 3 Hardening (`feature/pre-phase3-hardening`)
 
+> [!NOTE] 구현 기준선 안내 (`develop` @ `3400638`)
+> 본 문서는 Pre-Phase 3 하드닝 역사적 스펙 원문입니다. 현재 코드베이스(`ADR-017`, 14모듈 DAG)에서는 `Suit.kt`(`Suit.ioScope`) → `SuitCoreRuntime`(`SuitCoreRuntime.ioScope`), `PlayerJoinListener` → `CorePlayerJoinListener`, 단일 Flyway `V1~V3` → 독립 14도메인 Flyway(31 마이그레이션 + 31 롤백)로 이관되었으며, 전체 불변조건 추적은 `.agent/invariants.md`를 참조합니다.
+
 ## 1. 목적 및 범위 (Scope)
 - 초기 감사(`2026-09-06-bazaar-rules-vs-code.md`)에 남아 있던 **`A-05` (운영 DB 기본 URL/User 폴백 방지 및 비밀정보 마스킹 로그)** 를 해결한다.
 - `.agent/invariants.md`에서 정적 확인(`PARTIAL`) 상태였던 **`INV-THR-002`(서버 스레드 전용 상태 변경)** 와 **`INV-THR-003`(비동기 지급 시 동일 플레이어 세션 재검증)**, 그리고 **`INV-THR-001`(서버 스레드 DB I/O 차단)** 에 대해 런타임 가드(`ServerSessionGuard`)와 자동화 단위/PostgreSQL 통합 테스트를 구축해 23/23 `INV-*`를 모두 `VERIFIED`로 전환한다.

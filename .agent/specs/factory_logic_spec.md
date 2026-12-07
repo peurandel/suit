@@ -1,10 +1,10 @@
 # Suit 공장 · 산업 로직 설계서 (`:suit-industry`, 세션 초안 v1.0)
 
-> **상태**: Approved (`ADR-023` Design Baseline — `2026-12-06`, 기준 커밋 `develop` PR #26 `ADR-022` 머지 완료)
+> **상태**: **`[설계 확정]`** (`ADR-023` Design Baseline — `2026-12-06`; `:suit-industry` 미구현, 단 §2 월드 설치형 `Storage`는 **PR #29 @ `10049c3` 선구현 완료** · 동기화 기준 `develop` @ `3400638`)
 > **적용 원칙**: `/ponytail` (`full`) · `ADR-017` · `ADR-018` · `ADR-020` · `20 TPS` 노-레드스톤 지연 연산
 > **모듈 위치 (예정 Feature JAR)**: `:suit-industry` (`depends: suit-core, suit-zone` · `suggests: suit-vessel-core, suit-mothership, suit-guild-ships, suit-storage, suit-economy, suit-research, suit-news-quest` · 독립 Flyway `flyway_history_industry`)
-> **연계 문서**: [gun_physics_spec.md](gun_physics_v2_spec.md) · [design_language_spec.md](design_language_spec.md) · [command_system_spec.md](command_system_v2_spec.md)
-> **마지막 대기 주제** *(미착수)*: 신규 유저 오리진(비대칭 출신 선택) & 첫 5분 온보딩
+> **연계 문서**: [gun_physics_v2_spec.md](gun_physics_v2_spec.md) · [design_language_spec.md](design_language_spec.md) · [command_system_v2_spec.md](command_system_v2_spec.md)
+> **진행 현황 (`develop` @ `3400638`)**: `ADR-023` 4대 스펙 확정 완료 및 PR #28(`:suit-combat` v2)·PR #29(NBT `Storage` & 영구 `Armory`)·PR #30(명령어 v2) 머지 완료. 별도 대기 주제: 신규 유저 오리진(비대칭 출신 선택) & 첫 5분 온보딩
 
 ---
 
@@ -25,12 +25,13 @@
 
 ## 2. 용어 및 저장 백엔드 이원화 (`Cargo` vs `Storage`)
 
-> `[5/8]`에서 확정된 저장소 명칭/백엔드 분리 원칙입니다. ([command_system_spec.md](command_system_v2_spec.md)에도 동기화됨)
+> `[5/8]`에서 확정된 저장소 명칭/백엔드 분리 원칙입니다. ([command_system_v2_spec.md](command_system_v2_spec.md)에도 동기화됨)
+> **`[구현 현황 — PR #29 @ 10049c3]`**: 아래 월드 설치형 **`Storage`**는 `:suit-storage`에 `suit:nbt_storage`(`NbtStorageBlock`, `ShulkerBoxNestingGuardMixin` 포함)로 **선구현 완료**되었습니다. `:suit-industry` 공장 설비·가상 링크 연동은 여전히 **`[설계 확정]`** 상태입니다.
 
 | 명칭 | 설치·사용 위치 | 저장 백엔드 | 약탈 / 제재 | 공장 가상 링크 연동 |
 |---|---|---|---|---|
 | **`Cargo` (카고)** | **모선 전용** (개인 금고 `MOTHERSHIP_PERSONAL` + 모선 공장·바자 화물고) | **PostgreSQL SSOT** (`storage_containers`, `storage_entries`, `storage_deliveries` 3단계 인출 `INV-STR-001`) | 타 유저 약탈 **영구 불가** · 모선 범죄 제재(`WITHDRAW_ONLY`/동결/몰수) 적용 | 청크 언로드와 무관하게 `ioScope` 배치 워커가 DB에서 직접 원자 이송 |
-| **`Storage` (스토리지)** | **월드 어디서든** 유저/길드가 설치하는 Polymer 보관 장치 (함선·행성·야생) | **월드 NBT** (BlockEntity / 개체 NBT + 회수 시 `CUSTOM_DATA["suit_storage"]`, **`INV-STR-003` 깊이 1 & 64 KiB 가드**) | 야생 및 `BREACHED` 구역에서 약탈 가능 · **파괴 시 셜커식 회수**(`CUSTOM_DATA["suit_storage"]` 내장) · 평시 보호구역 권한 검사 | **청크 로드 강제 금지**: 청크 로드 시/GUI 오픈 시 서버 스레드(`INV-THR-002`)에서 설비 버퍼 ↔ NBT 일괄 반영 |
+| **`Storage` (스토리지)** *(PR #29 구현 완료)* | **월드 어디서든** 유저/길드가 설치하는 Polymer 보관 장치 (`suit:nbt_storage` · 함선·행성·야생) | **월드 NBT** (`NbtStorageBlock` BlockEntity + 회수 시 `CUSTOM_DATA["suit_storage"]`, **`INV-STR-003` 깊이 1 & 64 KiB + `ShulkerBoxNestingGuardMixin` 가드**) | 야생 및 `BREACHED` 구역에서 약탈 가능 · **파괴 시 셜커식 회수**(`CUSTOM_DATA["suit_storage"]` 내장) · 평시 보호구역 권한 검사 | **청크 로드 강제 금지**: 청크 로드 시/GUI 오픈 시 서버 스레드(`INV-THR-002`)에서 설비 버퍼 ↔ NBT 일괄 반영 *(미구현)* |
 
 - **DB↔NBT 경계 안전 규칙**: 향후 유저 공장의 DB 버퍼와 월드 NBT `Storage` 간 이송 시, 서버 스레드에서 `BlockEntity.setChanged()`와 1회성 멱등 토큰을 결합하고, `ops/scripts/backup-dual-store.sh`의 이중 저장소 시점 동기화 계약을 준수합니다.
 

@@ -1,7 +1,7 @@
 # Platform Foundation Plan — 통합 사회·보호구역·SF 탄도 전투 멀티모듈 플랫폼 설계서
 
-> 작성일: `2026-12-01` (개정 `2026-12-05` — `Phase 3M` 8모듈 독립 JAR 완료 + `ADR-020` EULA 준수 비현실적 SF 무장 일원화 및 전역 전/후 어댑터 경계 반영) | 상태: **Stage 0~2 + Phase 3M + PR #15 완료 · Stage 3 (`:suit-combat`) M3 착수 대기**
-> 선행 문서: [decisions.md](../memory/decisions.md) (`ADR-010 ~ ADR-020`), [suit_and_weapon_design_v1.1.md](../specs/suit_and_weapon_design_v1.1.md), [masterplan_v3.md](../specs/masterplan_v3.md)
+> 작성일: `2026-12-01` (개정 `2026-12-07` — `develop` @ `3400638` / PR #30 동기화: **14개 프로덕션 독립 JAR · 31+31 SQL · 29종 Mixin · `60/60 INV-* VERIFIED`**, `ADR-010 ~ ADR-023` 반영) | 상태: **Stage 0~3 · Phase 3M · M1~M5-3 · PR #26~#30 `[구현 완료]` · Stage 4 리소스팩/HUD 및 Phase 4 4모듈 `[향후 계획]`**
+> 선행 문서: [decisions.md](../memory/decisions.md) (`ADR-010 ~ ADR-023`), [suit_and_weapon_design_v1.1.md](../specs/suit_and_weapon_design_v1.1.md), [masterplan_v3.md](../specs/masterplan_v3.md)
 
 ---
 
@@ -12,21 +12,36 @@
 1. 모선 안전구역(`C-2`, `H-10` 일부)은 단발성 반경 검사가 아니라 **모선·길드 함선·임대 객실·개인정·행성 길드 거점(`ADR-015`)을 모두 아우르는 통합 보호구역 엔진**으로 설계해야 한다.
 2. 슈트 포구 무장·독립 보병 SF 무장·포탑·함선 무장은 각자 레이캐스트를 중복 구현하지 않고 **TaCZ 탄도 물리·상태 머신 이론에서 영감을 얻은 단일 서버사이드 SF 전투·탄도 서비스(`:suit-combat`, EULA 준수 비현실적 SF 무장 전용 — `ADR-020`)**로 통합해야 한다.
 3. 보호구역 출입/임대 권한과 전투 오사(IFF) 판정 모두 **친구·파티·길드·외교를 관장하는 단일 사회적 관계(Social Graph) 서비스**를 SSOT로 참조해야 한다.
-4. `디자인 언어(core-design)`는 `:suit-core` `SuitGuiApi`/`SuitTelemetryApi`로 통합하고, 실제 3D 리소스팩·HUD 아트는 전역 후 1단계 CBT 시점에 착수한다(`ADR-017`, `ADR-020`).
+4. 초기 `core-design` 구상은 `:suit-core` `SuitGuiApi`/`SuitTelemetryApi`로 통합되었고, 실제 3D 리소스팩·HUD 아트는 전역 후 1단계 CBT 시점에 착수한다(`ADR-017`, `ADR-020`).
 
 ---
 
-## 2. 아키텍처 및 Gradle 멀티모듈 경계 (Stage 0 — ✅ 구현 완료)
+## 2. 아키텍처 및 3계층 독립 JAR 멀티모듈 경계 (Stage 0 → 14 프로덕션 JAR — `[구현 완료]`)
 
-단일 저장소 내에서 **Gradle 멀티모듈**로 컴파일 타임 의존성 경계를 강제한다. (단일 빌드·통합 Flyway/PostgreSQL 테스트 하네스·Fabric 서버 JAR 패키징 유지 + 모듈별 재사용성 확보)
+단일 저장소 내에서 **3계층 독립 Fabric JAR (Core 1 + Service 11 + Feature 2 = 14개 프로덕션 JAR + 테스트 전용 `:suit-integration-tests`, Phase 4 예정 4종 포함 시 최종 18 JAR)**로 컴파일·패키징 타임 의존성 경계를 강제한다(`verifyModuleJars`, `0 split packages`). *(초기 Stage 0의 5모듈명 `core-design`/`social`/`zone-protection`/`combat-ballistics`/`suit-game`은 `Phase 3M`(`ADR-017`) 이후 아래 실제 모듈명으로 분화·승격되었다.)*
 
 ```mermaid
 flowchart TD
-    Core["core-design (후속 확장 / 공통 테마·텔레메트리·세션 유틸)"]
-    Social["social (친구 · 파티 · 길드 RBAC · 외교 · IFF)"]
-    Zone["zone-protection (계층형 3D 구역 · 함선 상태 · 임대/승선권 ACL · 경계 방어)"]
-    Combat["combat-ballistics (TaCZ 가상 탄도 · 장전/탄약/부착물 · 반동/ADS · i-frame/핑보정)"]
-    Suit["suit-game (바자 경제 · 외골격 슈트 · 무기고 · 함선 · 행성 · AI)"]
+    Core[":suit-core (Core · 7대 API · Zanzibar · JiJ 13 · 1 Mixin)"]
+
+    subgraph Service["Service Tier (11 Standalone JARs)"]
+        Social[":suit-social (소셜 · 길드 RBAC · 외교 · IFF)"]
+        Zone[":suit-zone (3D 구역 · 플라즈마 실드 · 임대 ACL · 20 Mixins)"]
+        Combat[":suit-combat (SF 가상 탄도 v2 · 경사장갑/ERA · 2 Mixins)"]
+        Economy[":suit-economy (바자 · 지연 보관료 · 마켓메이커)"]
+        Storage[":suit-storage (DB Cargo · NBT Storage · 1 Mixin)"]
+        Vessel[":suit-vessel-core (공통 함선 · 연료 · 워프 파동)"]
+        Mothership[":suit-mothership (모선 허브 · 의회 · 국고 · 조선소)"]
+        Research[":suit-research (전역 연구 · ResearchGate SPI)"]
+        NewsQuest[":suit-news-quest (선에스크로 퀘스트 · 3대 캠페인)"]
+        Ops[":suit-ops (운영 제어면 · 서킷브레이커 · 이벤트 스케줄러)"]
+        Discord[":suit-discord (무의존 Outbox · OTP · Zookie)"]
+    end
+
+    subgraph Feature["Feature Tier (2 Standalone JARs)"]
+        Exosuit[":suit-exosuit (외골격 슈트 · 영구 무기고 · 나노 · 5 Mixins)"]
+        GuildShips[":suit-guild-ships (길드 함선 · 상호 결투 · ZoneDuelVerifier)"]
+    end
 
     Social --> Core
     Zone --> Social
@@ -34,20 +49,38 @@ flowchart TD
     Combat --> Social
     Combat --> Zone
     Combat --> Core
-    Suit --> Combat
-    Suit --> Zone
-    Suit --> Social
-    Suit --> Core
+    Economy --> Core
+    Storage --> Core
+    NewsQuest --> Core
+    Ops --> Core
+    Discord --> Core
+    Vessel --> Zone
+    Vessel --> Core
+    Mothership --> Vessel
+    Mothership --> Zone
+    Mothership --> Core
+    Research --> Mothership
+    Research --> Core
+    Exosuit --> Combat
+    Exosuit --> Zone
+    Exosuit --> Social
+    Exosuit --> Core
+    GuildShips --> Vessel
+    GuildShips --> Zone
+    GuildShips --> Social
+    GuildShips --> Core
 ```
 
+*(Phase 4 `[향후 계획]` 4모듈: `:suit-industry`, `:suit-construction`, `:suit-robotics`, `:suit-planets` → 최종 18 프로덕션 JAR)*
+
 ### 모듈 경계 원칙
-- **단방향 DAG 엄수**: `social`은 `zone-protection`이나 `combat-ballistics`를 모른다. `zone-protection`은 `social`의 IFF/멤버십 인터페이스만 조회한다. `combat-ballistics`는 `social`(IFF)과 `zone-protection`(PvP/경계/엄폐물 파괴 정책)을 조회하되, `suit-game`의 구체 구현(슈트 NBT·바자)에 역의존하지 않고 포트 인터페이스로 결합한다.
-- **DB/스레드 불변조건 계승**: 모든 신규 모듈은 `INV-THR-001 ~ 003` (서버 스레드 DB I/O 금지, 게임 상태는 서버 스레드에서만 변경, 세션 재검증)과 PostgreSQL SSOT + Flyway 마이그레이션(롤백 SQL 포함)을 동일하게 준수한다.
+- **단방향 DAG 엄수**: `:suit-social`은 `:suit-zone`이나 `:suit-combat`을 모른다. `:suit-zone`은 `:suit-social`의 IFF/멤버십 인터페이스만 조회한다. `:suit-combat`은 `:suit-social`(IFF)과 `:suit-zone`(PvP/경계/엄폐물 파괴 정책)을 조회하되, `:suit-exosuit`의 구체 구현(슈트 NBT)에 역의존하지 않고 포트 인터페이스로 결합한다. `:suit-economy`·`:suit-storage`·`:suit-news-quest`·`:suit-ops`·`:suit-discord`는 `:suit-exosuit`과 컴파일·런타임 의존성 0건을 유지한다(`INV-MOD-001`).
+- **DB/스레드 불변조건 계승**: 모든 모듈은 `INV-THR-001 ~ 003` (서버 스레드 DB I/O 금지, 게임 상태는 서버 스레드에서만 변경, 세션 재검증)과 PostgreSQL SSOT + 모듈별 독립 Flyway 마이그레이션(14도메인 31 마이그레이션 + 31 롤백 SQL)을 동일하게 준수한다.
 - **Hot-path O(1) 메모리 캐시**: 틱당 수십~수백 회 호출되는 IFF 판정과 구역 조회는 PostgreSQL을 직접 치지 않고, DB 트랜잭션 커밋 후 원자적 스냅샷/인덱스로 동기화되는 무잠금 메모리 캐시에서 O(1)로 응답한다.
 
 ---
 
-## 3. Stage 1 — `social`: 통합 사회적 관계 및 IFF 서비스 (✅ 구현 완료 — PR #2/#3 + PR #10 하드닝, `V7`/`V7_1`/`V8_2`, `INV-SOC-001 ~ 002 VERIFIED`)
+## 3. Stage 1 — `:suit-social` (구 `social`): 통합 사회적 관계 및 IFF 서비스 (`[구현 완료]` — `social V1~V3`, PR #2/#3 + PR #10 하드닝, `INV-SOC-001 ~ 002 VERIFIED`)
 
 ### 3.1. 4계층 관계 모델
 > `ADR-015`: 길드 RBAC·외교·용병 계약은 이 Stage가 단독 소유한다(구 `Phase 3B` 범위에서 이관). 길드 공동 금고·함선 인스턴스는 `Phase 3B`에 남는다.
@@ -68,18 +101,18 @@ flowchart TD
 4. **친구 (`FRIEND`) — 소셜 편의 전용**: 전투 IFF 우회나 보호구역 자동 통과 권한을 **절대 부여하지 않는다.** (보호구역 접근이 필요하면 구역 ACL에 명시적으로 등록)
 5. **적대/전쟁 (`HOSTILE` / `WAR`) 및 중립 (`NEUTRAL`)**: 기본 교전 가능.
 
-### 3.3. 예정 DB 마이그레이션 및 불변조건
-- `social_friends`, `social_blocks`, `guilds`, `guild_roles`, `guild_members`, `guild_diplomacy`, `guild_mercenary_contracts`, `guild_diplomacy_proposals`(`V7_1`), `guild_invitations`(`V8_2`) (Flyway 마이그레이션 + 롤백 SQL).
+### 3.3. DB 마이그레이션 및 불변조건
+- `social_friends`, `social_blocks`, `guilds`, `guild_roles`, `guild_members`, `guild_diplomacy`, `guild_mercenary_contracts`, `guild_diplomacy_proposals`(`V7_1`), `guild_invitations`(`V8_2`) — 독립 Flyway `social V1~V3` + 롤백 SQL.
 - **`INV-SOC-001`**: 1인 1길드 소속, 길드장 위임/해산 시 `FOR UPDATE` 원자성 보장(고아 길드 방지).
 - **`INV-SOC-002`**: IFF 조회는 서버 스레드에서 DB I/O 없이 O(1) 스냅샷 캐시로 결정론적 반환.
 
 ---
 
-## 4. Stage 2 — `zone-protection`: 통합 계층형 3D 보호구역 및 함선 보호 엔진 (✅ 구현 완료 — PR #4 `28b399a` + PR #10 `6ac7db7` 하드닝)
+## 4. Stage 2 — `:suit-zone` (구 `zone-protection`): 통합 계층형 3D 보호구역 및 함선 보호 엔진 (`[구현 완료]` — `zone V1~V2`, PR #4 + PR #10 하드닝)
 
 > 이 단계 구현 완료 시 글리치 감사의 보류 항목 **`C-2` (모선 안전구역 전면 보호)** 및 **`H-10` 안전구역 경계 캠핑·NPC 보호**를 완전히 종결하고 기존 `MothershipSafezone`을 이 엔진으로 대체한다.
 >
-> **구현 결과 (`ADR-016` + PR #10 하드닝)**: 아래 4.1~4.4는 최초 설계 기록이며, 실제 구현은 이를 확장했다 — 형상 `CYLINDER_Y` 추가(4종), 구역 타입 6종(`DIMENSION`/`MOTHERSHIP`/`ADMIN_PUBLIC`/`GUILD_SHIP`/`GUILD_OUTPOST`/`GUILD_SUBZONE`), 상태 머신에 **`SHIELD_ENGAGED`(프로토스 플라즈마 방어막)** 추가(5상태), `V8_3` `shield_epoch` CAS·자원 소모형 실드 배터리(`users FOR NO KEY UPDATE`)·30초 과부하 락아웃·25% 재가동, `ZoneDuelVerifier`/`GuildDisbandGuard` SPI, 선체 보존형 약탈, 검문소, `ACTIVE`/`EVICTION_GRACE` 배타 임대 최우선 보호 및 정밀 `WITHDRAW_ONLY` 임대(`INV-ZONE-005`), **19종 구역 경계 방어 Mixin**(Stage 2 초기 11종 + PR #10 8종 추가, 전체 24종 Mixin). `MothershipSafezone`은 DB `MOTHERSHIP` 구역 부재 시 가상 `CYLINDER_Y` 구역으로 투영되는 하위 호환 브릿지로 유지된다. 상세 구현 계획·추적표는 [phase3p_stage2_zone_protection_plan.md](../history/plans/phase3p_stage2_zone_protection_plan.md) 및 [audit_hardening_52_plan.md](../history/plans/audit_hardening_52_plan.md), 검증 이력은 [phases.md](../history/phases.md)를 따른다.
+> **구현 결과 (`ADR-016` + PR #10 하드닝 + `develop` @ `3400638`)**: 아래 4.1~4.4는 최초 설계 기록이며, 실제 구현은 이를 확장했다 — 형상 `CYLINDER_Y` 추가(4종), 구역 타입 6종(`DIMENSION`/`MOTHERSHIP`/`ADMIN_PUBLIC`/`GUILD_SHIP`/`GUILD_OUTPOST`/`GUILD_SUBZONE`), 상태 머신에 **`SHIELD_ENGAGED`(프로토스 플라즈마 방어막)** 추가(5상태), `shield_epoch` CAS·자원 소모형 실드 배터리(`users FOR NO KEY UPDATE`)·30초 과부하 락아웃·25% 재가동, `ZoneDuelVerifier`/`GuildDisbandGuard` SPI, 선체 보존형 약탈, 검문소, `ACTIVE`/`EVICTION_GRACE` 배타 임대 최우선 보호 및 정밀 `WITHDRAW_ONLY` 임대(`INV-ZONE-005`), **20종 구역 경계 방어 Mixin**(전체 29종 Mixin: `core` 1 · `zone` 20 · `combat` 2 · `storage` 1 · `exosuit` 5). `MothershipSafezone`은 DB `MOTHERSHIP` 구역 부재 시 가상 `CYLINDER_Y` 구역으로 투영되는 하위 호환 브릿지로 유지된다. 상세 구현 계획·추적표는 [phase3p_stage2_zone_protection_plan.md](../history/plans/phase3p_stage2_zone_protection_plan.md) 및 [audit_hardening_52_plan.md](../history/plans/audit_hardening_52_plan.md), 검증 이력은 [phases.md](../history/phases.md)를 따른다.
 
 ### 4.1. 공간 모델 및 계층 구조
 - **지원 형상**:
@@ -135,15 +168,15 @@ flowchart TD
 
 ---
 
-## 5. Stage 3 — `:suit-combat` (`M3`): EULA 준수 통합 서버사이드 SF 탄도 전투 서비스 (`ADR-014`, `ADR-017`, `ADR-020`)
+## 5. Stage 3 — `:suit-combat` (`M3` + `PR #28` `[구현 완료]`): EULA 준수 통합 서버사이드 SF 탄도 전투 서비스 (`ADR-014`, `ADR-017`, `ADR-020`, `ADR-023`)
 
 > **클라이언트 원칙**: 순수 바닐라 클라이언트 + Polymer + 서버 리소스팩(`ADR-012` 유지).
 > **EULA 무장 컴플라이언스 (`ADR-020`)**: 상업적 후원(`suit-research`) 환경에서 Mojang EULA의 현실 총기·화기 제재 리스크를 원천 차단하기 위해, **모든 원거리 무장·탄약·역할군·명칭·모델은 비현실적 SF 에너지·레일·플라즈마·음향·나노 컨셉으로 고정**한다(현실 구경·화기 명칭 사용 금지). 탄도 물리·장전 상태 머신 수학 구조는 TaCZ 탄도 모델에서 영감을 얻되 테마·아이템 정체성은 철저히 SF 전용으로 유지한다.
-> **전역 전/후 경계 (`ADR-020`)**: `M3`에서는 순수 탄도 시뮬레이터·상태 머신·`CombatResolutionPipeline`·`combat V1`·SF 무장 데이터·최소 어댑터를 100% CI 완결 검증하고, 바닐라 프로토콜 제약이 큰 **좌클릭 ADS·패킷 반동·150ms 핑 보정 미세 손맛 튜닝은 얇은 어댑터 뒤로 분리해 전역 후 CBT에서 확정**한다.
+> **전역 전/후 경계 (`ADR-020`)**: `M3` 순수 탄도 시뮬레이터·상태 머신·`CombatResolutionPipeline`·`combat V1`·SF 무장 데이터와 **`PR #28` 전투 v2(`combat V2`, 3상태 경사장갑·도탄·4방향 ERA·HE/APHE·서브틱 RPM·`CombatWorldRuntime`·`SfCombatItems`·`CombatBallisticIframeMixin`·`CombatWeaponInputMixin` 2종 Mixin)**는 `[구현 완료]` 상태이며, 바닐라 프로토콜 기반 **실네트워크 미세 손맛 튜닝은 `CombatFeelAdapter` 뒤로 분리해 전역 후 CBT에서 확정(`[향후 계획]`)**한다.
 > **통합 대상**: 외골격 슈트 포구 무장 · 독립 보병 SF 무장 · 설치형 포탑 · 함선 무장 전부를 단일 탄도·피해 파이프라인으로 통합한다.
 
-### 5.0. 착수 기준선 및 Stage 1/2 연동 계약 (`2026-12-05` 최신화)
-- **현재 모듈 상태**: `:suit-combat`은 독립 Fabric Service JAR 골격(`CombatModuleBootstrap`, `CombatBallisticsModule`)과 스모크 테스트만 존재한다. 스키마는 모듈별 독립 Flyway **`combat V1`** (`suit-combat/src/main/resources/db/migration/combat/V1__*.sql`, 전용 히스토리 `flyway_history_combat` + 롤백 SQL `db/rollback/combat/V1__rollback.sql`, `ADR-017`)으로 신설한다.
+### 5.0. 구현 기준선 및 Stage 1/2 연동 계약 (`develop` @ `3400638` 최신화)
+- **현재 모듈 상태 `[구현 완료]`**: `:suit-combat`은 독립 Fabric Service JAR(`failClosed = true`, `combat V1~V2` + 롤백 SQL `flyway_history_combat`, 2종 Mixin, `INV-CMB-001 ~ 007 VERIFIED`)로 구현 완료되었다. *(아래 항목은 Stage 3 착수 시 확정된 이관·연동 계약 기록이다.)*
 - **이관 대상 기존 코드 (`:suit-exosuit`)**:
   - `SuitWeaponController` — 포구 무장 스윕 AABB 판정, `SocialIffResolver` 아군 오사 차단(`C-10`), `ZoneRuntime` 사격자/대상자 검사, `SHIELD_ENGAGED` 비대칭 벙커 판정, `CORROSIVE_AOE` LoS+샷당 실드 1회 중복 제거(`H-07`) 및 `ZoneShieldDamageKind.SUIT_WEAPON` 실드 흡수 호출.
   - `SuitDefenseMitigation` — `applyBallisticMitigation`/`applyExplosionMitigation`/`computeRecoilVelocityScale`(슈트 장갑 경감·반동 저감). 5.1 `armor_ignore` 단일 공식으로 흡수·통합한다.
@@ -203,28 +236,39 @@ flowchart TD
   6. `LivingEntity` 피해 적용 (탄도체 i-frame 우회) + 전투 태그(10초) 갱신
   7. 히트마커/헤드샷/방호파괴/킬피드 사운드·파티클·HUD 피드백 송출
 
-### 5.4. 예정 불변조건
+### 5.4. 도메인 불변조건 (`INV-CMB-001 ~ 007 VERIFIED` `[구현 완료]`)
 - **`INV-CMB-001`**: 모든 탄도/무장 피해는 `CombatResolutionPipeline`을 경유하여 `:suit-social` IFF와 `:suit-zone` 경계 규칙을 단 1회도 우회할 수 없다.
 - **`INV-CMB-002`**: 탄도체 i-frame 우회는 `:suit-combat` 탄도 피해에만 한정되며 바닐라 근접/환경 피해 무적시간을 침해하지 않는다.
 - **`INV-CMB-003`**: 핑 보정 리와인드는 최대 `150ms` 상한 및 현재 월드 블록 차폐 검증을 강제한다.
 - **`INV-CMB-004`**: 무장 재장전·탄약 차감은 서버 스레드에서 원자적으로 처리되며, 스왑/중단 시 탄약 복제·증발이 발생하지 않는다.
 - **`INV-CMB-005`** (`ADR-016` 연동): `SHIELD_ENGAGED` 구역 경계를 통과하려는 적대 탄도는 실드 HP가 0보다 큰 동안 반드시 실드에 흡수되며(탄종별 `ZoneShieldDamageKind` 배율 1회 적용), 내부 피격자에게 피해가 전달되지 않는다. 엄폐물 관통에 의한 블록 변형은 `:suit-zone` 블록 정책을 우회하지 않는다.
 
-> `M3` 착수 시 위 `INV-CMB-*`를 [invariants.md](../invariants.md)에 `MISSING`으로 등록한 뒤 구현·테스트에 따라 `VERIFIED`로 승격한다. SF 탄약 아이템 바자 상장(5.2)은 `Users.balance`/`BazaarOrders`를 변경하지 않는 기존 아이템 상장 경로를 재사용하되, 경제 테이블 변경이 생기면 필수 동시성 테스트 트리거를 적용한다.
+> `INV-CMB-001 ~ 005` 및 PR #28(`combat V2`)에서 추가된 `INV-CMB-006 ~ 007`까지 총 7개 전투 불변조건 모두 [invariants.md](../invariants.md)에 `VERIFIED`로 등록 완료되었다(전체 **`60/60 INV-* VERIFIED`**).
 
 ---
 
-## 6. Stage 4 (전역 전 데이터 계약만 유지 → 전역 후 1단계 CBT 착수, `ADR-017`/`ADR-020`) — 디자인 언어 및 텔레메트리 UX 시스템
+## 6. Stage 4 (전역 전 데이터 계약만 유지 → 전역 후 1단계 CBT 착수, `ADR-017`/`ADR-020`) — 디자인 언어 및 텔레메트리 UX 시스템 `[향후 계획]`
 
-- 색상 토큰(24비트 RGB 시맨틱 팔레트)과 `SuitGuiApi`/`SuitTelemetryApi` 기본 계약은 `:suit-core`에 통합되었다(`Phase 3M`).
+- 색상 토큰(24비트 RGB 시맨틱 팔레트)과 `SuitGuiApi`/`SuitTelemetryApi` 기본 계약은 `:suit-core`에 통합되었다(`Phase 3M` `[구현 완료]`).
 - 실제 Polymer 3D 리소스팩 모델, 커스텀 글리프 폰트 HUD, 사운드 팩은 전역 전 동결 영역으로 지정하며(`ADR-020`), 전역 전에는 `projectionItemId`/모델 키 데이터 계약만 유지하고 전역 후 1단계 CBT 시점에 제작·결합한다.
 
 ---
 
-## 7. 전체 구현 로드맵 및 의존성 순서 (`ADR-020` 현행화)
+## 7. 전체 구현 로드맵 및 의존성 순서 (`develop` @ `3400638` / PR #30 현행화)
 
-1. ✅ **Stage 0~2 (`social` · `zone-protection`) & 2026-12-03 전수 감사 57/57** (PR #2~#10, `45개 스위트 185/185`).
-2. ✅ **Phase 3M (`ADR-017`) & PR #15 심층 하드닝/최적화 (`BUG-01~10`, `OPT-01~06`)**: 8개 독립 Fabric Mod JAR(`0 split packages`), 모듈별 독립 Flyway, `verifyModuleJars` 3계층 DAG 검증 완료 (**49개 스위트 `218/218`, `39/39 INV-* VERIFIED`**).
-3. ⏳ **전역 전 마일스톤 (`M1 ~ M5` — 상세 체크리스트는 [roadmap.md](roadmap.md) 참조)**:
-   - `M1` 잔여(대형 서비스 4종 분리) → `M2`(Headless Server GameTest CI 25종 Mixin 회귀 + `:suit-core` 최소 SRE 훅 2종) → `M3`(`:suit-storage` + `:suit-research`/`ResearchGate` SPI + `:suit-combat` 순수 탄도·상태 머신·`combat V1`·EULA SF 무장 데이터) → `M4`(`Phase 3A-2` 로직 + 함선/모선/길드함선 원장·`ZoneDuelVerifier` + `:suit-news-quest` 계약 퀘스트 원장) → `M5`(프로덕션 Docker/WAL·PITR 이중 저장소 런북 + 콜드스타트 마켓메이커 + MC `27.x` 1회 일괄 포팅).
-4. ⏳ **전역 후 3단계 점진적 런칭 (`ADR-020`)**: 1단계 CBT(최소 3D 리소스팩·전투 손맛 튜닝·안티치트·`SHIELD_ENGAGED` 전투 중 방어막 충전 밸런싱) → 2단계 시즌 1(`:suit-industry`·길드 전쟁·EULA 후원·SRE 표준화) → 3단계 Phase 4 확장팩(`:suit-robotics`·`:suit-planets`·`:suit-construction`·Hermes LLM·멀티서버 스케일아웃).
+1. ✅ **`[구현 완료]` Stage 0~2 (`:suit-social` · `:suit-zone`) & 2026-12-03 전수 감사 57/57** (PR #2~#10).
+2. ✅ **`[구현 완료]` Phase 3M (`ADR-017`) & PR #15 심층 하드닝/최적화 (`BUG-01~10`, `OPT-01~06`)**: 초기 8개 독립 Fabric Mod JAR(`0 split packages`), 모듈별 독립 Flyway, `verifyModuleJars` 3계층 DAG 검증 완료.
+3. ✅ **`[구현 완료]` 전역 전 마일스톤 `M1 ~ M5-3` (`ADR-020`, `ADR-021`)**:
+   - **`M1`**: 대형 서비스 4종(`ZoneService`, `BazaarService`, `SocialService`, `ZoneEnforcementController`) 도메인 분리.
+   - **`M2`**: Headless Server GameTest CI(현재 15 `@GameTest` · **29종 Mixin** 전수 감사 + 순수 엔진 벤치마크) + `:suit-core` SRE 훅 2종.
+   - **`M3`**: `:suit-storage`(`storage V1~V3`), `:suit-research`(`research V1`, `ResearchGate` SPI), `:suit-combat`(`combat V1`, EULA SF 무장·탄도·상태 머신).
+   - **`M4`**: `Phase 3A-2`(나노입자·4대 전개·유틸), `:suit-vessel-core`(`vessel V1`)/`:suit-mothership`(`mothership V1~V2`)/`:suit-guild-ships`(`guild_ships V1~V2`, `ZoneDuelVerifier`), `:suit-news-quest`(`news_quest V1~V2` 선에스크로 퀘스트). + 전수 감사 `2026-12-05` 69/69 & `2026-12-06` 20/20 해결.
+   - **`M5-1 ~ M5-3` (PR #25)**: 프로덕션 Docker/PostgreSQL WAL·PITR 이중 저장소 백업 런북(`ops/`), `ColdStartMarketMaker`(`INV-MM-001`, 주기 스케줄러 `[일부 미배선]`), Zanzibar SSOT(`core V2`) · **`:suit-ops`** · **`:suit-discord`** · `mothership V3`(공공 국고) · `news_quest V3`(3대 캠페인) → **14 프로덕션 JAR** 도달.
+4. ✅ **`[구현 완료]` PR #26 ~ #30 (`ADR-022`, `ADR-023` — `develop` @ `3400638`)**:
+   - **PR #26**: GUI v2 & 무기고 로드아웃 청사진(`SuitInputGui`, `BazaarMarketGui` v2, 3화면 무기고, `exosuit V5`).
+   - **PR #27**: `ADR-023` 차기 4대 통합 스펙 확정.
+   - **PR #28**: SF 총기 물리·3상태 경사장갑·4방향 ERA·HE/APHE 전투 v2(`combat V2`, 2종 Mixin).
+   - **PR #29**: 영구 무기고 `ArmoryStationBlockEntity` & 설치형 NBT `Storage`(`suit:nbt_storage`, `ShulkerBoxNestingGuardMixin` 1종 Mixin, `SingleBlockEditorLock`).
+   - **PR #30**: 3계층 명령어 시스템 v2(`/menu`·`/ops`·`/suitdev`, 8모듈 신규 `*Command.kt` 연결, 레거시 `/bazaar admin`·`/suit admin`·`/suitcore` 제거).
+   - *누적 기준선*: **14 프로덕션 JAR · 14도메인 31+31 SQL · 29종 Mixin · `60/60 INV-* VERIFIED`**.
+5. ⏳ **`[향후 계획]` MC `27.x` 1회 일괄 포팅 및 전역 후 3단계 점진적 런칭 (`ADR-020`)**: 1단계 CBT(최소 3D 리소스팩·전투 손맛 튜닝·안티치트·`SHIELD_ENGAGED` 전투 중 방어막 충전 밸런싱) → 2단계 시즌 1(`:suit-industry`·길드 전쟁·EULA 후원·SRE 표준화) → 3단계 Phase 4 확장팩(`:suit-robotics`·`:suit-planets`·`:suit-construction` → **최종 18 JAR** · Hermes LLM·멀티서버 스케일아웃).

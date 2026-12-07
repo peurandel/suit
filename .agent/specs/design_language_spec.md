@@ -1,9 +1,9 @@
 # Suit 디자인 언어 · UX · 모선 건축 설계서 (ADR-023 v1.0)
 
-> **상태**: Approved (`ADR-023` Design Baseline — `2026-12-06`, 기준 커밋 `develop` PR #26 `ADR-022` 머지 완료)
+> **상태**: **`[설계 확정]`** (`ADR-023` Design Baseline — `2026-12-06`, 동기화 기준 `develop` @ `3400638`)
 > **북극성 원칙**: **"익숙함 · 바닐라 친화 · 설명 없이도 따라오는 단순함"** — 일반 마인크래프트 유저가 위키나 튜토리얼 없이도 편안하게 정착하고, 필요할 때만 깊이를 파고들 수 있게 한다.
-> **연계 문서**: [gun_physics_spec.md](gun_physics_v2_spec.md) · [gui_redesign_plan.md](../plans/gui_redesign_plan.md)
-> **다음 대기 주제** *(미착수)*: 명령어 체제 개편 · **신규 유저 오리진(출신 선택) & 첫 5분 온보딩** *(별도 분리)* · 공장 로직
+> **연계 문서**: [gun_physics_v2_spec.md](gun_physics_v2_spec.md) · [command_system_v2_spec.md](command_system_v2_spec.md) · [factory_logic_spec.md](factory_logic_spec.md) · [gui_redesign_plan.md](../plans/gui_redesign_plan.md)
+> **동기화 메모 (`develop` @ `3400638`)**: `ADR-023` 4대 스펙 확정 및 PR #28~#30 머지 완료(별도 대기 주제: **신규 유저 오리진(출신 선택) & 첫 5분 온보딩**). 코드 측 `SuitTelemetryApi`(6색 토큰 + `HudChannelPriority`)는 [`SuitGuiApi.kt`](../../suit-core/src/main/kotlin/prd/minecraft/suit/core/gui/SuitGuiApi.kt#L115-L132)에 선언돼 있으나 **호출부 0건**이며, `COLOR_AMBER`·`publishActionBar`·`SuitPostEffectAdapter`는 미배선, `resourcepack/`에는 `pack.mcmeta`만 존재합니다.
 
 ---
 
@@ -38,8 +38,8 @@
 - **용량·유지보수 원칙**: `16×16` 픽셀 밀도를 고정하고, PUA 커스텀 폰트 글리프는 꼭 필요한 소형 기호 외 남발하지 않습니다(GUI 스케일·해상도 변화에 안전한 텍스트 우선 원칙).
 - **현재 상태**: `resourcepack/`에는 `pack.mcmeta`만 존재하며, [tools/suit-studio](../../tools/suit-studio/server.py)로 ZIP 내보내기 및 GUI 프리뷰가 가능합니다.
 
-### 2.2 시맨틱 색상 팔레트 ([`SuitTelemetryApi`](../../suit-core/src/main/kotlin/prd/minecraft/suit/core/gui/SuitGuiApi.kt#L48-L65) 확장안)
-> *현황 갭*: `SuitTelemetryApi`가 정의돼 있으나 현재 호출부가 **0건**입니다. 모든 모듈의 채팅·GUI·ActionBar 색상을 아래 7개 토큰(+ 흰색 본문)으로 통일합니다.
+### 2.2 시맨틱 색상 팔레트 ([`SuitTelemetryApi`](../../suit-core/src/main/kotlin/prd/minecraft/suit/core/gui/SuitGuiApi.kt#L115-L132) 확장안)
+> *현황 갭*: `SuitTelemetryApi`(기존 6색 토큰 + `HudChannelPriority`)가 정의돼 있으나 현재 호출부가 **0건**이며 `COLOR_AMBER`·`publishActionBar`는 미구현입니다. 모든 모듈의 채팅·GUI·ActionBar 색상을 아래 7개 토큰(+ 흰색 본문)으로 통일합니다.
 
 | 토큰 | Hex (RGB) | 용도 | 생활형 SF / 프로토스 대응 |
 |---|---|---|---|
@@ -82,7 +82,7 @@
 
 | ID (`suit:*`) | 발동 조건 | 시각 연출 (절제 기준) | 비고 |
 |---|---|---|---|
-| `suit:optic_ads` | 총기 ADS 토글 ON *(부착 `OPTIC`별 변형 가능)* | 얇은 조준경 테두리 + 은은한 주변부 비네트 | **[gun_physics_spec.md](gun_physics_v2_spec.md) 연동** — 투구 슬롯(호박) 핵 없이 스코프 구현 |
+| `suit:optic_ads` | 총기 ADS 토글 ON *(부착 `OPTIC`별 변형 가능)* | 얇은 조준경 테두리 + 은은한 주변부 비네트 | **[gun_physics_v2_spec.md](gun_physics_v2_spec.md) 연동** — 투구 슬롯(호박) 핵 없이 스코프 구현 |
 | `suit:thermal_state` | 슈트/무기 고열(`>=75%`) · 과열 · 동결 · 저체력 | 화면 외곽 15% 이내 은은한 열기/냉기/적색 비네트 | 숫자를 안 읽어도 위험 인지 |
 | `suit:transit_pulse` | 모선 내부 워프 · 함선 워프 · 위상 점멸 · 방어막 붕괴 | `0.3 ~ 1.0초` 짧은 색수차·방사형 블러·플래시 | 완료 즉시 자동 `remove` |
 | `suit:suit_visor` | 슈트 전투모드(`웅크리기+F`) 진입 시 | 아주 옅은 4모서리 바이저 프레임 | 평시·비전투모드 **완전 OFF** |
@@ -221,7 +221,7 @@ flowchart TD
 
 | 항목 | 대상 모듈 · 코드 경계 | 현재 갭 / 작업 요약 |
 |---|---|---|
-| 시맨틱 팔레트 & ActionBar 중재기 | `:suit-core` [`SuitTelemetryApi`](../../suit-core/src/main/kotlin/prd/minecraft/suit/core/gui/SuitGuiApi.kt#L48-L65) | `COLOR_AMBER` 추가 + `publishActionBar(priority, ttlMs)` 구현; 전 모듈 직접 `sendOverlayMessage` 치환 |
+| 시맨틱 팔레트 & ActionBar 중재기 | `:suit-core` [`SuitTelemetryApi`](../../suit-core/src/main/kotlin/prd/minecraft/suit/core/gui/SuitGuiApi.kt#L115-L132) | `COLOR_AMBER` 추가 + `publishActionBar(priority, ttlMs)` 구현; 전 모듈 직접 `sendOverlayMessage` 치환 |
 | 영문 원시 코드 제거 | `:suit-zone` [`ZoneBoundaryGuard`](../../suit-zone/src/main/kotlin/prd/minecraft/suit/zone/world/ZoneBoundaryGuard.kt#L539) 등 | `decision.reason` → 일상 한국어 1문장 매핑 테이블 적용 |
 | `/posteffect` 어댑터 | `:suit-core` `SuitPostEffectAdapter` *(신규)* | MC `26.3` `posteffect` 호출 격리 + 유저별 강도(`기본/약하게/끄기`) + `Blindness` 병행 가드 |
 | 무테두리 GUI & 고정 하단 바 | `:suit-core` `SuitGuiApi` + `resourcepack/` | `suit:ui/panel_blank` (`#C6C6C6`, 툴팁 숨김) 1종 + 하단 바 헬퍼, `BazaarMarketGui`/`SuitArmoryGui` 정렬 |

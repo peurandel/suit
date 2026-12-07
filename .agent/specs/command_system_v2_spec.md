@@ -3,6 +3,16 @@
 > **상태**: Approved (`ADR-023` Design Baseline — `2026-12-06`, 기준 커밋 `develop` PR #26 `ADR-022` 머지 완료)
 > **적용 원칙**: `/ponytail` (`full`) · [design_language_spec.md](design_language_spec.md) (*"익숙함 · 단순함 · 영문 내부 코드 노출 금지"*) · `INV-MOD-001` · `INV-IDN-001` · `INV-AUTHZ-001~002` · `INV-OPS-001`
 > **다음 대기 주제** *(미착수)*: 신규 유저 오리진(출신 선택) & 첫 5분 온보딩 · 공장 로직
+>
+> **[구현 완료 — PR #30 @ `3400638` (리뷰 수정 `147c2a0`, 반동 킥 배선 `90ce51e`)]** 3계층 루트·`SuitCommandRegistry`·`SuitCommandAuthz`·`OpsConfirmRegistry`·신규 8모듈 명령어 등록 및 레거시(`/suitcore`·`/bazaar admin`·`/suit admin`) 제거 완료. 주요 설계-구현 차이:
+> - `SuitCommandAuthz.canAccessOpsRoot`는 `council`/`judiciary`에게 `/ops` 루트 접근 허용(`/ops config` `COUNCIL` 등급 · `/ops sanction` `CIVIC` 트랙).
+> - `/ops config set`(`SuitConfigCommand.setParameter`)은 사유만 검사하고 15초 확인 없이 즉시 실행.
+> - `/ops perm`(`SuitCorePermCommand`)은 별도 `staff_owner` 가드 없이 `hasPermAdmin`(`isAdmin || suit.ops.perm`)으로 검사.
+> - 미등록 항목: `/ops event` · `/hub event` · 콘솔 `--force`(콘솔도 `CONSOLE_ACTOR_UUID=UUID(0,0)`로 15초 토큰 후 `/ops confirm`) · 인자 없는 `/discord` 루트 실행.
+> - `PlayerUiSettings.miniSidebar`는 현재 기본값 `true`(`recoilKick`만 실전투 연동, `shaderStrength`/`miniSidebar`는 "준비 중" 플레이스홀더).
+> - `SocialCommand`는 부분집합만 등록(`list`/`kick`/`role`/`ally|war|neutral`/`merc`/`ff`/`block` 미등록), `/guild accept <guildUuid>`·`/party accept <partyUuid>`는 UUID 인자 수용(`/friend accept`는 닉네임 또는 UUID, 채팅 `[수락]` 버튼 동반).
+> - `/ops combat`은 `list|info|reload`로 구현(`give`/`ammo` 미등록), `/zone subzone|delete`는 길드 임원용으로 `/zone` 아래에도 유지.
+> - *(선행 구현)* `§2`의 영구 `ArmoryStationBlockEntity` 및 설치형 NBT `Storage`(`suit:nbt_storage`)는 PR #29(`10049c3`)로 완료.
 
 ---
 
@@ -83,21 +93,21 @@ flowchart TD
 |---|---|---|---|---|
 | `/menu` | `/m` | `:suit-core` | 통합 허브 `sgui` *(로드된 모듈 버튼만 표시)* | — |
 | `/help` | — | `:suit-core` | 권한 필터링 클릭 도움말 카드 | `/help [topic]` |
-| `/settings` | `/opt` | `:suit-core` | 유저 설정 `sgui` *(카메라 반동·`/posteffect` 강도·미니 사이드바)* | `/settings recoil <on\|off>`, `/settings shader <full\|low\|off>`, `/settings sidebar <on\|off>` |
+| `/settings` | `/opt` | `:suit-core` | 유저 설정 `sgui` *(카메라 반동·`/posteffect` 강도·미니 사이드바; 구현: `miniSidebar` 기본 `true`, `recoilKick`만 실전투 연동·나머지 2종 플레이스홀더)* | `/settings recoil <on\|off>`, `/settings shader <full\|low\|off>`, `/settings sidebar <on\|off>` |
 | `/balance` | `/bal` | `:suit-core` | 보유 코인 채팅 요약 | *(추후 송금 추가 시 `/bal pay <player> <amount>`)* |
 | `/bazaar` | `/bz` | `:suit-economy` | `BazaarMarketGui` | `buy\|sell <item> <qty>`, `order buy\|sell <item> <qty> <price>`, `orders`, `cancel <id>`, `history`, `claim [all\|id]` |
-| `/hub` | `/warp` | `:suit-mothership` | 모선 빠른 이동 `sgui` *(파일런 워프 연동)* | `warp [district]`, `council [list\|info\|propose\|vote\|treasury]`, `research [list\|info\|contribute]`, `shipyard [list\|order]`, `event [list\|create\|cancel]` *(시민 직책/event_host 포함)* |
-| `/guild` | `/g` | `:suit-social` | 길드 관리 `sgui` | `create <name>`, `info [guild]`, `list`, `invite\|kick <player>`, `accept <guild>`, `leave`, `role <player> <role>`, `ally\|war\|neutral <guild>`, `merc ...`, `disband` |
-| `/party` | `/p` | `:suit-social` | 파티 관리 `sgui` | `invite\|kick <player>`, `accept <player>`, `leave`, `info`, `ff <on\|off>` *(오사 토글)* |
-| `/friend` | `/f` | `:suit-social` | 친구·차단 `sgui` | `add\|remove <player>`, `accept <player>`, `list`, `block\|unblock <player>` |
+| `/hub` | `/warp` | `:suit-mothership` | 모선 빠른 이동 `sgui` *(파일런 워프 연동)* | `warp [district]`, `council [list\|info\|propose\|vote\|treasury]`, `research [list\|info\|contribute]`, `shipyard [list\|order]`, `event [list\|create\|cancel]` *(구현: `event` 미등록)* |
+| `/guild` | `/g` | `:suit-social` | 길드 관리 `sgui` | `create <name>`, `info [guild]`, `list`, `invite\|kick <player>`, `accept <guild>`, `leave`, `role <player> <role>`, `ally\|war\|neutral <guild>`, `merc ...`, `disband` *(구현: `info\|create\|invite\|accept <guildUuid>\|leave\|disband` 부분집합)* |
+| `/party` | `/p` | `:suit-social` | 파티 관리 `sgui` | `invite\|kick <player>`, `accept <player>`, `leave`, `info`, `ff <on\|off>` *(구현: `info\|create\|invite\|accept <partyUuid>\|leave\|disband` 부분집합)* |
+| `/friend` | `/f` | `:suit-social` | 친구·차단 `sgui` | `add\|remove <player>`, `accept <player>`, `list`, `block\|unblock <player>` *(구현: `add\|accept <target>\|remove` 부분집합, 닉네임 또는 UUID)* |
 | `/quest` | `/q` | `:suit-news-quest` | 퀘스트·계약 게시판 `sgui` | `list`, `info <id>`, `accept\|abandon\|claim <id>`, `create ...`, `cancel <id>`, `campaign [list\|info]` |
-| `/zone` | — | `:suit-zone` | 내 구역/현재 구역 `sgui` | `info [zone]`, `list`, `view` *(경계 파티클)*, `acl <zone> <player\|guild> <permKeyword>`, `flag <zone> <flag> <value>`, `shield status\|recharge <zone> <hp>`, `lease grant\|revoke ...`, `ban\|unban <zone> <player>` |
+| `/zone` | — | `:suit-zone` | 내 구역/현재 구역 `sgui` | `info [zone]`, `list`, `view` *(경계 파티클)*, `acl <zone> <player\|guild> <permKeyword>`, `flag <zone> <flag> <value>`, `shield status\|recharge <zone> <hp>`, `lease grant\|revoke ...`, `ban\|unban <zone> <player>` *(구현: 길드 임원용 `subzone\|delete` 유지)* |
 | `/suit` | — | `:suit-exosuit` | 슈트 현황/도움 `sgui` | `info`, `buy`, `claim`, `core list\|buy`, `part list`, `blueprint list\|info <id\|uuid>\|import <uuid\|SLB1:...>\|export` *(PR #26 `ADR-022`: `SBP1:`은 `/ops suit` 전용)*, `cipher info`, `dock list` |
 | `/ship` | — | `:suit-vessel-core` / `:suit-guild-ships` | 함선 상태·워프 `sgui` | `info [ship]`, `list`, `fuel`, `warp <dest>`, `duel request\|accept\|cancel <guild>` |
 | `/cargo` | — | `:suit-storage` | **모선 전용 `Cargo`** 조회·단말 `sgui` *(설치형 `Storage`는 월드 NBT 블록 우클릭)* | `list`, `info`, `history` |
-| `/discord` | — | `:suit-discord` | 연동 상태·안내 출력 | `link`, `status`, `unlink` |
+| `/discord` | — | `:suit-discord` | 연동 상태·안내 출력 *(구현: 인자 없는 루트 `.executes` 미등록)* | `link`, `status`, `unlink` |
 
-> **시민 거버넌스 분리 (`SuitAuthzEngine`)**: `mothership#council_member`, `mothership#judiciary`, `server#event_host`는 운영자(`/ops`)가 아닌 **`/hub council ...` · `/hub event ...`** 아래에서 권한 검증 후 노출됩니다. *(범죄자 오리진 출신 유저가 의회 입성해도 운영 권한과 엄격히 격리!)*
+> **시민 거버넌스 분리 (`SuitAuthzEngine`)**: `mothership#council_member`, `mothership#judiciary`, `server#event_host`는 운영자(`/ops`)가 아닌 **`/hub council ...` · `/hub event ...`** 아래에서 권한 검증 후 노출됩니다. *(⚠️ PR #30 구현 차이: `SuitCommandAuthz.canAccessOpsRoot`는 `council`/`judiciary`에게 `/ops` 루트 접근을 허용하여 `/ops config` `COUNCIL` 등급과 `/ops sanction` `CIVIC` 트랙을 노출함.)*
 
 ---
 
@@ -112,23 +122,23 @@ flowchart TD
 | `/ops status` | `staff_moderator` | — | — | — | `/suitops status` |
 | `/ops vanish [on\|off]` | `staff_moderator` | — | — | O | — |
 | `/ops inspect <player>` | `staff_moderator` | — | — | O | — |
-| `/ops sanction <issue\|revoke\|list> ...` | `staff_moderator` *(영구밴 등 상위 옵션은 `staff_admin`)* | **O** | **O** *(발급)* | **O** | `/suitops sanction` |
+| `/ops sanction <issue\|revoke\|list> ...` *(구현: 발급 단일 경로, `revoke\|list` 미노출)* | `staff_moderator` *(`CIVIC` 트랙은 `judiciary` 허용)* | **O** | **O** *(발급)* | **O** | `/suitops sanction` |
 | `/ops circuit <list\|trip\|reset> <gate>` | `staff_admin` | **O** *(trip/reset)* | **O** *(trip)* | **O** | `/suitops circuit` |
 | `/ops stale <list\|resolve> <domain> <id> <action>` | `staff_admin` | **O** *(resolve)* | **O** *(resolve)* | **O** | `/suitops stale` |
-| `/ops config <list\|get\|set\|audit\|reload>` | `staff_admin` | **O** *(set)* | **O** *(set)* | **O** | — |
-| `/ops perm <check\|grant\|revoke>` | `staff_admin` *(`staff_owner` 변경은 `owner`)* | **O** *(grant/revoke)* | **O** *(grant/revoke)* | **O** | — |
+| `/ops config <list\|get\|set\|audit\|reload>` | `staff_admin` *(`COUNCIL` 등급은 `council` 허용)* | **O** *(set)* | **O** *(구현: 즉시 실행, 15초 확인 미적용)* | **O** | — |
+| `/ops perm <check\|grant\|revoke>` | `staff_admin` *(구현: `hasPermAdmin` 단일 검사, `staff_owner` 분리 미적용)* | **O** *(grant/revoke)* | **O** *(grant/revoke)* | **O** | — |
 | `/ops bazaar <register\|toggle\|info>` | `staff_admin` | O | — | O | — |
 | `/ops suit <mint\|core mint\|part give\|armory give\|cipher ...\|blueprint ...>` | `staff_admin` | **O** *(mint/give)* | **O** *(mint)* | **O** | — |
-| `/ops combat <give\|ammo\|reload>` | `staff_admin` | **O** *(give)* | — | O | — |
-| `/ops zone <create\|subzone\|delete\|state\|shield config>` | `staff_admin` | **O** *(delete/state)* | **O** *(delete)* | **O** | — |
+| `/ops combat <give\|ammo\|reload>` *(구현: `list\|info\|reload`)* | `staff_admin` | **O** *(give)* | — | O | — |
+| `/ops zone <create\|subzone\|delete\|state\|shield config>` *(구현: `subzone\|delete`는 `/zone`에도 유지)* | `staff_admin` | **O** *(delete/state)* | **O** *(delete)* | **O** | — |
 | `/ops storage <inspect\|quota\|freeze\|unfreeze\|confiscate>` | `staff_admin` | **O** *(제재/몰수)* | **O** *(confiscate)* | **O** | — |
-| `/ops event <list\|create\|cancel>` | `staff_admin` | O | O *(cancel)* | O | *(추후 확장)* |
+| `/ops event <list\|create\|cancel>` *(구현: 미등록)* | `staff_admin` | O | O *(cancel)* | O | *(추후 확장)* |
 | `/ops confirm <token>` | *(요청자 본인)* | — | 실행 확정 | O | — |
 
 ### 5.1 15초 2단계 확인 흐름
 1. 운영자가 고위험 명령 실행 → DB/상태를 즉시 변경하지 않고 서버 메모리에 **행위자 UUID 귀속 15초 만료 토큰** 발급.
 2. 채팅에 영향 대상·변경 요약·사유 + **`[실행 확인]`** 클릭 버튼(`ClickEvent.RunCommand("/ops confirm <token>")`) 및 **`[취소]`** 출력.
-3. 15초 경과 또는 타인 실행 시 거부. 콘솔 배치 스크립트 용도로는 서버 콘솔에 한해 `--force` 또는 즉시 확인 허용.
+3. 15초 경과 또는 타인 실행 시 거부. 콘솔 배치 스크립트 용도로는 서버 콘솔에 한해 `--force` 또는 즉시 확인 허용. *(구현: 콘솔 `--force` 미등록 — 콘솔도 `CONSOLE_ACTOR_UUID=UUID(0,0)`로 15초 토큰 발급 후 `/ops confirm` 실행)*
 
 ---
 

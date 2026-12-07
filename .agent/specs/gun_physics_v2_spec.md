@@ -1,8 +1,9 @@
 # Suit SF 총기 물리 · 장갑 관통 · 상태 머신 설계서 (ADR-023 v1.0)
 
-> **상태**: Approved (`ADR-023` Design Baseline — `2026-12-06`, 기준 커밋 `develop` PR #26 `ADR-022` 머지 완료)
+> **상태**: **`[구현 완료 — PR #28 @ 5632888 / develop @ 3400638]`** *(설계 기준선: `ADR-023` `2026-12-06`)*
 > **적용 원칙**: `/ponytail` (`full` — 기존 `:suit-combat` 최대 재사용, 최소 직교 필드로 요청 기능 전건 수용) · `ADR-014` · `ADR-017` · `ADR-020` (EULA 비현실 SF 무장 & 순수 바닐라 + Polymer)
-> **다음 대기 주제** *(미착수)*: 명령어 체제 개편 · 디자인 언어 · 공장 로직
+> **동기화 메모 (`develop` @ `3400638`)**: PR #28(`5632888`)에서 `combat V2` 마이그레이션(`V1~V2`, 탄약 11·무기 7·부착물 5 시드)·`CombatWorldRuntime`·`SfCombatItems`·`CombatWeaponInputMixin`·3상태 경사장갑·4방향 ERA·HE/APHE 신관·`fireExosuitBallisticMuzzle`이 구현·머지되었고, PR #30(`3400638`)에서 `CombatCommand`(`/ops combat list|info|reload`, `/suitdev combat info`) 및 `PlayerSettingsStore.isRecoilKickEnabled` → `CombatRuntime.playerPreferencePort` 배선이 추가되었습니다. *(아래 본문의 `§1.1`은 구현 착수 전 기준선 기록이며, 세부 구현 차이·후속 갭은 각 절에 `[현황]`으로 병기)*
+> **남은 `ADR-023` 대기 주제**: 신규 유저 오리진(출신 선택) & 첫 5분 온보딩 *(4대 스펙 확정 완료, PR #28~#30 머지 완료)*
 
 ---
 
@@ -68,12 +69,12 @@ flowchart TD
 
 ### 2.1 모듈 책임 경계 (`INV-MOD-001` 유지)
 - **`:suit-combat`** (`Service JAR`, `fail-closed`):
-  - 순수 물리 엔진, 3상태 장갑 관통/도탄, 폭발 AoE 해석, `WeaponStateMachine`, 20 TPS `CombatProjectileTicker` + `ServerLevel` 어댑터, 보병 Polymer 총기·탄약 아이템, `CombatFeelAdapter` SPI, `CombatBallisticIframeMixin`.
+  - 순수 물리 엔진, 3상태 장갑 관통/도탄, 폭발 AoE 해석, `WeaponStateMachine`, 20 TPS **`CombatWorldRuntime`** *(구 설계명 `CombatProjectileTicker`)* + `ServerLevel` 어댑터, 보병 Polymer 총기·탄약 아이템(`SfCombatItems`), `CombatFeelAdapter` SPI, `CombatBallisticIframeMixin`, `CombatWeaponInputMixin`, `CombatCommand`(`/ops combat list|info|reload`, `/suitdev combat info`).
   - **비플레이어 발사자 호환**: `shooterUuid` 외 선택적 `ownerUuid`/`factionGuildId`를 허용해 추후 포탑·함포 재사용 시 시그니처 변경을 최소화합니다.
 - **`:suit-exosuit`** (`Feature JAR`):
-  - **탄도 포구(`RAYCAST_RAIL`, `RAYCAST_ROTARY`)**: 연료·열 검증 후 `:suit-combat`의 `BELT_FED_DIRECT` 경로로 `VirtualProjectile`을 발사하고 `CombatResolutionPipeline`을 경유합니다. *(PR #26 `ADR-022` 정합: 통합 핫바 `activeSlots[0..7]`의 0~8개 무장·슬롯별 빈티지 스냅샷 `activeSlotBakedParts` 및 동일 `partId` 중복 포구의 **공유 쿨다운 `lastMuzzleFireByPartId`** 계약을 그대로 승계해 중복 장착 스왑 연사 악용을 차단합니다.)*
+  - **탄도 포구(`RAYCAST_RAIL`, `RAYCAST_ROTARY`)**: 연료·열 검증 후 `:suit-combat`의 `BELT_FED_DIRECT` 경로(`fireExosuitBallisticMuzzle`)로 `VirtualProjectile`을 발사하고 `CombatResolutionPipeline`을 경유합니다. *(PR #26 `ADR-022` 정합: 통합 핫바 `activeSlots[0..7]`의 0~8개 무장·슬롯별 빈티지 스냅샷 `activeSlotBakedParts` 및 동일 `partId` 중복 포구의 **공유 쿨다운 `lastMuzzleFireByPartId`** 계약을 그대로 승계해 중복 장착 스왑 연사 악용을 차단합니다.)*
   - **특수 빔·음파·전술 모듈(`NANO_CORROSIVE_BEAM`, `ACOUSTIC_PULSE`, `MINING_LASER`, `CORROSIVE_AOE`, `PHASE_BLINK`, `NANO_COATING`, `THERMAL_FEEDBACK`)**: [`SuitWeaponController`](../../suit-exosuit/src/main/kotlin/prd/minecraft/suit/exosuit/SuitWeaponController.kt)에 유지합니다.
-  - **장갑 프로파일 공급**: 착용 중인 슈트의 `SuitArmorProfile`(장갑 두께, 도탄 각도, Spaced Hull, STF, 4방향 ERA 상태)과 `yaw`를 `TargetEntity`로 주입합니다.
+  - **장갑 프로파일 공급 (`ExosuitArmorProvider`)**: 착용 중인 슈트의 `SuitArmorProfile`과 `yaw`를 `TargetEntity`로 주입합니다. *(`[현황 — ExosuitModule.kt:168-214]` `baseThickness = ballistic * 1.4`·`ricochetAngle`(`70.0°`/`90.0°`)·`ballisticMitigation`·`explosionMitigation`은 배선 완료; `eraCassettesMask` 기본 `0`, `stfVelocityMitigation` 기본 `0.0`, `consumeEraCassette` 기본 `false`는 실착용 슈트 런타임 배선 대기)*
 
 ---
 
@@ -99,7 +100,7 @@ $$\rho(y) = \rho_0 \cdot \max\!\left(0,\, 1 - \frac{\max(0,\, y - Y_{\text{base}
 - **수중 급감속 (`waterDrag`)**: 세그먼트 시작점 또는 통과 구간이 물(`WATER`)이면 $c_{\text{drag}} = \operatorname{clamp}(\text{waterDrag},\, 0,\, 0.99)$ (기본 `0.50/tick` — 수중 저격 차단, 속도가 `0.25 bpt` 미만으로 떨어지면 탄 소멸).
 - **틱 적분**:
   $$\vec{p}_{n+1} = \vec{p}_n + \vec{v}_n, \qquad \vec{v}_{n+1} = (1 - c_{\text{drag}})\vec{v}_n - (0,\, g,\, 0)$$
-- **히트스캔 (`hitscan = true`)**: 단일 틱 즉시 선분(`hitscanMaxRangeMeters = 160.0`), `v / v_init = 1.0`, `STF` 임계치 통과(`POSITIVE_INFINITY`), 도탄 불가(`maxRicochets = 0`).
+- **히트스캔 (`hitscan = true`)**: 단일 틱 즉시 선분(엔진 기본 `hitscanMaxRangeMeters = 160.0`; *`[현황]` `CombatWorldRuntime.kt:77`의 실월드 런타임 상한은 `HITSCAN_VISUAL_MAX_RANGE = 128.0`*), `v / v_init = 1.0`, `STF` 임계치 통과(`POSITIVE_INFINITY`), 도탄 불가(`maxRicochets = 0`).
 
 ### 3.3 서브틱 RPM 누적기 (20 TPS 양자화 보정)
 - 틱 간격 `50ms`에서 `650 RPM`(`92.3ms`)이나 `1200+ RPM`(`<=50ms`, 로터리)의 발사 오차를 제거하기 위해 플레이어/무기별 `fireAccumulatorMs`를 유지합니다.
@@ -197,7 +198,7 @@ stateDiagram-v2
   - `BELT_FED_DIRECT`: 슈트 전투모드 내 `웅크리기 + Q`로 다음 발사부터 참조할 링크탄 `ammoKey` 전환(짧은 전환 지연 `beltSwitchMs`, 예: `350ms`).
 - **차징/예열 (`charge_up`)**:
   - 레일건(ETC): 홀드 시간에 비례해 1→2→3단계 보간(`damageMult`, `velocityMult`, `penetrationMult`, `heatGain`).
-  - 로터리: `spinUpMs` 누적 후 발사 시작, 릴리즈 후 `spinDecayRate`로 감쇠.
+  - 로터리: `spinUpMs` 누적 후 발사 시작, 릴리즈 후 `spinDecayRate`로 감쇠. *(`[현황]` `combat V2` / `WeaponStateMachine`에는 `charge_time_ms` 기반 차징만 구현되어 있으며, 별도 `spinUpMs`/`spinDecayRate` 예열·감쇠는 미구현)*
 - **무기 과열 (`heat`, 지연 냉각)**:
   - 매 틱 순회 없이 `lastHeatUpdatedMs` 타임스탬프 차이로 냉각 계산(인벤토리 보관 중 냉각 여부는 무기별 `coolInInventory: Boolean`, 기본 `true`).
   - 과열 임계 도달 시 `OVERHEATED` 잠금, `coolResumeRatio`(기본 `0.35`) 이하로 식으면 해제. 고열 구간(`>=70%`)에서 집탄 분산 소폭 증가.
@@ -228,8 +229,8 @@ stateDiagram-v2
 - **자세별 집탄 (`InaccuracyProfile`)**: `stand` · `move` · `sneak` · `prone`(수영/포복 1블록 높이) · `airborne` · `ads` 배율 + 연속 발사 `bloomDeg` + 과열 분산.
 - **물리 넉백 (`recoil push`)**: 지상 / 웅크림 / 포복 / 공중·진공별 배율로 `player.deltaMovement` 역추진 적용(슈트 골격 `recoilReduction` 반영).
 - **카메라 킥 패킷 (`CombatFeelAdapter`)**:
-  - `ClientboundPlayerPositionPacket` 상대 회전(`yaw/pitch`)은 **틱 합산 스로틀링**(예: `100ms` 간격 묶음)으로만 전송하고 **자동 복귀 패킷은 미전송**(멀미·마우스 입력 충돌 방지).
-  - 유저별 **카메라 킥 ON/OFF 토글** 제공. **공정성 가드**: OFF 시에도 서버 측 상향 스프레이 오프셋과 `bloomDeg`는 **100% 동일 적용**해 무반동 악용 차단.
+  - **`ClientboundPlayerRotationPacket(yawDeg, true, -pitchUpDeg, true)`** (`CombatWorldRuntime.kt:597`, MC `26.3` 상대 회전 — 구 설계안 `ClientboundPlayerPositionPacket` 대체)를 **틱 합산 스로틀링**(예: `100ms` 간격 묶음)으로만 전송하고 **자동 복귀 패킷은 미전송**(멀미·마우스 입력 충돌 방지).
+  - 유저별 **카메라 킥 ON/OFF 토글** 제공 *(`[현황 — PR #30]` `PlayerSettingsStore.isRecoilKickEnabled` → `CombatRuntime.playerPreferencePort` 배선 완료)*. **공정성 가드**: OFF 시에도 서버 측 상향 스프레이 오프셋과 `bloomDeg`는 **100% 동일 적용**해 무반동 악용 차단.
 
 ---
 
@@ -248,17 +249,17 @@ stateDiagram-v2
 
 ### 7.2 아이템 영속성 · 무게 · 부착물
 - **수명/인챈트**: 내구도 **없음**, 바닐라 인챈트 **금지**, 사망 시 **드롭**, **스택형 탄약 아이템**(`InventoryAmmoPort` ↔ 바자 `:suit-economy` 직결).
-- **NBT 데이터 계약 (`CUSTOM_DATA["suit_gun"]`, DB 개별 행 미발급)**:
-  - `weaponKey`, `ammoKey`, `roundsInMagazine`, `fireMode`, `heat`, `lastHeatUpdatedMs`, `attachments` (5슬롯 키 맵).
+- **NBT 데이터 계약 (`CUSTOM_DATA["suit_gun"]`, DB 개별 행 미발급 — `snake_case`, `SfCombatItems.kt`)**:
+  - **`weapon_key`**, **`ammo_key`**, **`rounds`**, **`fire_mode`**, **`heat`**, **`heat_at_ms`**, **`overheated`**, **`instance_id`**, **`attachments`** (5슬롯 키 맵). *(구 설계안의 camelCase `weaponKey`/`roundsInMagazine`/`lastHeatUpdatedMs` 대신 `snake_case` 채택)*
   - 기본 스탯은 `CombatDefinitionRegistry`에서 실시간 조회 → 밸런스 패치 즉시 반영, DB 쓰기 0.
 - **무게 이동속도 페널티**: `totalWeightKg = weapon.weightKg + sum(attachment.weightKg)`. 보병 기본 `-1.5% / kg` (`DynamicParameter` 조정, 상한 캡 예: `-35%`). **정규 슈트 착용 중**에는 골격 서보 보정으로 경감/면제(`suitWeightPenaltyScale`, 기본 `0.0` 또는 코어/프레임별 `0.0~0.3`).
-- **5슬롯 부착물 (`OPTIC / EMITTER / STABILIZER / CELL_PACK / FRAME`)**: 기존 **무기고 워크벤치(`sgui` 에스크로)** 및 **안전구역**에서만 장착·탈착 허용(전투 중 즉석 스왑 차단).
+- **5슬롯 부착물 (`OPTIC / EMITTER / STABILIZER / CELL_PACK / FRAME`)**: 기존 **무기고 워크벤치(`sgui` 에스크로)** 및 **안전구역**에서만 장착·탈착 허용(전투 중 즉석 스왑 차단). *(`[현황]` `SfWeaponItem` `attachments` NBT 및 `ComposedWeaponStats` 합성은 구현 완료; 전용 5슬롯 부착물 교체 GUI는 미구현)*
 
 ---
 
-## 8. 스키마 변경 초안 (`combat V1` → 제안 `combat V2`)
+## 8. 스키마 변경 (`combat V1` → `combat V2`, PR #28 구현 완료)
 
-> *향후 실제 구현 시 Flyway `combat/V2__*.sql` + `rollback/combat/V2__rollback.sql`로 반영 (`INV-MOD-002`).*
+> *PR #28(`5632888`)에서 `suit-combat/src/main/resources/db/migration/combat/V2__combat_ballistics_v2.sql` + `rollback/combat/V2__rollback.sql`로 반영 완료 (`flyway_history_combat` `V1~V2`, 시드 합계 탄약 11·무기 7·부착물 5, `INV-MOD-002`).*
 
 | 테이블 | 추가 제안 컬럼 (전부 안전 기본값 `DEFAULT` 부여) |
 |---|---|
@@ -278,7 +279,7 @@ stateDiagram-v2
 | `INV-CMB-004` | 재장전(`feedMs`)/단발 삽탄/링크탄/탄종 교체 탄약 보존 | `WeaponStateMachine`, `InventoryAmmoPort` | `feedMs` 전/후 스왑·인벤토리 만석 탄종 교체 거부·스왑 캔슬 쿨다운 보존 |
 | `INV-CMB-005` | `SHIELD_ENGAGED` 1회 흡수(폭발 포함) + 블록 파괴 구역 정책 | `CombatResolutionPipeline`, `ZonePolicyEvaluator` | 폭발탄·도탄·유리 파괴의 실드 1회 흡수 및 보호구역 파괴 차단 |
 | `INV-CMB-006` *(신규)* | 3상태 각도 관통·도탄 결정성 & 무한 반사 차단 | `AabbBox`, `VirtualProjectileEngine` | `cosθ` 0 근접 캡 · `RICOCHET`/`BLUNT`/`PENETRATE` 경계 · `maxRicochets` 상한 · `HE` 비관통 기폭 · `APHE` 비관통 미기폭 · 4방향 ERA 매핑 |
-| `INV-CMB-007` *(신규)* | 공정성 & 20 TPS 유계 실행 | `CombatProjectileTicker`, `CombatFeelAdapter` | 500+ 활성 탄환/도탄/펠릿 벤치마크 · 카메라 킥 OFF 시 스프레이 동일성 · `MAX_SHOTS_PER_TICK` 상한 |
+| `INV-CMB-007` *(신규)* | 공정성 & 20 TPS 유계 실행 | **`CombatWorldRuntime`**, `CombatFeelAdapter` | 500+ 활성 탄환/도탄/펠릿 벤치마크 · 카메라 킥 OFF 시 스프레이 동일성 · `MAX_SHOTS_PER_TICK` 상한 |
 
 ---
 

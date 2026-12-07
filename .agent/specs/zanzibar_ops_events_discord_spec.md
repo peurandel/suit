@@ -5,6 +5,14 @@
 - **관련 로드맵 마일스톤**: **`M5-3` (전역 전 CBT 필수 거버넌스·운영·이벤트·디스코드 백엔드 완결 — MC `26.3` 동결 상태 선구축 후 `M5-4` `27.x` 1회 일괄 포팅)**
 - **선행 문서**: [modular_jar_architecture_spec.md](modular_jar_architecture_spec.md) (`ADR-017`), [expansion_systems_spec.md](expansion_systems_spec.md) (`ADR-018 ~ ADR-019`), [decisions.md](../memory/decisions.md) (`ADR-020 ~ ADR-021`), [roadmap.md](../plans/roadmap.md), [invariants.md](../invariants.md)
 
+> **[구현 기준선 동기화 — `develop` @ `3400638` (PR #25 `db02d88` `M5-3` 구현 완료 · PR #30 명령어 v2 반영)]**
+> - **Zanzibar 위임**: `social V4`/`zone V3` 물리 백필은 이중 쓰기 방지를 위해 무잠금 `ExternalRelationResolver` 위임으로 대체됨(`social V1~V3`, `zone V1~V2` 유지).
+> - **스냅샷 자료구조**: 비트패킹·전치 인덱스 대신 `HashMap<ObjRelKey, ArrayList<AuthzTuple>>` + `ExternalRelationResolver` 사용.
+> - **Vanish**: `OpsStaffTools`는 전투/상호작용 차단만 배선(엔티티/탭리스트 패킷 은신은 후속 클라이언트 패킷 계층으로 유예).
+> - **Prometheus**: `PrometheusMetricsExporter`는 5종 메트릭 그룹(`suit_io_scope_active_jobs`, `suit_db_pool_*`, `suit_snapshot_refreshes_total`, `suit_stale_deliveries_current`, `suit_circuit_breaker_tripped`) 노출(TPS/틱 시간 미노출).
+> - **Discord**: HTTP/2 REST v10(`DiscordRestClient`) 구현 완료; Gateway v10 WebSocket/인바운드 웹훅은 유예, Zanzibar 변경 시 `DiscordRoleSyncService.enqueueRoleSyncForUser` 자동 리스너는 미배선.
+> - **CLI**: PR #30에서 `/suitcore perm` → `/ops perm` 이관; `/ops event`·`/ops ticket`·`/ops sanction revoke|list` CLI는 미노출(서비스 레이어 `OpsEventSchedulerService`·`OpsSanctionService.revokeSanction`은 구현됨).
+
 ---
 
 ## 1. 목적 및 범위 (Scope)
@@ -37,10 +45,10 @@
 
 ### 2.1. `:suit-core` 단일 원장 Zanzibar ReBAC 엔진 (`REQ-AUTHZ-*`)
 - [ ] **REQ-AUTHZ-001 (단일 관계 튜플 원장 & 스키마 DSL)**: `:suit-core`(`core V2`)에 `authz_relation_tuples`(`namespace`, `object_id`, `relation`, `subject_namespace`, `subject_id`, `subject_relation`, `expires_at`, `created_by`, `reason`, `zookie_seq`), 단조 일관성 시퀀스 `authz_changelog`(`zookie_seq BIGSERIAL`), 불변 감사 로그 `authz_audit_log`를 신설한다. 각 모듈은 부트스트랩 시 결정론적 Kotlin DSL로 네임스페이스 리라이트 규칙(`this`, `computedUserset`, `tupleToUserset ->`, `union +`, `intersection &`, `exclusion -`)을 등록하며 순환/미정의 참조는 `SERVER_STARTING` 단계에서 fail-closed 거부한다.
-- [ ] **REQ-AUTHZ-002 (`:suit-social` · `:suit-zone` 권한 단일 원장 무손실 마이그레이션)**:
+- [ ] **REQ-AUTHZ-002 (`:suit-social` · `:suit-zone` 권한 단일 원장 무손실 마이그레이션)** *(⚠️ 구현 변경: `social V4`/`zone V3` 물리 백필 대신 `ExternalRelationResolver` 무잠금 읽기 위임으로 구현 — `social V1~V3`, `zone V1~V2` 유지)*:
   - `social V4`: 기존 `guilds.leader_uuid`, `guild_roles`(`permissions_mask`), `guild_members`의 직책 및 8종 길드 권한을 `guild:<guild_id>#leader@user:<uuid>`, `guild_role:<role_id>#assignee@user:<uuid>`, `guild:<guild_id>#<perm>@guild_role:<role_id>#assignee` 튜플로 무손실 이관하고, 길드 역할 생성·변경·강퇴·해산 트랜잭션이 `authz_relation_tuples`를 직접 갱신한다(`guilds`·`guild_diplomacy`·`guild_mercenary_contracts` 엔티티/외교 메타데이터는 보존).
   - `zone V3`: 기존 `zone_acls`(`ALLOW`/`DENY`), `zone_bans`, `zone_leases`의 권한 판정을 `zone:<zone_id>#allow_<perm>`, `zone:<zone_id>#deny_<perm>`(`exclusion`), `zone:<zone_id>#parent@zone:<parent_id>`(`tupleToUserset`), 시간제 임대 튜플(`expires_at`)로 무손실 이관한다(`zones` 공간 기하학·실드 상태 및 `zone_leases` 물리 퇴거 유예 `grace_ends_at`/`eviction_dispatched_at` 수명주기는 유지).
-- [ ] **REQ-AUTHZ-003 (무잠금 핫패스 평가 · `expires_at` 즉시 만료 · `Zookie` 일관성)**: 서버 스레드의 모든 권한 조회(`SuitAuthzApi.check`)는 DB I/O 0건의 무잠금 `AtomicReference<ZanzibarSnapshot>`(핫 관계 비트패킹·전치 인덱스 포함)으로 평가하며, 쿼리 시각 기준 `expires_at <= now`인 튜플은 백그라운드 정리 전이라도 즉시 무효화한다. 권한 박탈·강퇴·제재 직후 호출되는 민감 연산은 반환된 `Zookie(seq)` 이상의 스냅샷을 요구(`checkAtLeast(minZookie)`)해 New Enemy 오인가를 원천 차단한다.
+- [ ] **REQ-AUTHZ-003 (무잠금 핫패스 평가 · `expires_at` 즉시 만료 · `Zookie` 일관성)**: 서버 스레드의 모든 권한 조회(`SuitAuthzApi.check`)는 DB I/O 0건의 무잠금 `AtomicReference<ZanzibarSnapshot>`(핫 관계 비트패킹·전치 인덱스 포함 — *구현: `HashMap<ObjRelKey, ArrayList<AuthzTuple>>` 스냅샷 사용*)으로 평가하며, 쿼리 시각 기준 `expires_at <= now`인 튜플은 백그라운드 정리 전이라도 즉시 무효화한다. 권한 박탈·강퇴·제재 직후 호출되는 민감 연산은 반환된 `Zookie(seq)` 이상의 스냅샷을 요구(`checkAtLeast(minZookie)`)해 New Enemy 오인가를 원천 차단한다.
 - [ ] **REQ-AUTHZ-004 (`fabric-permissions-api-v0` & Brigadier 단일 공급)**: LuckPerms 없이 `:suit-core`가 `fabric-permissions-api-v0` 이벤트(`PermissionCheckEvent`, `OfflinePermissionCheckEvent`)와 바닐라 Brigadier 권한 프레디킷을 직접 바인딩하여 `command:<node>#execute` 계층 와일드카드(`command:suit.ops.*` 등)로 Suit 자체 명령어와 외부 운영 모드(`Spark`, `Ledger`, `Chunky`) 명령어 권한을 단일 제어한다.
 - [ ] **REQ-AUTHZ-005 (거버넌스 직책 및 핵심인물 위임 모델)**: 어드민 또는 모선 의회 안건 가결(`mothership_council_proposals` `PASSED`)을 통해 기간제(`expires_at`) 또는 영구 `mothership:main#council_member`, `mothership:main#judiciary`, `server:global#key_figure` 튜플을 부여·회수할 수 있으며, 도메인 직책(`press:<id>#chief`, `guild:<id>#leader` 등)을 Zanzibar userset 위임 규칙으로 `key_figure` 또는 `event_host`에 선택 연결할 수 있다.
 
@@ -52,8 +60,8 @@
 - [ ] **REQ-OPS-002 (4대 도메인 `DELIVERING` 통합 복구 & 원장 감찰기)**: 바자(`bazaar_settlements`), 슈트(`suits`), 무기고(`armory_deliveries`), Cargo(`storage_deliveries`)의 Stale `DELIVERING` 행을 단일 `/ops stale` 명령 및 `sgui` 감찰 콘솔에서 통합 조회하고, 스태프(`server:global#staff_admin`)가 사유 기록과 함께 `DELIVERED` 확정 또는 `AVAILABLE` 복구를 수동 판정한다(자동 재지급 절대 금지 계승, `INV-CNC-005`).
 - [ ] **REQ-OPS-003 (도메인 서킷 브레이커 & 무복사 현장 스태프 툴)**:
   - `ops_circuit_breakers` 테이블 및 무잠금 스냅샷으로 JVM 재시작 없이 개별 하위 기능(`BAZAAR_TRADING`, `VESSEL_WARP`, `ARMORY_COMMIT`, `QUEST_PUBLISH`, `STORAGE_WITHDRAW`, `EVENT_SCHEDULER`)을 사유와 함께 즉시 일시 동결·해제한다.
-  - 스태프 은신(`/ops vanish` — 패킷/탭리스트 격리, 전투·상호작용 자동 차단 가드 포함)과 대상 플레이어 인벤토리·착용 슈트·에스크로·Cargo **읽기 전용 인스펙터(`sgui`)**를 제공하며, 코인/아이템을 무단 생성하는 치트성 지급 경로는 두지 않는다(`INV-CONS-001`).
-- [ ] **REQ-OPS-004 (Prometheus 메트릭 익스포터 & 표준 외부 운영 스택 통합)**: `:suit-core`의 `SuitMetricsSink`를 구현해 TPS/틱 시간·HikariCP 풀·활성 `ioScope` 코루틴·스냅샷 리프레시·Stale 건수·서킷 브레이커 상태를 루프백 바인딩(`127.0.0.1:${SUIT_METRICS_PORT}`, 기본 비활성/내부망 전용) Prometheus 텍스트 포맷으로 노출하고, `ops/docker-compose.prod.yml`의 외부 모드 목록(`Spark`, `Ledger`, `Chunky`)과 권한 체계를 정렬한다.
+  - 스태프 은신(`/ops vanish` — 패킷/탭리스트 격리, 전투·상호작용 자동 차단 가드 포함; *구현: `OpsStaffTools` 전투/상호작용 차단만 배선, 엔티티/탭리스트 패킷 은신 유예*)과 대상 플레이어 인벤토리·착용 슈트·에스크로·Cargo **읽기 전용 인스펙터(`sgui`)**를 제공하며, 코인/아이템을 무단 생성하는 치트성 지급 경로는 두지 않는다(`INV-CONS-001`).
+- [ ] **REQ-OPS-004 (Prometheus 메트릭 익스포터 & 표준 외부 운영 스택 통합)**: `:suit-core`의 `SuitMetricsSink`를 구현해 TPS/틱 시간·HikariCP 풀·활성 `ioScope` 코루틴·스냅샷 리프레시·Stale 건수·서킷 브레이커 상태를 루프백 바인딩(`127.0.0.1:${SUIT_METRICS_PORT}`, 기본 비활성/내부망 전용) Prometheus 텍스트 포맷으로 노출하고, `ops/docker-compose.prod.yml`의 외부 모드 목록(`Spark`, `Ledger`, `Chunky`)과 권한 체계를 정렬한다. *(구현: `PrometheusMetricsExporter` 5종 메트릭 그룹 노출, TPS/틱 시간 미노출)*
 
 ### 2.3. 이벤트 스케줄러 (`:suit-ops`) ↔ 캠페인 퀘스트(`:suit-news-quest`) & 모선 국고(`:suit-mothership`) (`REQ-EVT-*`)
 - [ ] **REQ-EVT-001 (3계층 주최 권한·재원 가드레일 & 모선 국고 신설)**:
@@ -70,8 +78,8 @@
     3. **`PHASED_CAMPAIGN` (단계별 연쇄 캠페인)**: `phase_index = 1..K` 순차 체인으로 구성되어 `i`단계 목표가 `COMPLETED`되는 동일 트랜잭션(또는 멱등 전이)에서 `i+1`단계 계약을 `LOCKED_STAGE -> OPEN`으로 개방한다.
 
 ### 2.4. `:suit-discord` 무의존 디스코드 연동 모드 (`REQ-DSC-*`)
-- [ ] **REQ-DSC-001 (무의존 Java 25 `HttpClient` 엔진 & PostgreSQL `discord_outbox`)**: 외부 JDA/Netty 의존성 0건으로 Java 25 `java.net.http.HttpClient`(Gateway v10 WebSocket 하트비트/재연결/Resume + REST v10)와 Jackson만 사용한다. 모든 발신 메시지·역할 변경·일정 생성은 `discord_outbox`(`FOR UPDATE SKIP LOCKED`, 라우트별 Rate-Limit 버킷·`429 Retry-After`·지수 백오프·최대 재시도 후 `DEAD_LETTER`)를 경유해 서버 스레드 블로킹 0(`INV-THR-001`)과 재시작 무손실을 보장한다.
-- [ ] **REQ-DSC-002 (OTP 1:1 계정 연동 & Zanzibar 역할 자동 동기화)**: 인게임 `/discord link` 실행 시 5분 만료 CSPRNG 일회용 코드를 발급(`discord_link_challenges`)하고 디스코드 `/link <code>`로 `Minecraft UUID ↔ Discord User ID` 1:1 유니크 바인딩(`discord_account_links`, 해제 후 재연동 쿨다운 포함)을 확정한다. `discord_role_mappings`에 정의된 Zanzibar 관계(의원·핵심인물·후원 영구 칭호·스태프·CBT 참가권·길드 등)가 변동될 때마다 Outbox를 통해 Discord Role을 자동 부여·회수한다.
+- [ ] **REQ-DSC-001 (무의존 Java 25 `HttpClient` 엔진 & PostgreSQL `discord_outbox`)**: 외부 JDA/Netty 의존성 0건으로 Java 25 `java.net.http.HttpClient`(Gateway v10 WebSocket 하트비트/재연결/Resume + REST v10 — *구현: HTTP/2 REST v10 `DiscordRestClient`만 구현, Gateway v10 WebSocket/인바운드 웹훅 유예*)와 Jackson만 사용한다. 모든 발신 메시지·역할 변경·일정 생성은 `discord_outbox`(`FOR UPDATE SKIP LOCKED`, 라우트별 Rate-Limit 버킷·`429 Retry-After`·지수 백오프·최대 재시도 후 `DEAD_LETTER`)를 경유해 서버 스레드 블로킹 0(`INV-THR-001`)과 재시작 무손실을 보장한다.
+- [ ] **REQ-DSC-002 (OTP 1:1 계정 연동 & Zanzibar 역할 자동 동기화)**: 인게임 `/discord link` 실행 시 5분 만료 CSPRNG 일회용 코드를 발급(`discord_link_challenges`)하고 디스코드 `/link <code>`로 `Minecraft UUID ↔ Discord User ID` 1:1 유니크 바인딩(`discord_account_links`, 해제 후 재연동 쿨다운 포함)을 확정한다. `discord_role_mappings`에 정의된 Zanzibar 관계(의원·핵심인물·후원 영구 칭호·스태프·CBT 참가권·길드 등)가 변동될 때마다 Outbox를 통해 Discord Role을 자동 부여·회수한다. *(구현: `DiscordRoleSyncService.enqueueRoleSyncForUser` 구현 완료, Zanzibar 변경 자동 리스너는 미배선)*
 - [ ] **REQ-DSC-003 (공식 피드 · Discord Scheduled Events · 이중 검증 운영 커맨드 · 메타게이밍 차단)**:
   - `:suit-ops` 예약 이벤트 등록/변경 시 Discord Guild Scheduled Event와 예고 공지를 자동 동기화하고, `:suit-news-quest`(기사/스폰서 퀘스트)·`:suit-mothership`(의회 안건)·`:suit-research`(연구 해금) 공식 피드를 발송한다.
   - `StaleDeliveryAlertSink` 및 제재/서킷브레이커 경보를 스태프 보안 채널로 전송한다.
@@ -101,7 +109,7 @@
               → child ledgers / deliveries / discord_outbox (FOR UPDATE)
   ```
 - **장애·재시작 복구**:
-  - `SERVER_STARTING` 시 위상 정렬 순서(`core V2` → `social V4` → `zone V3` → `mothership V3` → `news_quest V3` → `ops V1` → `discord V1`)대로 Flyway가 실행되고, `:suit-core` Zanzibar 스냅샷과 `:suit-ops` 제재/서킷브레이커 스냅샷이 DB 핸들 공개 전에 fail-closed 프리로드된다.
+  - `SERVER_STARTING` 시 위상 정렬 순서(`core V2` → `social V4` → `zone V3` → `mothership V3` → `news_quest V3` → `ops V1` → `discord V1`; *구현: `social V4`/`zone V3` 미생성, `social V1~V3`·`zone V1~V2` 유지*)대로 Flyway가 실행되고, `:suit-core` Zanzibar 스냅샷과 `:suit-ops` 제재/서킷브레이커 스냅샷이 DB 핸들 공개 전에 fail-closed 프리로드된다.
   - 서버 종료/크래시 중 미전송된 `discord_outbox`(`PENDING`/`SENDING` 타임아웃 경과분)와 종료 시각이 지난 `ops_scheduled_events`(`ACTIVE -> SETTLING -> CONCLUDED`)는 재기동 후 워커가 멱등 재개하여 에스크로 동결 고아나 알림 유실을 남기지 않는다.
 
 ---
@@ -110,7 +118,7 @@
 
 | Requirement / INV ID | 구현 함수 / 컴포넌트 | PostgreSQL / 잠금 경계 | 예정 검증 테스트 |
 |---|---|---|---|
-| **REQ-AUTHZ-001 ~ 005 / INV-AUTHZ-001** (단일 원장 동치·차집합·즉시 만료) | `SuitAuthzEngine`, `ZanzibarNamespaceRegistry`, `SocialGuildService`, `ZonePolicyEvaluator`, `FabricPermissionsBridge` | `authz_relation_tuples` UNIQUE + `core V2`/`social V4`/`zone V3` 무손실 이관 | `ZanzibarEvaluatorUnitTest`, `ZanzibarSingleLedgerMigrationPostgresTest` |
+| **REQ-AUTHZ-001 ~ 005 / INV-AUTHZ-001** (단일 원장 동치·차집합·즉시 만료) | `SuitAuthzEngine`, `ZanzibarNamespaceRegistry`, `SocialGuildService`, `ZonePolicyEvaluator`, `FabricPermissionsBridge` | `authz_relation_tuples` UNIQUE + `core V2` (`guild`/`zone`은 `ExternalRelationResolver` 위임, `social V1~V3`/`zone V1~V2` 유지) | `ZanzibarEvaluatorUnitTest`, `ZanzibarSingleLedgerMigrationPostgresTest` |
 | **REQ-AUTHZ-003 / INV-AUTHZ-002** (서버 스레드 무잠금 & `Zookie` 단조 일관성) | `ZanzibarSnapshotCache`, `SuitAuthzApi.check` / `checkAtLeast`, `EngineMicroBenchmarkTest` | `authz_changelog.zookie_seq` 단조 증가 + 단일비행 스냅샷 리프레시 | `ZanzibarZookieConcurrencyPostgresTest`, `EngineMicroBenchmarkTest` (`SuitAuthzApi.check` 벤치마크) |
 | **REQ-OPS-001 ~ 004 / INV-OPS-001** (2트랙 제재 격리·무복사 감찰·서킷브레이커) | `OpsSanctionService`, `OpsStaleRecoveryService`, `OpsCircuitBreakerRegistry`, `OpsStaffTools`, `PrometheusMetricsHttpServer` | `users` → `authz_relation_tuples` → `ops_sanctions` 단일 TX + `INV-CNC-005` 수동 판정 | `OpsSanctionAndCircuitPostgresIntegrationTest`, `OpsStaleRecoveryIntegrationTest` |
 | **REQ-EVT-001 ~ 003 / INV-EVT-001** (3계층 이벤트 재원 보존 & 3종 캠페인 정산 일치) | `OpsEventSchedulerService`, `MothershipTreasuryService`, `QuestCampaignSettlementService` (`GLOBAL_COOP`/`COMPETITIVE_RANKED`/`PHASED_CAMPAIGN`) | `users` / `mothership_treasury` `FOR NO KEY UPDATE` → `ops_scheduled_events` `FOR UPDATE` → `quest_contracts` `FOR UPDATE` (`sum(paid) + refunded == escrowed`) | `EventSchedulerEscrowPostgresConcurrencyTest`, `QuestCampaignArchetypesPostgresConcurrencyTest`, `CrossModuleUserLockDeadlockPostgresIntegrationTest` |
@@ -120,15 +128,15 @@
 
 ## 5. UX / 명령어 / GUI
 
-- **권한 관리 (`/suitcore perm` — `server:global#staff_admin` 또는 도메인 위임자)**:
+- **권한 관리 (`/suitcore perm` — *PR #30에서 `/ops perm`으로 이관됨*, `server:global#staff_admin` 또는 도메인 위임자)**:
   - `/suitcore perm check <subject> <relation> <namespace:object>` — 실시간 허용 여부, 매칭 경로(Explain), 현재 `Zookie` 출력.
   - `/suitcore perm grant|revoke <namespace:object> <relation> <subject> [ttl] [reason]` — 튜플 부여/회수 및 감사 기록.
 - **운영관리 및 이벤트 스케줄러 (`/ops`, `/event` + `sgui`)**:
-  - `/ops sanction ban|mute|freeze|exile <player> <duration> <reason>` (트랙별 Zanzibar 권한 자동 분기).
+  - `/ops sanction ban|mute|freeze|exile <player> <duration> <reason>` (트랙별 Zanzibar 권한 자동 분기; *구현: 발급 단일 경로, `revoke`/`list` 및 `/ops ticket` CLI 미노출*).
   - `/ops stale` — 4대 도메인 `DELIVERING` 통합 감찰 `sgui` 오픈 (`DELIVERED` 확정 / `AVAILABLE` 복구, 사유 입력 필수).
   - `/ops circuit list|trip|reset <gateKey> <reason>` — 도메인 서킷 브레이커 즉시 제어.
   - `/ops inspect <player>` / `/ops vanish` — 읽기 전용 원장·인벤토리 인스펙터 및 스태프 은신 토글.
-  - `/event schedule|list|approve|cancel` — 주체별(어드민·의회·핵심인물) 예약 이벤트 편성 및 캠페인 퀘스트·에스크로 연결 `sgui`/명령어.
+  - `/event schedule|list|approve|cancel` — 주체별(어드민·의회·핵심인물) 예약 이벤트 편성 및 캠페인 퀘스트·에스크로 연결 `sgui`/명령어. *(구현: `/ops event`·`/event` CLI 미노출, `OpsEventSchedulerService` 백엔드만 구현)*
 - **디스코드 연동 (`/discord` 인게임 & Discord Slash Commands)**:
   - 인게임: `/discord link` (5분 OTP 발급), `/discord status`, `/discord unlink`.
   - 디스코드 유저용: `/link <code>`, `/profile`, `/events` (예정된 모선/핵심인물 이벤트 조회).
@@ -143,9 +151,9 @@
 1. **`suit-core` (`core V2__create_zanzibar_authz_tables.sql` + `V2__rollback.sql`)**:
    - 신설: `authz_changelog`(`zookie_seq BIGSERIAL PK`), `authz_relation_tuples`(복합 유니크 인덱스 + `expires_at` 부분 인덱스), `authz_audit_log`.
    - 시드: `discord.public_chat_bridge.enabled = false`, `discord.presence_feed.enabled = false` 등 코어 거버넌스 파라미터 시드.
-2. **`suit-social` (`social V4__migrate_guild_rbac_to_zanzibar.sql` + `V4__rollback.sql`)**:
+2. **`suit-social` (`social V4__migrate_guild_rbac_to_zanzibar.sql` + `V4__rollback.sql`)** *(⚠️ 구현 대체: 미생성 — `ExternalRelationResolver("guild")` 위임으로 `social V1~V3` 유지)*:
    - 기존 `guilds.leader_uuid`, `guild_roles.permissions_mask`, `guild_members` 데이터를 `authz_relation_tuples`로 멱등 백필하고 레거시 `permissions_mask` 동기화 제거(롤백 시 튜플에서 비트마스크로 역복원 후 정리).
-3. **`suit-zone` (`zone V3__migrate_zone_acls_to_zanzibar.sql` + `V3__rollback.sql`)**:
+3. **`suit-zone` (`zone V3__migrate_zone_acls_to_zanzibar.sql` + `V3__rollback.sql`)** *(⚠️ 구현 대체: 미생성 — `ExternalRelationResolver("zone")` 위임으로 `zone V1~V2` 유지)*:
    - 기존 `zone_acls`, `zone_bans`, `zone_leases` 권한 마스크·부모 상속 관계를 `authz_relation_tuples`로 멱등 백필(롤백 시 `zone_acls`/`zone_bans` 구조로 무손실 역복원).
 4. **`suit-mothership` (`mothership V3__create_mothership_treasury_and_appointments.sql` + `V3__rollback.sql`)**:
    - 신설: `mothership_treasury`(`treasury_id`, `balance >= 0` CHECK), `mothership_treasury_ledger`, 의회 안건 유형 확장(`GENERAL` / `APPOINT_ROLE` / `TREASURY_EVENT`).

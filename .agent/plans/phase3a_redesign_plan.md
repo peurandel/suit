@@ -4,9 +4,9 @@
 - **관련 ADR**: `ADR-011`, `ADR-012` (`.agent/memory/decisions.md`)
 - **선행 단계**:
   - `Phase 3A-1` (물리 무기고·데이터 주도 부품·전투 모드·사망 드롭): **완료** (`b345286`, `64/64` 통과)
-  - `Phase 3A-1.5` (무기고 원자성 하드닝 · `V6` · `ADR-011/012` 정합화): **완료** (`81/81` 통과, `ADR-013` — [phase3a_hardening_plan.md](../history/plans/phase3a_hardening_plan.md))
-  - `Phase 3P Stage 0 ~ 2` (5모듈 DAG · `:social` · `:zone-protection`) + `2026-12-03` 전수 감사 57/57 하드닝: **완료** (PR #4 `152/152` → PR #10 `185/185`, `36/36 INV-* VERIFIED`) / `Stage 3 (:combat-ballistics)` 선행 예정
-- **상태**: **`M4-1` 도메인·DB 완결 (Display 연출은 `ADR-020`에 따라 전역 후 CBT 유예)**
+  - `Phase 3A-1.5` (무기고 원자성 하드닝 · `exosuit V3`[구 `V6`] · `ADR-011/012` 정합화): **완료** (`81/81` 통과, `ADR-013` — [phase3a_hardening_plan.md](../history/plans/phase3a_hardening_plan.md))
+  - `Phase 3P` / `M3 ~ M5-3` & 후속 PR: **완료** (`develop` @ `3400638` — 독립 `flyway_history_exosuit` **`V1~V5`**, PR #26 `activeSlots[0..7]`·`SLB1:` 개인 18칸 청사진, PR #29 영구 `ArmoryStationBlockEntity`, PR #30 `/suitdev suit armory`·`/ops suit`)
+- **상태 (`develop` @ `3400638`)**: **순수 엔진·DB(`exosuit V4`)·유틸 4종·`ARMORY_GANTRY` 가드 완료 / 일부 월드·UI 배선 대기** *(Display 비행 연출은 `ADR-020`에 따라 전역 후 CBT 유예)*
 
 ---
 
@@ -18,22 +18,22 @@
 ---
 
 ## 2. 영향받는 불변조건 및 동시성 트리거 확인
-- **관련 `INV-*` ID**: `INV-THR-001 ~ 003`, `INV-SPEC-IMMUTABLE`, `INV-CIPHER-KEY`, `INV-PART-CONSERVATION`, `INV-COMBAT-HUD-SAFE`, `INV-DEATH-LOOT-ONCE`
+- **관련 `INV-*` ID**: `INV-THR-001 ~ 003`, `INV-SPEC-IMMUTABLE`, `INV-CIPHER-KEY`, `INV-PART-CONSERVATION`, `INV-COMBAT-HUD-SAFE`, `INV-DEATH-LOOT-ONCE`, `INV-NANO-001`
 - **Mandatory Concurrency Trigger 해당 여부**: `[x] 예`
   - 아머스탠드 도킹 동시 클릭·노획 및 나노 카트리지/전개 상태 전이 경합 테스트가 필요하다.
 
 ---
 
 ## 3. 단계별 구현 체크리스트 (`Phase 3A-2`)
-- [ ] **Step 1 (나노입자 자원 & 바자 카트리지)**: 나노 코어 전용 `nano / max_nano` 런타임 상태·HUD·지연 보충·바자 나노 카트리지 충전 아이템 및 무기고 부위별 내구도↔나노 비용 다이얼(`armorcost`) 구현.
-- [ ] **Step 2 (`NANO_DEPLOY` & `ARMORY_GANTRY`)**: 단일 나노 코어 우클릭 4부위 순차 전개 및 해제 시 잔여 내구도 나노 환수 로직과, `ARMORY_GANTRY` 구형 코어의 무기고 설비 전용 착탈 제약 구현.
-- [ ] **Step 3 (`ARMOR_STAND_DOCK` 월드 거치 & 노획)**: 전투 모드 9번(도킹)으로 4부위 갑옷을 입은 아머스탠드 거치·재착용·청크 영속성, 암호키 연동 접근 제어, 안전구역 밖 타인 파괴 시 암호 잠긴 캐리어 드롭(길드 복호화 연동) 구현.
-- [ ] **Step 4 (`REMOTE_PARTS_SUMMON` Mk.42 원격 호출)**: 흉갑 코어 호출 시 4마리 아머스탠드/Display 파츠 비행 착장 연출 및 충돌/중단 안전 복구 구현.
-- [ ] **Step 5 (다목적 비전투 유틸 모듈 기초 — `REQ-3A2-006`, `ADR-012`)**: 채굴(광산 레이저·광맥 스캐너), 건축(정밀 호버·도달 보조), 공병(수리 빔) `behavior_key` 실행기와 마이그레이션/카탈로그 시드 추가 및 가상 핫바·안전구역 보호 경계 연동.
-- [ ] **Step 6 (`Phase 3A-2` 단위·통합 테스트 및 최종 검증)**: 나노입자 보존·환수, 4대 전개 모드 상태 전이, 아머스탠드 도킹 동시 클릭·노획·암호키 차단, 비전투 유틸 모듈 경계 테스트 작성 및 전체 테스트·빌드·diff 검사 통과.
+- [ ] **Step 1 (나노입자 자원 & 바자 카트리지 — *부분 완료: 순수 엔진·테스트 완료 / 카트리지·UI 미배선*)**: `SuitNanoparticleEngine`(`ArmorDurabilityDial` 10~100, `DURABILITY_PER_NANO=6`) 순수 로직 및 `INV-NANO-001` 테스트 완료. 잔여: `adjustDial`(무기고 `-10/+10` 다이얼)·`fieldRepairPiece`·`rechargeFromCartridge` 월드/UI 배선 및 전용 나노 카트리지 Polymer 아이템(`SuitItems.kt` 미등록).
+- [ ] **Step 2 (`NANO_DEPLOY` & `ARMORY_GANTRY` — *부분 완료: `ARMORY_GANTRY` 배선 완료 / `NANO_DEPLOY` 일부 대기*)**: `ARMORY_GANTRY` 착탈 제약은 `SuitDeploymentController.checkEquipOrUnequipForPlayer`가 `ArmorSlotCipherMixin`·`EquippableSwapMixin`·`SuitCombatModeController`에 배선 완료. `NANO_DEPLOY`는 `retractNanoArmor`만 `SuitCombatModeController.kt:355`에 배선(`remainingDurabilityRatios`는 `1.0` 하드코딩)됐으며, `deployNanoArmor` 우클릭 전개 및 실 내구도 비율 전달은 대기.
+- [ ] **Step 3 (`ARMOR_STAND_DOCK` 월드 거치 & 노획 — *부분 완료: DB·동시성 완료 / 월드 리스너 대기*)**: `SuitDockService` + `exosuit V4` `suit_docked_stands`(부분 유니크 인덱스) PostgreSQL SSOT 및 동시성 테스트 완료. 잔여: 실제 월드 아머스탠드 스폰·우클릭 회수/파괴 노획 리스너 배선.
+- [ ] **Step 4 (`REMOTE_PARTS_SUMMON` Mk.42 원격 호출 — *부분 완료: 상태 머신 완료 / 연출 `ADR-020` 유예*)**: `SuitDeploymentController` 상태 머신 완료. 4마리 Display/아머스탠드 파츠 비행 착장 연출은 `ADR-020`에 따라 전역 후 CBT로 유예.
+- [x] **Step 5 (다목적 비전투 유틸 모듈 기초 — `REQ-3A2-006`, `ADR-012`)**: `exosuit V4` 시드 4종(`muzzle_mining_laser`, `tac_ore_scanner`, `tac_precision_hover`, `tac_repair_beam`) 및 `SuitUtilityController` → `SuitWeaponController`·가상 핫바(`activeSlots[0..7]`)·구역 보호 연동 완료.
+- [x] **Step 6 (`Phase 3A-2` 도메인 단위·동시성 통합 테스트)**: 나노입자 보존·환수(`INV-NANO-001`), 4대 전개 모드 상태 전이, `SuitDockService` PostgreSQL 동시성 경합(`SuitDockPostgresConcurrencyIntegrationTest`), 비전투 유틸 모듈 경계 테스트 반영 완료 *(월드 아머스탠드·나노 전개/카트리지 배선 완료 시 회귀 테스트 추가 예정)*.
 
 ---
 
 ## 4. 검증 및 문서 동기화 (Definition of Done)
-- [ ] 단위·격리 DB(`SUIT_TEST_DB_*`) 동시성 통합 테스트, `./gradlew build`, `git diff --check` 통과 (`0 skipped`)
-- [ ] 완료 시 `.agent/history/phases.md` 기록 및 `.agent/memory/context.md`, `.agent/plans/roadmap.md`, `.agent/invariants.md` 갱신
+- [ ] 잔여 월드 배선(Step 1~3 나노 전개/다이얼/카트리지, `SuitDockService` 아머스탠드 리스너) 완료 후 `./gradlew test build` 및 `git diff --check` 재검증 (`0 skipped`)
+- [x] 도메인·DB(`exosuit V4`) 및 후속 PR #26/`V5`·PR #29·PR #30 기준선 문서 동기화 (`develop` @ `3400638`)

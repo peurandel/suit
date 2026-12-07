@@ -1,6 +1,6 @@
 # Suit Mod Roadmap & Tasks
 
-> 기준: Minecraft `26.3` (Unobfuscated, **전역 전 버전 동결**) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-020`)
+> 기준: Minecraft `26.3` (Unobfuscated, **전역 전 버전 동결**) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-023`)
 > 완료된 Phase의 상세 체크리스트와 검증 기록은 [phases.md](../history/phases.md)에 보관합니다.
 
 ## 완료된 단계 요약 (Archived in `.agent/history/phases.md`)
@@ -56,7 +56,7 @@
 - [x] **`M4-2` `:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` 도메인·DB·SPI 완결 (3D 맵 건축 제외)**: `vessel V1`(`VesselService` 연료·워프·잔류 파동), `mothership V1`(`MothershipService` 1인 1표 의회·전역 락 DAG 조선소 원자적 건조·`MothershipHubService` `CapabilityRegistry` 마운트), 신규 독립 Feature JAR `:suit-guild-ships`(`guild_ships V1`, `GuildShipService`, `GuildShipDuelVerifier` → `ZoneRuntime.duelVerifier` 실구현체 연결) — `VesselCorePostgresConcurrencyIntegrationTest` · `MothershipPostgresConcurrencyIntegrationTest` · `GuildShipDuelPostgresConcurrencyIntegrationTest` 통과
 - [x] **`M4-3` `:suit-news-quest` 계약 퀘스트 원장 한정 선구축 (언론·AI 제외, `flyway_history_news_quest`, `INV-QST-001`)**: 신규 독립 Service JAR `:suit-news-quest` (`news_quest V1` + 롤백), 신규 유저 10~15분 온보딩 고정 NPC 튜토리얼 3종 시드(`per_account_limit = 1`), `QuestVerificationEngine`(납품·채굴·좌표 자동 검증), `QuestContractService`(100% 선에스크로·16-way 단일 정산·정산 vs 취소 환불 코인 보존) — `QuestContractPostgresConcurrencyIntegrationTest` 통과
 
-### M5 — 전역 직전 런칭 브릿지 (진행 중 — `M5-1` · `M5-2` · `2026-12-06 전수 감사` 완료, `M5-3` 거버넌스·운영·디스코드 및 `M5-4` MC `27.x` 포팅 예정)
+### M5 — 전역 직전 런칭 브릿지 (진행 중 — `M5-1` · `M5-2` · `M5-3` · `2026-12-06 전수 감사` · `ADR-022` · `ADR-023` 핵심 3종 완료, 후속 구현 및 `M5-4` MC `27.x` 포팅 예정)
 - [x] **`M5-1` 프로덕션 운영·재해복구(DR) 키트**: [ops/docker-compose.prod.yml](../../ops/docker-compose.prod.yml)(MC `26.3` + PG16 WAL 아카이빙), [ops/scripts/backup-dual-store.sh](../../ops/scripts/backup-dual-store.sh)(RCON `save-off`/`save-all flush` + `pg_basebackup` + 월드 아카이브 시점 동기화), [ops/DR_RUNBOOK.md](../../ops/DR_RUNBOOK.md)(PITR·이중 저장소 복구 및 `DELIVERING` 수동 감사 절차)
 - [x] **`M5-2` CBT 콜드스타트 대비 단순 룰 기반 Factory AI 마켓메이커**: `:suit-economy` `ColdStartMarketMaker`(기존 `BazaarService` + 고정 시스템 UUID + DB 기반 일일 코인 예산 하드캡·`Mutex`·주문 통합) — `ColdStartMarketMakerPostgresIntegrationTest` 통과
 - [x] **2026-12-05 12모듈 전수 감사 하드닝 (`AUD-01 ~ AUD-69`, 69/69)**: [2026-12-05-full-codebase-audit.md](../audit/2026-12-05-full-codebase-audit.md) — `64개 스위트 269/269 (0 skipped, Kotlin 경고 0건)`, Headless GameTest `14/14` (`27 Mixin`), 12도메인 22 SQL UP/DOWN/RE-UP 드라이런, `53/53 INV` 검증 완료
@@ -70,12 +70,12 @@
   - `Phase G5`: 14개 프로덕션 JAR 아키텍처·전 14도메인 29-마이그레이션 UP/DOWN/RE-UP 롤백·동시성·GameTest(`14/14`) 검증 완료 (`JUnit 318/318`, [zanzibar_ops_events_discord_spec.md](../specs/zanzibar_ops_events_discord_spec.md) · [zanzibar_ops_events_discord_plan.md](zanzibar_ops_events_discord_plan.md))
 - [x] **GUI v2 & 무기고 로드아웃 재설계 (PR #26, `ADR-022`)**: `:suit-core` `SuitInputGui`(표지판) + `:suit-economy` 하이픽셀형 `BazaarMarketGui` v2 + `:suit-exosuit` `exosuit V5`(슬롯/하드포인트 확장 + 개인 청사진 18칸)·통합 핫바 1~8(0무장 허용·동일 `MUZZLE` 중복/쿨다운 공유)·세션 공유 3화면(`SuitArmoryGui`·`ArmorySoftwareGui`·`ArmoryBlueprintGui`)·물리 종이/ID(`UUID`)/`SLB1:` 완료 (`75개 스위트 335/335`, `GameTest 14/14`, `30 마이그레이션 UP/DOWN/RE-UP`, [gui_redesign_plan.md](gui_redesign_plan.md))
 - [ ] **차기 4대 통합 스펙 확정 및 선별 구현 (`ADR-023`)**:
-  - [x] **4대 스펙 문서 기준선 확정**: [gun_physics_v2_spec.md](../specs/gun_physics_v2_spec.md) · [design_language_spec.md](../specs/design_language_spec.md) · [command_system_v2_spec.md](../specs/command_system_v2_spec.md) · [factory_logic_spec.md](../specs/factory_logic_spec.md) (리소스팩 `ADR-020` 동결 유지, 신규 유저 비대칭 오리진/출신 선택은 별도 설계 대기)
-  - [ ] **전투 v2 (`feature/combat-v2-ballistics-armor`)**: `:suit-combat` `V2`+롤백, 3상태 각도 관통/도탄·HE 신관·ERA·링크탄·IFF 통과·펠릿/서브틱/수중/`rho(y)`·차징/과열/볼트/탄종교체·실월드 배선·슈트 탄도 포구 통합
-  - [ ] **명령어 v2 (`feature/command-system-v2`)**: 3계층(유저·`/ops`·`/suitdev`), Zanzibar 권한 일원화, 15초 2단계 확인, `/ops` GUI, `/menu`·`/settings`·`/help` 클릭카드, 미등록 모듈 기본 명령어, 레거시 중복 제거
-  - [ ] **설치형 `Storage`(NBT 셜커 회수) & `Armory` 영구 워크스페이스 (`feature/persistent-armory-and-nbt-storage`)**: `Cargo`(모선 DB) 무손실 유지 + `Storage`(월드 NBT, 깊이 1·64 KiB, 파괴 시 내장 회수) + `ArmoryStationBlock` 영구 워크스페이스(1인 락·파괴 시 부품 드롭)
+  - [x] **4대 스펙 문서 기준선 확정 (PR #27 `26ad23b`)**: [gun_physics_v2_spec.md](../specs/gun_physics_v2_spec.md) · [design_language_spec.md](../specs/design_language_spec.md) · [command_system_v2_spec.md](../specs/command_system_v2_spec.md) · [factory_logic_spec.md](../specs/factory_logic_spec.md) (리소스팩 `ADR-020` 동결 유지, 신규 유저 비대칭 오리진/출신 선택은 별도 설계 대기)
+  - [x] **전투 v2 (PR #28 `5632888`, `feature/combat-v2-ballistics-armor`)**: `:suit-combat` `V2`+롤백, 3상태 각도 관통/도탄·HE 신관·ERA·링크탄·IFF 통과·펠릿/서브틱/수중/`rho(y)`·차징/과열/볼트/탄종교체·실월드 배선·슈트 탄도 포구 통합
+  - [x] **명령어 v2 (PR #30 `3400638`, `feature/command-system-v2`)**: 3계층(유저·`/ops`·`/suitdev`), Zanzibar 권한 일원화, 15초 2단계 확인, `/ops` GUI, `/menu`·`/settings`·`/help` 클릭카드, 미등록 모듈 기본 명령어, 레거시 중복 제거
+  - [x] **설치형 `Storage`(NBT 셜커 회수) & `Armory` 영구 워크스페이스 (PR #29 `10049c3`, `feature/persistent-armory-and-nbt-storage`)**: `Cargo`(모선 DB) 무손실 유지 + `Storage`(월드 NBT, 깊이 1·64 KiB, 파괴 시 내장 회수) + `ArmoryStationBlock` 영구 워크스페이스(1인 락·파괴 시 부품 드롭)
   - [ ] *(후속)* 디자인 언어 백엔드(`SuitTelemetryApi` 중재기·`SuitPostEffectAdapter`), `:suit-industry`(모선 단독 소유 우선), 신규 유저 오리진(비대칭 출발선) 상세 설계
-- [ ] **`M5-4` Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 `:suit-zone` 20종 Mixin 중 Fabric API 이벤트로 대체 가능한 지점을 선별 치환해 포팅 표면적을 줄이고 단일 일괄 업그레이드 수행, M2의 Headless GameTest 27종+ Mixin 회귀 스위트로 주입 지점 전수 검증
+- [ ] **`M5-4` Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 `:suit-zone` 20종 Mixin 중 Fabric API 이벤트로 대체 가능한 지점을 선별 치환해 포팅 표면적을 줄이고 단일 일괄 업그레이드 수행, M2의 Headless GameTest 29종+ Mixin 회귀 스위트로 주입 지점 전수 검증
 
 ---
 
