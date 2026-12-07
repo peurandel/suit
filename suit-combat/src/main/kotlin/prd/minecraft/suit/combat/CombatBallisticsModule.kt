@@ -16,6 +16,14 @@ import prd.minecraft.suit.zone.ZoneProtectionModule
 object CombatRuntime {
     val definitionRegistry: CombatDefinitionRegistry = CombatDefinitionRegistry()
     val lagCompensationBuffer: LagCompensationBuffer = LagCompensationBuffer()
+    val sharedCooldowns: SharedWeaponCooldownTracker = SharedWeaponCooldownTracker()
+    val recoilAggregator: ThrottledRecoilAggregator = ThrottledRecoilAggregator()
+
+    @Volatile
+    var exosuitArmorProvider: ExosuitArmorProvider? = null
+
+    @Volatile
+    var playerPreferencePort: CombatPlayerPreferencePort = CombatPlayerPreferencePort { true }
 }
 
 /**
@@ -39,7 +47,7 @@ object CombatBallisticsModule {
 }
 
 /**
- * Fabric `suit:module` entrypoint for `:suit-combat` (`ADR-014`, `ADR-017`, `ADR-020` M3).
+ * Fabric `suit:module` entrypoint for `:suit-combat` (`ADR-014`, `ADR-017`, `ADR-020` M3, `ADR-023`).
  */
 class CombatModuleBootstrap : SuitModuleBootstrap {
     override val moduleId: String = CombatBallisticsModule.MODULE_ID
@@ -47,6 +55,17 @@ class CombatModuleBootstrap : SuitModuleBootstrap {
     override val requiredModules: List<String> = CombatBallisticsModule.requiredModules
     override val migrationSpec: ModuleMigrationSpec = CombatBallisticsModule.MIGRATION_SPEC
     override val failClosedInProdOnPreloadFailure: Boolean = true
+
+    override fun onRegisterContent(context: SuitModuleContext) {
+        SfCombatItems.register()
+    }
+
+    override fun onInitialize(context: SuitModuleContext) {
+        CombatRuntime.playerPreferencePort = CombatPlayerPreferencePort { uuid ->
+            prd.minecraft.suit.core.command.PlayerSettingsStore.isRecoilKickEnabled(uuid)
+        }
+        CombatWorldRuntime.register()
+    }
 
     override fun onRegisterCommands(
         dispatcher: com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack>,
@@ -60,7 +79,7 @@ class CombatModuleBootstrap : SuitModuleBootstrap {
     }
 
     override fun onServerStoppingAfterDrain(server: MinecraftServer, context: SuitModuleContext) {
-        CombatRuntime.lagCompensationBuffer.clear()
+        CombatWorldRuntime.clearAll()
         CombatRuntime.definitionRegistry.resetToDefaults()
     }
 }

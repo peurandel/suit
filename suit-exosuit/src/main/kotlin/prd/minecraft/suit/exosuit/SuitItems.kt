@@ -42,6 +42,9 @@ object SuitItems {
     lateinit var ARMORY_STATION_BLOCK: ArmoryStationBlock
         private set
 
+    lateinit var ARMORY_STATION_BLOCK_ENTITY: net.minecraft.world.level.block.entity.BlockEntityType<ArmoryStationBlockEntity>
+        private set
+
     lateinit var ARMORY_STATION_ITEM: ArmoryStationBlockItem
         private set
 
@@ -125,6 +128,16 @@ object SuitItems {
             armoryBlockKey,
             ArmoryStationBlock(armoryBlockProps)
         )
+
+        val armoryBeKey = ResourceKey.create(Registries.BLOCK_ENTITY_TYPE, ARMORY_STATION_ID)
+        ARMORY_STATION_BLOCK_ENTITY = Registry.register(
+            BuiltInRegistries.BLOCK_ENTITY_TYPE,
+            armoryBeKey,
+            net.fabricmc.fabric.api.`object`.builder.v1.block.entity.FabricBlockEntityTypeBuilder
+                .create(::ArmoryStationBlockEntity, ARMORY_STATION_BLOCK)
+                .build()
+        )
+        eu.pb4.polymer.core.api.block.PolymerBlockUtils.registerBlockEntity(ARMORY_STATION_BLOCK_ENTITY)
 
         val armoryItemKey = ResourceKey.create(Registries.ITEM, ARMORY_STATION_ID)
         val armoryItemProps = Item.Properties()

@@ -27,7 +27,8 @@ class ArmorySoftwareGui internal constructor(
     override val viewer: ServerPlayer,
     override val session: ArmoryWorkbenchSession,
     override val stationPos: BlockPos?,
-    override val stationLevelKey: ResourceKey<Level>?
+    override val stationLevelKey: ResourceKey<Level>?,
+    override val lockToken: Long = 0L
 ) : SimpleGui(MenuType.GENERIC_9x6, viewer, false), ArmorySessionView {
 
     init {
@@ -35,8 +36,8 @@ class ArmorySoftwareGui internal constructor(
         renderBay()
     }
 
-    override fun onOpen() {
-        super.onOpen()
+    override fun afterOpen() {
+        super.afterOpen()
         session.finishSubGuiSwitch()
     }
 
@@ -55,6 +56,12 @@ class ArmorySoftwareGui internal constructor(
         if (!session.escrow.isEditable) return false
         if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return false
         if (index >= 54) {
+            if (prd.minecraft.suit.core.gui.SuitGuiApi.isWithdrawOnlySession(viewer.uuid)) {
+                viewer.sendOverlayMessage(
+                    Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
+                )
+                return false
+            }
             val invSlot = SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(index) ?: return false
             val stack = viewer.inventory.getItem(invSlot)
             if (stack.isEmpty) return false

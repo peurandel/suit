@@ -163,12 +163,17 @@ class CombatBallisticsUnitTest {
         assertEquals(9, sm.roundsInMagazine)
         assertEquals(100, ammoPort.countAvailable("pulse_cell_std")) // untouched!
 
-        // Complete tactical reload -> loads up to magazineCapacity + 1 (chamber +1 = 43)
+        // Complete 2-stage tactical reload (feedMs -> cooldownMs) -> loads up to magazineCapacity + 1 (chamber +1 = 43)
         assertTrue(sm.startReload(3_000L, ammoPort))
-        assertEquals(0, sm.tickReload(3_000L + stats.tacticalReloadMs - 1L, ammoPort))
-        val loaded = sm.tickReload(3_000L + stats.tacticalReloadMs, ammoPort)
+        assertEquals(0, sm.tickReload(3_000L + stats.tacticalFeedMs - 1L, ammoPort))
+        val loaded = sm.tickReload(3_000L + stats.tacticalFeedMs, ammoPort)
         assertEquals(34, loaded) // 9 + 34 = 43
         assertEquals(43, sm.roundsInMagazine)
+        if (stats.tacticalFeedMs < stats.tacticalReloadMs) {
+            assertTrue(sm.isReloading(), "Post-feed cooldown must keep weapon in reloading state until tacticalReloadMs")
+            assertEquals(0, sm.tickReload(3_000L + stats.tacticalReloadMs, ammoPort))
+        }
+        assertFalse(sm.isReloading())
         assertEquals(66, ammoPort.countAvailable("pulse_cell_std"))
         assertEquals(109, sm.roundsInMagazine + ammoPort.countAvailable("pulse_cell_std")) // 110 - 1 fired
     }
@@ -346,7 +351,8 @@ class CombatBallisticsUnitTest {
     @Test
     fun `AUD-53 and AUD-54 fire modes, reload draw delay, wrong-slot attachment, and default registry definitions`() {
         val snap = registry.snapshot()
-        assertEquals(6, snap.weaponsByKey.size, "Default snapshot must include all 6 weapons")
+        assertEquals(7, snap.weaponsByKey.size, "Default snapshot must include all 7 V2 weapons")
+        assertTrue(snap.weaponsByKey.containsKey("exosuit_rotary_mk1"))
         assertTrue(snap.weaponsByKey.containsKey("nano_scatter_mk1"))
         assertTrue(snap.weaponsByKey.containsKey("plasma_repeater_mk1"))
         assertEquals(999.0, snap.ammoByKey["sonic_resonator"]!!.muzzleVelocityBlocksPerTick)

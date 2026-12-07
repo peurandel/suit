@@ -100,7 +100,7 @@ abstract class ServerGamePacketListenerCombatMixin {
             return
         }
         SuitCombatModeController.recordCombatRightClickTick(player.uuid, currentTick)
-        if (SuitCombatModeController.handleCombatRightClick(player)) {
+        if (SuitCombatModeController.handleCombatRightClick(player) || !SuitCombatModeController.isInCombatMode(player.uuid)) {
             ci.cancel()
         }
     }
@@ -128,7 +128,7 @@ abstract class ServerGamePacketListenerCombatMixin {
         }
         val currentTick = player.level().server.tickCount
         SuitCombatModeController.recordCombatRightClickTick(player.uuid, currentTick)
-        if (SuitCombatModeController.handleCombatRightClick(player)) {
+        if (SuitCombatModeController.handleCombatRightClick(player) || !SuitCombatModeController.isInCombatMode(player.uuid)) {
             ci.cancel()
         }
     }

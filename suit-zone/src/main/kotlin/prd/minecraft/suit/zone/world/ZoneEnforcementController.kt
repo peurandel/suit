@@ -342,6 +342,11 @@ object ZoneEnforcementController {
     fun register() {
         // Virtual Mothership safezone fallback is owned by suit-mothership -> VesselCoreModule (INV-MOD-001);
         // ZoneRuntime.shieldBatteryCostProvider is wired in ZoneModuleBootstrap.onInitialize().
+        prd.minecraft.suit.core.gui.SuitGuiApi.zoneContainerAccessPort =
+            object : prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessPort {
+                override fun isWithdrawOnly(playerUuid: UUID): Boolean =
+                    activeWithdrawOnlySession(playerUuid) != null
+            }
 
         // 1. Block break protection (hull preservation, EVICTION_GRACE, RBAC/ACL, Protoss Shield absorption)
         PlayerBlockBreakEvents.BEFORE.register { level, player, pos, state, _ ->
@@ -422,10 +427,12 @@ object ZoneEnforcementController {
                     }
                 }
                 val heldStackForContainer = player.getItemInHand(hand)
+                val isMenuContainer = blockEntity is MenuProvider ||
+                    blockEntity is prd.minecraft.suit.core.gui.SuitGuiApi.SuitSguiBlockContainer
                 // Audit AUD-08 / INV-ZONE-001/002/005: Jukebox/ChiseledBookShelf (!MenuProvider) and OFF_HAND clicks on
                 // ANY Container/MenuProvider fall through to ItemStack.useOn(placePos) in MC 26.3 ServerPlayerGameMode.useItemOn.
                 // Enforce evaluateBlockPlace before returning PASS so blocks/TNT/fire/crystals cannot be placed across or inside zones.
-                if ((hand == InteractionHand.OFF_HAND || blockEntity !is MenuProvider) &&
+                if ((hand == InteractionHand.OFF_HAND || !isMenuContainer) &&
                     isWorldModifyingItem(heldStackForContainer)
                 ) {
                     val placePos = pos.relative(hitResult.direction)
@@ -457,7 +464,7 @@ object ZoneEnforcementController {
                 if (strictestWithdrawOnly != null) {
                     // Audit H-13: Non-MenuProvider containers (DecoratedPot, ChiseledBookShelf, Jukebox, etc.) accept
                     // direct right-click item insertion without opening a menu; block insertion during WITHDRAW_ONLY!
-                    if (blockEntity !is MenuProvider && !heldStackForContainer.isEmpty) {
+                    if (!isMenuContainer && !heldStackForContainer.isEmpty) {
                         warnPlayer(player, "[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 물품을 넣을 수 없습니다.")
                         return@register InteractionResult.FAIL
                     }
@@ -474,7 +481,7 @@ object ZoneEnforcementController {
                     return@register InteractionResult.PASS
                 } else {
                     withdrawOnlySessions.remove(player.uuid)
-                    if (blockEntity is MenuProvider) {
+                    if (isMenuContainer) {
                         trackOpenContainerSession(player.uuid, dimId, checkPositions)
                     }
                     return@register InteractionResult.PASS

@@ -17,6 +17,22 @@ import java.util.UUID
  */
 object SuitGuiApi {
     /**
+     * Marker interface for block entities that open an `sgui` screen instead of a vanilla `MenuProvider`.
+     * Allows `:suit-zone` to enforce live `CONTAINER_ACCESS` revocation & `WITHDRAW_ONLY` without coupling (`INV-MOD-001`).
+     */
+    interface SuitSguiBlockContainer
+
+    interface ZoneContainerAccessPort {
+        fun isWithdrawOnly(playerUuid: UUID): Boolean
+    }
+
+    @Volatile
+    var zoneContainerAccessPort: ZoneContainerAccessPort? = null
+
+    fun isWithdrawOnlySession(playerUuid: UUID): Boolean =
+        zoneContainerAccessPort?.isWithdrawOnly(playerUuid) == true
+
+    /**
      * Dispatches [GuiBeforeOpenEvent] synchronously on the server thread before opening any sgui screen
      * so modules like `suit-exosuit` can safely exit virtual combat hotbar overlays without coupling.
      */
@@ -39,6 +55,57 @@ object SuitGuiApi {
             prepareGuiOpen(activePlayer, guiId)
             openBlock(activePlayer)
         }
+    }
+}
+
+/**
+ * Token-bound single-editor lock shared by placed world blocks (`NbtStorageBlock`, `ArmoryStationBlock`).
+ * Binding every acquisition to a monotonic opaque token prevents stale GUI `onRemoved()` callbacks
+ * from releasing a newer session's lock on same-player re-open (`INV-PART-CONSERVATION`, `INV-STR-003`).
+ */
+class SingleBlockEditorLock {
+    @Volatile
+    var holderUuid: UUID? = null
+        private set
+
+    val activeEditorUuid: UUID?
+        get() = holderUuid
+
+    private var currentToken: Long = 0L
+    private var nextToken: Long = 1L
+
+    @Synchronized
+    fun tryAcquireToken(playerUuid: UUID, isHolderActive: (UUID) -> Boolean = { true }): Long? {
+        val current = holderUuid
+        if (current != null && current != playerUuid && isHolderActive(current)) {
+            return null
+        }
+        val token = nextToken++
+        holderUuid = playerUuid
+        currentToken = token
+        return token
+    }
+
+    @Synchronized
+    fun tryAcquire(playerUuid: UUID, isHolderActive: (UUID) -> Boolean = { true }): Boolean =
+        tryAcquireToken(playerUuid, isHolderActive) != null
+
+    @Synchronized
+    fun isHeldBy(playerUuid: UUID, token: Long): Boolean =
+        holderUuid == playerUuid && currentToken == token && token > 0L
+
+    @Synchronized
+    fun release(playerUuid: UUID, token: Long? = null) {
+        if (holderUuid != playerUuid) return
+        if (token != null && currentToken != token) return
+        holderUuid = null
+        currentToken = 0L
+    }
+
+    @Synchronized
+    fun forceClear() {
+        holderUuid = null
+        currentToken = 0L
     }
 }
 

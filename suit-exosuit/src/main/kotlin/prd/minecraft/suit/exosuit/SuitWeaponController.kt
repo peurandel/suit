@@ -451,6 +451,30 @@ object SuitWeaponController {
                 return false
             }
         }
+        val isBallisticMuzzle = behavior == BEHAVIOR_RAYCAST_RAIL || behavior == BEHAVIOR_RAYCAST_ROTARY
+        val ballisticKeys = if (behavior == BEHAVIOR_RAYCAST_RAIL) {
+            "exosuit_etc_rail_mk1" to "exosuit_etc_slug"
+        } else {
+            "exosuit_rotary_mk1" to "exosuit_rotary_cell"
+        }
+        val requireBelt = if (isBallisticMuzzle) {
+            prd.minecraft.suit.config.DynamicParameterRegistry.snapshot()
+                .rawValueOrNull("combat.exosuit_require_belt_ammo")
+                ?.equals("true", ignoreCase = true) == true
+        } else {
+            false
+        }
+        if (isBallisticMuzzle && requireBelt) {
+            val wDef = prd.minecraft.suit.combat.CombatRuntime.definitionRegistry.weapon(ballisticKeys.first)
+            val port = prd.minecraft.suit.combat.PlayerInventoryAmmoPort(player.inventory)
+            val hasAmmo = wDef?.effectiveCompatibleAmmo()?.any { port.countAvailable(it) > 0 } == true
+            if (!hasAmmo) {
+                player.sendOverlayMessage(
+                    Component.literal("[${part.displayName}] 링크탄이 부족합니다.").withStyle(ChatFormatting.YELLOW)
+                )
+                return false
+            }
+        }
         val eval = evaluateActivation(
             currentState = carrier.runtimeState,
             bakedSpec = carrier.bakedSpec,
@@ -466,6 +490,54 @@ object SuitWeaponController {
             return false
         }
 
+        val range = if (part.weaponRange > 0.0) part.weaponRange else 24.0
+        val baseDamage = if (part.weaponDamage > 0.0f) part.weaponDamage else 4.0f
+        val eyePos = player.eyePosition
+        val look = player.lookAngle
+
+        // ADR-023 §5.2: Unify ballistic Exosuit muzzles (RAYCAST_RAIL, RAYCAST_ROTARY) into :suit-combat.
+        // Fire BEFORE mutating carrier fuel/heat/cooldown/recoil so failed shots never consume resources.
+        if (isBallisticMuzzle) {
+            val fired = prd.minecraft.suit.combat.CombatWorldRuntime.fireExosuitBallisticMuzzle(
+                shooter = player,
+                level = level,
+                partId = part.partId,
+                weaponKey = ballisticKeys.first,
+                defaultAmmoKey = ballisticKeys.second,
+                bakedDamage = baseDamage.toDouble(),
+                maxRange = range,
+                origin = eyePos,
+                aimDir = look,
+                nowMs = cooldownNowMs,
+                requireBeltAmmo = requireBelt
+            )
+            if (!fired) {
+                val msg = if (requireBelt) "[${part.displayName}] 링크탄이 부족합니다." else "[${part.displayName}] 탄도 정의를 찾을 수 없습니다."
+                player.sendOverlayMessage(Component.literal(msg).withStyle(ChatFormatting.YELLOW))
+                return false
+            }
+            recordMuzzleFireMs(player.uuid, part.partId, cooldownNowMs)
+            pruneExpiredCooldowns(cooldownNowMs)
+            if (SuitBehaviorRegistry.isOffensivePart(part)) {
+                SuitFlightController.recordCombatActivity(player.uuid, cooldownNowMs)
+            }
+            SuitCarrierCodec.updateRuntimeState(chest, eval.nextState)
+            SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, eval.nextState)
+            val baseRecoil = if (behavior == BEHAVIOR_RAYCAST_RAIL) 0.45 else 0.14
+            val recoilMag = SuitDefenseMitigation.computeRecoilVelocityScale(baseRecoil, loadout)
+            if (recoilMag > 0.01) {
+                player.deltaMovement = player.deltaMovement.add(look.scale(-recoilMag))
+                player.needsSync = true
+                player.syncVelocity = true
+            }
+            player.sendOverlayMessage(
+                Component.literal(
+                    "[${part.displayName}] 발사! 연료 ${eval.nextState.fuel}/${carrier.bakedSpec.maxFuel} | 발열 ${eval.nextState.heat.toInt()}°C"
+                ).withStyle(ChatFormatting.GOLD)
+            )
+            return true
+        }
+
         recordMuzzleFireMs(player.uuid, part.partId, cooldownNowMs)
         pruneExpiredCooldowns(cooldownNowMs)
         if (SuitBehaviorRegistry.isOffensivePart(part)) {
@@ -474,28 +546,8 @@ object SuitWeaponController {
         SuitCarrierCodec.updateRuntimeState(chest, eval.nextState)
         SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, eval.nextState)
 
-        val range = if (part.weaponRange > 0.0) part.weaponRange else 24.0
-        val baseDamage = if (part.weaponDamage > 0.0f) part.weaponDamage else 4.0f
-
-        val eyePos = player.eyePosition
-        val look = player.lookAngle
         val ray = traceRay(level, player, eyePos, look, range)
         spawnBeamParticles(level, eyePos, ray.hitPos, behavior)
-
-        // Apply frame/software recoilReduction on ballistic muzzle firing (ADR-011)
-        val baseRecoil = when (behavior) {
-            BEHAVIOR_RAYCAST_RAIL -> 0.45
-            BEHAVIOR_RAYCAST_ROTARY -> 0.14
-            else -> 0.0
-        }
-        if (baseRecoil > 0.0) {
-            val recoilMag = SuitDefenseMitigation.computeRecoilVelocityScale(baseRecoil, loadout)
-            if (recoilMag > 0.01) {
-                player.deltaMovement = player.deltaMovement.add(look.scale(-recoilMag))
-                player.needsSync = true
-                player.syncVelocity = true
-            }
-        }
 
         val target = ray.hitEntity
         if (target != null) {

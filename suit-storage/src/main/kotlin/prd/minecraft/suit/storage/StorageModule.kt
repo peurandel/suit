@@ -46,7 +46,12 @@ class StorageModuleBootstrap : SuitModuleBootstrap {
     override val optionalModules: List<String> = StorageModule.optionalModules
     override val migrationSpec: ModuleMigrationSpec = StorageModule.MIGRATION_SPEC
 
+    override fun onRegisterContent(context: SuitModuleContext) {
+        NbtStorageItems.register()
+    }
+
     override fun onInitialize(context: SuitModuleContext) {
+        NbtStorageGui.register()
         context.capabilities.registerCapability<StaleDeliveryAuditor>(object : StaleDeliveryAuditor {
             override val domainName: String = "storage-delivery"
 
@@ -83,5 +88,9 @@ class StorageModuleBootstrap : SuitModuleBootstrap {
         context: SuitModuleContext
     ) {
         StorageCommand.register(dispatcher)
+    }
+
+    override fun onServerStoppingBeforeDrain(server: net.minecraft.server.MinecraftServer, context: SuitModuleContext) {
+        NbtStorageGui.closeAllOnShutdown()
     }
 }
