@@ -1,5 +1,6 @@
 package prd.minecraft.suit.combat
 
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -102,8 +103,21 @@ class SharedWeaponCooldownTracker {
         return offsets
     }
 
+    fun refundSubTickOffsets(key: String, count: Int, shotIntervalMs: Double, maxShotsPerTick: Int = VirtualProjectileEngine.MAX_SHOTS_PER_TICK) {
+        if (count <= 0 || !shotIntervalMs.isFinite() || shotIntervalMs <= 0.0) return
+        val cap = shotIntervalMs * maxShotsPerTick.coerceAtLeast(1)
+        val cur = accumulatorMsByKey[key] ?: 0.0
+        accumulatorMsByKey[key] = (cur + count * shotIntervalMs).coerceAtMost(cap)
+    }
+
     fun resetAccumulator(key: String) {
         accumulatorMsByKey.remove(key)
+    }
+
+    fun clearPlayer(playerUuid: UUID) {
+        val prefix = "$playerUuid:"
+        lastShotAtByKey.keys.removeIf { it.startsWith(prefix) }
+        accumulatorMsByKey.keys.removeIf { it.startsWith(prefix) }
     }
 
     fun clear() {
@@ -221,7 +235,8 @@ class WeaponStateMachine(
         savedRounds: Int,
         savedFireMode: FireMode,
         savedHeat: Double,
-        savedHeatAtMs: Long
+        savedHeatAtMs: Long,
+        savedOverheated: Boolean = false
     ) {
         if (savedAmmoKey in stats.weapon.effectiveCompatibleAmmo()) {
             ammoKey = savedAmmoKey
@@ -231,9 +246,18 @@ class WeaponStateMachine(
         if (savedFireMode in stats.weapon.supportedFireModes) {
             fireMode = savedFireMode
         }
-        heat = if (stats.weapon.maxHeat > 0.0) savedHeat.coerceIn(0.0, stats.weapon.maxHeat) else 0.0
-        overheated = stats.weapon.maxHeat > 0.0 && heat >= stats.weapon.maxHeat - 1e-6
+        val cleanHeat = if (savedHeat.isFinite()) savedHeat else 0.0
+        heat = if (stats.weapon.maxHeat > 0.0) cleanHeat.coerceIn(0.0, stats.weapon.maxHeat) else 0.0
+        overheated = stats.weapon.maxHeat > 0.0 && (savedOverheated || heat >= stats.weapon.maxHeat - 1e-6)
         lastHeatUpdatedMs = savedHeatAtMs
+    }
+
+    /**
+     * Restores anti-swap-cancel post-feed reload cooldown & bolt cycle timers before [onEquip] (`INV-CMB-004`).
+     */
+    fun restoreSwapLockouts(savedCooldownEndMs: Long, boltUntilMs: Long) {
+        this.savedCooldownEndMs = maxOf(this.savedCooldownEndMs, savedCooldownEndMs)
+        this.boltUntilMs = maxOf(this.boltUntilMs, boltUntilMs)
     }
 
     /**
@@ -499,7 +523,8 @@ class WeaponStateMachine(
         isProne: Boolean = false,
         beltAmmoPort: InventoryAmmoPort? = null,
         requireBeltAmmo: Boolean = true,
-        chargeRatioOverride: Double? = null
+        chargeRatioOverride: Double? = null,
+        bypassRpmCheck: Boolean = false
     ): ShotFireOutcome {
         advanceHeat(nowMs, isHeld = true)
         if (!isTriggerHeld) {
@@ -545,15 +570,15 @@ class WeaponStateMachine(
 
         val effectiveLastShot = maxOf(lastShotAtMs, sharedCooldowns?.lastShotAt(cooldownGroupKey) ?: Long.MIN_VALUE)
         val requiredInterval = if (fireMode == FireMode.BURST) stats.burstShotIntervalMs else stats.shotIntervalMs
-        if (effectiveLastShot != Long.MIN_VALUE && (nowMs - effectiveLastShot) < requiredInterval) {
+        if (!bypassRpmCheck && effectiveLastShot != Long.MIN_VALUE && (nowMs - effectiveLastShot) < requiredInterval) {
             return ShotFireOutcome(false, "rpm_cooldown", remainingInMagazine = roundsInMagazine, activeAmmoKey = ammoKey)
         }
 
         // Atomic ammo deduction by FeedType (`INV-CMB-004`)
         val consumed: Int = when (stats.weapon.feedType) {
             FeedType.BELT_FED_DIRECT -> {
-                if (requireBeltAmmo && beltAmmoPort != null) {
-                    val taken = beltAmmoPort.consumeUpTo(ammoKey, 1)
+                if (requireBeltAmmo) {
+                    val taken = beltAmmoPort?.consumeUpTo(ammoKey, 1) ?: 0
                     if (taken <= 0) {
                         return ShotFireOutcome(false, "belt_ammo_empty", remainingInMagazine = 0, activeAmmoKey = ammoKey)
                     }

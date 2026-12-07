@@ -513,4 +513,118 @@ class CombatBallisticsV2Test {
         assertNull(agg.pollFlush(pid, 1_050L))
         assertEquals(0.3, agg.pollFlush(pid, 1_100L)!!.first, 1e-9)
     }
+
+    @Test
+    fun `PR28 review regressions - sub-tick wall stop, YAW_4_FACE ricochet, belt fail-closed, swap lockouts, water exit, and rail keys`() {
+        val snap = CombatDefinitionRegistry.defaultSnapshot()
+
+        // 28-C1: Exosuit RAYCAST_RAIL maps to real seeded weapon/ammo keys
+        val etcRail = snap.weaponsByKey["exosuit_etc_rail_mk1"]
+        val etcSlug = snap.ammoByKey["exosuit_etc_slug"]
+        assertNotNull(etcRail, "exosuit_etc_rail_mk1 must exist in default snapshot")
+        assertNotNull(etcSlug, "exosuit_etc_slug must exist in default snapshot")
+        assertTrue("exosuit_etc_slug" in etcRail!!.effectiveCompatibleAmmo())
+
+        // 28-C4: Sub-tick alpha must sweep from origin so walls inside [origin, origin + vel * alpha] stop the bullet
+        val carbine = snap.weaponsByKey["pulse_carbine_mk1"]!!
+        val stdAmmo = snap.ammoByKey["pulse_cell_std"]!!
+        val volley = VirtualProjectileEngine.spawnPelletVolley(
+            shooterUuid = UUID.randomUUID(),
+            dimensionId = "minecraft:overworld",
+            stats = ComposedWeaponStats.compose(carbine, WeaponAttachments.EMPTY),
+            ammo = stdAmmo,
+            origin = Vec3d(0.0, 1.5, 0.5),
+            aimDir = Vec3d(1.0, 0.0, 0.0),
+            spreadDeg = 0.0,
+            subTickAlpha = 0.9
+        )
+        assertEquals(0.0, volley.first().position.x, 1e-9, "Projectile must start at origin")
+        val wallAt1 = VirtualProjectileEngine.BlockObstacle(1, 1, 0, MaterialClass.ARMORED_SOLID)
+        val victimBehindWall = VirtualProjectileEngine.TargetEntity(
+            entityId = UUID.randomUUID(),
+            isPlayer = true,
+            isNonHostile = false,
+            box = AabbBox(2.5, 0.0, 0.0, 3.1, 2.0, 1.0),
+            armorProfile = SuitArmorProfile.NONE
+        )
+        val wallTrace = VirtualProjectileEngine.simulateStep(volley.first(), listOf(victimBehindWall), listOf(wallAt1))
+        assertTrue(wallTrace.blockImpacts.isNotEmpty(), "Wall inside [origin, origin + vel*alpha] must be hit")
+        assertTrue(wallTrace.entityImpacts.isEmpty(), "Target behind wall must NOT be hit via sub-tick skip")
+
+        // 28-H7: Horizontal grazing shot on YAW_4_FACE Exosuit armor can ricochet (>= 70 deg)
+        val exosuitArmor = SuitArmorProfile(
+            ballisticMitigation = 0.6,
+            baseThickness = 0.84,
+            ricochetAngleDeg = 70.0,
+            normalMode = NormalMode.YAW_4_FACE,
+            isExosuitOrArmored = true
+        )
+        val suitTarget = VirtualProjectileEngine.TargetEntity(
+            entityId = UUID.randomUUID(),
+            isPlayer = true,
+            isNonHostile = false,
+            box = AabbBox(-0.3, 0.0, -0.3, 0.3, 1.8, 0.3),
+            armorProfile = exosuitArmor,
+            yawDeg = 180.0 // facing -Z (North); front plate is z = -0.3
+        )
+        // Travel almost parallel to front plate (+X with tiny +Z), grazing z = -0.3 at x = -0.1
+        val grazeProj = VirtualProjectileEngine.VirtualProjectile(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = UUID.randomUUID(),
+            dimensionId = "minecraft:overworld",
+            weaponKey = carbine.weaponKey,
+            ammo = stdAmmo,
+            falloff = carbine.falloff,
+            origin = Vec3d(-2.0, 1.0, -0.45),
+            position = Vec3d(-2.0, 1.0, -0.45),
+            velocity = Vec3d(4.0, 0.0, 0.32),
+            remainingPenetration = 0.6
+        )
+        val grazeTrace = VirtualProjectileEngine.simulateStep(grazeProj, listOf(suitTarget), emptyList())
+        assertEquals(1, grazeTrace.entityImpacts.size)
+        assertEquals(
+            PenetrationOutcome.RICOCHET,
+            grazeTrace.entityImpacts.first().armorEvaluation?.outcome,
+            "Shallow grazing shot on YAW_4_FACE Exosuit must ricochet"
+        )
+
+        // 28-H6: BELT_FED_DIRECT fails closed when beltAmmoPort is null
+        val rotary = snap.weaponsByKey["exosuit_rotary_mk1"]!!
+        val rotarySm = WeaponStateMachine(ComposedWeaponStats.compose(rotary, WeaponAttachments.EMPTY))
+        val nullPortOutcome = rotarySm.tryFire(100L, beltAmmoPort = null, requireBeltAmmo = true)
+        assertFalse(nullPortOutcome.fired)
+        assertEquals("belt_ammo_empty", nullPortOutcome.reason)
+
+        // 28-H5: Overheat & swap lockouts persist across slot swaps
+        val overheatedWeapon = carbine.copy(maxHeat = 100.0, heatPerShot = 50.0, coolPerSec = 10.0, boltTimeMs = 600L)
+        val heatSm = WeaponStateMachine(ComposedWeaponStats.compose(overheatedWeapon, WeaponAttachments.EMPTY))
+        heatSm.restorePersistedState(stdAmmo.ammoKey, 10, FireMode.SEMI, savedHeat = 80.0, savedHeatAtMs = 1_000L, savedOverheated = true)
+        heatSm.restoreSwapLockouts(savedCooldownEndMs = 2_500L, boltUntilMs = 2_200L)
+        heatSm.onEquip(1_500L)
+        assertTrue(heatSm.overheated, "savedOverheated lockout must stay active above resume ratio")
+        assertTrue(heatSm.readyAtMs >= 2_500L, "post-feed reload cooldown must survive slot swap")
+        assertEquals(2_200L, heatSm.boltUntilMs, "bolt lockout must survive slot swap")
+
+        // 28-H2: High-RPM sub-tick accumulator fires multiple shots in one 50ms tick with bypassRpmCheck
+        val fastWeapon = carbine.copy(rpm = 2400, supportedFireModes = listOf(FireMode.AUTO))
+        val fastStats = ComposedWeaponStats.compose(fastWeapon, WeaponAttachments.EMPTY)
+        val tracker = SharedWeaponCooldownTracker()
+        val pid = UUID.randomUUID()
+        val key = "$pid:${fastWeapon.weaponKey}"
+        val fastSm = WeaponStateMachine(fastStats, initialRounds = 10, sharedCooldowns = tracker, cooldownGroupKey = key)
+        val offsets = tracker.consumeSubTickOffsets(key, deltaMs = 50.0, shotIntervalMs = fastStats.shotIntervalMs.toDouble())
+        assertEquals(2, offsets.size)
+        var firedCount = 0
+        for (alpha in offsets) {
+            if (fastSm.tryFire(1_000L, isTriggerHeld = true, bypassRpmCheck = true).fired) firedCount += 1
+        }
+        assertEquals(2, firedCount, "2400 RPM weapon must fire 2 shots in a 50ms tick")
+        tracker.clearPlayer(pid)
+        assertEquals(Long.MIN_VALUE, tracker.lastShotAt(key))
+
+        // 28-M2: inWater clears when leaving water into open air
+        val wetProj = grazeProj.copy(position = Vec3d(0.0, 5.0, 0.0), velocity = Vec3d(4.0, 0.0, 0.0), inWater = true)
+        val dryStep = VirtualProjectileEngine.simulateStep(wetProj, emptyList(), emptyList())
+        assertFalse(dryStep.nextProjectile.inWater, "Projectile exiting water into air must clear inWater")
+    }
 }

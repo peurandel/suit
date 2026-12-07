@@ -187,6 +187,9 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
             override fun isWearingAuthorizedExosuit(player: ServerPlayer): Boolean =
                 SuitDefenseMitigation.resolveAuthorizedLoadout(player) != null
 
+            override fun isInCombatMode(player: ServerPlayer): Boolean =
+                SuitCombatModeController.isInCombatMode(player.uuid)
+
             override fun recoilReductionFor(player: ServerPlayer): Double =
                 SuitDefenseMitigation.resolveAuthorizedLoadout(player)
                     ?.recoilReduction

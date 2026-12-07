@@ -74,7 +74,7 @@ object VirtualProjectileEngine {
         val ricochetsUsed: Int = 0,
         val lastRicochetBlock: BlockCoord? = null,
         val inWater: Boolean = false,
-        val ownerUuid: UUID? = null
+        val initialSubTickAlpha: Double = 0.0
     )
 
     data class ArmorEvaluation(
@@ -107,7 +107,8 @@ object VirtualProjectileEngine {
         val t: Double = 0.0,
         val hitFaceCode: Int = AabbBox.FACE_POS_Y,
         val ricocheted: Boolean = false,
-        val detonated: Boolean = false
+        val detonated: Boolean = false,
+        val incidenceAngleDeg: Double = 0.0
     )
 
     data class DetonationEvent(
@@ -115,7 +116,8 @@ object VirtualProjectileEngine {
         val t: Double,
         val radius: Double,
         val baseExplosionDamage: Double,
-        val triggerOutcome: PenetrationOutcome
+        val triggerOutcome: PenetrationOutcome,
+        val triggerEntityId: UUID? = null
     )
 
     data class ExplosionTargetImpact(
@@ -155,12 +157,16 @@ object VirtualProjectileEngine {
 
     /**
      * Resolves outward surface normal and optional 4-direction ERA face (`ADR-023` §4.1).
+     * When [hitPos] and [targetCenter] are provided under [NormalMode.YAW_4_FACE], selects the struck plate
+     * from the impact offset in the target's yaw frame so shallow grazing angles (`>= 70°`) can ricochet (`INV-CMB-006`).
      */
     fun resolveSurfaceNormalAndEra(
         hitFaceCode: Int,
         incomingDir: Vec3d,
         targetYawDeg: Double,
-        normalMode: NormalMode
+        normalMode: NormalMode,
+        hitPos: Vec3d? = null,
+        targetCenter: Vec3d? = null
     ): Pair<Vec3d, EraDirection?> {
         if (normalMode == NormalMode.AABB_FACE ||
             hitFaceCode == AabbBox.FACE_POS_Y ||
@@ -175,6 +181,21 @@ object VirtualProjectileEngine {
         val toShooter = Vec3d(-incomingDir.x, 0.0, -incomingDir.z).normalized()
         if (toShooter.lengthSquared() <= 1e-12) {
             return AabbBox.normalForFaceCode(hitFaceCode) to null
+        }
+        if (hitPos != null && targetCenter != null) {
+            val rel = Vec3d(hitPos.x - targetCenter.x, 0.0, hitPos.z - targetCenter.z)
+            if (rel.lengthSquared() > 1e-12) {
+                val rFwd = rel.dot(fwd)
+                val rRight = rel.dot(right)
+                val (primaryNormal, primaryEra) = if (abs(rFwd) >= abs(rRight)) {
+                    if (rFwd >= 0.0) fwd to EraDirection.FRONT else (fwd * -1.0) to EraDirection.BACK
+                } else {
+                    if (rRight >= 0.0) right to EraDirection.RIGHT else (right * -1.0) to EraDirection.LEFT
+                }
+                if (incomingDir.dot(primaryNormal) <= 0.0) {
+                    return primaryNormal to primaryEra
+                }
+            }
         }
         val dFwd = toShooter.dot(fwd)
         val dRight = toShooter.dot(right)
@@ -354,7 +375,6 @@ object VirtualProjectileEngine {
         subTickAlpha: Double = 0.0,
         subTickBlocked: Boolean = false,
         maxTicks: Int = 100,
-        ownerUuid: UUID? = null,
         random: Random = Random.Default
     ): List<VirtualProjectile> {
         val count = ammo.pelletCount.coerceIn(1, 32)
@@ -367,7 +387,6 @@ object VirtualProjectileEngine {
         repeat(count) {
             val dir = applySpreadAndSpray(aimDir, spreadDeg, verticalSprayOffsetDeg, random)
             val vel = if (ammo.hitscan) dir else (dir * vInit + shooterVelocityBpt * kInherit)
-            val startPos = if (clampedAlpha > 0.0) origin + vel * clampedAlpha else origin
             val refSpeed = if (ammo.hitscan) Double.POSITIVE_INFINITY else vInit.coerceAtLeast(1e-6)
             out.add(
                 VirtualProjectile(
@@ -378,13 +397,14 @@ object VirtualProjectileEngine {
                     ammo = ammo,
                     falloff = stats.weapon.falloff,
                     origin = origin,
-                    position = startPos,
+                    // Always start at origin and sweep (1 + alpha) on tick 0 so [origin, origin + vel * alpha] is never skipped
+                    position = origin,
                     velocity = vel,
                     remainingPenetration = initialPen,
                     damageScale = damageScale,
                     maxTicks = maxTicks,
                     referenceSpeedBpt = refSpeed,
-                    ownerUuid = ownerUuid
+                    initialSubTickAlpha = clampedAlpha
                 )
             )
         }
@@ -429,7 +449,12 @@ object VirtualProjectileEngine {
             end = start + travelDir * hitscanMaxRangeMeters
             speedBpt = Double.POSITIVE_INFINITY
         } else {
-            end = start + vel
+            val stepScale = if (projectile.ticksLived == 0 && projectile.initialSubTickAlpha > 0.0) {
+                1.0 + projectile.initialSubTickAlpha.coerceIn(0.0, 0.95)
+            } else {
+                1.0
+            }
+            end = start + vel * stepScale
             speedBpt = vel.length()
             travelDir = if (speedBpt > 1e-12) vel * (1.0 / speedBpt) else Vec3d(0.0, -1.0, 0.0)
         }
@@ -441,7 +466,7 @@ object VirtualProjectileEngine {
 
         val interval = DoubleArray(2)
         val faceOut = IntArray(1)
-        var hitWaterThisStep = projectile.inWater
+        var earliestWaterT = Double.POSITIVE_INFINITY
         var events: MutableList<HitEvent>? = null
 
         for (i in blocks.indices) {
@@ -459,7 +484,7 @@ object VirtualProjectileEngine {
                 )
             ) {
                 if (block.material == MaterialClass.WATER) {
-                    hitWaterThisStep = true
+                    if (interval[0] < earliestWaterT) earliestWaterT = interval[0]
                     continue
                 }
                 val list = events ?: ArrayList<HitEvent>(4).also { events = it }
@@ -481,13 +506,14 @@ object VirtualProjectileEngine {
             }
         }
 
+        val hitWaterFreeFlight = earliestWaterT.isFinite()
         val nextVel: Vec3d
         val slowedOut: Boolean
         if (projectile.ammo.hitscan) {
             nextVel = vel
             slowedOut = false
         } else {
-            val effectiveDrag = if (hitWaterThisStep) {
+            val effectiveDrag = if (hitWaterFreeFlight) {
                 projectile.ammo.waterDrag.coerceIn(0.0, 0.99)
             } else {
                 val rho = if (atmosphere != null) localAtmosphericDensity(start.y, atmosphere) else 1.0
@@ -499,7 +525,7 @@ object VirtualProjectileEngine {
                 vel.y * dragFactor - projectile.ammo.gravityDropPerTickSq,
                 vel.z * dragFactor
             )
-            slowedOut = hitWaterThisStep && nextVel.length() < MIN_ACTIVE_SPEED_BPT
+            slowedOut = hitWaterFreeFlight && nextVel.length() < MIN_ACTIVE_SPEED_BPT
         }
 
         val stillActiveDefault = !projectile.ammo.hitscan && !slowedOut
@@ -512,7 +538,7 @@ object VirtualProjectileEngine {
                 ticksLived = projectile.ticksLived + 1,
                 active = stillActiveDefault && (projectile.ticksLived + 1 < projectile.maxTicks),
                 lastRicochetBlock = null,
-                inWater = hitWaterThisStep
+                inWater = hitWaterFreeFlight
             )
             return StepTrace(start, end, next, emptyList(), emptyList(), segLength)
         }
@@ -530,6 +556,7 @@ object VirtualProjectileEngine {
         var ricochetSpawn: VirtualProjectile? = null
         var detonation: DetonationEvent? = null
         var stoppedPos = end
+        var stoppedT = 1.0
         var stillActive = stillActiveDefault
 
         for (ev in hitEvents) {
@@ -581,7 +608,8 @@ object VirtualProjectileEngine {
                             t = ev.t,
                             hitFaceCode = ev.faceCode,
                             ricocheted = didRicochet,
-                            detonated = didDetonate
+                            detonated = didDetonate,
+                            incidenceAngleDeg = blockEval.incidenceAngleDeg
                         )
                     )
                     if (didDetonate) {
@@ -606,11 +634,12 @@ object VirtualProjectileEngine {
                                 lastRicochetBlock = BlockCoord(ev.block.x, ev.block.y, ev.block.z),
                                 ticksLived = projectile.ticksLived + 1,
                                 active = (projectile.ticksLived + 1) < projectile.maxTicks,
-                                inWater = hitWaterThisStep
+                                inWater = earliestWaterT < ev.t
                             )
                         }
                     }
                     stoppedPos = hitPos
+                    stoppedT = ev.t
                     stillActive = false
                     break
                 }
@@ -637,7 +666,9 @@ object VirtualProjectileEngine {
                         hitFaceCode = ev.faceCode,
                         incomingDir = travelDir,
                         targetYawDeg = ev.target.yawDeg,
-                        normalMode = ev.target.armorProfile.normalMode
+                        normalMode = ev.target.armorProfile.normalMode,
+                        hitPos = hitPos,
+                        targetCenter = ev.target.box.center()
                     )
                     val effPen = computeEffectivePenetration(
                         remainingPen, speedBpt, projectile.referenceSpeedBpt, projectile.ammo.hitscan
@@ -672,6 +703,7 @@ object VirtualProjectileEngine {
                     when (armorEval.outcome) {
                         PenetrationOutcome.ERA_INTERCEPTED -> {
                             stoppedPos = hitPos
+                            stoppedT = ev.t
                             stillActive = false
                             break
                         }
@@ -683,7 +715,8 @@ object VirtualProjectileEngine {
                                     t = ev.t,
                                     radius = projectile.ammo.explosionRadius,
                                     baseExplosionDamage = projectile.ammo.explosionDamage * damageScale,
-                                    triggerOutcome = PenetrationOutcome.RICOCHET
+                                    triggerOutcome = PenetrationOutcome.RICOCHET,
+                                    triggerEntityId = ev.target.entityId
                                 )
                             } else {
                                 val reflectedDir = reflectDirection(travelDir, normal)
@@ -700,11 +733,12 @@ object VirtualProjectileEngine {
                                         lastRicochetBlock = null,
                                         ticksLived = projectile.ticksLived + 1,
                                         active = (projectile.ticksLived + 1) < projectile.maxTicks,
-                                        inWater = hitWaterThisStep
+                                        inWater = earliestWaterT < ev.t
                                     )
                                 }
                             }
                             stoppedPos = hitPos
+                            stoppedT = ev.t
                             stillActive = false
                             break
                         }
@@ -716,10 +750,12 @@ object VirtualProjectileEngine {
                                     t = ev.t,
                                     radius = projectile.ammo.explosionRadius,
                                     baseExplosionDamage = projectile.ammo.explosionDamage * damageScale,
-                                    triggerOutcome = PenetrationOutcome.BLUNT
+                                    triggerOutcome = PenetrationOutcome.BLUNT,
+                                    triggerEntityId = ev.target.entityId
                                 )
                             }
                             stoppedPos = hitPos
+                            stoppedT = ev.t
                             stillActive = false
                             break
                         }
@@ -732,15 +768,18 @@ object VirtualProjectileEngine {
                                     t = ev.t,
                                     radius = projectile.ammo.explosionRadius,
                                     baseExplosionDamage = projectile.ammo.explosionDamage * damageScale,
-                                    triggerOutcome = PenetrationOutcome.PENETRATE
+                                    triggerOutcome = PenetrationOutcome.PENETRATE,
+                                    triggerEntityId = ev.target.entityId
                                 )
                                 stoppedPos = hitPos
+                                stoppedT = ev.t
                                 stillActive = false
                                 break
                             }
                             remainingPen = (remainingPen - armorEval.effectiveThickness).coerceAtLeast(0.0)
                             if (piercedCount >= projectile.ammo.maxEntityPierce) {
                                 stoppedPos = hitPos
+                                stoppedT = ev.t
                                 stillActive = false
                                 break
                             }
@@ -752,6 +791,7 @@ object VirtualProjectileEngine {
             }
         }
 
+        val inWaterBeforeStop = earliestWaterT < stoppedT
         val traveledThisStep = start.distanceTo(stoppedPos)
         val next = projectile.copy(
             position = stoppedPos,
@@ -764,7 +804,7 @@ object VirtualProjectileEngine {
             ticksLived = projectile.ticksLived + 1,
             active = stillActive && (projectile.ticksLived + 1 < projectile.maxTicks),
             lastRicochetBlock = null,
-            inWater = hitWaterThisStep
+            inWater = inWaterBeforeStop
         )
         return StepTrace(
             startPos = start,

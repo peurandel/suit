@@ -28,7 +28,9 @@ data class PersistedGunState(
     val fireMode: FireMode,
     val heat: Double = 0.0,
     val lastHeatUpdatedMs: Long = Long.MIN_VALUE,
-    val attachmentKeys: Map<AttachmentSlot, String> = emptyMap()
+    val attachmentKeys: Map<AttachmentSlot, String> = emptyMap(),
+    val overheated: Boolean = false,
+    val instanceId: String = ""
 )
 
 /**
@@ -77,6 +79,8 @@ class SfWeaponItem(properties: Properties) : SimplePolymerItem(properties, Items
         const val KEY_FIRE_MODE: String = "fire_mode"
         const val KEY_HEAT: String = "heat"
         const val KEY_HEAT_AT: String = "heat_at_ms"
+        const val KEY_OVERHEATED: String = "overheated"
+        const val KEY_INSTANCE_ID: String = "instance_id"
         const val KEY_ATTACHMENTS: String = "attachments"
 
         fun createStack(
@@ -106,7 +110,9 @@ class SfWeaponItem(properties: Properties) : SimplePolymerItem(properties, Items
                     ammoKey = resolvedAmmo,
                     rounds = resolvedRounds,
                     fireMode = def.supportedFireModes.first(),
-                    attachmentKeys = attachmentKeys
+                    attachmentKeys = attachmentKeys,
+                    overheated = false,
+                    instanceId = java.util.UUID.randomUUID().toString()
                 )
             )
             return stack
@@ -133,6 +139,8 @@ class SfWeaponItem(properties: Properties) : SimplePolymerItem(properties, Items
                 ?: FireMode.SEMI
             val heat = tag.getDouble(KEY_HEAT).orElse(0.0).takeIf { it.isFinite() } ?: 0.0
             val heatAt = tag.getLong(KEY_HEAT_AT).orElse(Long.MIN_VALUE)
+            val overheated = tag.getBoolean(KEY_OVERHEATED).orElse(false)
+            val instanceId = tag.getString(KEY_INSTANCE_ID).orElse("")
             val attMap = linkedMapOf<AttachmentSlot, String>()
             val attTag = tag.getCompound(KEY_ATTACHMENTS).orElse(null)
             if (attTag != null) {
@@ -141,7 +149,7 @@ class SfWeaponItem(properties: Properties) : SimplePolymerItem(properties, Items
                     if (key.isNotBlank()) attMap[slot] = key
                 }
             }
-            return PersistedGunState(weaponKey, ammoKey, rounds, fireMode, heat, heatAt, attMap)
+            return PersistedGunState(weaponKey, ammoKey, rounds, fireMode, heat, heatAt, attMap, overheated, instanceId)
         }
 
         fun writeState(stack: ItemStack, state: PersistedGunState) {
@@ -153,6 +161,10 @@ class SfWeaponItem(properties: Properties) : SimplePolymerItem(properties, Items
                     putString(KEY_FIRE_MODE, state.fireMode.name)
                     putDouble(KEY_HEAT, state.heat.takeIf { it.isFinite() } ?: 0.0)
                     putLong(KEY_HEAT_AT, state.lastHeatUpdatedMs)
+                    putBoolean(KEY_OVERHEATED, state.overheated)
+                    if (state.instanceId.isNotBlank()) {
+                        putString(KEY_INSTANCE_ID, state.instanceId)
+                    }
                     if (state.attachmentKeys.isNotEmpty()) {
                         val attTag = CompoundTag()
                         for ((slot, key) in state.attachmentKeys) {
@@ -279,17 +291,21 @@ class PlayerInventoryAmmoPort(
 
     override fun canAccept(ammoKey: String, amount: Int): Boolean {
         if (amount <= 0) return true
-        var capacity = 0
+        var existingRoom = 0
+        var emptySlots = 0
         for (slot in 0 until MAIN_SLOTS) {
             val stack = inventory.getItem(slot)
             if (stack.isEmpty) {
-                capacity += SfAmmoItem.MAX_STACK
+                emptySlots += 1
             } else if (SfAmmoItem.readAmmoKey(stack) == ammoKey) {
-                capacity += (stack.maxStackSize - stack.count).coerceAtLeast(0)
+                existingRoom += (stack.maxStackSize - stack.count).coerceAtLeast(0)
             }
-            if (capacity >= amount) return true
+            if (existingRoom >= amount) return true
         }
-        return false
+        val neededFromEmpty = amount - existingRoom
+        if (neededFromEmpty <= 0) return true
+        if (CombatRuntime.definitionRegistry.ammo(ammoKey) == null) return false
+        return emptySlots * SfAmmoItem.MAX_STACK >= neededFromEmpty
     }
 
     override fun depositExact(ammoKey: String, amount: Int): Boolean {

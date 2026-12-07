@@ -28,6 +28,9 @@ public abstract class CombatWeaponInputMixin {
     @Shadow
     public ServerPlayer player;
 
+    @Shadow
+    public abstract void ackBlockChangesUpTo(int sequence);
+
     @Inject(
         method = "handlePlayerAction",
         at = @At(
@@ -62,6 +65,7 @@ public abstract class CombatWeaponInputMixin {
             ci.cancel();
         } else if (action == ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK) {
             if (CombatWorldRuntime.onLeftClickAds(this.player)) {
+                this.ackBlockChangesUpTo(packet.getSequence());
                 ci.cancel();
             }
         }
@@ -111,10 +115,12 @@ public abstract class CombatWeaponInputMixin {
             return;
         }
         if (packet.hand() != InteractionHand.MAIN_HAND) {
+            this.ackBlockChangesUpTo(packet.sequence());
             ci.cancel();
             return;
         }
         if (CombatWorldRuntime.onRightClickHold(this.player)) {
+            this.ackBlockChangesUpTo(packet.sequence());
             ci.cancel();
         }
     }
@@ -133,10 +139,12 @@ public abstract class CombatWeaponInputMixin {
             return;
         }
         if (packet.hand() != InteractionHand.MAIN_HAND) {
+            this.ackBlockChangesUpTo(packet.sequence());
             ci.cancel();
             return;
         }
         if (CombatWorldRuntime.onRightClickHold(this.player)) {
+            this.ackBlockChangesUpTo(packet.sequence());
             ci.cancel();
         }
     }

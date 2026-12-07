@@ -110,13 +110,18 @@ class CombatResolutionPipeline(
         isAdminBypass: Boolean = false,
         atmosphere: AtmosphereProfile? = null,
         iffPassthrough: Boolean = true,
+        hitscanMaxRangeMeters: Double = 160.0,
+        explosionBlocksProvider: ((center: Vec3d, radius: Double) -> List<VirtualProjectileEngine.BlockObstacle>)? = null,
         onEraConsumed: ((targetId: UUID, dir: EraDirection) -> Unit)? = null
     ): ResolutionResult {
         val rewoundTargets = if (shooterLatencyMs > 0L) {
             targets.map { target ->
                 if (target.isPlayer) {
+                    val rewound = lagBuffer.rewindBox(target.entityId, nowMs, shooterLatencyMs, target.box, projectile.dimensionId)
+                    val deltaY = rewound.minY - target.box.minY
                     target.copy(
-                        box = lagBuffer.rewindBox(target.entityId, nowMs, shooterLatencyMs, target.box, projectile.dimensionId)
+                        box = rewound,
+                        eyeY = target.eyeY?.let { it + deltaY }
                     )
                 } else {
                     target
@@ -157,6 +162,7 @@ class CombatResolutionPipeline(
             projectile = projectile,
             targets = rewoundTargets,
             blocks = blocks,
+            hitscanMaxRangeMeters = hitscanMaxRangeMeters,
             canBreakBlock = { block ->
                 zoneEvaluator.evaluateBlockBreak(
                     actorUuid = projectile.shooterUuid,
@@ -229,13 +235,15 @@ class CombatResolutionPipeline(
         if (blockRic != null) {
             val cont = trace.ricochetSpawn
             if (cont != null) spawned.add(cont)
-            outcomes.add(HitOutcome.Ricocheted(null, blockRic.hitPos, 0.0, cont))
+            outcomes.add(HitOutcome.Ricocheted(null, blockRic.hitPos, blockRic.incidenceAngleDeg, cont))
             if (cont != null) {
                 feelAdapter.onRicochet(projectile.shooterUuid, blockRic.hitPos, cont.velocity.normalized())
             }
         }
 
         // Step 3: Resolve each entity impact strictly in front of shieldCutoffT
+        var detonationSuppressed = false
+        val triggerEntityId = trace.detonation?.triggerEntityId
         for (impact in trace.entityImpacts) {
             if (impact.t >= shieldCutoffT) break
             val target = impact.target
@@ -248,6 +256,7 @@ class CombatResolutionPipeline(
                     ammoPenetrationPower = projectile.remainingPenetration
                 )
             ) {
+                if (triggerEntityId == target.entityId) detonationSuppressed = true
                 outcomes.add(HitOutcome.BlockedByWallOcclusion(target.entityId))
                 continue
             }
@@ -261,6 +270,7 @@ class CombatResolutionPipeline(
                     now = now
                 )
                 if (iff.friendlyFireBlocked) {
+                    if (triggerEntityId == target.entityId) detonationSuppressed = true
                     outcomes.add(HitOutcome.BlockedByIff(target.entityId, iff.detail))
                     continue
                 }
@@ -285,9 +295,15 @@ class CombatResolutionPipeline(
             )
 
             if (!zoneDecision.allowed) {
+                if (triggerEntityId == target.entityId) detonationSuppressed = true
                 if (zoneDecision.reason == "shield_absorbed" && zoneDecision.zone != null) {
                     if (!shieldAbsorbedOnce) {
-                        val shieldRaw = projectile.ammo.effectivePelletDamage *
+                        val baseShieldDmg = if (projectile.ammo.isExplosive) {
+                            maxOf(projectile.ammo.effectivePelletDamage, projectile.ammo.explosionDamage)
+                        } else {
+                            projectile.ammo.effectivePelletDamage
+                        }
+                        val shieldRaw = baseShieldDmg *
                             projectile.falloff.multiplierAt(impact.distanceMeters) *
                             impact.damageScaleAtImpact
                         val shieldImpact = shieldEngine.absorbHostileHit(
@@ -396,15 +412,16 @@ class CombatResolutionPipeline(
         // Step 4: Resolve HE/APHE explosion AoE if detonation occurred strictly before shieldCutoffT (`INV-CMB-001`, `INV-CMB-005`)
         var resolvedExplosionCenter: Vec3d? = null
         val det = trace.detonation
-        if (det != null && det.t < shieldCutoffT && !shieldAbsorbedOnce) {
+        if (det != null && det.t < shieldCutoffT && !shieldAbsorbedOnce && !detonationSuppressed) {
             resolvedExplosionCenter = det.center
             feelAdapter.onExplosion(projectile.shooterUuid, det.center, det.radius)
+            val expBlocks = explosionBlocksProvider?.invoke(det.center, det.radius) ?: blocks
             val splashHits = VirtualProjectileEngine.computeExplosionImpacts(
                 center = det.center,
                 radius = det.radius,
                 baseExplosionDamage = det.baseExplosionDamage,
                 targets = rewoundTargets,
-                blocks = blocks
+                blocks = expBlocks
             )
             for (splash in splashHits) {
                 val t = splash.target
@@ -419,9 +436,9 @@ class CombatResolutionPipeline(
                     attackerUuid = projectile.shooterUuid,
                     victimUuid = t.entityId,
                     attackerDim = projectile.dimensionId,
-                    attackerX = det.center.x,
-                    attackerY = det.center.y,
-                    attackerZ = det.center.z,
+                    attackerX = projectile.origin.x,
+                    attackerY = projectile.origin.y,
+                    attackerZ = projectile.origin.z,
                     victimDim = projectile.dimensionId,
                     victimX = t.box.center().x,
                     victimY = t.box.center().y,

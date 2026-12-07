@@ -49,6 +49,7 @@ import kotlin.math.sign
 interface ExosuitArmorProvider {
     fun resolveArmorProfile(player: ServerPlayer): SuitArmorProfile
     fun isWearingAuthorizedExosuit(player: ServerPlayer): Boolean
+    fun isInCombatMode(player: ServerPlayer): Boolean = false
     fun recoilReductionFor(player: ServerPlayer): Double = 0.0
     fun consumeEraCassette(player: ServerPlayer, direction: EraDirection): Boolean = false
     fun addBluntHeat(player: ServerPlayer, heatDelta: Double) {}
@@ -72,33 +73,47 @@ object CombatWorldRuntime {
     const val HOLD_FIRE_TIMEOUT_MS: Long = 250L
     const val MAX_EXPLOSION_BLOCK_HARDNESS: Float = 3.5f
     private const val TICK_DURATION_MS: Double = 50.0
-    private const val MAX_DDA_STEPS: Int = 160
+    private const val MAX_DDA_STEPS: Int = 420
     private const val HITSCAN_VISUAL_MAX_RANGE: Double = 128.0
     private val WEAPON_WEIGHT_MODIFIER_ID: Identifier = Identifier.parse("suit:combat_weapon_weight")
 
     private data class HeldSession(
         var slotIndex: Int,
+        var stackRef: ItemStack,
+        var instanceId: String,
         var weaponKey: String,
         var attachmentSignature: String,
         var machine: WeaponStateMachine,
         var lastRightClickMs: Long = Long.MIN_VALUE,
         var triggerDown: Boolean = false,
+        var chargeFiredInPull: Boolean = false,
         var lastAdsToggleTick: Int = Int.MIN_VALUE,
         var lastRightClickTick: Int = Int.MIN_VALUE,
         var lastTickMs: Long = Long.MIN_VALUE
+    )
+
+    private data class PersistedSwapLockout(
+        var savedCooldownEndMs: Long = 0L,
+        var boltUntilMs: Long = 0L
     )
 
     private data class ActiveDot(
         val shooterUuid: UUID,
         val targetUuid: UUID,
         val dimensionId: String,
+        val originDimId: String,
+        val originX: Double,
+        val originY: Double,
+        val originZ: Double,
         val damagePerTick: Double,
         var remainingTicks: Int
     )
 
     private val registered = AtomicBoolean(false)
     private val heldSessions = ConcurrentHashMap<UUID, HeldSession>()
+    private val swapLockoutsByPlayer = ConcurrentHashMap<UUID, ConcurrentHashMap<String, PersistedSwapLockout>>()
     private val activeProjectiles = ArrayList<VirtualProjectileEngine.VirtualProjectile>(128)
+    private val pendingNextTickProjectiles = ArrayList<VirtualProjectileEngine.VirtualProjectile>(128)
     private val activeDots = ArrayList<ActiveDot>(32)
 
     private val pipeline: CombatResolutionPipeline by lazy {
@@ -122,18 +137,20 @@ object CombatWorldRuntime {
         }
     }
 
-    fun activeProjectileCount(): Int = activeProjectiles.size
-
     fun clearPlayer(player: ServerPlayer) {
         heldSessions.remove(player.uuid)
+        swapLockoutsByPlayer.remove(player.uuid)
         CombatRuntime.recoilAggregator.clear(player.uuid)
+        CombatRuntime.sharedCooldowns.clearPlayer(player.uuid)
         CombatRuntime.lagCompensationBuffer.removeEntity(player.uuid)
         clearWeightModifier(player)
     }
 
     fun clearAll() {
         heldSessions.clear()
+        swapLockoutsByPlayer.clear()
         activeProjectiles.clear()
+        pendingNextTickProjectiles.clear()
         activeDots.clear()
         CombatRuntime.recoilAggregator.clearAll()
         CombatRuntime.sharedCooldowns.clear()
@@ -145,6 +162,7 @@ object CombatWorldRuntime {
     @JvmStatic
     fun isHoldingSfWeapon(player: ServerPlayer): Boolean {
         if (player.isSpectator || !player.isAlive || player.isDeadOrDying) return false
+        if (CombatRuntime.exosuitArmorProvider?.isInCombatMode(player) == true) return false
         return SfWeaponItem.isWeaponStack(player.mainHandItem)
     }
 
@@ -163,13 +181,19 @@ object CombatWorldRuntime {
         session.triggerDown = true
         val sm = session.machine
         if (sm.stats.weapon.chargeTimeMs > 0L) {
-            val ratio = sm.holdCharge(nowMs)
-            sendGunHud(player, sm, "차징 ${(ratio * 100).toInt()}%")
+            if (!wasDown) session.chargeFiredInPull = false
+            if (!session.chargeFiredInPull && canBeginOrContinueCharge(sm, nowMs)) {
+                val ratio = sm.holdCharge(nowMs)
+                sendGunHud(player, sm, "차징 ${(ratio * 100).toInt()}%")
+            }
             return true
         }
         // Immediate shot on fresh press (responsiveness); sustained AUTO/BURST runs in tickServer
         if (!wasDown) {
-            attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = false, subTickAlpha = 0.0)
+            if (attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = false, subTickAlpha = 0.0)) {
+                CombatRuntime.sharedCooldowns.resetAccumulator("${player.uuid}:${sm.stats.weapon.weaponKey}")
+                session.lastTickMs = nowMs
+            }
         }
         return true
     }
@@ -306,10 +330,8 @@ object CombatWorldRuntime {
             aimDir = Vec3d(aimDir.x, aimDir.y, aimDir.z),
             shooterVelocityBpt = Vec3d(shooter.deltaMovement.x, shooter.deltaMovement.y, shooter.deltaMovement.z),
             spreadDeg = weaponDef.baseSpreadDeg * 0.5,
-            maxTicks = maxTicks,
-            ownerUuid = shooter.uuid
+            maxTicks = maxTicks
         )
-        CombatRuntime.sharedCooldowns.recordShot("${shooter.uuid}:$partId", nowMs)
         val nowInstant = Instant.now()
         val latencyMs = shooter.connection.latency().toLong().coerceAtLeast(0L)
         for (proj in volley) {
@@ -326,7 +348,14 @@ object CombatWorldRuntime {
 
         // 1. Record online ServerPlayer hitboxes ONLY (never mobs — memory cap INV-CMB-003)
         for (player in server.playerList.players) {
-            if (!player.isAlive || player.isSpectator) continue
+            if (!player.isAlive || player.isSpectator) {
+                if (heldSessions.containsKey(player.uuid) ||
+                    player.getAttribute(Attributes.MOVEMENT_SPEED)?.hasModifier(WEAPON_WEIGHT_MODIFIER_ID) == true
+                ) {
+                    clearPlayer(player)
+                }
+                continue
+            }
             val dimId = player.level().dimension().identifier().toString()
             val bb = player.boundingBox
             CombatRuntime.lagCompensationBuffer.recordSample(
@@ -339,7 +368,7 @@ object CombatWorldRuntime {
             flushPlayerRecoil(player, nowMs)
         }
 
-        // 2. Step all active in-flight virtual projectiles
+        // 2. Step projectiles from previous ticks ONLY; tick-0 continuations wait in pendingNextTickProjectiles
         if (activeProjectiles.isNotEmpty()) {
             val snapshotList = activeProjectiles.toList()
             activeProjectiles.clear()
@@ -349,6 +378,16 @@ object CombatWorldRuntime {
                 val latencyMs = shooter?.connection?.latency()?.toLong()?.coerceAtLeast(0L) ?: 0L
                 stepAndEnqueueProjectile(level, shooter, proj, nowMs, nowInstant, latencyMs)
             }
+        }
+        if (pendingNextTickProjectiles.isNotEmpty()) {
+            val remaining = (MAX_ACTIVE_PROJECTILES - activeProjectiles.size).coerceAtLeast(0)
+            if (remaining > 0) {
+                val take = min(remaining, pendingNextTickProjectiles.size)
+                for (i in 0 until take) {
+                    activeProjectiles.add(pendingNextTickProjectiles[i])
+                }
+            }
+            pendingNextTickProjectiles.clear()
         }
 
         // 3. Tick active CORROSIVE DoTs
@@ -366,7 +405,7 @@ object CombatWorldRuntime {
                 if (dot.remainingTicks % 10 == 0) {
                     val shooter = server.playerList.getPlayer(dot.shooterUuid)
                     val dmg = (dot.damagePerTick * 10.0).toFloat()
-                    if (dmg > 0f && canApplyIndirectDot(shooter, target, dot.dimensionId, nowInstant)) {
+                    if (dmg > 0f && canApplyIndirectDot(dot, shooter, target, nowInstant)) {
                         val src = if (shooter != null) level.damageSources().indirectMagic(shooter, shooter)
                         else level.damageSources().magic()
                         CombatDamageContext.withBallisticDamage(target) {
@@ -382,15 +421,16 @@ object CombatWorldRuntime {
     private fun tickPlayerHeldWeapon(player: ServerPlayer, nowMs: Long) {
         val stack = player.mainHandItem
         if (!SfWeaponItem.isWeaponStack(stack)) {
-            if (heldSessions.remove(player.uuid) != null) {
+            heldSessions.remove(player.uuid)?.let { old ->
+                saveSwapLockouts(player.uuid, old.weaponKey, old.machine, nowMs)
                 clearWeightModifier(player)
             }
             return
         }
         val session = ensureSession(player, stack, nowMs) ?: return
         val sm = session.machine
-        val deltaMs = if (session.lastTickMs == Long.MIN_VALUE) TICK_DURATION_MS
-        else (nowMs - session.lastTickMs).coerceIn(1L, 200L).toDouble()
+        val rawDelta = if (session.lastTickMs == Long.MIN_VALUE) TICK_DURATION_MS.toLong() else (nowMs - session.lastTickMs)
+        val deltaMs = if (rawDelta <= 0L) 0.0 else rawDelta.coerceAtMost(200L).toDouble()
         session.lastTickMs = nowMs
 
         // Weapon weight movement slowdown (relieved when wearing authorized Exosuit)
@@ -415,32 +455,51 @@ object CombatWorldRuntime {
             val sinceClick = nowMs - session.lastRightClickMs
             if (sinceClick > HOLD_FIRE_TIMEOUT_MS) {
                 session.triggerDown = false
-                if (sm.stats.weapon.chargeTimeMs > 0L && sm.isCharging()) {
+                if (sm.stats.weapon.chargeTimeMs > 0L && sm.isCharging() && !session.chargeFiredInPull) {
                     val ratio = sm.currentChargeRatio(nowMs)
                     if (ratio >= 0.15) {
                         attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = false, subTickAlpha = 0.0, chargeOverride = ratio)
                     } else {
                         sm.cancelCharge()
                     }
+                } else {
+                    sm.cancelCharge()
                 }
+                session.chargeFiredInPull = false
                 sm.releaseTrigger()
             } else if (sm.stats.weapon.chargeTimeMs > 0L) {
-                val ratio = sm.holdCharge(nowMs)
-                if (ratio >= 1.0) {
-                    attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = true, subTickAlpha = 0.0, chargeOverride = 1.0)
+                if (!session.chargeFiredInPull && canBeginOrContinueCharge(sm, nowMs)) {
+                    val ratio = sm.holdCharge(nowMs)
+                    if (ratio >= 1.0) {
+                        val fired = attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = true, subTickAlpha = 0.0, chargeOverride = 1.0)
+                        if (fired && sm.fireMode == FireMode.SEMI) {
+                            session.chargeFiredInPull = true
+                        }
+                    }
+                } else if (sm.isCharging()) {
+                    sm.cancelCharge()
                 }
-            } else if (sm.fireMode == FireMode.AUTO || sm.fireMode == FireMode.BURST) {
+            } else if ((sm.fireMode == FireMode.AUTO || sm.fireMode == FireMode.BURST) && deltaMs > 0.0) {
                 val intervalMs = (if (sm.fireMode == FireMode.BURST) sm.stats.burstShotIntervalMs else sm.stats.shotIntervalMs)
                     .coerceAtLeast(1L).toDouble()
                 val key = "${player.uuid}:${sm.stats.weapon.weaponKey}"
                 val offsets = CombatRuntime.sharedCooldowns.consumeSubTickOffsets(key, deltaMs, intervalMs)
-                for (alpha in offsets) {
-                    if (!attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = true, subTickAlpha = alpha)) {
+                for (i in offsets.indices) {
+                    val alpha = offsets[i]
+                    if (!attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = true, subTickAlpha = alpha, bypassRpmCheck = true)) {
+                        val remaining = offsets.size - i
+                        CombatRuntime.sharedCooldowns.refundSubTickOffsets(key, remaining, intervalMs)
                         break
                     }
                 }
             }
         }
+    }
+
+    private fun canBeginOrContinueCharge(sm: WeaponStateMachine, nowMs: Long): Boolean {
+        if (sm.isReloading() || sm.overheated || nowMs < sm.readyAtMs || nowMs < sm.boltUntilMs) return false
+        if (sm.stats.weapon.feedType != FeedType.BELT_FED_DIRECT && sm.roundsInMagazine <= 0) return false
+        return true
     }
 
     private fun attemptPlayerShot(
@@ -450,7 +509,8 @@ object CombatWorldRuntime {
         nowMs: Long,
         isTriggerHeld: Boolean,
         subTickAlpha: Double,
-        chargeOverride: Double? = null
+        chargeOverride: Double? = null,
+        bypassRpmCheck: Boolean = false
     ): Boolean {
         val level = player.level()
         val dimId = level.dimension().identifier().toString()
@@ -469,7 +529,8 @@ object CombatWorldRuntime {
             isProne = player.pose == Pose.SWIMMING,
             beltAmmoPort = ammoPort,
             requireBeltAmmo = true,
-            chargeRatioOverride = chargeOverride
+            chargeRatioOverride = chargeOverride,
+            bypassRpmCheck = bypassRpmCheck
         )
         if (!shot.fired) {
             if (shot.reason == "magazine_empty" || shot.reason == "belt_ammo_empty") {
@@ -499,8 +560,7 @@ object CombatWorldRuntime {
             chargeDamageMult = shot.chargeDamageMult,
             chargeVelocityMult = shot.chargeVelocityMult,
             chargePenMult = shot.chargePenMult,
-            subTickAlpha = subTickAlpha,
-            ownerUuid = player.uuid
+            subTickAlpha = subTickAlpha
         )
 
         // Apply physical recoil pushback (mitigated by Exosuit frame recoilReduction)
@@ -548,20 +608,25 @@ object CombatWorldRuntime {
     ) {
         val params = DynamicParameterRegistry.snapshot()
         val atmosphere = params.atmosphereForDimension(proj.dimensionId)
-        val segLen = if (proj.ammo.hitscan) {
+        val hitscanRange = if (proj.ammo.hitscan) {
             max(proj.falloff.farDistanceMeters, 64.0).coerceAtMost(HITSCAN_VISUAL_MAX_RANGE)
         } else {
-            proj.velocity.length() + abs(proj.ammo.gravityDropPerTickSq) + 1.5
+            HITSCAN_VISUAL_MAX_RANGE
         }
         val dir = proj.velocity.normalized()
-        val predictedEnd = if (proj.ammo.hitscan) {
-            proj.position + dir * segLen
+        val stepScale = if (proj.ticksLived == 0 && proj.initialSubTickAlpha > 0.0 && !proj.ammo.hitscan) {
+            1.0 + proj.initialSubTickAlpha.coerceIn(0.0, 0.95)
         } else {
-            proj.position + proj.velocity + Vec3d(0.0, -proj.ammo.gravityDropPerTickSq, 0.0)
+            1.0
+        }
+        val predictedEnd = if (proj.ammo.hitscan) {
+            proj.position + dir * hitscanRange
+        } else {
+            proj.position + proj.velocity * stepScale + Vec3d(0.0, -proj.ammo.gravityDropPerTickSq, 0.0)
         }
 
-        val blocks = sampleBlocksAlongSegment(level, proj.position, predictedEnd, proj.ammo.explosionRadius)
-        val targets = sampleTargetsAlongSegment(level, shooter, proj.shooterUuid, proj.position, predictedEnd, proj.ammo.explosionRadius, nowInstant)
+        val blocks = sampleBlocksAlongSegment(level, proj.position, predictedEnd)
+        val targets = sampleTargetsAlongSegment(level, shooter, proj.shooterUuid, proj.position, predictedEnd, proj.ammo.explosionRadius, shooterLatencyMs, nowInstant)
         val isAdminBypass = shooter != null && ZoneEnforcementController.isZoneAdmin(shooter)
 
         val result = pipeline.resolveStep(
@@ -574,6 +639,8 @@ object CombatWorldRuntime {
             isAdminBypass = isAdminBypass,
             atmosphere = atmosphere,
             iffPassthrough = true,
+            hitscanMaxRangeMeters = hitscanRange,
+            explosionBlocksProvider = { center, radius -> sampleBlocksAroundPoint(level, center, radius) },
             onEraConsumed = { targetId, eraDir ->
                 val victim = level.getEntity(targetId) as? ServerPlayer
                 if (victim != null) {
@@ -620,6 +687,10 @@ object CombatWorldRuntime {
                                         shooterUuid = proj.shooterUuid,
                                         targetUuid = victim.uuid,
                                         dimensionId = proj.dimensionId,
+                                        originDimId = proj.dimensionId,
+                                        originX = proj.origin.x,
+                                        originY = proj.origin.y,
+                                        originZ = proj.origin.z,
                                         damagePerTick = outcome.dotDamagePerSec / 20.0,
                                         remainingTicks = ticks
                                     )
@@ -631,15 +702,23 @@ object CombatWorldRuntime {
                 }
                 is CombatResolutionPipeline.HitOutcome.BluntImpact -> {
                     val victim = level.getEntity(outcome.targetId) as? LivingEntity ?: continue
-                    if (outcome.bluntDamage > 0.01 && victim.isAlive) {
+                    if (!victim.isAlive) continue
+                    val hurt = if (outcome.bluntDamage > 0.01) {
                         val src = if (shooter != null) level.damageSources().indirectMagic(shooter, shooter)
                         else level.damageSources().magic()
                         CombatDamageContext.withBallisticDamage(victim) {
                             victim.hurtServer(level, src, outcome.bluntDamage.toFloat())
                         }
+                    } else {
+                        true
                     }
-                    if (victim is ServerPlayer && outcome.suitHeatAdded > 0.0) {
-                        CombatRuntime.exosuitArmorProvider?.addBluntHeat(victim, outcome.suitHeatAdded)
+                    if (victim is ServerPlayer && hurt) {
+                        CombatTagTracker.recordCombatActivity(victim.uuid, nowMs)
+                        CombatTagTracker.recordPvpCombatActivity(victim.uuid, nowMs)
+                        CombatTagTracker.recordPvpCombatActivity(proj.shooterUuid, nowMs)
+                        if (victim.isAlive && outcome.suitHeatAdded > 0.0) {
+                            CombatRuntime.exosuitArmorProvider?.addBluntHeat(victim, outcome.suitHeatAdded)
+                        }
                     }
                     level.sendParticles(ParticleTypes.SMOKE, outcome.hitPos.x, outcome.hitPos.y, outcome.hitPos.z, 3, 0.05, 0.05, 0.05, 0.01)
                 }
@@ -665,14 +744,14 @@ object CombatWorldRuntime {
             }
         }
 
-        // Enqueue continuation & ricochet projectiles strictly within global cap (`INV-CMB-007`)
+        // Enqueue continuation & ricochet projectiles for NEXT tick within global cap (`INV-CMB-007`)
         val next = result.trace.nextProjectile
-        if (next.active && activeProjectiles.size < MAX_ACTIVE_PROJECTILES) {
-            activeProjectiles.add(next)
+        if (next.active && (activeProjectiles.size + pendingNextTickProjectiles.size) < MAX_ACTIVE_PROJECTILES) {
+            pendingNextTickProjectiles.add(next)
         }
         for (spawn in result.spawnedProjectiles) {
-            if (spawn.active && activeProjectiles.size < MAX_ACTIVE_PROJECTILES) {
-                activeProjectiles.add(spawn)
+            if (spawn.active && (activeProjectiles.size + pendingNextTickProjectiles.size) < MAX_ACTIVE_PROJECTILES) {
+                pendingNextTickProjectiles.add(spawn)
             }
         }
     }
@@ -682,8 +761,7 @@ object CombatWorldRuntime {
     private fun sampleBlocksAlongSegment(
         level: ServerLevel,
         start: Vec3d,
-        end: Vec3d,
-        explosionRadius: Double
+        end: Vec3d
     ): List<VirtualProjectileEngine.BlockObstacle> {
         val out = ArrayList<VirtualProjectileEngine.BlockObstacle>(16)
         val visited = HashSet<Long>(32)
@@ -707,8 +785,9 @@ object CombatWorldRuntime {
         var tMaxY = if (stepY > 0) ((y + 1.0 - start.y) / dy) else if (stepY < 0) ((start.y - y) / -dy) else Double.POSITIVE_INFINITY
         var tMaxZ = if (stepZ > 0) ((z + 1.0 - start.z) / dz) else if (stepZ < 0) ((start.z - z) / -dz) else Double.POSITIVE_INFINITY
 
+        val maxSteps = (abs(endX - x) + abs(endY - y) + abs(endZ - z) + 2).coerceIn(1, MAX_DDA_STEPS)
         val cursor = BlockPos.MutableBlockPos()
-        for (i in 0 until MAX_DDA_STEPS) {
+        for (i in 0 until maxSteps) {
             addBlockIfRelevant(level, cursor.set(x, y, z), visited, out)
             if (x == endX && y == endY && z == endZ) break
             if (tMaxX < tMaxY) {
@@ -725,15 +804,26 @@ object CombatWorldRuntime {
                 }
             }
         }
-        // Sample solid cover blocks around impact endpoint for explosion LoS occlusion
-        if (explosionRadius > 0.0 && out.isNotEmpty()) {
-            val last = out.last()
-            val r = ceil(explosionRadius.coerceAtMost(6.0)).toInt()
-            for (bx in (last.x - r)..(last.x + r)) {
-                for (by in (last.y - r)..(last.y + r)) {
-                    for (bz in (last.z - r)..(last.z + r)) {
-                        addBlockIfRelevant(level, cursor.set(bx, by, bz), visited, out)
-                    }
+        return out
+    }
+
+    private fun sampleBlocksAroundPoint(
+        level: ServerLevel,
+        center: Vec3d,
+        radius: Double
+    ): List<VirtualProjectileEngine.BlockObstacle> {
+        if (!radius.isFinite() || radius <= 0.0) return emptyList()
+        val out = ArrayList<VirtualProjectileEngine.BlockObstacle>(32)
+        val visited = HashSet<Long>(64)
+        val cx = floor(center.x).toInt()
+        val cy = floor(center.y).toInt()
+        val cz = floor(center.z).toInt()
+        val r = ceil(radius.coerceAtMost(6.0)).toInt()
+        val cursor = BlockPos.MutableBlockPos()
+        for (bx in (cx - r)..(cx + r)) {
+            for (by in (cy - r)..(cy + r)) {
+                for (bz in (cz - r)..(cz + r)) {
+                    addBlockIfRelevant(level, cursor.set(bx, by, bz), visited, out)
                 }
             }
         }
@@ -783,9 +873,11 @@ object CombatWorldRuntime {
         start: Vec3d,
         end: Vec3d,
         explosionRadius: Double,
+        shooterLatencyMs: Long,
         now: Instant
     ): List<VirtualProjectileEngine.TargetEntity> {
-        val pad = explosionRadius.coerceAtLeast(0.0) + 1.5
+        val lagPad = if (shooterLatencyMs > 0L) ((shooterLatencyMs / 50.0) * 1.5).coerceAtMost(6.0) else 0.0
+        val pad = explosionRadius.coerceAtLeast(0.0) + 1.5 + lagPad
         val box = AABB(
             min(start.x, end.x) - pad, min(start.y, end.y) - pad, min(start.z, end.z) - pad,
             max(start.x, end.x) + pad, max(start.y, end.y) + pad, max(start.z, end.z) + pad
@@ -882,6 +974,19 @@ object CombatWorldRuntime {
 
     // ---- Session & Attribute Helpers ----
 
+    private fun saveSwapLockouts(playerUuid: UUID, weaponKey: String, sm: WeaponStateMachine, nowMs: Long) {
+        val remCooldown = maxOf(
+            sm.savedCooldownEndMs,
+            if (sm.reloadFed) (sm.reloadingUntilMs ?: 0L) else 0L
+        )
+        val boltEnd = sm.boltUntilMs
+        if (remCooldown <= nowMs && boltEnd <= nowMs) return
+        val map = swapLockoutsByPlayer.computeIfAbsent(playerUuid) { ConcurrentHashMap() }
+        val entry = map.computeIfAbsent(weaponKey) { PersistedSwapLockout() }
+        entry.savedCooldownEndMs = maxOf(entry.savedCooldownEndMs, remCooldown)
+        entry.boltUntilMs = maxOf(entry.boltUntilMs, boltEnd)
+    }
+
     private fun ensureSession(player: ServerPlayer, stack: ItemStack, nowMs: Long): HeldSession? {
         val persisted = SfWeaponItem.readState(stack) ?: return null
         val snap = CombatRuntime.definitionRegistry.snapshot()
@@ -889,8 +994,17 @@ object CombatWorldRuntime {
         val slot = player.inventory.selectedSlot
         val attSig = persisted.attachmentKeys.entries.sortedBy { it.key.ordinal }.joinToString(",") { "${it.key}=${it.value}" }
         val existing = heldSessions[player.uuid]
-        if (existing != null && existing.slotIndex == slot && existing.weaponKey == persisted.weaponKey && existing.attachmentSignature == attSig) {
+        if (existing != null &&
+            existing.stackRef === stack &&
+            existing.slotIndex == slot &&
+            existing.weaponKey == persisted.weaponKey &&
+            existing.attachmentSignature == attSig &&
+            existing.instanceId == persisted.instanceId
+        ) {
             return existing
+        }
+        if (existing != null) {
+            saveSwapLockouts(player.uuid, existing.weaponKey, existing.machine, nowMs)
         }
         val stats = SfWeaponItem.composeStats(weapon, persisted.attachmentKeys, snap)
         val sm = WeaponStateMachine(
@@ -905,10 +1019,22 @@ object CombatWorldRuntime {
             savedRounds = persisted.rounds,
             savedFireMode = persisted.fireMode,
             savedHeat = persisted.heat,
-            savedHeatAtMs = persisted.lastHeatUpdatedMs
+            savedHeatAtMs = persisted.lastHeatUpdatedMs,
+            savedOverheated = persisted.overheated
         )
+        swapLockoutsByPlayer[player.uuid]?.get(weapon.weaponKey)?.let { lock ->
+            sm.restoreSwapLockouts(lock.savedCooldownEndMs, lock.boltUntilMs)
+        }
         sm.onEquip(nowMs)
-        val created = HeldSession(slot, weapon.weaponKey, attSig, sm, lastTickMs = nowMs)
+        val created = HeldSession(
+            slotIndex = slot,
+            stackRef = stack,
+            instanceId = persisted.instanceId,
+            weaponKey = weapon.weaponKey,
+            attachmentSignature = attSig,
+            machine = sm,
+            lastTickMs = nowMs
+        )
         heldSessions[player.uuid] = created
         return created
     }
@@ -922,7 +1048,8 @@ object CombatWorldRuntime {
                 rounds = sm.roundsInMagazine,
                 fireMode = sm.fireMode,
                 heat = sm.heat,
-                lastHeatUpdatedMs = sm.lastHeatUpdatedMs
+                lastHeatUpdatedMs = sm.lastHeatUpdatedMs,
+                overheated = sm.overheated
             )
         )
     }
@@ -962,20 +1089,24 @@ object CombatWorldRuntime {
         return !evaluator.resolveFlag(primary, prd.minecraft.suit.zone.ZoneFlag.PVP_DAMAGE, snapshot)
     }
 
-    private fun canApplyIndirectDot(shooter: ServerPlayer?, target: LivingEntity, dimId: String, now: Instant): Boolean {
-        if (shooter != null && target is ServerPlayer) {
-            if (SocialRuntime.iffResolver.resolve(shooter.uuid, target.uuid, IffContext.COMBAT_DAMAGE, now).friendlyFireBlocked) {
+    private fun canApplyIndirectDot(dot: ActiveDot, shooter: ServerPlayer?, target: LivingEntity, now: Instant): Boolean {
+        if (target is ServerPlayer && dot.shooterUuid != target.uuid) {
+            if (SocialRuntime.iffResolver.resolve(dot.shooterUuid, target.uuid, IffContext.COMBAT_DAMAGE, now).friendlyFireBlocked) {
                 return false
             }
         }
+        val attackerDim = shooter?.level()?.dimension()?.identifier()?.toString() ?: dot.originDimId
+        val attackerX = shooter?.x ?: dot.originX
+        val attackerY = shooter?.y ?: dot.originY
+        val attackerZ = shooter?.z ?: dot.originZ
         val decision = ZoneRuntime.policyEvaluator.evaluateEntityDamage(
-            attackerUuid = shooter?.uuid ?: target.uuid,
+            attackerUuid = dot.shooterUuid,
             victimUuid = (target as? ServerPlayer)?.uuid,
-            attackerDim = dimId,
-            attackerX = shooter?.x ?: target.x,
-            attackerY = shooter?.y ?: target.y,
-            attackerZ = shooter?.z ?: target.z,
-            victimDim = dimId,
+            attackerDim = attackerDim,
+            attackerX = attackerX,
+            attackerY = attackerY,
+            attackerZ = attackerZ,
+            victimDim = dot.dimensionId,
             victimX = target.x,
             victimY = target.y,
             victimZ = target.z,
