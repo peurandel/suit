@@ -8,7 +8,6 @@ import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.server.permissions.Permissions
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.item.ItemStack
 import prd.minecraft.suit.core.inventory.InventoryDelivery
@@ -25,11 +24,7 @@ import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
 
 /**
- * `/suit cipher` and `/suit admin cipher key` command builders (`INV-CIPHER-KEY`, `INV-THR-002`).
- *
- * All carrier/inventory operations run strictly on the Minecraft server thread.
- * - `info`: open to all players (full encryption UUID redacted unless key-holder or operator).
- * - `decrypt`, `rekey`, `unlock`, `admin cipher key`: operator-only (command-first verification phase).
+ * `/suit cipher info` (player) and `/ops suit cipher` (admin) command builders (`INV-CIPHER-KEY`, `INV-THR-002`).
  */
 object SuitCipherSubcommand {
     private const val MAX_CIPHER_POWER_OR_STRENGTH: Long = 1_000_000_000L

@@ -185,7 +185,9 @@ class SuitCipherOperationsTest {
             assertNotNull(opsSuit.getChild("cipher").getChild("decrypt"))
             assertNotNull(opsSuit.getChild("cipher").getChild("rekey"))
             assertNotNull(opsSuit.getChild("cipher").getChild("unlock"))
-            org.junit.jupiter.api.Assertions.assertNull(opsSuit.getChild("stale"))
+            assertNotNull(opsSuit.getChild("stale").getChild("split"))
+            org.junit.jupiter.api.Assertions.assertNull(opsSuit.getChild("stale").getChild("list"))
+            org.junit.jupiter.api.Assertions.assertNull(opsSuit.getChild("stale").getChild("resolve"))
         }
     }
 }

@@ -390,7 +390,9 @@ class SuitArmoryAndWeaponTest {
         assertNotNull(opsSuit.getChild("part").getChild("reload"))
         assertNotNull(opsSuit.getChild("part").getChild("export"))
         assertNotNull(opsSuit.getChild("part").getChild("import"))
-        assertNull(opsSuit.getChild("stale")) // Unified under /ops stale
+        assertNotNull(opsSuit.getChild("stale").getChild("split")) // Armory partial split preserved (INV-CNC-005)
+        assertNull(opsSuit.getChild("stale").getChild("list")) // Unified under /ops stale
+        assertNull(opsSuit.getChild("stale").getChild("resolve")) // Unified under /ops stale
 
         val devSuit = dispatcher.root.getChild("suitdev").getChild("suit")
         assertNotNull(devSuit)

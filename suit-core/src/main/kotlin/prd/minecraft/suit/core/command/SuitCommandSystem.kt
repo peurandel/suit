@@ -3,9 +3,11 @@ package prd.minecraft.suit.core.command
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
+import com.mojang.brigadier.tree.CommandNode
 import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
 import me.lucko.fabric.api.permissions.v0.Permissions as FabricPermissions
+import net.fabricmc.fabric.api.util.TriState
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
@@ -31,34 +33,81 @@ import java.util.concurrent.CopyOnWriteArrayList
  * Unified Zanzibar + `fabric-permissions-api` command authorization (`ADR-023`, `INV-AUTHZ-001 ~ 002`).
  *
  * Eliminates hardcoded vanilla OP checks for players (`COMMANDS_GAMEMASTER` / `COMMANDS_ADMIN`).
- * Only the dedicated server **console** (`source.player == null`) retains an emergency bootstrap fallback
- * so initial `staff_owner` tuples can be granted on a fresh database.
+ * Only the dedicated server **console** (`entity == null && COMMANDS_OWNER && textName == "Server"`)
+ * retains an emergency bootstrap fallback so `/execute as <entity>` cannot bypass Zanzibar.
  */
 object SuitCommandAuthz {
     const val DEV_ENV_VAR: String = "SUIT_DEV_COMMANDS"
 
     fun isConsoleBootstrap(source: CommandSourceStack): Boolean =
-        source.player == null && source.permissions().hasPermission(McPermissions.COMMANDS_ADMIN)
+        source.entity == null &&
+            source.permissions().hasPermission(McPermissions.COMMANDS_OWNER) &&
+            source.textName == "Server"
+
+    private inline fun checkFabricOrZanzibar(
+        source: CommandSourceStack,
+        node: String,
+        zanzibarCheck: () -> Boolean
+    ): Boolean = when (FabricPermissions.getPermissionValue(source, node)) {
+        TriState.TRUE -> true
+        TriState.FALSE -> false
+        TriState.DEFAULT -> zanzibarCheck()
+    }
+
+    private inline fun checkFabricOrZanzibar(
+        player: ServerPlayer,
+        node: String,
+        zanzibarCheck: () -> Boolean
+    ): Boolean = when (FabricPermissions.getPermissionValue(player, node)) {
+        TriState.TRUE -> true
+        TriState.FALSE -> false
+        TriState.DEFAULT -> zanzibarCheck()
+    }
 
     fun isOwner(source: CommandSourceStack): Boolean {
         if (isConsoleBootstrap(source)) return true
         val uuid = source.player?.uuid ?: return false
-        return FabricPermissions.getPermissionValue(source, "suit.owner").orElse(false) ||
+        return checkFabricOrZanzibar(source, "suit.owner") {
             SuitAuthzEngine.check(AuthzSubject.user(uuid), "server", "global", "staff_owner")
+        }
     }
+
+    fun isOwner(player: ServerPlayer): Boolean =
+        checkFabricOrZanzibar(player, "suit.owner") {
+            SuitAuthzEngine.check(AuthzSubject.user(player.uuid), "server", "global", "staff_owner")
+        }
 
     fun isAdmin(source: CommandSourceStack): Boolean {
         if (isConsoleBootstrap(source)) return true
+        if (isOwner(source)) return true
         val uuid = source.player?.uuid ?: return false
-        return FabricPermissions.getPermissionValue(source, "suit.ops.admin").orElse(false) ||
+        return checkFabricOrZanzibar(source, "suit.ops.admin") {
             SuitAuthzEngine.check(AuthzSubject.user(uuid), "server", "global", "staff_admin")
+        }
+    }
+
+    /** Zero-allocation player admin check for hot-path tick/event guards (`ZoneEnforcementController`). */
+    fun isAdmin(player: ServerPlayer): Boolean {
+        if (isOwner(player)) return true
+        return checkFabricOrZanzibar(player, "suit.ops.admin") {
+            SuitAuthzEngine.check(AuthzSubject.user(player.uuid), "server", "global", "staff_admin")
+        }
     }
 
     fun isModerator(source: CommandSourceStack): Boolean {
         if (isConsoleBootstrap(source)) return true
+        if (isAdmin(source)) return true
         val uuid = source.player?.uuid ?: return false
-        return FabricPermissions.getPermissionValue(source, "suit.ops").orElse(false) ||
+        return checkFabricOrZanzibar(source, "suit.ops") {
             SuitAuthzEngine.check(AuthzSubject.user(uuid), "server", "global", "staff_moderator")
+        }
+    }
+
+    fun isModerator(player: ServerPlayer): Boolean {
+        if (isAdmin(player)) return true
+        return checkFabricOrZanzibar(player, "suit.ops") {
+            SuitAuthzEngine.check(AuthzSubject.user(player.uuid), "server", "global", "staff_moderator")
+        }
     }
 
     fun isCouncil(source: CommandSourceStack): Boolean {
@@ -76,9 +125,18 @@ object SuitCommandAuthz {
     fun canExecuteNode(source: CommandSourceStack, permissionNode: String): Boolean {
         if (isConsoleBootstrap(source)) return true
         val uuid = source.player?.uuid ?: return false
-        return FabricPermissions.getPermissionValue(source, permissionNode).orElse(false) ||
+        return checkFabricOrZanzibar(source, permissionNode) {
             SuitAuthzEngine.checkCommand(uuid, permissionNode)
+        }
     }
+
+    fun canAccessOpsRoot(source: CommandSourceStack): Boolean =
+        isModerator(source) ||
+            isCouncil(source) ||
+            isJudiciary(source) ||
+            canExecuteNode(source, "suit.ops.config") ||
+            canExecuteNode(source, "suit.ops.config.admin") ||
+            canExecuteNode(source, "suit.ops.perm")
 
     fun isDevCommandsEnabled(
         prodMode: Boolean = SuitCoreRuntime.isProdMode,
@@ -91,8 +149,8 @@ object SuitCommandAuthz {
         envValue: String? = System.getenv(DEV_ENV_VAR)
     ): Boolean = isDevCommandsEnabled(prodMode, envValue) && isOwner(source)
 
-    fun actorUuidOf(source: CommandSourceStack): UUID =
-        source.player?.uuid ?: OpsConfirmRegistry.CONSOLE_ACTOR_UUID
+    fun actorUuidOrNull(source: CommandSourceStack): UUID? =
+        source.player?.uuid ?: if (isConsoleBootstrap(source)) OpsConfirmRegistry.CONSOLE_ACTOR_UUID else null
 
     /**
      * Pure deterministic tier evaluation helper for unit tests verifying TAB visibility
@@ -126,8 +184,8 @@ object SuitCommandAuthz {
         }
         val subj = AuthzSubject.user(playerUuid)
         val owner = SuitAuthzEngine.check(subj, "server", "global", "staff_owner")
-        val admin = SuitAuthzEngine.check(subj, "server", "global", "staff_admin")
-        val mod = SuitAuthzEngine.check(subj, "server", "global", "staff_moderator")
+        val admin = owner || SuitAuthzEngine.check(subj, "server", "global", "staff_admin")
+        val mod = admin || SuitAuthzEngine.check(subj, "server", "global", "staff_moderator")
         val council = SuitAuthzEngine.check(subj, "mothership", "main", "council_member")
         return TierVisibility(
             canSeePlayer = true,
@@ -141,10 +199,13 @@ object SuitCommandAuthz {
 
 /**
  * 15-second actor-UUID-bound 2-step confirmation registry for destructive `/ops` commands (`ADR-023`).
- * Rejects blank audit reasons, wrong actors (without consuming token), and expired tokens.
+ * Re-authorizes against the LIVE `CommandSourceStack` at confirm time, enforces per-actor/global caps,
+ * uses 64-bit random tokens with `putIfAbsent`, and clears tokens on player disconnect.
  */
 object OpsConfirmRegistry {
     const val CONFIRM_TTL_MS: Long = 15_000L
+    const val MAX_PENDING_PER_ACTOR: Int = 5
+    const val MAX_PENDING_GLOBAL: Int = 256
     val CONSOLE_ACTOR_UUID: UUID = UUID(0L, 0L)
     private val rng = SecureRandom()
 
@@ -154,7 +215,8 @@ object OpsConfirmRegistry {
         val summary: String,
         val reason: String,
         val expiresAtMs: Long,
-        val action: () -> Unit
+        val authorize: (CommandSourceStack) -> Boolean,
+        val liveAction: (CommandSourceStack?) -> Int
     )
 
     sealed class RequestResult {
@@ -163,18 +225,54 @@ object OpsConfirmRegistry {
     }
 
     sealed class ConfirmResult {
-        data class Executed(val summary: String, val reason: String) : ConfirmResult()
+        data class Executed(val summary: String, val reason: String, val commandResult: Int) : ConfirmResult()
         data class Rejected(val message: String) : ConfirmResult()
     }
 
     private val pending = ConcurrentHashMap<String, PendingConfirm>()
 
+    /** Pure deterministic request API for unit tests (no live `CommandSourceStack` needed). */
     fun request(
         actorUuid: UUID,
         summary: String,
         reason: String,
         nowMs: Long = CombatTagTracker.monotonicMillis(),
         action: () -> Unit
+    ): RequestResult = requestInternal(
+        actorUuid = actorUuid,
+        summary = summary,
+        reason = reason,
+        nowMs = nowMs,
+        authorize = { true },
+        action = {
+            action()
+            1
+        }
+    )
+
+    fun requestLive(
+        actorUuid: UUID,
+        summary: String,
+        reason: String,
+        nowMs: Long = CombatTagTracker.monotonicMillis(),
+        authorize: (CommandSourceStack) -> Boolean,
+        action: (CommandSourceStack) -> Int
+    ): RequestResult = requestInternal(
+        actorUuid = actorUuid,
+        summary = summary,
+        reason = reason,
+        nowMs = nowMs,
+        authorize = authorize,
+        action = { src -> action(requireNotNull(src) { "Live CommandSourceStack required" }) }
+    )
+
+    private fun requestInternal(
+        actorUuid: UUID,
+        summary: String,
+        reason: String,
+        nowMs: Long,
+        authorize: (CommandSourceStack) -> Boolean,
+        action: (CommandSourceStack?) -> Int
     ): RequestResult {
         val cleanReason = reason.trim()
         if (cleanReason.isEmpty()) {
@@ -184,23 +282,40 @@ object OpsConfirmRegistry {
             return RequestResult.Rejected("감사 사유는 256자를 초과할 수 없습니다.")
         }
         pruneExpired(nowMs)
-        val token = generateToken()
+        if (pending.size >= MAX_PENDING_GLOBAL) {
+            return RequestResult.Rejected("대기 중인 운영 확인 요청이 너무 많습니다. 잠시 후 다시 시도하세요.")
+        }
+        val actorCount = pending.values.count { it.actorUuid == actorUuid }
+        if (actorCount >= MAX_PENDING_PER_ACTOR) {
+            return RequestResult.Rejected("동시에 대기할 수 있는 확인 토큰은 최대 ${MAX_PENDING_PER_ACTOR}개입니다. 기존 요청을 확인 또는 취소하세요.")
+        }
         val expiresAt = nowMs + CONFIRM_TTL_MS
-        pending[token] = PendingConfirm(token, actorUuid, summary, cleanReason, expiresAt, action)
-        return RequestResult.Created(token, expiresAt)
+        repeat(8) {
+            val token = generateToken()
+            val entry = PendingConfirm(token, actorUuid, summary, cleanReason, expiresAt, authorize, action)
+            if (pending.putIfAbsent(token, entry) == null) {
+                return RequestResult.Created(token, expiresAt)
+            }
+        }
+        return RequestResult.Rejected("확인 토큰 생성에 실패했습니다. 다시 시도하세요.")
     }
 
     /**
      * Convenience wrapper that sends a clickable `[실행 확인]` + `[취소]` prompt to [source].
+     * Re-authorizes [authorize] and passes the LIVE `CommandSourceStack` to [action] on `/ops confirm`.
      */
     fun promptConfirmation(
         source: CommandSourceStack,
         summary: String,
         reason: String,
-        action: () -> Unit
+        authorize: (CommandSourceStack) -> Boolean = SuitCommandAuthz::isAdmin,
+        action: (CommandSourceStack) -> Int
     ): Int {
-        val actorUuid = SuitCommandAuthz.actorUuidOf(source)
-        return when (val res = request(actorUuid, summary, reason, action = action)) {
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: run {
+            source.sendFailure(Component.literal("[Ops] 플레이어 또는 서버 콘솔에서만 확인 토큰을 요청할 수 있습니다."))
+            return 0
+        }
+        return when (val res = requestLive(actorUuid, summary, reason, authorize = authorize, action = action)) {
             is RequestResult.Rejected -> {
                 source.sendFailure(Component.literal("[Ops] ${res.message}"))
                 0
@@ -235,6 +350,7 @@ object OpsConfirmRegistry {
         }
     }
 
+    /** Unit-test confirm overload (invokes pure action without a live `CommandSourceStack`). */
     fun confirm(
         actorUuid: UUID,
         rawToken: String,
@@ -253,8 +369,37 @@ object OpsConfirmRegistry {
         if (!pending.remove(token, entry)) {
             return ConfirmResult.Rejected("이미 처리된 확인 토큰입니다.")
         }
-        entry.action.invoke()
-        return ConfirmResult.Executed(entry.summary, entry.reason)
+        val rc = entry.liveAction.invoke(null)
+        return ConfirmResult.Executed(entry.summary, entry.reason, rc)
+    }
+
+    /** Live-server confirm that re-verifies [PendingConfirm.authorize] and passes the live [source]. */
+    fun confirmLive(
+        source: CommandSourceStack,
+        rawToken: String,
+        nowMs: Long = CombatTagTracker.monotonicMillis()
+    ): ConfirmResult {
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source)
+            ?: return ConfirmResult.Rejected("플레이어 또는 서버 콘솔에서만 확인 토큰을 승인할 수 있습니다.")
+        val token = rawToken.trim().lowercase()
+        val entry = pending[token]
+            ?: return ConfirmResult.Rejected("유효하지 않거나 이미 만료된 확인 토큰입니다: $rawToken")
+        if (nowMs > entry.expiresAtMs) {
+            pending.remove(token, entry)
+            return ConfirmResult.Rejected("확인 토큰이 만료되었습니다 (15초 제한 초과). 명령을 다시 요청하세요.")
+        }
+        if (entry.actorUuid != actorUuid) {
+            return ConfirmResult.Rejected("본인이 요청한 확인 토큰만 승인할 수 있습니다.")
+        }
+        if (!entry.authorize(source)) {
+            pending.remove(token, entry)
+            return ConfirmResult.Rejected("권한이 변경되어 이 작업을 승인할 수 없습니다.")
+        }
+        if (!pending.remove(token, entry)) {
+            return ConfirmResult.Rejected("이미 처리된 확인 토큰입니다.")
+        }
+        val rc = entry.liveAction.invoke(source)
+        return ConfirmResult.Executed(entry.summary, entry.reason, rc)
     }
 
     fun cancel(actorUuid: UUID, rawToken: String): Boolean {
@@ -262,6 +407,10 @@ object OpsConfirmRegistry {
         val entry = pending[token] ?: return false
         if (entry.actorUuid != actorUuid) return false
         return pending.remove(token, entry)
+    }
+
+    fun clearActor(actorUuid: UUID) {
+        pending.entries.removeIf { (_, v) -> v.actorUuid == actorUuid }
     }
 
     fun pruneExpired(nowMs: Long = CombatTagTracker.monotonicMillis()) {
@@ -273,7 +422,7 @@ object OpsConfirmRegistry {
     }
 
     private fun generateToken(): String {
-        val bytes = ByteArray(4)
+        val bytes = ByteArray(8)
         rng.nextBytes(bytes)
         return bytes.joinToString("") { "%02x".format(it) }
     }
@@ -295,6 +444,7 @@ data class PlayerUiSettings(
 
 /**
  * Lightweight thread-safe per-player preference store backing `/settings` (`/opt`).
+ * Evicted on player disconnect and cleared on server shutdown.
  */
 object PlayerSettingsStore {
     private val byPlayer = ConcurrentHashMap<UUID, PlayerUiSettings>()
@@ -305,6 +455,10 @@ object PlayerSettingsStore {
         byPlayer.compute(playerUuid) { _, cur -> transform(cur ?: PlayerUiSettings()) }!!
 
     fun isRecoilKickEnabled(playerUuid: UUID): Boolean = get(playerUuid).recoilKick
+
+    fun remove(playerUuid: UUID) {
+        byPlayer.remove(playerUuid)
+    }
 
     fun clear() {
         byPlayer.clear()
@@ -412,15 +566,58 @@ object SuitCommandRegistry {
     fun snapshotMenuEntries(player: ServerPlayer): List<MenuEntry> =
         menuEntries.values.filter { it.visible(player) }.sortedWith(compareBy<MenuEntry> { it.order }.thenBy { it.id })
 
-    fun snapshotHelpTopics(source: CommandSourceStack, prodMode: Boolean = SuitCoreRuntime.isProdMode): List<HelpTopic> =
-        helpTopics.values.filter { canSeeHelpTier(source, it.tier, prodMode) }.sortedWith(compareBy<HelpTopic> { it.tier.ordinal }.thenBy { it.topic })
+    fun snapshotHelpTopics(
+        source: CommandSourceStack,
+        prodMode: Boolean = SuitCoreRuntime.isProdMode,
+        devEnvValue: String? = System.getenv(SuitCommandAuthz.DEV_ENV_VAR)
+    ): List<HelpTopic> =
+        helpTopics.values
+            .filter { canSeeHelpTier(source, it.tier, prodMode, devEnvValue) }
+            .sortedWith(compareBy<HelpTopic> { it.tier.ordinal }.thenBy { it.topic })
 
-    private fun canSeeHelpTier(source: CommandSourceStack, tier: HelpTier, prodMode: Boolean): Boolean = when (tier) {
+    private fun canSeeHelpTier(
+        source: CommandSourceStack,
+        tier: HelpTier,
+        prodMode: Boolean,
+        devEnvValue: String? = System.getenv(SuitCommandAuthz.DEV_ENV_VAR)
+    ): Boolean = when (tier) {
         HelpTier.PLAYER -> true
-        HelpTier.COUNCIL -> SuitCommandAuthz.isCouncil(source) || SuitCommandAuthz.isAdmin(source)
+        HelpTier.COUNCIL -> SuitCommandAuthz.canAccessOpsRoot(source)
         HelpTier.MODERATOR -> SuitCommandAuthz.isModerator(source)
         HelpTier.ADMIN -> SuitCommandAuthz.isAdmin(source)
-        HelpTier.DEV -> SuitCommandAuthz.canUseDev(source, prodMode)
+        HelpTier.DEV -> SuitCommandAuthz.canUseDev(source, prodMode, devEnvValue)
+    }
+
+    /**
+     * Removes an existing vanilla root literal (e.g., `HelpCommand`'s `help -> <command:greedyString>`)
+     * so Suit's `/help [topic]` is not shadowed by Brigadier's argument insertion order (`30-C2`).
+     */
+    private fun removeRootLiteral(dispatcher: CommandDispatcher<CommandSourceStack>, name: String) {
+        runCatching {
+            val root = dispatcher.root
+            for (fieldName in arrayOf("children", "literals", "arguments")) {
+                val field = CommandNode::class.java.getDeclaredField(fieldName)
+                field.isAccessible = true
+                @Suppress("UNCHECKED_CAST")
+                val map = field.get(root) as? MutableMap<String, *>
+                map?.remove(name)
+            }
+        }.onFailure { ex ->
+            SuitCoreRuntime.logger.warn("Could not remove existing root literal /{}: {}", name, ex.message)
+        }
+    }
+
+    private fun LiteralArgumentBuilder<CommandSourceStack>.attachBranchesSafely(
+        rootName: String,
+        factories: List<() -> LiteralArgumentBuilder<CommandSourceStack>>
+    ) {
+        for (factory in factories) {
+            try {
+                then(factory.invoke())
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error("Failed to attach branch to /{}", rootName, ex)
+            }
+        }
     }
 
     /**
@@ -480,31 +677,32 @@ object SuitCommandRegistry {
             )
         }
 
-        // 3. /help [topic]
+        // 3. /help [topic] — replace vanilla HelpCommand so clickable topic cards route cleanly
+        removeRootLiteral(dispatcher, "help")
         dispatcher.register(
             Commands.literal("help")
-                .executes { ctx -> showHelpOverview(ctx.source, prodMode) }
+                .executes { ctx -> showHelpOverview(ctx.source, prodMode, devEnvValue) }
                 .then(
                     Commands.argument("topic", StringArgumentType.word())
                         .suggests { ctx, builder ->
-                            for (t in snapshotHelpTopics(ctx.source, prodMode)) {
+                            for (t in snapshotHelpTopics(ctx.source, prodMode, devEnvValue)) {
                                 builder.suggest(t.topic)
                             }
                             builder.buildFuture()
                         }
-                        .executes { ctx -> showHelpTopic(ctx.source, StringArgumentType.getString(ctx, "topic"), prodMode) }
+                        .executes { ctx -> showHelpTopic(ctx.source, StringArgumentType.getString(ctx, "topic"), prodMode, devEnvValue) }
                 )
         )
 
         // 4. Unified Tier-2 /ops (alias /admin)
         registerWithAliases(dispatcher, "ops", listOf("admin")) {
-            requires { src -> SuitCommandAuthz.isModerator(src) || SuitCommandAuthz.isCouncil(src) }
+            requires { src -> SuitCommandAuthz.canAccessOpsRoot(src) }
             executes { ctx ->
                 val custom = opsRootExecutor
                 if (custom != null && SuitCommandAuthz.isModerator(ctx.source)) {
                     custom.invoke(ctx.source)
                 } else {
-                    showHelpTopic(ctx.source, "ops", prodMode)
+                    showHelpTopic(ctx.source, "ops", prodMode, devEnvValue)
                 }
             }
             then(
@@ -512,15 +710,16 @@ object SuitCommandRegistry {
                     .then(
                         Commands.argument("token", StringArgumentType.word())
                             .executes { ctx ->
-                                val actor = SuitCommandAuthz.actorUuidOf(ctx.source)
                                 val token = StringArgumentType.getString(ctx, "token")
-                                when (val res = OpsConfirmRegistry.confirm(actor, token)) {
+                                when (val res = OpsConfirmRegistry.confirmLive(ctx.source, token)) {
                                     is OpsConfirmRegistry.ConfirmResult.Executed -> {
-                                        ctx.source.sendSuccess(
-                                            { Component.literal("[Ops] 실행 완료: ${res.summary} (사유: ${res.reason})").withStyle(ChatFormatting.GREEN) },
-                                            true
-                                        )
-                                        1
+                                        if (res.commandResult > 0) {
+                                            ctx.source.sendSuccess(
+                                                { Component.literal("[Ops] 확인 승인 — 실행 요청됨: ${res.summary} (사유: ${res.reason})").withStyle(ChatFormatting.GREEN) },
+                                                true
+                                            )
+                                        }
+                                        res.commandResult
                                     }
                                     is OpsConfirmRegistry.ConfirmResult.Rejected -> {
                                         ctx.source.sendFailure(Component.literal("[Ops] ${res.message}"))
@@ -535,7 +734,10 @@ object SuitCommandRegistry {
                     .then(
                         Commands.argument("token", StringArgumentType.word())
                             .executes { ctx ->
-                                val actor = SuitCommandAuthz.actorUuidOf(ctx.source)
+                                val actor = SuitCommandAuthz.actorUuidOrNull(ctx.source) ?: run {
+                                    ctx.source.sendFailure(Component.literal("[Ops] 취소할 수 있는 본인 토큰이 없습니다."))
+                                    return@executes 0
+                                }
                                 val ok = OpsConfirmRegistry.cancel(actor, StringArgumentType.getString(ctx, "token"))
                                 if (ok) {
                                     ctx.source.sendSuccess({ Component.literal("[Ops] 대기 중인 확인 요청을 취소했습니다.").withStyle(ChatFormatting.GRAY) }, false)
@@ -547,22 +749,16 @@ object SuitCommandRegistry {
                             }
                     )
             )
-            for (factory in opsBranches) {
-                then(factory.invoke())
-            }
+            attachBranchesSafely("ops", opsBranches)
         }
 
-        // 5. Tier-3 PROD-locked /suitdev
-        if (devBranches.isNotEmpty() || SuitCommandAuthz.isDevCommandsEnabled(prodMode, devEnvValue)) {
+        // 5. Tier-3 PROD-locked /suitdev (never registered in PROD unless SUIT_DEV_COMMANDS=true)
+        if (devBranches.isNotEmpty() && SuitCommandAuthz.isDevCommandsEnabled(prodMode, devEnvValue)) {
             dispatcher.register(
                 Commands.literal("suitdev")
                     .requires { src -> SuitCommandAuthz.canUseDev(src, prodMode, devEnvValue) }
-                    .executes { ctx -> showHelpTopic(ctx.source, "suitdev", prodMode) }
-                    .apply {
-                        for (factory in devBranches) {
-                            then(factory.invoke())
-                        }
-                    }
+                    .executes { ctx -> showHelpTopic(ctx.source, "suitdev", prodMode, devEnvValue) }
+                    .apply { attachBranchesSafely("suitdev", devBranches) }
             )
         }
 
@@ -570,11 +766,9 @@ object SuitCommandRegistry {
         if (hubRootExecutor != null || hubBranches.isNotEmpty()) {
             registerWithAliases(dispatcher, "hub", listOf("warp")) {
                 executes { ctx ->
-                    hubRootExecutor?.invoke(ctx.source) ?: showHelpTopic(ctx.source, "hub", prodMode)
+                    hubRootExecutor?.invoke(ctx.source) ?: showHelpTopic(ctx.source, "hub", prodMode, devEnvValue)
                 }
-                for (factory in hubBranches) {
-                    then(factory.invoke())
-                }
+                attachBranchesSafely("hub", hubBranches)
             }
         }
 
@@ -583,13 +777,9 @@ object SuitCommandRegistry {
             dispatcher.register(
                 Commands.literal("ship")
                     .executes { ctx ->
-                        shipRootExecutor?.invoke(ctx.source) ?: showHelpTopic(ctx.source, "ship", prodMode)
+                        shipRootExecutor?.invoke(ctx.source) ?: showHelpTopic(ctx.source, "ship", prodMode, devEnvValue)
                     }
-                    .apply {
-                        for (factory in shipBranches) {
-                            then(factory.invoke())
-                        }
-                    }
+                    .apply { attachBranchesSafely("ship", shipBranches) }
             )
         }
     }
@@ -599,7 +789,7 @@ object SuitCommandRegistry {
             MenuEntry(
                 id = "settings",
                 label = "개인 설정 (/settings)",
-                description = "카메라 반동 킥 · 셰이더 강도 · 미니 사이드바",
+                description = "카메라 반동 킥 · 셰이더/사이드바 (준비 중)",
                 icon = { Items.COMPARATOR },
                 order = 90,
                 onClick = { player -> SuitSettingsGui.open(player) }
@@ -622,14 +812,14 @@ object SuitCommandRegistry {
             HelpTopic(
                 topic = "ops",
                 title = "운영 통합 명령 (/ops, /admin)",
-                summary = "Zanzibar 권한 기반 운영/감사 명령 및 대시보드입니다. 위험 작업은 15초 2단계 확인 + 사유가 필수입니다.",
+                summary = "Zanzibar 권한 기반 운영/의회/감사 명령 및 대시보드입니다. 위험 작업은 15초 2단계 확인 + 사유가 필수입니다.",
                 examples = listOf(
-                    "/ops" to "운영 대시보드 GUI 열기",
-                    "/ops config list" to "동적 파라미터 조회",
+                    "/ops" to "운영 대시보드 GUI 열기 (모더레이터 이상)",
+                    "/ops config list" to "동적 파라미터 조회 (의회/관리자)",
                     "/ops perm check " to "Zanzibar 권한 진단",
                     "/ops stale" to "장기 DELIVERING 정산/지급 조회"
                 ),
-                tier = HelpTier.MODERATOR
+                tier = HelpTier.COUNCIL
             )
         )
         registerHelpTopic(
@@ -658,7 +848,7 @@ object SuitCommandRegistry {
     private fun setShader(player: ServerPlayer, strength: ShaderStrength): Int {
         PlayerSettingsStore.update(player.uuid) { it.copy(shaderStrength = strength) }
         player.sendSystemMessage(
-            Component.literal("[Settings] 셰이더 강도: ${strength.displayName}").withStyle(ChatFormatting.AQUA)
+            Component.literal("[Settings] 셰이더 강도: ${strength.displayName} (후속 연출 어댑터 연동 예정)").withStyle(ChatFormatting.AQUA)
         )
         return 1
     }
@@ -666,13 +856,13 @@ object SuitCommandRegistry {
     private fun setSidebar(player: ServerPlayer, enabled: Boolean): Int {
         PlayerSettingsStore.update(player.uuid) { it.copy(miniSidebar = enabled) }
         player.sendSystemMessage(
-            Component.literal("[Settings] 미니 사이드바: ${if (enabled) "켜짐" else "꺼짐"}").withStyle(ChatFormatting.AQUA)
+            Component.literal("[Settings] 미니 사이드바: ${if (enabled) "켜짐" else "꺼짐"} (후속 HUD 연동 예정)").withStyle(ChatFormatting.AQUA)
         )
         return 1
     }
 
-    private fun showHelpOverview(source: CommandSourceStack, prodMode: Boolean): Int {
-        val visible = snapshotHelpTopics(source, prodMode)
+    private fun showHelpOverview(source: CommandSourceStack, prodMode: Boolean, devEnvValue: String?): Int {
+        val visible = snapshotHelpTopics(source, prodMode, devEnvValue)
         source.sendSuccess(
             { Component.literal("━━━ Suit 도움말 (항목 클릭 시 명령 자동 입력) ━━━").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD) },
             false
@@ -698,10 +888,10 @@ object SuitCommandRegistry {
         return 1
     }
 
-    private fun showHelpTopic(source: CommandSourceStack, rawTopic: String, prodMode: Boolean): Int {
+    private fun showHelpTopic(source: CommandSourceStack, rawTopic: String, prodMode: Boolean, devEnvValue: String?): Int {
         val key = rawTopic.trim().lowercase()
         val topic = helpTopics[key]
-        if (topic == null || !canSeeHelpTier(source, topic.tier, prodMode)) {
+        if (topic == null || !canSeeHelpTier(source, topic.tier, prodMode, devEnvValue)) {
             source.sendFailure(Component.literal("[Help] 알 수 없거나 권한이 없는 도움말 주제입니다: $rawTopic"))
             return 0
         }
@@ -741,6 +931,10 @@ class SuitMainMenuGui private constructor(
                     .addLoreLine(Component.literal(entry.description).withStyle(ChatFormatting.GRAY))
                     .setCallback(Runnable {
                         close()
+                        if (!entry.visible(viewer)) {
+                            viewer.sendSystemMessage(Component.literal("[Menu] 권한이 변경되어 항목을 열 수 없습니다.").withStyle(ChatFormatting.RED))
+                            return@Runnable
+                        }
                         entry.onClick(viewer)
                     })
                     .build()
@@ -783,8 +977,8 @@ class SuitSettingsGui private constructor(
         setSlot(
             13,
             GuiElementBuilder(Items.SPYGLASS)
-                .setName(Component.literal("셰이더 강도: ${s.shaderStrength.displayName}").withStyle(ChatFormatting.GOLD))
-                .addLoreLine(Component.literal("클릭하여 FULL → LOW → OFF 순환").withStyle(ChatFormatting.GRAY))
+                .setName(Component.literal("셰이더 강도 (준비 중): ${s.shaderStrength.displayName}").withStyle(ChatFormatting.GOLD))
+                .addLoreLine(Component.literal("클릭하여 FULL → LOW → OFF 순환 (후속 연동 예정)").withStyle(ChatFormatting.GRAY))
                 .setCallback(Runnable {
                     PlayerSettingsStore.update(viewer.uuid) { it.copy(shaderStrength = it.shaderStrength.next()) }
                     render()
@@ -794,8 +988,8 @@ class SuitSettingsGui private constructor(
         setSlot(
             15,
             GuiElementBuilder(if (s.miniSidebar) Items.MAP else Items.PAPER)
-                .setName(Component.literal("미니 사이드바: ${if (s.miniSidebar) "ON" else "OFF"}").withStyle(ChatFormatting.GREEN))
-                .addLoreLine(Component.literal("우측 요약 정보 표시 토글").withStyle(ChatFormatting.GRAY))
+                .setName(Component.literal("미니 사이드바 (준비 중): ${if (s.miniSidebar) "ON" else "OFF"}").withStyle(ChatFormatting.GREEN))
+                .addLoreLine(Component.literal("우측 요약 정보 표시 토글 (후속 연동 예정)").withStyle(ChatFormatting.GRAY))
                 .setCallback(Runnable {
                     PlayerSettingsStore.update(viewer.uuid) { it.copy(miniSidebar = !it.miniSidebar) }
                     render()

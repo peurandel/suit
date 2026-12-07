@@ -77,6 +77,7 @@ class SuitCommandSystemV2Test {
         assertFalse(aVis.canSeeDev)
 
         val oDevVis = SuitCommandAuthz.evaluateTierVisibility(owner, prodMode = false)
+        assertTrue(oDevVis.canSeeOpsMod)
         assertTrue(oDevVis.canSeeOpsAdmin)
         assertTrue(oDevVis.canSeeDev)
 
@@ -88,7 +89,7 @@ class SuitCommandSystemV2Test {
     }
 
     @Test
-    fun `OpsConfirmRegistry enforces mandatory reason, 15s TTL, actor UUID binding, and single-use execution`() {
+    fun `OpsConfirmRegistry enforces mandatory reason, 15s TTL, actor UUID binding, single-use, 64-bit token, cap, and clearActor`() {
         val alice = UUID.randomUUID()
         val bob = UUID.randomUUID()
         var executions = 0
@@ -97,10 +98,12 @@ class SuitCommandSystemV2Test {
         val blank = OpsConfirmRegistry.request(alice, "trip bazaar", "   ", nowMs = 1_000L) { executions++ }
         assertTrue(blank is OpsConfirmRegistry.RequestResult.Rejected)
 
-        // Valid request
+        // Valid request — 64-bit hex token (16 hex chars)
         val created = OpsConfirmRegistry.request(alice, "trip bazaar", "exploit mitigation", nowMs = 1_000L) { executions++ }
         assertTrue(created is OpsConfirmRegistry.RequestResult.Created)
         val token = (created as OpsConfirmRegistry.RequestResult.Created).token
+        assertEquals(16, token.length)
+        assertTrue(token.all { it in '0'..'9' || it in 'a'..'f' })
 
         // Wrong actor rejected WITHOUT consuming Alice's token
         val wrongActor = OpsConfirmRegistry.confirm(bob, token, nowMs = 5_000L)
@@ -130,41 +133,61 @@ class SuitCommandSystemV2Test {
         assertFalse(OpsConfirmRegistry.cancel(bob, canReq.token))
         assertTrue(OpsConfirmRegistry.cancel(alice, canReq.token))
         assertTrue(OpsConfirmRegistry.confirm(alice, canReq.token, nowMs = 31_000L) is OpsConfirmRegistry.ConfirmResult.Rejected)
+
+        // Per-actor cap (30-M11): max 5 pending tokens, 6th rejected, clearActor evicts all
+        val tokens = (1..5).map { i ->
+            val r = OpsConfirmRegistry.request(alice, "op-$i", "reason-$i", nowMs = 50_000L) {}
+            assertTrue(r is OpsConfirmRegistry.RequestResult.Created, "Expected token #$i to succeed")
+            (r as OpsConfirmRegistry.RequestResult.Created).token
+        }
+        val sixth = OpsConfirmRegistry.request(alice, "op-6", "reason-6", nowMs = 50_000L) {}
+        assertTrue(sixth is OpsConfirmRegistry.RequestResult.Rejected)
+        OpsConfirmRegistry.clearActor(alice)
+        assertTrue(OpsConfirmRegistry.confirm(alice, tokens.first(), nowMs = 51_000L) is OpsConfirmRegistry.ConfirmResult.Rejected)
     }
 
     @Test
-    fun `SuitCommandRegistry builds 3-tier roots cleanly with optional modules omitted (INV-MOD-001)`() {
+    fun `SuitCommandRegistry replaces vanilla HelpCommand node and locks suitdev in PROD even with dev branches (30-C2, 30-M17)`() {
         net.minecraft.SharedConstants.tryDetectVersion()
         net.minecraft.server.Bootstrap.bootStrap()
         val dispatcher = CommandDispatcher<CommandSourceStack>()
+        // Pre-register vanilla /help <command> to verify SuitCommandRegistry removes it before mounting /help [topic]
+        net.minecraft.server.commands.HelpCommand.register(dispatcher)
+        assertNotNull(dispatcher.root.getChild("help").getChild("command"))
+
         SuitCommandRegistry.beginRegistration()
         SuitConfigCommand.register(dispatcher)
+        SuitCommandRegistry.registerDevBranch { Commands.literal("probe") }
         SuitCommandRegistry.flushRoots(dispatcher, prodMode = true, devEnvValue = null)
 
         // Core player roots & aliases exist
         for (name in listOf("menu", "m", "settings", "opt", "help", "ops", "admin")) {
             assertNotNull(dispatcher.root.getChild(name), "Missing root /$name")
         }
+        // Vanilla /help <command> replaced by Suit /help [topic] (30-C2)
+        assertNull(dispatcher.root.getChild("help").getChild("command"))
+        assertNotNull(dispatcher.root.getChild("help").getChild("topic"))
         // Legacy /suitcore removed
         assertNull(dispatcher.root.getChild("suitcore"))
         // Optional /hub and /ship omitted cleanly when those modules are not mounted
         assertNull(dispatcher.root.getChild("hub"))
         assertNull(dispatcher.root.getChild("ship"))
-        // /suitdev omitted in PROD when no branches & env unset
+        // /suitdev omitted in PROD even when dev branches were registered (30-M17)
         assertNull(dispatcher.root.getChild("suitdev"))
 
-        // Mounting optional hub branch materializes /hub and /warp cleanly
+        // Mounting optional hub + dev branches in non-PROD materializes /hub, /warp, and /suitdev cleanly
         val dispatcher2 = CommandDispatcher<CommandSourceStack>()
         SuitCommandRegistry.beginRegistration()
         SuitCommandRegistry.registerHubBranch { Commands.literal("research") }
+        SuitCommandRegistry.registerDevBranch { Commands.literal("probe") }
         SuitCommandRegistry.flushRoots(dispatcher2, prodMode = false)
         assertNotNull(dispatcher2.root.getChild("hub").getChild("research"))
         assertNotNull(dispatcher2.root.getChild("warp").getChild("research"))
-        assertNotNull(dispatcher2.root.getChild("suitdev"))
+        assertNotNull(dispatcher2.root.getChild("suitdev").getChild("probe"))
     }
 
     @Test
-    fun `PlayerSettingsStore defaults and toggles persist per UUID`() {
+    fun `PlayerSettingsStore defaults, toggles, and disconnect removal work per UUID`() {
         val p = UUID.randomUUID()
         val def = PlayerSettingsStore.get(p)
         assertTrue(def.recoilKick)
@@ -176,5 +199,8 @@ class SuitCommandSystemV2Test {
         assertFalse(updated.recoilKick)
         assertEquals(ShaderStrength.LOW, updated.shaderStrength)
         assertFalse(updated.miniSidebar)
+
+        PlayerSettingsStore.remove(p)
+        assertTrue(PlayerSettingsStore.get(p).recoilKick)
     }
 }

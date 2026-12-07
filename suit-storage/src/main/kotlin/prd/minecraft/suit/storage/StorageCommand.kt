@@ -143,19 +143,39 @@ object StorageCommand {
             source.sendFailure(Component.literal("[Ops Storage] DB가 준비되지 않았습니다."))
             return 0
         }
+        val server = source.server
+        val caller = source.player
+        val callerUuid = caller?.uuid
         SuitCoreRuntime.ioScope.launch {
             try {
-                val audits = StorageService(handle).listSanctionAudits(cid)
-                source.server.execute {
-                    source.sendSuccess(
-                        { Component.literal("[Ops Storage] 컨테이너 $cid 감사 이력 ${audits.size}건").withStyle(ChatFormatting.AQUA) },
-                        false
-                    )
+                val audits = StorageService(handle).listSanctionAudits(cid, limit = 15)
+                val lines = buildList<Component> {
+                    add(Component.literal("[Ops Storage] 컨테이너 $cid 감사 이력 ${audits.size}건").withStyle(ChatFormatting.AQUA))
+                    for (a in audits) {
+                        add(
+                            Component.literal("  - [${a.actionType}] ${a.reason} (by ${a.actorUuid.toString().take(8)}, at ${a.createdAt})")
+                                .withStyle(ChatFormatting.GRAY)
+                        )
+                    }
+                }
+                if (caller != null && callerUuid != null) {
+                    ServerSessionGuard.runOnValidatedPlayer(server, callerUuid, caller) { live ->
+                        lines.forEach { live.sendSystemMessage(it) }
+                    }
+                } else {
+                    server.execute { lines.forEach { line -> source.sendSuccess({ line }, false) } }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
-                source.server.execute { source.sendFailure(Component.literal("[Ops Storage] 오류: ${ex.message}")) }
+                SuitCoreRuntime.logger.error("Failed to audit storage container {}", cid, ex)
+                if (caller != null && callerUuid != null) {
+                    ServerSessionGuard.runOnValidatedPlayer(server, callerUuid, caller) { live ->
+                        live.sendSystemMessage(Component.literal("[Ops Storage] 감사 조회 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
+                    }
+                } else {
+                    server.execute { source.sendFailure(Component.literal("[Ops Storage] 감사 조회 중 오류가 발생했습니다.")) }
+                }
             }
         }
         return 1

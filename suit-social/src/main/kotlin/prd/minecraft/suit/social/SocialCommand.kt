@@ -62,7 +62,25 @@ object SocialCommand {
                                     ctx.source.sendFailure(Component.literal("[Guild] 소속된 길드가 없습니다."))
                                     return@executes 0
                                 }
-                                runAsyncSocial(actor) { svc, p -> svc.inviteToGuild(p, guildId, target.uuid) }
+                                val actorName = actor.scoreboardName
+                                val targetUuid = target.uuid
+                                val server = ctx.source.server
+                                runAsyncSocial(actor, onSuccessServer = {
+                                    ServerSessionGuard.runOnValidatedPlayer(server, targetUuid, target) { liveTarget ->
+                                        val acceptBtn = Component.literal("[수락]")
+                                            .withStyle { s ->
+                                                s.withColor(ChatFormatting.GREEN)
+                                                    .withBold(true)
+                                                    .withClickEvent(net.minecraft.network.chat.ClickEvent.RunCommand("/guild accept $guildId"))
+                                            }
+                                        liveTarget.sendSystemMessage(
+                                            Component.literal("[Guild] ${actorName}님이 길드에 초대했습니다. ")
+                                                .withStyle(ChatFormatting.AQUA)
+                                                .append(acceptBtn)
+                                                .append(Component.literal(" (/guild accept $guildId)").withStyle(ChatFormatting.DARK_GRAY))
+                                        )
+                                    }
+                                }) { svc, p -> svc.inviteToGuild(p, guildId, targetUuid) }
                             }
                     )
             )
@@ -71,7 +89,7 @@ object SocialCommand {
                     .then(
                         Commands.argument("guildUuid", StringArgumentType.string())
                             .executes { ctx ->
-                                val gid = runCatching { UUID.fromString(StringArgumentType.getString(ctx, "guildUuid")) }.getOrNull()
+                                val gid = runCatching { UUID.fromString(StringArgumentType.getString(ctx, "guildUuid").trim()) }.getOrNull()
                                     ?: return@executes fail(ctx.source, "[Guild] 잘못된 길드 UUID입니다.")
                                 runAsyncSocial(ctx.source.playerOrException) { svc, p -> svc.acceptGuildInvite(p, gid) }
                             }
@@ -106,13 +124,25 @@ object SocialCommand {
                         Commands.argument("target", EntityArgument.player())
                             .executes { ctx ->
                                 val actor = ctx.source.playerOrException
+                                if (cooldown.tryAcquire(actor.uuid) > 0L) {
+                                    actor.sendSystemMessage(Component.literal("[Party] 잠시 후 다시 시도하세요.").withStyle(ChatFormatting.YELLOW))
+                                    return@executes 0
+                                }
                                 val target = EntityArgument.getPlayer(ctx, "target")
                                 val res = SocialRuntime.partyManager.invite(actor.uuid, target.uuid)
                                 if (res.success) {
                                     val pid = SocialRuntime.partyManager.partyOf(actor.uuid)?.partyId
+                                    val acceptBtn = Component.literal("[수락]")
+                                        .withStyle { s ->
+                                            s.withColor(ChatFormatting.GREEN)
+                                                .withBold(true)
+                                                .withClickEvent(net.minecraft.network.chat.ClickEvent.RunCommand("/party accept $pid"))
+                                        }
                                     target.sendSystemMessage(
-                                        Component.literal("[Party] ${actor.scoreboardName}님이 파티에 초대했습니다. (/party accept $pid)")
+                                        Component.literal("[Party] ${actor.scoreboardName}님이 파티에 초대했습니다. ")
                                             .withStyle(ChatFormatting.AQUA)
+                                            .append(acceptBtn)
+                                            .append(Component.literal(" (/party accept $pid)").withStyle(ChatFormatting.DARK_GRAY))
                                     )
                                 }
                                 replyParty(ctx.source, res)
@@ -124,7 +154,7 @@ object SocialCommand {
                     .then(
                         Commands.argument("partyUuid", StringArgumentType.string())
                             .executes { ctx ->
-                                val pid = runCatching { UUID.fromString(StringArgumentType.getString(ctx, "partyUuid")) }.getOrNull()
+                                val pid = runCatching { UUID.fromString(StringArgumentType.getString(ctx, "partyUuid").trim()) }.getOrNull()
                                     ?: return@executes fail(ctx.source, "[Party] 잘못된 파티 UUID입니다.")
                                 replyParty(ctx.source, SocialRuntime.partyManager.acceptInvite(ctx.source.playerOrException.uuid, pid))
                             }
@@ -156,20 +186,22 @@ object SocialCommand {
             then(
                 Commands.literal("accept")
                     .then(
-                        Commands.argument("target", EntityArgument.player())
+                        Commands.argument("target", StringArgumentType.word())
                             .executes { ctx ->
-                                val target = EntityArgument.getPlayer(ctx, "target")
-                                runAsyncSocial(ctx.source.playerOrException) { svc, p -> svc.acceptFriendRequest(p, target.uuid) }
+                                val targetUuid = resolveOnlineOrUuid(ctx.source, StringArgumentType.getString(ctx, "target"))
+                                    ?: return@executes fail(ctx.source, "[Friend] 대상을 찾을 수 없습니다 (온라인 닉네임 또는 UUID).")
+                                runAsyncSocial(ctx.source.playerOrException) { svc, p -> svc.acceptFriendRequest(p, targetUuid) }
                             }
                     )
             )
             then(
                 Commands.literal("remove")
                     .then(
-                        Commands.argument("target", EntityArgument.player())
+                        Commands.argument("target", StringArgumentType.word())
                             .executes { ctx ->
-                                val target = EntityArgument.getPlayer(ctx, "target")
-                                runAsyncSocial(ctx.source.playerOrException) { svc, p -> svc.removeFriend(p, target.uuid) }
+                                val targetUuid = resolveOnlineOrUuid(ctx.source, StringArgumentType.getString(ctx, "target"))
+                                    ?: return@executes fail(ctx.source, "[Friend] 대상을 찾을 수 없습니다 (온라인 닉네임 또는 UUID).")
+                                runAsyncSocial(ctx.source.playerOrException) { svc, p -> svc.removeFriend(p, targetUuid) }
                             }
                     )
             )
@@ -262,8 +294,14 @@ object SocialCommand {
     }
 
     private fun showFriendInfo(player: ServerPlayer): Int {
-        player.sendSystemMessage(Component.literal("[Friend] `/friend add|accept|remove <플레이어>`로 친구 관계를 관리하세요.").withStyle(ChatFormatting.AQUA))
+        player.sendSystemMessage(Component.literal("[Friend] `/friend add <플레이어>` 또는 `/friend accept|remove <플레이어|UUID>`로 친구 관계를 관리하세요.").withStyle(ChatFormatting.AQUA))
         return 1
+    }
+
+    private fun resolveOnlineOrUuid(source: CommandSourceStack, raw: String): UUID? {
+        val trimmed = raw.trim()
+        return source.server.playerList.getPlayerByName(trimmed)?.uuid
+            ?: runCatching { UUID.fromString(trimmed) }.getOrNull()
     }
 
     private fun <T> replyParty(source: CommandSourceStack, res: SocialActionResult<T>): Int {
@@ -282,6 +320,7 @@ object SocialCommand {
 
     private fun <T> runAsyncSocial(
         player: ServerPlayer,
+        onSuccessServer: (() -> Unit)? = null,
         block: suspend (SocialService, UUID) -> SocialActionResult<T>
     ): Int {
         val wait = cooldown.tryAcquire(player.uuid)
@@ -298,6 +337,9 @@ object SocialCommand {
         SuitCoreRuntime.ioScope.launch {
             try {
                 val res = block(SocialRuntime.createService(handle), uuid)
+                if (res.success && onSuccessServer != null) {
+                    onSuccessServer()
+                }
                 ServerSessionGuard.runOnValidatedPlayer(server, uuid, player) { live ->
                     live.sendSystemMessage(
                         Component.literal("[Social] ${res.message}")

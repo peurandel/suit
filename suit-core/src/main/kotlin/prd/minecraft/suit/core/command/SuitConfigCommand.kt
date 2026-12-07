@@ -5,23 +5,18 @@ import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import me.lucko.fabric.api.permissions.v0.Permissions as FabricPermissions
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
-import net.minecraft.server.permissions.Permissions
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.config.ParameterAccessTier
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.database.DatabaseManager
 
 /**
- * Dynamic system & governance parameter command tree (`ADR-010`, `ADR-017`).
- *
- * Registered directly by `suit-core` under `/suitcore config` so config administration works even
- * when `suit-exosuit` is absent, and re-exported via [buildSubcommand] so `suit-exosuit` attaches
- * the identical tree under `/suit config` for 100% UX backward compatibility.
+ * Dynamic system & governance parameter command tree (`ADR-010`, `ADR-017`, `ADR-023`).
+ * Mounted under `/ops config` via [SuitCommandRegistry.registerOpsBranch].
  */
 object SuitConfigCommand {
 

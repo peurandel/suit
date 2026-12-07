@@ -90,19 +90,33 @@ object CombatCommand {
             source.sendFailure(Component.literal("[Combat] DB가 준비되지 않았습니다."))
             return 0
         }
+        val server = source.server
+        val caller = source.player
+        val callerUuid = caller?.uuid
         SuitCoreRuntime.ioScope.launch {
             try {
                 val snap = CombatRuntime.definitionRegistry.refresh(handle)
-                source.server.execute {
-                    source.sendSuccess(
-                        { Component.literal("[Combat] 리로드 완료: 무기 ${snap.weaponsByKey.size}종, 탄약 ${snap.ammoByKey.size}종").withStyle(ChatFormatting.GREEN) },
-                        true
-                    )
+                val msg = Component.literal("[Combat] 리로드 완료: 무기 ${snap.weaponsByKey.size}종, 탄약 ${snap.ammoByKey.size}종")
+                    .withStyle(ChatFormatting.GREEN)
+                if (caller != null && callerUuid != null) {
+                    prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, callerUuid, caller) { live ->
+                        live.sendSystemMessage(msg)
+                    }
+                } else {
+                    server.execute { source.sendSuccess({ msg }, true) }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
-                source.server.execute { source.sendFailure(Component.literal("[Combat] 리로드 오류: ${ex.message}")) }
+                SuitCoreRuntime.logger.error("Failed to reload combat definitions", ex)
+                val err = Component.literal("[Combat] 탄도 정의 리로드 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED)
+                if (caller != null && callerUuid != null) {
+                    prd.minecraft.suit.thread.ServerSessionGuard.runOnValidatedPlayer(server, callerUuid, caller) { live ->
+                        live.sendSystemMessage(err)
+                    }
+                } else {
+                    server.execute { source.sendFailure(err) }
+                }
             }
         }
         return 1

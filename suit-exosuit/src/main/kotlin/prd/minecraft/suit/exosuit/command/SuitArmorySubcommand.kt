@@ -9,7 +9,6 @@ import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
-import net.minecraft.server.permissions.Permissions
 import net.minecraft.world.item.ItemStack
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.inventory.InventoryDelivery
@@ -29,10 +28,10 @@ import prd.minecraft.suit.exosuit.gui.SuitArmoryGui
 import prd.minecraft.suit.thread.ServerSessionGuard
 
 /**
- * Phase 3A-1 `/suit` subcommands:
- * - General players: `/suit core list|buy`, `/suit part list`
- * - OP-only (testing & administration): `/suit armory`, `/suit fire`, `/suit tactical <slot>`,
- *   `/suit admin armory give`, `/suit admin core mint`, `/suit admin part give|reload|export|import`.
+ * `/suit` armory/part subcommands (`ADR-023`):
+ * - Players: `/suit core list|buy`, `/suit part list`
+ * - Ops: `/ops suit armory give`, `/ops suit core mint`, `/ops suit part give|reload|export|import`
+ * - Dev: `/suitdev suit armory|fire|tactical`
  */
 object SuitArmorySubcommand {
     private fun isOperator(source: CommandSourceStack): Boolean =
@@ -372,7 +371,7 @@ object SuitArmorySubcommand {
             return 0
         }
         if (partDef.slot == SuitPartSlot.CORE) {
-            source.sendFailure(Component.literal("[Suit Admin] 코어는 `/suit admin core mint $partId`로 발급하세요."))
+            source.sendFailure(Component.literal("[Suit Admin] 코어는 `/ops suit core mint $partId`로 발급하세요."))
             return 0
         }
         val stack = SuitPartItem.createPartStack(partDef, count)

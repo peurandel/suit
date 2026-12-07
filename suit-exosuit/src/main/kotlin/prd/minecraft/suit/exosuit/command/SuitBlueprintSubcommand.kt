@@ -8,17 +8,12 @@ import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
-import net.minecraft.server.permissions.Permissions
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.exosuit.SuitBlueprintRegistry
 
 /**
- * `/suit blueprint` command tree for permanent suit blueprint library management.
- *
- * Permissions:
- * - `list`, `info`: open to all players (lock-free cached snapshot read, `INV-THR-001`).
- * - `import`, `export`, `retire`, `reload`: operator-only (`COMMANDS_GAMEMASTER` / `COMMANDS_ADMIN`).
+ * `/suit blueprint` (player) and `/ops suit blueprint` (admin) command builders (`ADR-023`).
  */
 object SuitBlueprintSubcommand {
 
@@ -81,9 +76,21 @@ object SuitBlueprintSubcommand {
                 Commands.literal("retire")
                     .then(
                         Commands.argument("blueprintId", StringArgumentType.word())
-                            .executes { ctx ->
-                                retireBlueprint(ctx.source, StringArgumentType.getString(ctx, "blueprintId"))
-                            }
+                            .then(
+                                Commands.argument("reason", StringArgumentType.greedyString())
+                                    .executes { ctx ->
+                                        val bpId = StringArgumentType.getString(ctx, "blueprintId")
+                                        val reason = StringArgumentType.getString(ctx, "reason")
+                                        prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
+                                            source = ctx.source,
+                                            summary = "영구 설계도 단종: $bpId",
+                                            reason = reason,
+                                            authorize = ::hasAdminPermission
+                                        ) { liveSrc ->
+                                            retireBlueprint(liveSrc, bpId, reason.trim())
+                                        }
+                                    }
+                            )
                     )
             )
             .then(
@@ -356,7 +363,7 @@ object SuitBlueprintSubcommand {
         return 1
     }
 
-    private fun retireBlueprint(source: CommandSourceStack, blueprintId: String): Int {
+    private fun retireBlueprint(source: CommandSourceStack, blueprintId: String, reason: String): Int {
         if (SuitCoreRuntime.isShuttingDown) {
             source.sendFailure(Component.literal("[Suit Blueprint] 서버 종료 중에는 설계도를 단종 처리할 수 없습니다."))
             return 0
@@ -366,10 +373,17 @@ object SuitBlueprintSubcommand {
             source.sendFailure(Component.literal("[Suit Blueprint] 데이터베이스가 아직 준비되지 않았습니다."))
             return 0
         }
+        val operator = source.player?.uuid ?: source.textName
         val server = source.server
         SuitCoreRuntime.ioScope.launch {
             try {
                 val retired = SuitBlueprintRegistry.retireBlueprint(handle, blueprintId)
+                if (retired) {
+                    SuitCoreRuntime.logger.warn(
+                        "Operator {} retired blueprint {} reason='{}'",
+                        operator, blueprintId, reason
+                    )
+                }
                 server.execute {
                     if (retired) {
                         source.sendSuccess(

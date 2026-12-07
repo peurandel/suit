@@ -137,7 +137,14 @@ object QuestCommand {
     }
 
     private fun acceptQuest(player: ServerPlayer, contractId: UUID): Int {
-        val handle = DatabaseManager.handleOrNull() ?: return 0
+        if (cooldown.tryAcquire(player.uuid) > 0L) {
+            player.sendSystemMessage(Component.literal("[Quest] 잠시 후 다시 시도하세요.").withStyle(ChatFormatting.YELLOW))
+            return 0
+        }
+        val handle = DatabaseManager.handleOrNull() ?: run {
+            player.sendSystemMessage(Component.literal("[Quest] DB가 준비되지 않았습니다.").withStyle(ChatFormatting.RED))
+            return 0
+        }
         val server = player.level().server
         val uuid = player.uuid
         SuitCoreRuntime.ioScope.launch {
@@ -158,8 +165,9 @@ object QuestCommand {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error("Failed to accept quest contract {} for {}", contractId, uuid, ex)
                 ServerSessionGuard.runOnValidatedPlayer(server, uuid, player) { live ->
-                    live.sendSystemMessage(Component.literal("[Quest] 수락 실패: ${ex.message}").withStyle(ChatFormatting.RED))
+                    live.sendSystemMessage(Component.literal("[Quest] 계약 수락 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
                 }
             }
         }

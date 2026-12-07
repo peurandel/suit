@@ -3,15 +3,23 @@ package prd.minecraft.suit.ops
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.LongArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
+import eu.pb4.sgui.api.elements.GuiElementBuilder
+import eu.pb4.sgui.api.gui.SimpleGui
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import me.lucko.fabric.api.permissions.v0.Permissions as FabricPermissions
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
-import net.minecraft.server.permissions.Permissions as McPermissions
+import net.minecraft.server.level.ServerPlayer
+import net.minecraft.world.inventory.MenuType
+import net.minecraft.world.item.Items
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.command.MenuEntry
+import prd.minecraft.suit.core.command.OpsConfirmRegistry
+import prd.minecraft.suit.core.command.SuitCommandAuthz
+import prd.minecraft.suit.core.command.SuitCommandRegistry
+import prd.minecraft.suit.core.gui.SuitGuiApi
 import prd.minecraft.suit.core.persistence.StaleDeliveryMonitor
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseManager
@@ -21,12 +29,12 @@ import java.time.Duration
 import java.util.UUID
 
 /**
- * `/ops` live operations command tree (`REQ-OPS-001 ~ 004`).
+ * `/ops` live operations command tree (`REQ-OPS-001 ~ 004`, `ADR-023`).
  */
 object OpsCommand {
 
-    fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
-        prd.minecraft.suit.core.command.SuitCommandRegistry.setOpsRootExecutor { source ->
+    fun register(@Suppress("UNUSED_PARAMETER") dispatcher: CommandDispatcher<CommandSourceStack>) {
+        SuitCommandRegistry.setOpsRootExecutor { source ->
             val player = source.player
             if (player != null) {
                 openOpsDashboard(player)
@@ -35,18 +43,18 @@ object OpsCommand {
             }
             1
         }
-        prd.minecraft.suit.core.command.SuitCommandRegistry.registerMenuEntry(
-            prd.minecraft.suit.core.command.MenuEntry(
+        SuitCommandRegistry.registerMenuEntry(
+            MenuEntry(
                 id = "ops",
                 label = "운영 대시보드 (/ops)",
                 description = "서킷 브레이커 · 장기 정산 · Vanish",
-                icon = { net.minecraft.world.item.Items.COMMAND_BLOCK },
+                icon = { Items.COMMAND_BLOCK },
                 order = 95,
-                visible = { p -> prd.minecraft.suit.core.command.SuitCommandAuthz.isModerator(p.createCommandSourceStack()) },
+                visible = { p -> SuitCommandAuthz.isModerator(p) },
                 onClick = { p -> openOpsDashboard(p) }
             )
         )
-        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+        SuitCommandRegistry.registerOpsBranch {
             Commands.literal("circuit")
                 .requires(::hasAnyOpsPermission)
                 .then(
@@ -63,13 +71,13 @@ object OpsCommand {
                                         .executes { ctx ->
                                             val gate = StringArgumentType.getString(ctx, "gateKey")
                                             val reason = StringArgumentType.getString(ctx, "reason")
-                                            val src = ctx.source
-                                            prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
-                                                source = src,
+                                            OpsConfirmRegistry.promptConfirmation(
+                                                source = ctx.source,
                                                 summary = "서킷 브레이커 차단: $gate",
-                                                reason = reason
-                                            ) {
-                                                setCircuit(src, gate, tripped = true, reason = reason.trim())
+                                                reason = reason,
+                                                authorize = ::hasAdminOpsPermission
+                                            ) { liveSrc ->
+                                                setCircuit(liveSrc, gate, tripped = true, reason = reason.trim())
                                             }
                                         }
                                 )
@@ -94,9 +102,9 @@ object OpsCommand {
                         )
                 )
         }
-        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+        SuitCommandRegistry.registerOpsBranch {
             Commands.literal("sanction")
-                .requires(::hasAnyOpsPermission)
+                .requires(::hasSanctionPermission)
                 .then(
                     Commands.argument("type", StringArgumentType.word())
                         .then(
@@ -110,13 +118,13 @@ object OpsCommand {
                                                     val target = StringArgumentType.getString(ctx, "targetUuid")
                                                     val mins = LongArgumentType.getLong(ctx, "durationMinutes")
                                                     val reason = StringArgumentType.getString(ctx, "reason")
-                                                    val src = ctx.source
-                                                    prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
-                                                        source = src,
+                                                    OpsConfirmRegistry.promptConfirmation(
+                                                        source = ctx.source,
                                                         summary = "제재 발급: $type -> $target (${mins}분)",
-                                                        reason = reason
-                                                    ) {
-                                                        issueSanction(src, type, target, mins, reason.trim())
+                                                        reason = reason,
+                                                        authorize = ::hasSanctionPermission
+                                                    ) { liveSrc ->
+                                                        issueSanction(liveSrc, type, target, mins, reason.trim())
                                                     }
                                                 }
                                         )
@@ -124,7 +132,7 @@ object OpsCommand {
                         )
                 )
         }
-        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+        SuitCommandRegistry.registerOpsBranch {
             Commands.literal("stale")
                 .requires(::hasAdminOpsPermission)
                 .executes { ctx -> listStale(ctx.source) }
@@ -144,13 +152,13 @@ object OpsCommand {
                                                             val recId = StringArgumentType.getString(ctx, "recordId")
                                                             val action = StringArgumentType.getString(ctx, "action")
                                                             val reason = StringArgumentType.getString(ctx, "reason")
-                                                            val src = ctx.source
-                                                            prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
-                                                                source = src,
+                                                            OpsConfirmRegistry.promptConfirmation(
+                                                                source = ctx.source,
                                                                 summary = "Stale 복구: $domain/$recId -> $action",
-                                                                reason = reason
-                                                            ) {
-                                                                resolveStale(src, domain, recId, action, reason.trim())
+                                                                reason = reason,
+                                                                authorize = ::hasAdminOpsPermission
+                                                            ) { liveSrc ->
+                                                                resolveStale(liveSrc, domain, recId, action, reason.trim())
                                                             }
                                                         }
                                                 )
@@ -159,12 +167,12 @@ object OpsCommand {
                         )
                 )
         }
-        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+        SuitCommandRegistry.registerOpsBranch {
             Commands.literal("vanish")
                 .requires(::hasAnyOpsPermission)
                 .executes { ctx -> toggleVanish(ctx.source) }
         }
-        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+        SuitCommandRegistry.registerOpsBranch {
             Commands.literal("inspect")
                 .requires(::hasAnyOpsPermission)
                 .then(
@@ -174,7 +182,7 @@ object OpsCommand {
                         }
                 )
         }
-        prd.minecraft.suit.core.command.SuitCommandRegistry.registerOpsBranch {
+        SuitCommandRegistry.registerOpsBranch {
             Commands.literal("status")
                 .requires(::hasAnyOpsPermission)
                 .executes { ctx ->
@@ -194,10 +202,13 @@ object OpsCommand {
         }
     }
 
-    private fun openOpsDashboard(player: net.minecraft.server.level.ServerPlayer) {
-        prd.minecraft.suit.core.gui.SuitGuiApi.prepareGuiOpen(player, "suit_ops_dashboard")
-        val isAdmin = prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(player.createCommandSourceStack())
-        val gui = object : eu.pb4.sgui.api.gui.SimpleGui(net.minecraft.world.inventory.MenuType.GENERIC_9x3, player, false) {
+    private fun openOpsDashboard(player: ServerPlayer) {
+        if (!SuitCommandAuthz.isModerator(player)) {
+            player.sendSystemMessage(Component.literal("[Ops] 운영 대시보드 권한이 없습니다.").withStyle(ChatFormatting.RED))
+            return
+        }
+        SuitGuiApi.prepareGuiOpen(player, "suit_ops_dashboard")
+        val gui = object : SimpleGui(MenuType.GENERIC_9x3, player, false) {
             init {
                 title = Component.literal("Suit 운영 대시보드 (/ops)")
                 render()
@@ -205,29 +216,41 @@ object OpsCommand {
 
             private fun render() {
                 val snap = OpsRuntime.circuitBreakers.snapshot().toSortedMap()
+                val adminNow = SuitCommandAuthz.isAdmin(player)
                 var slot = 1
                 for ((gate, state) in snap) {
                     if (slot > 7) break
-                    val icon = if (state.isTripped) net.minecraft.world.item.Items.REDSTONE_BLOCK else net.minecraft.world.item.Items.EMERALD_BLOCK
+                    val icon = if (state.isTripped) Items.REDSTONE_BLOCK else Items.EMERALD_BLOCK
                     setSlot(
                         slot++,
-                        eu.pb4.sgui.api.elements.GuiElementBuilder(icon)
+                        GuiElementBuilder(icon)
                             .setName(Component.literal("$gate: ${if (state.isTripped) "TRIPPED" else "CLOSED"}").withStyle(if (state.isTripped) ChatFormatting.RED else ChatFormatting.GREEN))
                             .addLoreLine(Component.literal(if (state.isTripped) "사유: ${state.reason}" else "정상 가동 중").withStyle(ChatFormatting.GRAY))
-                            .addLoreLine(Component.literal(if (isAdmin) "클릭: 확인 토큰 요청/해제" else "조회 전용 (staff_admin 필요)").withStyle(ChatFormatting.DARK_GRAY))
+                            .addLoreLine(Component.literal(if (adminNow) "클릭: 15초 확인 토큰 요청" else "조회 전용 (staff_admin 필요)").withStyle(ChatFormatting.DARK_GRAY))
                             .setCallback(Runnable {
-                                if (!isAdmin) return@Runnable
-                                val src = player.createCommandSourceStack()
                                 close()
+                                if (!SuitCommandAuthz.isAdmin(player)) {
+                                    player.sendSystemMessage(Component.literal("[Ops] 서킷 제어 권한(staff_admin)이 없습니다.").withStyle(ChatFormatting.RED))
+                                    return@Runnable
+                                }
+                                val src = player.createCommandSourceStack()
                                 if (state.isTripped) {
-                                    setCircuit(src, gate, tripped = false, reason = "dashboard reset")
+                                    OpsConfirmRegistry.promptConfirmation(
+                                        source = src,
+                                        summary = "서킷 브레이커 해제: $gate",
+                                        reason = "dashboard reset",
+                                        authorize = ::hasAdminOpsPermission
+                                    ) { liveSrc ->
+                                        setCircuit(liveSrc, gate, tripped = false, reason = "dashboard reset")
+                                    }
                                 } else {
-                                    prd.minecraft.suit.core.command.OpsConfirmRegistry.promptConfirmation(
+                                    OpsConfirmRegistry.promptConfirmation(
                                         source = src,
                                         summary = "서킷 브레이커 차단: $gate",
-                                        reason = "dashboard emergency trip"
-                                    ) {
-                                        setCircuit(src, gate, tripped = true, reason = "dashboard emergency trip")
+                                        reason = "dashboard emergency trip",
+                                        authorize = ::hasAdminOpsPermission
+                                    ) { liveSrc ->
+                                        setCircuit(liveSrc, gate, tripped = true, reason = "dashboard emergency trip")
                                     }
                                 }
                             })
@@ -236,21 +259,30 @@ object OpsCommand {
                 }
                 setSlot(
                     11,
-                    eu.pb4.sgui.api.elements.GuiElementBuilder(net.minecraft.world.item.Items.CLOCK)
+                    GuiElementBuilder(Items.CLOCK)
                         .setName(Component.literal("Stale DELIVERING 조회").withStyle(ChatFormatting.GOLD))
                         .addLoreLine(Component.literal("장기 보류 정산/지급 목록 출력 (/ops stale)").withStyle(ChatFormatting.GRAY))
                         .setCallback(Runnable {
                             close()
-                            if (isAdmin) listStale(player.createCommandSourceStack())
+                            if (!SuitCommandAuthz.isAdmin(player)) {
+                                player.sendSystemMessage(Component.literal("[Ops] Stale 조회 권한(staff_admin)이 없습니다.").withStyle(ChatFormatting.RED))
+                                return@Runnable
+                            }
+                            listStale(player.createCommandSourceStack())
                         })
                         .build()
                 )
                 val vanished = OpsStaffTools.isVanished(player.uuid)
                 setSlot(
                     13,
-                    eu.pb4.sgui.api.elements.GuiElementBuilder(if (vanished) net.minecraft.world.item.Items.ENDER_EYE else net.minecraft.world.item.Items.ENDER_PEARL)
+                    GuiElementBuilder(if (vanished) Items.ENDER_EYE else Items.ENDER_PEARL)
                         .setName(Component.literal("Vanish: ${if (vanished) "ON" else "OFF"}").withStyle(ChatFormatting.AQUA))
                         .setCallback(Runnable {
+                            if (!SuitCommandAuthz.isModerator(player)) {
+                                close()
+                                player.sendSystemMessage(Component.literal("[Ops] Vanish 권한이 없습니다.").withStyle(ChatFormatting.RED))
+                                return@Runnable
+                            }
                             toggleVanish(player.createCommandSourceStack())
                             render()
                         })
@@ -258,7 +290,7 @@ object OpsCommand {
                 )
                 setSlot(
                     15,
-                    eu.pb4.sgui.api.elements.GuiElementBuilder(net.minecraft.world.item.Items.BEACON)
+                    GuiElementBuilder(Items.BEACON)
                         .setName(Component.literal("서버 상태 요약").withStyle(ChatFormatting.GREEN))
                         .addLoreLine(Component.literal("모듈: ${SuitCoreRuntime.registry.modulesInOrder().size}개 | PROD=${SuitCoreRuntime.isProdMode}").withStyle(ChatFormatting.GRAY))
                         .addLoreLine(Component.literal("차단 서킷: ${snap.values.count { it.isTripped }}개").withStyle(ChatFormatting.GRAY))
@@ -270,10 +302,13 @@ object OpsCommand {
     }
 
     private fun hasAnyOpsPermission(source: CommandSourceStack): Boolean =
-        prd.minecraft.suit.core.command.SuitCommandAuthz.isModerator(source)
+        SuitCommandAuthz.isModerator(source)
 
     private fun hasAdminOpsPermission(source: CommandSourceStack): Boolean =
-        prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(source)
+        SuitCommandAuthz.isAdmin(source)
+
+    private fun hasSanctionPermission(source: CommandSourceStack): Boolean =
+        SuitCommandAuthz.isModerator(source) || SuitCommandAuthz.isJudiciary(source)
 
     private fun listCircuitBreakers(source: CommandSourceStack): Int {
         source.sendSuccess({ Component.literal("[Ops] 서킷 브레이커 현황:").withStyle(ChatFormatting.AQUA) }, false)
@@ -290,7 +325,7 @@ object OpsCommand {
             source.sendFailure(Component.literal("[Ops] DB가 초기화되지 않았습니다."))
             return 0
         }
-        val isConsole = source.player == null
+        val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
         val actorUuid: UUID? = source.player?.uuid
         SuitCoreRuntime.ioScope.launch {
             try {
@@ -305,7 +340,8 @@ object OpsCommand {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
-                source.server.execute { source.sendFailure(Component.literal("[Ops] 오류: ${ex.message}")) }
+                SuitCoreRuntime.logger.error("Failed to update circuit gate {}", gateKey, ex)
+                source.server.execute { source.sendFailure(Component.literal("[Ops] 서킷 변경 중 오류가 발생했습니다.")) }
             }
         }
         return 1
@@ -330,7 +366,7 @@ object OpsCommand {
             source.sendFailure(Component.literal("[Ops] DB가 초기화되지 않았습니다."))
             return 0
         }
-        val isConsole = source.player == null
+        val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
         val actorUuid: UUID? = source.player?.uuid
         val duration = if (durationMinutes > 0L) Duration.ofMinutes(durationMinutes) else null
         SuitCoreRuntime.ioScope.launch {
@@ -346,13 +382,18 @@ object OpsCommand {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
-                source.server.execute { source.sendFailure(Component.literal("[Ops] 오류: ${ex.message}")) }
+                SuitCoreRuntime.logger.error("Failed to issue sanction {} for {}", type, targetUuid, ex)
+                source.server.execute { source.sendFailure(Component.literal("[Ops] 제재 처리 중 오류가 발생했습니다.")) }
             }
         }
         return 1
     }
 
     private fun listStale(source: CommandSourceStack): Int {
+        if (!hasAdminOpsPermission(source)) {
+            source.sendFailure(Component.literal("[Ops] Stale 조회 권한(staff_admin)이 없습니다."))
+            return 0
+        }
         val handle = DatabaseManager.handleOrNull() ?: run {
             source.sendFailure(Component.literal("[Ops] DB가 초기화되지 않았습니다."))
             return 0
@@ -374,7 +415,8 @@ object OpsCommand {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
-                source.server.execute { source.sendFailure(Component.literal("[Ops] 조회 오류: ${ex.message}")) }
+                SuitCoreRuntime.logger.error("Failed to list stale deliveries", ex)
+                source.server.execute { source.sendFailure(Component.literal("[Ops] Stale 조회 중 오류가 발생했습니다.")) }
             }
         }
         return 1
@@ -395,7 +437,7 @@ object OpsCommand {
             source.sendFailure(Component.literal("[Ops] DB가 초기화되지 않았습니다."))
             return 0
         }
-        val isConsole = source.player == null
+        val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
         val actorUuid: UUID? = source.player?.uuid
         val minAge = StaleDeliveryMonitor.DEFAULT_STALE_THRESHOLD_MINUTES
         SuitCoreRuntime.ioScope.launch {
@@ -413,7 +455,8 @@ object OpsCommand {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
-                source.server.execute { source.sendFailure(Component.literal("[Ops] 오류: ${ex.message}")) }
+                SuitCoreRuntime.logger.error("Failed to resolve stale delivery {}/{}", domain, recordId, ex)
+                source.server.execute { source.sendFailure(Component.literal("[Ops] Stale 복구 중 오류가 발생했습니다.")) }
             }
         }
         return 1
