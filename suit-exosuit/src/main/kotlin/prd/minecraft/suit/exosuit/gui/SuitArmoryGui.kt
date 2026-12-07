@@ -72,6 +72,10 @@ internal interface ArmorySessionView {
     val session: ArmoryWorkbenchSession
     val stationPos: BlockPos?
     val stationLevelKey: ResourceKey<Level>?
+    val isExplicitCancel: Boolean
+        get() = false
+    val lockToken: Long
+        get() = 0L
 
     fun settleEscrowOnClose(
         isDeathHook: Boolean,
@@ -94,8 +98,11 @@ class SuitArmoryGui internal constructor(
     override val viewer: ServerPlayer,
     override val session: ArmoryWorkbenchSession = ArmoryWorkbenchSession(viewer.level().registryAccess()),
     override val stationPos: BlockPos? = null,
-    override val stationLevelKey: ResourceKey<Level>? = null
+    override val stationLevelKey: ResourceKey<Level>? = null,
+    override val lockToken: Long = 0L
 ) : SimpleGui(MenuType.GENERIC_9x6, viewer, false), ArmorySessionView {
+
+    override var isExplicitCancel: Boolean = false
 
     /** Optional selected active hotbar index (`0..7`) for right-click slot move/swap. */
     private var pendingSwapSlot: Int? = null
@@ -105,8 +112,8 @@ class SuitArmoryGui internal constructor(
         renderWorkbench()
     }
 
-    override fun onOpen() {
-        super.onOpen()
+    override fun afterOpen() {
+        super.afterOpen()
         session.finishSubGuiSwitch()
     }
 
@@ -126,6 +133,12 @@ class SuitArmoryGui internal constructor(
         if (!session.escrow.isEditable) return false
         if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return false
         if (index >= 54) {
+            if (prd.minecraft.suit.core.gui.SuitGuiApi.isWithdrawOnlySession(viewer.uuid)) {
+                viewer.sendOverlayMessage(
+                    Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
+                )
+                return false
+            }
             val invSlot = mapScreenPlayerSlotToInventoryIndex(index) ?: return false
             val stack = viewer.inventory.getItem(invSlot)
             if (stack.isEmpty) return false
@@ -305,7 +318,7 @@ class SuitArmoryGui internal constructor(
                 .addLoreLine(Component.literal("에스크로 세션을 유지한 채 전환됩니다.").withStyle(ChatFormatting.YELLOW))
                 .setCallback(Runnable {
                     if (session.escrow.isEditable) {
-                        switchToSubGui(this, ArmoryBlueprintGui(viewer, session, stationPos, stationLevelKey))
+                        switchToSubGui(this, ArmoryBlueprintGui(viewer, session, stationPos, stationLevelKey, lockToken))
                     }
                 })
                 .build()
@@ -360,7 +373,7 @@ class SuitArmoryGui internal constructor(
                 .addLoreLine(Component.literal("에스크로 세션을 유지한 채 전환됩니다.").withStyle(ChatFormatting.YELLOW))
                 .setCallback(Runnable {
                     if (session.escrow.isEditable) {
-                        switchToSubGui(this, ArmorySoftwareGui(viewer, session, stationPos, stationLevelKey))
+                        switchToSubGui(this, ArmorySoftwareGui(viewer, session, stationPos, stationLevelKey, lockToken))
                     }
                 })
                 .build()
@@ -372,7 +385,10 @@ class SuitArmoryGui internal constructor(
             GuiElementBuilder(Items.REDSTONE_BLOCK)
                 .setName(Component.literal("취소 및 투입 아이템 전체 반환").withStyle(ChatFormatting.RED))
                 .setCallback(Runnable {
-                    if (!session.isCommitting) close()
+                    if (!session.isCommitting) {
+                        isExplicitCancel = true
+                        close()
+                    }
                 })
                 .build()
         )
@@ -678,7 +694,8 @@ class SuitArmoryGui internal constructor(
                     viewer = current.viewer,
                     session = current.session,
                     stationPos = current.stationPos,
-                    stationLevelKey = current.stationLevelKey
+                    stationLevelKey = current.stationLevelKey,
+                    lockToken = current.lockToken
                 )
             )
         }
@@ -692,11 +709,33 @@ class SuitArmoryGui internal constructor(
         ) {
             val viewer = view.viewer
             val session = view.session
-            // Intentional sub-GUI / SignGui handoff: preserve escrow & keep active view registered until handoff completes.
-            if (!forceSettle && !isDeathHook && !isDisconnectHook && !synchronousDbFlush && session.escrow.subGuiSwitching) {
-                return
+            // Intentional sub-GUI / SignGui handoff or superseded view: preserve escrow & lock for the active view.
+            if (!forceSettle && !isDeathHook && !isDisconnectHook && !synchronousDbFlush) {
+                if (session.escrow.subGuiSwitching) return
+                val current = openGuis[viewer.uuid]
+                if (current != null && current !== view) return
             }
             openGuis.remove(viewer.uuid, view)
+            val stationBe = resolveStationBlockEntity(viewer, view.stationLevelKey, view.stationPos)
+            if (stationBe != null &&
+                !view.isExplicitCancel &&
+                session.escrow.isEditable &&
+                stationBe.editorLock.isHeldBy(viewer.uuid, view.lockToken)
+            ) {
+                val captured = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace.captureFromEscrow(session.escrow)
+                if (stationBe.storeWorkspaceIfEmpty(captured)) {
+                    session.onGuiRemovedDetailed(forceSettle = true)
+                    stationBe.editorLock.release(viewer.uuid, view.lockToken)
+                    if (!captured.isEmpty() && !isDisconnectHook && !isDeathHook && !synchronousDbFlush && ServerSessionGuard.isLivePlayer(viewer)) {
+                        viewer.sendSystemMessage(
+                            Component.literal("[Suit Armory] 미적용 투입 부품을 무기고 설비에 보관했습니다. (전체 반환: 취소 버튼)")
+                                .withStyle(ChatFormatting.AQUA)
+                        )
+                    }
+                    return
+                }
+            }
+            stationBe?.editorLock?.release(viewer.uuid, view.lockToken)
             val keepInventory = if (isDeathHook) {
                 viewer.level().gameRules.get(GameRules.KEEP_INVENTORY)
             } else {
@@ -860,6 +899,39 @@ class SuitArmoryGui internal constructor(
             else -> ArmoryEscrowReturnTarget.INVENTORY_WITH_DB_OVERFLOW
         }
 
+        private fun resolveStationBlockEntity(
+            viewer: ServerPlayer,
+            levelKey: ResourceKey<Level>?,
+            pos: BlockPos?
+        ): prd.minecraft.suit.exosuit.ArmoryStationBlockEntity? {
+            if (levelKey == null || pos == null) return null
+            val level = viewer.level().server.getLevel(levelKey) ?: return null
+            if (!level.isLoaded(pos)) return null
+            val be = level.getBlockEntity(pos) as? prd.minecraft.suit.exosuit.ArmoryStationBlockEntity ?: return null
+            if (be.isRemoved || level.getBlockState(pos).block !is ArmoryStationBlock) return null
+            return be
+        }
+
+        /**
+         * Force-closes any active viewer(s) editing the broken [ArmoryStationBlock] at ([levelKey], [pos])
+         * and drains their uncommitted session escrow ONCE so parts drop on the ground without duplication.
+         */
+        internal fun forceCloseAndDrainForBrokenBlock(
+            levelKey: ResourceKey<Level>,
+            pos: BlockPos
+        ): List<ItemStack> {
+            val views = openGuis.values.filter { it.stationLevelKey == levelKey && it.stationPos == pos }
+            if (views.isEmpty()) return emptyList()
+            val out = mutableListOf<ItemStack>()
+            for (view in views) {
+                openGuis.remove(view.viewer.uuid, view)
+                val drained = view.session.onGuiRemovedDetailed(forceSettle = true)
+                out.addAll(drained.stacks)
+                runCatching { (view as? SimpleGui)?.close() }
+            }
+            return out
+        }
+
         fun open(
             player: ServerPlayer,
             stationPos: BlockPos? = null,
@@ -879,10 +951,8 @@ class SuitArmoryGui internal constructor(
                 )
                 return
             }
-            prd.minecraft.suit.core.gui.SuitGuiApi.prepareGuiOpen(player, "suit_armory")
-            if (SuitCombatModeController.isInCombatMode(player.uuid)) {
-                SuitCombatModeController.exitCombatMode(player, notify = false)
-            }
+            // Close & settle any prior Armory GUI for this player BEFORE acquiring the block lock so
+            // prior onRemoved()/settle cannot wipe the new session's lock or clobber workspace items (29-C1).
             openGuis.remove(player.uuid)?.let { previous ->
                 previous.settleEscrowOnClose(
                     isDeathHook = false,
@@ -890,11 +960,69 @@ class SuitArmoryGui internal constructor(
                     synchronousDbFlush = false,
                     forceSettle = true
                 )
+                runCatching { (previous as? SimpleGui)?.close() }
             }
-            val gui = SuitArmoryGui(player, stationPos = stationPos, stationLevelKey = stationLevelKey)
+            val stationBe = resolveStationBlockEntity(player, stationLevelKey, stationPos)
+            val lockToken: Long = if (stationBe != null) {
+                val token = stationBe.editorLock.tryAcquireToken(player.uuid) { holder ->
+                    val otherView = openGuis[holder]
+                    otherView != null &&
+                        otherView.stationLevelKey == stationLevelKey &&
+                        otherView.stationPos == stationPos &&
+                        ServerSessionGuard.isLivePlayer(otherView.viewer)
+                }
+                if (token == null) {
+                    player.sendSystemMessage(
+                        Component.literal("[Suit Armory] 다른 플레이어가 이 무기고 설비를 편집 중입니다.")
+                            .withStyle(ChatFormatting.YELLOW)
+                    )
+                    return
+                }
+                token
+            } else {
+                0L
+            }
+            prd.minecraft.suit.core.gui.SuitGuiApi.prepareGuiOpen(player, "suit_armory")
+            if (SuitCombatModeController.isInCombatMode(player.uuid)) {
+                SuitCombatModeController.exitCombatMode(player, notify = false)
+            }
+            val session = ArmoryWorkbenchSession(player.level().registryAccess())
+            if (stationBe != null) {
+                val saved = stationBe.takeWorkspace()
+                if (!saved.isEmpty()) {
+                    val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(player)
+                    val err = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace.restoreIntoSession(saved, session, heldKeys)
+                    if (err != null) {
+                        // Restore untouched workspace back into BE & release lock (e.g. cipher-locked suit)
+                        session.onGuiRemovedDetailed(forceSettle = true)
+                        stationBe.storeWorkspace(saved)
+                        stationBe.editorLock.release(player.uuid, lockToken)
+                        player.sendSystemMessage(
+                            Component.literal("[Suit Armory] 보관된 작업대를 열 수 없습니다: $err")
+                                .withStyle(ChatFormatting.RED)
+                        )
+                        return
+                    }
+                }
+            }
+            val gui = SuitArmoryGui(
+                viewer = player,
+                session = session,
+                stationPos = stationPos,
+                stationLevelKey = stationLevelKey,
+                lockToken = lockToken
+            )
             openGuis[player.uuid] = gui
             if (!gui.open()) {
                 openGuis.remove(player.uuid, gui)
+                if (stationBe != null && session.escrow.isEditable && stationBe.editorLock.isHeldBy(player.uuid, lockToken)) {
+                    val rollback = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace.captureFromEscrow(session.escrow)
+                    session.onGuiRemovedDetailed(forceSettle = true)
+                    stationBe.storeWorkspaceIfEmpty(rollback)
+                    stationBe.editorLock.release(player.uuid, lockToken)
+                } else {
+                    stationBe?.editorLock?.release(player.uuid, lockToken)
+                }
             }
         }
 

@@ -48,7 +48,8 @@ class ArmoryBlueprintGui internal constructor(
     override val viewer: ServerPlayer,
     override val session: ArmoryWorkbenchSession,
     override val stationPos: BlockPos?,
-    override val stationLevelKey: ResourceKey<Level>?
+    override val stationLevelKey: ResourceKey<Level>?,
+    override val lockToken: Long = 0L
 ) : SimpleGui(MenuType.GENERIC_9x6, viewer, false), ArmorySessionView {
 
     private var savedBlueprints: List<SuitLoadoutBlueprintRecord> = emptyList()
@@ -63,8 +64,12 @@ class ArmoryBlueprintGui internal constructor(
 
     override fun onOpen() {
         super.onOpen()
-        session.finishSubGuiSwitch()
         refreshSavedBlueprintsAsync()
+    }
+
+    override fun afterOpen() {
+        super.afterOpen()
+        session.finishSubGuiSwitch()
     }
 
     override fun onTick() {
@@ -88,6 +93,12 @@ class ArmoryBlueprintGui internal constructor(
             if (type.isRight) {
                 savePayloadToDbAsync(paperPayload.name, paperPayload, reopenAfter = false)
             } else {
+                if (prd.minecraft.suit.core.gui.SuitGuiApi.isWithdrawOnlySession(viewer.uuid)) {
+                    viewer.sendOverlayMessage(
+                        Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
+                    )
+                    return false
+                }
                 val report = session.applyBlueprintPayloadFromInventory(paperPayload, viewer.inventory)
                 notifyAutoPlaceReport(paperPayload.name, report)
                 renderBlueprints()
@@ -423,7 +434,7 @@ class ArmoryBlueprintGui internal constructor(
             )
             return
         }
-        SuitArmoryGui.switchToSubGui(this, ArmoryBlueprintGui(viewer, session, stationPos, stationLevelKey))
+        SuitArmoryGui.switchToSubGui(this, ArmoryBlueprintGui(viewer, session, stationPos, stationLevelKey, lockToken))
     }
 
     private fun savePayloadToDbAsync(

@@ -18,21 +18,28 @@ import net.minecraft.world.item.Items
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.EntityBlock
+import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.BlockHitResult
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.exosuit.gui.SuitArmoryGui
 
 /**
- * Server-side Polymer Armory Station block (`suit:armory_station`, `REQ-3A1-005`).
+ * Server-side Polymer Armory Station block (`suit:armory_station`, `REQ-3A1-005`, `ADR-023`).
  *
- * Projects as a vanilla Smithing Table so no client mod is needed. Right-clicking opens a
- * per-player transactional [SuitArmoryGui] workbench session, isolating public-station concurrency.
+ * Projects as a vanilla Smithing Table so no client mod is needed. Each placed station holds its own
+ * persistent NBT [ArmoryStationBlockEntity] workspace with a single-editor concurrent lock;
+ * closing ESC preserves uncommitted parts inside the block, explicit cancel returns them to the player,
+ * and breaking the block force-closes any active viewer and drops stored parts once on the ground.
  */
-class ArmoryStationBlock(properties: Properties) : Block(properties), PolymerBlock {
+class ArmoryStationBlock(properties: Properties) : Block(properties), EntityBlock, PolymerBlock {
 
     override fun getPolymerBlockState(state: BlockState, context: PacketContext?): BlockState =
         Blocks.SMITHING_TABLE.defaultBlockState()
+
+    override fun newBlockEntity(pos: BlockPos, state: BlockState): BlockEntity =
+        ArmoryStationBlockEntity(pos, state)
 
     override fun useWithoutItem(
         state: BlockState,
@@ -94,7 +101,7 @@ class ArmoryStationBlockItem(
         stack: ItemStack,
         context: PacketContext
     ) {
-        tooltip.add(Component.literal("설치 후 우클릭하여 개인별 무기고 워크벤치를 엽니다.").withStyle(ChatFormatting.AQUA))
-        tooltip.add(Component.literal("물리 코어·기능 부품·4부위 실물 갑옷을 직접 투입해 조립/튜닝합니다.").withStyle(ChatFormatting.GRAY))
+        tooltip.add(Component.literal("설치 후 우클릭하여 블록별 영구 작업대를 엽니다 (동시 편집 1인).").withStyle(ChatFormatting.AQUA))
+        tooltip.add(Component.literal("닫기 시 투입 부품이 작업대에 보관되며, 파괴 시 바닥에 드롭됩니다.").withStyle(ChatFormatting.GRAY))
     }
 }

@@ -46,7 +46,12 @@ class StorageModuleBootstrap : SuitModuleBootstrap {
     override val optionalModules: List<String> = StorageModule.optionalModules
     override val migrationSpec: ModuleMigrationSpec = StorageModule.MIGRATION_SPEC
 
+    override fun onRegisterContent(context: SuitModuleContext) {
+        NbtStorageItems.register()
+    }
+
     override fun onInitialize(context: SuitModuleContext) {
+        NbtStorageGui.register()
         context.capabilities.registerCapability<StaleDeliveryAuditor>(object : StaleDeliveryAuditor {
             override val domainName: String = "storage-delivery"
 
@@ -76,5 +81,9 @@ class StorageModuleBootstrap : SuitModuleBootstrap {
                 else StaleResolutionOutcome(false, "조건(DELIVERING + 최소 경과 ${minAgeMinutes}분)을 만족하는 스토리지 지급 $id 가 없습니다.")
             }
         })
+    }
+
+    override fun onServerStoppingBeforeDrain(server: net.minecraft.server.MinecraftServer, context: SuitModuleContext) {
+        NbtStorageGui.closeAllOnShutdown()
     }
 }
