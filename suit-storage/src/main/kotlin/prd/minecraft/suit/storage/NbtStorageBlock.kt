@@ -6,7 +6,6 @@ import eu.pb4.polymer.core.api.item.PolymerItem
 import eu.pb4.sgui.api.ClickType
 import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.fabricmc.fabric.api.networking.v1.context.PacketContext
 import net.fabricmc.fabric.api.`object`.builder.v1.block.entity.FabricBlockEntityTypeBuilder
@@ -51,6 +50,7 @@ import net.minecraft.world.level.storage.ValueInput
 import net.minecraft.world.level.storage.ValueOutput
 import net.minecraft.world.phys.BlockHitResult
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.gui.SingleBlockEditorLock as CoreSingleBlockEditorLock
 import prd.minecraft.suit.core.gui.SuitGuiApi
 import prd.minecraft.suit.core.persistence.SuitDataCodec
 import prd.minecraft.suit.thread.ServerSessionGuard
@@ -58,37 +58,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Pure deterministic single-editor lock for placed world blocks (`Storage` & unit testing).
- * Allows re-entry by the same player and recovers stale locks if [isHolderActive] returns `false`.
- */
-class SingleBlockEditorLock {
-    @Volatile
-    var holderUuid: UUID? = null
-        private set
-
-    @Synchronized
-    fun tryAcquire(playerUuid: UUID, isHolderActive: (UUID) -> Boolean = { true }): Boolean {
-        val current = holderUuid
-        if (current != null && current != playerUuid && isHolderActive(current)) {
-            return false
-        }
-        holderUuid = playerUuid
-        return true
-    }
-
-    @Synchronized
-    fun release(playerUuid: UUID) {
-        if (holderUuid == playerUuid) {
-            holderUuid = null
-        }
-    }
-
-    @Synchronized
-    fun forceClear() {
-        holderUuid = null
-    }
-}
+typealias SingleBlockEditorLock = CoreSingleBlockEditorLock
 
 /**
  * Registry holder for `:suit-storage` placeable NBT `Storage` block (`suit:nbt_storage`, `ADR-023`).
@@ -123,6 +93,7 @@ object NbtStorageItems {
             .mapColor(MapColor.METAL)
             .pushReaction(PushReaction.IMMOVEABLE)
             .strength(2.5f, 4.0f)
+            .noLootTable()
         NBT_STORAGE_BLOCK = Registry.register(
             BuiltInRegistries.BLOCK,
             blockKey,
@@ -156,9 +127,12 @@ object NbtStorageItems {
  * Pure encoding/decoding & validation helpers for 27-slot NBT `Storage` reusing [ItemComponentStorageCodec] (`INV-STR-003`).
  */
 object NbtStorageCodec {
+    const val SLOT_COUNT_KEY: String = "suit_storage_slots"
+    const val BE_ITEMS_KEY: String = "suit_storage_items"
+
     fun isDisallowedCandidate(stack: ItemStack): Boolean {
         if (stack.isEmpty) return true
-        if (NbtStorageItems.isRegistered && stack.item is NbtStorageBlockItem) return true
+        if (stack.item is NbtStorageBlockItem || !stack.item.canFitInsideContainerItems()) return true
         return ItemComponentStorageCodec.isNestedStorageItem(stack)
     }
 
@@ -170,12 +144,17 @@ object NbtStorageCodec {
     }
 
     fun decodeStackBytes(bytes: ByteArray, lookup: HolderLookup.Provider? = null): ItemStack {
-        if (bytes.isEmpty()) return ItemStack.EMPTY
+        if (bytes.isEmpty() || bytes.size > ItemComponentStorageCodec.MAX_PAYLOAD_BYTES) return ItemStack.EMPTY
         return runCatching {
             val snbt = bytes.toString(Charsets.UTF_8)
             val tag = TagParser.parseCompoundFully(snbt)
             val ops = lookup?.createSerializationContext(NbtOps.INSTANCE) ?: NbtOps.INSTANCE
-            ItemStack.CODEC.parse(ops, tag).result().orElse(ItemStack.EMPTY)
+            val stack = ItemStack.CODEC.parse(ops, tag).result().orElse(ItemStack.EMPTY)
+            if (stack.isEmpty) return@runCatching ItemStack.EMPTY
+            if (stack.count > stack.maxStackSize) {
+                stack.count = stack.maxStackSize
+            }
+            stack
         }.getOrDefault(ItemStack.EMPTY)
     }
 
@@ -207,8 +186,14 @@ object NbtStorageCodec {
     ): Array<ItemStack> {
         val out = Array(maxSlots) { ItemStack.EMPTY }
         val (_, entries) = ItemComponentStorageCodec.decodeRootTag(root)
+        val seenSlots = HashSet<Int>(entries.size.coerceAtMost(maxSlots))
+        var totalBytes = 0
         for (entry in entries) {
+            if (seenSlots.size >= maxSlots) break
             if (entry.slotIndex !in 0 until maxSlots) continue
+            if (!seenSlots.add(entry.slotIndex)) continue
+            totalBytes += entry.payloadBytes.size
+            if (totalBytes > ItemComponentStorageCodec.MAX_PAYLOAD_BYTES) break
             val decoded = decodeStackBytes(entry.payloadBytes, lookup)
             if (!decoded.isEmpty && !isDisallowedCandidate(decoded)) {
                 out[entry.slotIndex] = decoded
@@ -218,37 +203,57 @@ object NbtStorageCodec {
     }
 
     /**
-     * Seals [slots] into a shulker-style [ItemStack]:
-     * - Non-empty: writes `CUSTOM_DATA["suit_storage"]` and sets `MAX_STACK_SIZE = 1`.
-     * - Empty: returns a clean stackable `suit:nbt_storage` item without `suit_storage`.
+     * Seals [slots] into shulker-style drop item(s):
+     * - Empty: returns a single clean stackable `suit:nbt_storage` item without `suit_storage`.
+     * - Non-empty & encodable: writes `CUSTOM_DATA["suit_storage"]` + `suit_storage_slots` and sets `MAX_STACK_SIZE = 1`.
+     * - Non-empty & encoding fails: logs an error and returns `[emptyBlockItem] + rawPhysicalStacks` (zero silent loss).
      */
-    fun sealToDropItem(
+    fun sealToDropItems(
         slots: Array<ItemStack>,
         lookup: HolderLookup.Provider? = null
-    ): ItemStack {
-        val hasAny = slots.any { !it.isEmpty }
+    ): List<ItemStack> {
+        val nonEmpty = slots.filter { !it.isEmpty }.map { it.copy() }
         val drop = ItemStack(NbtStorageItems.itemOrTestFallback(), 1)
-        if (!hasAny) return drop
+        if (nonEmpty.isEmpty()) return listOf(drop)
         val (check, root) = encodeSlots(slots, lookup)
         if (check.allowed && root != null) {
             SuitDataCodec.writeSubCompound(drop, ItemComponentStorageCodec.ROOT_KEY, root)
+            net.minecraft.world.item.component.CustomData.update(DataComponents.CUSTOM_DATA, drop) {
+                it.putInt(SLOT_COUNT_KEY, nonEmpty.size)
+            }
             drop.set(DataComponents.MAX_STACK_SIZE, 1)
+            return listOf(drop)
         }
-        return drop
+        SuitCoreRuntime.logger.error(
+            "Failed to seal {} non-empty NbtStorage slots ({}); spilling raw stacks to prevent item loss",
+            nonEmpty.size, check.reason
+        )
+        return buildList(nonEmpty.size + 1) {
+            add(drop)
+            addAll(nonEmpty)
+        }
     }
 
+    fun sealToDropItem(
+        slots: Array<ItemStack>,
+        lookup: HolderLookup.Provider? = null
+    ): ItemStack = sealToDropItems(slots, lookup).first()
+
     fun readSealedSlotCount(stack: ItemStack): Int {
-        val root = SuitDataCodec.readSubCompound(stack, ItemComponentStorageCodec.ROOT_KEY) ?: return 0
-        return ItemComponentStorageCodec.decodeRootTag(root).second.size
+        val rootData = stack.get(DataComponents.CUSTOM_DATA)?.copyTag() ?: return 0
+        if (rootData.contains(SLOT_COUNT_KEY)) {
+            return rootData.getInt(SLOT_COUNT_KEY).orElse(0).coerceAtLeast(0)
+        }
+        val storageTag = rootData.getCompound(ItemComponentStorageCodec.ROOT_KEY).orElse(null) ?: return 0
+        return ItemComponentStorageCodec.decodeRootTag(storageTag).second.size
     }
 }
 
 /**
  * Placeable Polymer NBT Storage block (`suit:nbt_storage`, projected as `minecraft:barrel`).
  * - Shulker-style drop on break: preserves contents in `CUSTOM_DATA["suit_storage"]`; empty drops stack cleanly.
- * - Zero compile dependency on `:suit-zone` (`INV-MOD-001`): because [NbtStorageBlockEntity] implements
- *   [WorldlyContainer] (`is Container`), `:suit-zone`'s `UseBlockCallback` automatically enforces
- *   `CONTAINER_ACCESS` (allowing wild & `BREACHED`) while empty face slots block hopper/dropper bypasses.
+ * - Zero compile dependency on `:suit-zone` (`INV-MOD-001`): implements [WorldlyContainer] + [SuitGuiApi.SuitSguiBlockContainer]
+ *   so `:suit-zone` enforces `CONTAINER_ACCESS`, live revocation, and `WITHDRAW_ONLY` without false `BUILD` denial.
  */
 class NbtStorageBlock(properties: Properties) : Block(properties), EntityBlock, PolymerBlock {
 
@@ -297,9 +302,11 @@ class NbtStorageBlock(properties: Properties) : Block(properties), EntityBlock, 
             if (be != null) {
                 NbtStorageGui.forceCloseAt(level.dimension(), pos)
                 val shouldDrop = !player.isCreative || !be.isEmpty()
-                val drop = be.sealAndClearOnce(level.registryAccess())
-                if (shouldDrop && drop != null && !drop.isEmpty) {
-                    spawnDrop(level, pos, drop)
+                val drops = be.sealAndClearOnce(level.registryAccess())
+                if (shouldDrop) {
+                    for (drop in drops) {
+                        if (!drop.isEmpty) spawnDrop(level, pos, drop)
+                    }
                 }
             }
         }
@@ -317,18 +324,21 @@ class NbtStorageBlock(properties: Properties) : Block(properties), EntityBlock, 
 
 /**
  * 27-slot world-NBT BlockEntity for [NbtStorageBlock] enforcing `INV-STR-003` depth-1 & 64 KiB cap
- * and single-editor locking. Returns empty slot arrays for all faces so hoppers/droppers cannot bypass checks.
+ * and token-bound single-editor locking. Returns empty slot arrays for all faces so hoppers/droppers cannot bypass checks.
  */
 class NbtStorageBlockEntity(
     pos: BlockPos,
     state: BlockState
-) : BlockEntity(NbtStorageItems.NBT_STORAGE_BLOCK_ENTITY, pos, state), WorldlyContainer {
+) : BlockEntity(NbtStorageItems.NBT_STORAGE_BLOCK_ENTITY, pos, state), WorldlyContainer, SuitGuiApi.SuitSguiBlockContainer {
 
     private val slots: Array<ItemStack> = Array(NbtStorageItems.SLOTS) { ItemStack.EMPTY }
     internal val editorLock = SingleBlockEditorLock()
 
     @Volatile
     private var dropSealed: Boolean = false
+
+    val isDropSealed: Boolean
+        get() = dropSealed
 
     fun loadFromSealedTag(root: CompoundTag, lookup: HolderLookup.Provider?) {
         val decoded = NbtStorageCodec.decodeSlots(root, slots.size, lookup)
@@ -345,6 +355,7 @@ class NbtStorageBlockEntity(
      * validating `INV-STR-003` depth-1 nesting & 64 KiB payload cap BEFORE mutating live slots.
      */
     fun tryDeposit(incoming: ItemStack, lookup: HolderLookup.Provider?): Pair<ItemComponentStorageCodec.ValidationResult, Int> {
+        if (dropSealed) return ItemComponentStorageCodec.ValidationResult.reject("보관함이 철거 중입니다.") to 0
         if (incoming.isEmpty) return ItemComponentStorageCodec.ValidationResult.reject("비어 있는 아이템입니다.") to 0
         if (NbtStorageCodec.isDisallowedCandidate(incoming)) {
             return ItemComponentStorageCodec.ValidationResult.reject(
@@ -387,7 +398,7 @@ class NbtStorageBlockEntity(
     }
 
     fun takeSlot(index: Int): ItemStack {
-        if (index !in slots.indices || slots[index].isEmpty) return ItemStack.EMPTY
+        if (dropSealed || index !in slots.indices || slots[index].isEmpty) return ItemStack.EMPTY
         val taken = slots[index]
         slots[index] = ItemStack.EMPTY
         setChanged()
@@ -395,52 +406,74 @@ class NbtStorageBlockEntity(
     }
 
     fun putBackSlot(index: Int, remainder: ItemStack) {
-        if (index !in slots.indices || remainder.isEmpty) return
+        if (dropSealed || index !in slots.indices || remainder.isEmpty) return
         slots[index] = remainder
         setChanged()
     }
 
     /**
-     * Atomically seals contents into a single shulker-style drop item and clears [slots] BEFORE returning.
-     * Idempotent: subsequent calls return `null` (zero dupe guarantee across `playerWillDestroy` + `preRemoveSideEffects`).
+     * Atomically seals contents into shulker-style drop item(s) and clears [slots] BEFORE returning.
+     * Idempotent: subsequent calls return `emptyList()` (zero dupe guarantee across `playerWillDestroy` + `preRemoveSideEffects`).
      */
     @Synchronized
-    fun sealAndClearOnce(lookup: HolderLookup.Provider?): ItemStack? {
-        if (dropSealed) return null
+    fun sealAndClearOnce(lookup: HolderLookup.Provider?): List<ItemStack> {
+        if (dropSealed) return emptyList()
         dropSealed = true
-        val drop = NbtStorageCodec.sealToDropItem(slots, lookup)
+        val drops = NbtStorageCodec.sealToDropItems(slots, lookup)
         for (i in slots.indices) slots[i] = ItemStack.EMPTY
         editorLock.forceClear()
         setChanged()
-        return drop
+        return drops
     }
 
     override fun preRemoveSideEffects(pos: BlockPos, state: BlockState) {
         val lvl = level as? ServerLevel ?: return
         NbtStorageGui.forceCloseAt(lvl.dimension(), pos)
-        val drop = sealAndClearOnce(lvl.registryAccess())
-        if (drop != null && !drop.isEmpty) {
-            NbtStorageBlock.spawnDrop(lvl, pos, drop)
+        val drops = sealAndClearOnce(lvl.registryAccess())
+        for (drop in drops) {
+            if (!drop.isEmpty) {
+                NbtStorageBlock.spawnDrop(lvl, pos, drop)
+            }
         }
     }
 
     override fun saveAdditional(output: ValueOutput) {
         super.saveAdditional(output)
+        output.discard(ItemComponentStorageCodec.ROOT_KEY)
         if (isEmpty()) {
-            output.discard(ItemComponentStorageCodec.ROOT_KEY)
+            output.discard(NbtStorageCodec.BE_ITEMS_KEY)
             return
         }
-        val (check, root) = NbtStorageCodec.encodeSlots(slots, level?.registryAccess())
-        if (check.allowed && root != null) {
-            output.store(ItemComponentStorageCodec.ROOT_KEY, CompoundTag.CODEC, root)
+        // Uses ValueOutput's bound RegistryOps directly so off-level saves (`level == null`) preserve enchanted/trimmed stacks.
+        val list = output.childrenList(NbtStorageCodec.BE_ITEMS_KEY)
+        for (i in slots.indices) {
+            val stack = slots[i]
+            if (stack.isEmpty) continue
+            val entry = list.addChild()
+            entry.putInt("slot", i)
+            entry.store("item", ItemStack.CODEC, stack)
         }
     }
 
     override fun loadAdditional(input: ValueInput) {
         super.loadAdditional(input)
         for (i in slots.indices) slots[i] = ItemStack.EMPTY
-        val root = input.read(ItemComponentStorageCodec.ROOT_KEY, CompoundTag.CODEC).orElse(null) ?: return
-        val decoded = NbtStorageCodec.decodeSlots(root, slots.size, input.lookup())
+        val listOpt = input.childrenList(NbtStorageCodec.BE_ITEMS_KEY)
+        if (listOpt.isPresent) {
+            for (child in listOpt.get()) {
+                val idx = child.getIntOr("slot", -1)
+                if (idx !in slots.indices) continue
+                val decoded = child.read("item", ItemStack.CODEC).orElse(ItemStack.EMPTY)
+                if (!decoded.isEmpty && !NbtStorageCodec.isDisallowedCandidate(decoded)) {
+                    if (decoded.count > decoded.maxStackSize) decoded.count = decoded.maxStackSize
+                    slots[idx] = decoded
+                }
+            }
+            dropSealed = false
+            return
+        }
+        val legacyRoot = input.read(ItemComponentStorageCodec.ROOT_KEY, CompoundTag.CODEC).orElse(null) ?: return
+        val decoded = NbtStorageCodec.decodeSlots(legacyRoot, slots.size, input.lookup())
         for (i in slots.indices) slots[i] = decoded[i]
         dropSealed = false
     }
@@ -449,11 +482,13 @@ class NbtStorageBlockEntity(
 
     override fun getContainerSize(): Int = slots.size
     override fun isEmpty(): Boolean = slots.all { it.isEmpty }
-    override fun getItem(slot: Int): ItemStack = if (slot in slots.indices) slots[slot] else ItemStack.EMPTY
+    override fun getItem(slot: Int): ItemStack = if (slot in slots.indices) slots[slot].copy() else ItemStack.EMPTY
     override fun removeItem(slot: Int, amount: Int): ItemStack = ItemStack.EMPTY
     override fun removeItemNoUpdate(slot: Int): ItemStack = ItemStack.EMPTY
     override fun setItem(slot: Int, stack: ItemStack) { /* Managed exclusively via validated tryDeposit/takeSlot */ }
     override fun stillValid(player: Player): Boolean = !isRemoved && player.distanceToSqr(worldPosition.x + 0.5, worldPosition.y + 0.5, worldPosition.z + 0.5) <= 64.0
+    override fun canPlaceItem(index: Int, stack: ItemStack): Boolean = false
+    override fun canTakeItem(target: net.minecraft.world.Container, index: Int, stack: ItemStack): Boolean = false
     override fun clearContent() {
         for (i in slots.indices) slots[i] = ItemStack.EMPTY
         setChanged()
@@ -471,6 +506,9 @@ class NbtStorageBlockItem(
     block: Block,
     properties: Properties
 ) : BlockItem(block, properties), PolymerItem {
+
+    /** Prevents nesting inside vanilla Shulker Boxes & Bundles (`INV-STR-003` NBT bomb guard). */
+    override fun canFitInsideContainerItems(): Boolean = false
 
     override fun getPolymerItem(itemStack: ItemStack, context: PacketContext): Item = Items.BARREL
 
@@ -501,19 +539,44 @@ class NbtStorageBlockItem(
 }
 
 /**
- * 9x3 `sgui` interface for [NbtStorageBlockEntity] with single-editor locking and safe click transfer
- * (zero cursor/shift-click dupe risk, `INV-STR-003` depth-1/64KiB validation on every insert).
+ * 9x3 `sgui` interface for [NbtStorageBlockEntity] with token-bound single-editor locking,
+ * live `WITHDRAW_ONLY` deposit blocking, and idempotent cleanup on close/death/disconnect (`INV-STR-003`).
  */
 class NbtStorageGui private constructor(
     private val viewer: ServerPlayer,
     private val blockEntity: NbtStorageBlockEntity,
     private val levelKey: ResourceKey<Level>,
-    private val blockPos: BlockPos
+    private val blockPos: BlockPos,
+    private val lockToken: Long
 ) : SimpleGui(MenuType.GENERIC_9x3, viewer, false) {
+
+    private var cleanedUp: Boolean = false
 
     init {
         title = Component.literal("휴대 보관함 Storage (${blockPos.x}, ${blockPos.y}, ${blockPos.z})")
         renderSlots()
+    }
+
+    private fun isSessionValid(): Boolean =
+        !cleanedUp &&
+            ServerSessionGuard.isLivePlayer(viewer) &&
+            !viewer.isSpectator &&
+            !blockEntity.isRemoved &&
+            !blockEntity.isDropSealed &&
+            blockEntity.editorLock.isHeldBy(viewer.uuid, lockToken) &&
+            viewer.level().dimension() == levelKey &&
+            viewer.distanceToSqr(blockPos.x + 0.5, blockPos.y + 0.5, blockPos.z + 0.5) <= 64.0
+
+    internal fun cleanup() {
+        if (cleanedUp) return
+        cleanedUp = true
+        val key = levelKey to blockPos
+        openByBlock.remove(key, this)
+        openByPlayer.remove(viewer.uuid, this)
+        blockEntity.editorLock.release(viewer.uuid, lockToken)
+        if (!blockEntity.isRemoved) {
+            blockEntity.setChanged()
+        }
     }
 
     private fun renderSlots() {
@@ -531,7 +594,7 @@ class NbtStorageGui private constructor(
                     i,
                     GuiElementBuilder.from(stack)
                         .setCallback(Runnable {
-                            if (blockEntity.isRemoved) {
+                            if (!isSessionValid()) {
                                 close()
                                 return@Runnable
                             }
@@ -557,12 +620,18 @@ class NbtStorageGui private constructor(
     }
 
     override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean {
-        if (blockEntity.isRemoved) {
+        if (!isSessionValid()) {
             close()
             return false
         }
         if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return false
         if (index >= NbtStorageItems.SLOTS) {
+            if (SuitGuiApi.isWithdrawOnlySession(viewer.uuid)) {
+                viewer.sendOverlayMessage(
+                    Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 물품을 수납할 수 없습니다.").withStyle(ChatFormatting.RED)
+                )
+                return false
+            }
             val rel = index - NbtStorageItems.SLOTS
             if (rel !in 0 until 36) return false
             val invSlot = if (rel < 27) rel + 9 else rel - 27
@@ -583,24 +652,18 @@ class NbtStorageGui private constructor(
     }
 
     override fun onTick() {
-        if (!ServerSessionGuard.isLivePlayer(viewer) ||
-            viewer.isSpectator ||
-            blockEntity.isRemoved ||
-            viewer.level().dimension() != levelKey ||
-            viewer.distanceToSqr(blockPos.x + 0.5, blockPos.y + 0.5, blockPos.z + 0.5) > 64.0
-        ) {
+        if (!isSessionValid()) {
             close()
         }
     }
 
+    override fun onManualClose() {
+        cleanup()
+        super.onManualClose()
+    }
+
     override fun onRemoved() {
-        val key = levelKey to blockPos
-        openByBlock.remove(key, this)
-        openByPlayer.remove(viewer.uuid, this)
-        blockEntity.editorLock.release(viewer.uuid)
-        if (!blockEntity.isRemoved) {
-            blockEntity.setChanged()
-        }
+        cleanup()
         super.onRemoved()
     }
 
@@ -611,11 +674,12 @@ class NbtStorageGui private constructor(
 
         fun register() {
             if (!registered.compareAndSet(false, true)) return
+            // Shutdown flush runs via StorageModuleBootstrap.onServerStoppingBeforeDrain (no duplicate listener).
             ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
-                openByPlayer.remove(handler.player.uuid)?.close()
-            }
-            ServerLifecycleEvents.SERVER_STOPPING.register { _ ->
-                closeAllOnShutdown()
+                openByPlayer.remove(handler.player.uuid)?.let { gui ->
+                    gui.cleanup()
+                    runCatching { gui.close() }
+                }
             }
         }
 
@@ -625,29 +689,31 @@ class NbtStorageGui private constructor(
             levelKey: ResourceKey<Level>,
             pos: BlockPos
         ): Boolean {
-            if (SuitCoreRuntime.isShuttingDown || !ServerSessionGuard.isLivePlayer(player) || player.isSpectator) {
+            if (SuitCoreRuntime.isShuttingDown || !ServerSessionGuard.isLivePlayer(player) || player.isSpectator || be.isDropSealed) {
                 return false
             }
+            // Close any prior GUI for this player BEFORE acquiring the block lock so old onRemoved() cannot clear the new lock.
+            openByPlayer.remove(player.uuid)?.let { prior ->
+                prior.cleanup()
+                runCatching { prior.close() }
+            }
             val blockKey = levelKey to pos
-            val acquired = be.editorLock.tryAcquire(player.uuid) { holder ->
+            val lockToken = be.editorLock.tryAcquireToken(player.uuid) { holder ->
                 val activeGui = openByBlock[blockKey]
                 activeGui != null && activeGui.viewer.uuid == holder && ServerSessionGuard.isLivePlayer(activeGui.viewer)
             }
-            if (!acquired) {
+            if (lockToken == null) {
                 player.sendSystemMessage(
                     Component.literal("[Storage] 다른 플레이어가 이 보관함을 사용 중입니다.").withStyle(ChatFormatting.YELLOW)
                 )
                 return false
             }
-            openByPlayer.remove(player.uuid)?.close()
             SuitGuiApi.prepareGuiOpen(player, "suit_nbt_storage")
-            val gui = NbtStorageGui(player, be, levelKey, pos)
+            val gui = NbtStorageGui(player, be, levelKey, pos, lockToken)
             openByBlock[blockKey] = gui
             openByPlayer[player.uuid] = gui
             if (!gui.open()) {
-                openByBlock.remove(blockKey, gui)
-                openByPlayer.remove(player.uuid, gui)
-                be.editorLock.release(player.uuid)
+                gui.cleanup()
                 return false
             }
             return true
@@ -655,8 +721,8 @@ class NbtStorageGui private constructor(
 
         fun forceCloseAt(levelKey: ResourceKey<Level>, pos: BlockPos) {
             val gui = openByBlock.remove(levelKey to pos) ?: return
-            openByPlayer.remove(gui.viewer.uuid, gui)
-            gui.close()
+            gui.cleanup()
+            runCatching { gui.close() }
         }
 
         fun closeAllOnShutdown() {
@@ -664,6 +730,7 @@ class NbtStorageGui private constructor(
             openByPlayer.clear()
             openByBlock.clear()
             for (gui in snapshot) {
+                gui.cleanup()
                 runCatching { gui.close() }
             }
         }

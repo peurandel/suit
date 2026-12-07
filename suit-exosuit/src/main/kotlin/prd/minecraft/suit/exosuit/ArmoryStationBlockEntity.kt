@@ -6,6 +6,7 @@ import net.minecraft.core.HolderLookup
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.world.Container
 import net.minecraft.world.WorldlyContainer
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.item.ItemEntity
@@ -15,21 +16,29 @@ import net.minecraft.world.level.block.entity.BlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.storage.ValueInput
 import net.minecraft.world.level.storage.ValueOutput
+import prd.minecraft.suit.core.gui.SingleBlockEditorLock
+import prd.minecraft.suit.core.gui.SuitGuiApi
 import prd.minecraft.suit.exosuit.gui.SuitArmoryGui
 import java.util.UUID
+
+typealias ArmoryEditorLock = SingleBlockEditorLock
 
 /**
  * Snapshot of player-owned uncommitted items stored in an [ArmoryStationBlockEntity] (`INV-PART-CONSERVATION`).
  *
  * Only stores `primary` plus `!fromExistingSuit` newly added items when editing an existing carrier,
- * guaranteeing zero duplication of unpacked carrier parts on reload or block break.
+ * plus cleared virtual slot markers so `TUNE_EXISTING` part replacements restore cleanly without soft-lock.
  */
 data class PersistedArmoryWorkspace(
     val primary: ItemStack = ItemStack.EMPTY,
     val armorBySlot: Map<EquipmentSlot, ItemStack> = emptyMap(),
     val coreParts: List<ItemStack> = emptyList(),
     val activeByIndex: Map<Int, ItemStack> = emptyMap(),
-    val softwareParts: List<ItemStack> = emptyList()
+    val softwareParts: List<ItemStack> = emptyList(),
+    val clearedVirtualArmor: Set<EquipmentSlot> = emptySet(),
+    val clearedVirtualCoreParts: Set<SuitPartSlot> = emptySet(),
+    val clearedVirtualActiveIndices: Set<Int> = emptySet(),
+    val clearedVirtualSoftwareIndices: Set<Int> = emptySet()
 ) {
     fun isEmpty(): Boolean =
         primary.isEmpty &&
@@ -66,12 +75,33 @@ data class PersistedArmoryWorkspace(
         for ((idx, s) in activeByIndex.entries.sortedBy { it.key }) addEntry("active", idx.toString(), s)
         for ((idx, s) in softwareParts.withIndex()) addEntry("software", idx.toString(), s)
         root.put("entries", entries)
+        if (clearedVirtualArmor.isNotEmpty()) {
+            root.putString("cleared_armor", clearedVirtualArmor.joinToString(",") { it.name })
+        }
+        if (clearedVirtualCoreParts.isNotEmpty()) {
+            root.putString("cleared_core", clearedVirtualCoreParts.joinToString(",") { it.name })
+        }
+        if (clearedVirtualActiveIndices.isNotEmpty()) {
+            root.putString("cleared_active", clearedVirtualActiveIndices.sorted().joinToString(","))
+        }
+        if (clearedVirtualSoftwareIndices.isNotEmpty()) {
+            root.putString("cleared_software", clearedVirtualSoftwareIndices.sorted().joinToString(","))
+        }
         return root
     }
 
     companion object {
         val EMPTY = PersistedArmoryWorkspace()
         const val ROOT_KEY: String = "armory_workspace"
+        const val KEY_PRIMARY_STACK: String = "armory_primary"
+        const val KEY_ENTRIES_LIST: String = "armory_entries"
+        const val KEY_CLEARED_ARMOR: String = "armory_cleared_armor"
+        const val KEY_CLEARED_CORE: String = "armory_cleared_core"
+        const val KEY_CLEARED_ACTIVE: String = "armory_cleared_active"
+        const val KEY_CLEARED_SOFTWARE: String = "armory_cleared_software"
+
+        private fun parseCsvSet(raw: String): Set<String> =
+            raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
 
         fun fromCompoundTag(root: CompoundTag, lookup: HolderLookup.Provider?): PersistedArmoryWorkspace {
             val primarySnbt = root.getString("primary").orElse("")
@@ -95,12 +125,20 @@ data class PersistedArmoryWorkspace(
                     "software" -> software.add(stack)
                 }
             }
-            return PersistedArmoryWorkspace(primary, armor, coreParts, active, software)
+            val cArmor = parseCsvSet(root.getString("cleared_armor").orElse(""))
+                .mapNotNull { runCatching { EquipmentSlot.valueOf(it) }.getOrNull() }.toSet()
+            val cCore = parseCsvSet(root.getString("cleared_core").orElse(""))
+                .mapNotNull { runCatching { SuitPartSlot.valueOf(it) }.getOrNull() }.toSet()
+            val cActive = parseCsvSet(root.getString("cleared_active").orElse(""))
+                .mapNotNull { it.toIntOrNull() }.toSet()
+            val cSoftware = parseCsvSet(root.getString("cleared_software").orElse(""))
+                .mapNotNull { it.toIntOrNull() }.toSet()
+            return PersistedArmoryWorkspace(primary, armor, coreParts, active, software, cArmor, cCore, cActive, cSoftware)
         }
 
         /**
          * Captures ONLY player-owned physical items (`!fromExistingSuit` when editing an existing carrier)
-         * directly from [escrow] without modifying slot contents.
+         * plus removed virtual slot markers directly from [escrow] without modifying slot contents.
          */
         fun captureFromEscrow(escrow: WorkbenchEscrow): PersistedArmoryWorkspace {
             val isExisting = escrow.isEditingExistingSuit()
@@ -129,13 +167,49 @@ data class PersistedArmoryWorkspace(
                     software.add(entry.stack.copy())
                 }
             }
-            return PersistedArmoryWorkspace(primary, armor, coreParts, active, software)
+            val clearedArmor = if (isExisting) {
+                escrow.originalArmorSnbts.keys.filter { slot -> escrow.armorSlots[slot]?.fromExistingSuit != true }.toSet()
+            } else {
+                emptySet()
+            }
+            val clearedCore = if (isExisting) {
+                listOf(SuitPartSlot.ARMOR, SuitPartSlot.PROPULSION, SuitPartSlot.FRAME)
+                    .filter { slot -> escrow.corePartSlots[slot]?.fromExistingSuit != true }
+                    .toSet()
+            } else {
+                emptySet()
+            }
+            val clearedActive = if (isExisting) {
+                escrow.existingCarrierData?.loadout?.installedActiveSlotParts().orEmpty()
+                    .map { it.first }
+                    .filter { idx -> escrow.activeSlots[idx]?.fromExistingSuit != true }
+                    .toSet()
+            } else {
+                emptySet()
+            }
+            val clearedSoftware = if (isExisting) {
+                val origSwCount = escrow.existingCarrierData?.loadout?.softwarePartIds?.size ?: 0
+                (0 until origSwCount).filter { idx -> escrow.softwareSlots[idx]?.fromExistingSuit != true }.toSet()
+            } else {
+                emptySet()
+            }
+            return PersistedArmoryWorkspace(
+                primary = primary,
+                armorBySlot = armor,
+                coreParts = coreParts,
+                activeByIndex = active,
+                softwareParts = software,
+                clearedVirtualArmor = clearedArmor,
+                clearedVirtualCoreParts = clearedCore,
+                clearedVirtualActiveIndices = clearedActive,
+                clearedVirtualSoftwareIndices = clearedSoftware
+            )
         }
 
         /**
          * Restores [workspace] into a fresh [ArmoryWorkbenchSession].
-         * Returns `null` if every item was restored cleanly, or an error message if rejected (e.g. missing cipher key),
-         * leaving the caller free to keep the workspace safely inside the block entity.
+         * Evicts cleared/colliding `fromExistingSuit` virtual entries first and restores physical over-capacity
+         * slots directly into [WorkbenchEscrow] so core/frame removal or `TUNE_EXISTING` replacements never soft-lock.
          */
         fun restoreIntoSession(
             workspace: PersistedArmoryWorkspace,
@@ -143,10 +217,30 @@ data class PersistedArmoryWorkspace(
             heldKeyUuids: Set<UUID>
         ): String? {
             if (workspace.isEmpty()) return null
+            val escrow = session.escrow
             if (!workspace.primary.isEmpty) {
                 val res = session.insertPrimary(workspace.primary.copy(), heldKeyUuids)
                 if (res is WorkbenchInsertResult.Rejected) {
                     return res.reason
+                }
+            }
+            if (escrow.isEditingExistingSuit()) {
+                for (slot in workspace.clearedVirtualArmor + workspace.armorBySlot.keys) {
+                    if (escrow.armorSlots[slot]?.fromExistingSuit == true) escrow.armorSlots.remove(slot)
+                }
+                val replacedCoreSlots = workspace.coreParts.mapNotNull { SuitPartItem.readPartDefinition(it)?.slot }
+                for (slot in workspace.clearedVirtualCoreParts + replacedCoreSlots) {
+                    if (escrow.corePartSlots[slot]?.fromExistingSuit == true) escrow.corePartSlots.remove(slot)
+                }
+                for (idx in workspace.clearedVirtualActiveIndices + workspace.activeByIndex.keys) {
+                    if (escrow.activeSlots[idx]?.fromExistingSuit == true) escrow.activeSlots.remove(idx)
+                }
+                val replacedSoftwareIds = workspace.softwareParts.mapNotNull { SuitPartItem.readPartId(it) }.toSet()
+                for (idx in workspace.clearedVirtualSoftwareIndices) {
+                    if (escrow.softwareSlots[idx]?.fromExistingSuit == true) escrow.softwareSlots.remove(idx)
+                }
+                escrow.softwareSlots.entries.removeIf { (_, e) ->
+                    e.fromExistingSuit && (e.partDef?.partId ?: SuitPartItem.readPartId(e.stack)) in replacedSoftwareIds
                 }
             }
             for ((slot, stack) in workspace.armorBySlot) {
@@ -154,50 +248,65 @@ data class PersistedArmoryWorkspace(
                 if (res is WorkbenchInsertResult.Rejected) return res.reason
             }
             for (stack in workspace.coreParts) {
-                val res = session.insertFunctionalPart(stack.copy())
-                if (res is WorkbenchInsertResult.Rejected) return res.reason
+                val copy = stack.copy()
+                val res = session.insertFunctionalPart(copy)
+                if (res is WorkbenchInsertResult.Rejected) {
+                    val def = SuitPartItem.readPartDefinition(copy)
+                    if (def != null && (def.slot == SuitPartSlot.ARMOR || def.slot == SuitPartSlot.PROPULSION || def.slot == SuitPartSlot.FRAME)) {
+                        escrow.corePartSlots[def.slot] = EscrowedSlot(
+                            stack = copy,
+                            fromExistingSuit = false,
+                            partDef = def,
+                            deliveryEntry = ArmoryDeliveryItemEntry.PhysicalPart(def, 1)
+                        )
+                    } else {
+                        return res.reason
+                    }
+                }
             }
             for ((idx, stack) in workspace.activeByIndex.entries.sortedBy { it.key }) {
-                val res = session.insertFunctionalPart(stack.copy(), preferredActiveSlot = idx)
-                if (res is WorkbenchInsertResult.Rejected) return res.reason
+                val copy = stack.copy()
+                val res = session.insertFunctionalPart(copy, preferredActiveSlot = idx)
+                if (res is WorkbenchInsertResult.Rejected) {
+                    val def = SuitPartItem.readPartDefinition(copy)
+                    if (def != null && (def.slot == SuitPartSlot.MUZZLE || def.slot == SuitPartSlot.TACTICAL)) {
+                        val targetIdx = if (!escrow.activeSlots.containsKey(idx)) idx
+                        else (0 until SuitSlotLimits.MAX_ACTIVE_SLOTS).firstOrNull { !escrow.activeSlots.containsKey(it) }
+                        if (targetIdx != null) {
+                            escrow.activeSlots[targetIdx] = EscrowedSlot(
+                                stack = copy,
+                                fromExistingSuit = false,
+                                partDef = def,
+                                deliveryEntry = ArmoryDeliveryItemEntry.PhysicalPart(def, 1)
+                            )
+                            continue
+                        }
+                    }
+                    return res.reason
+                }
             }
             for (stack in workspace.softwareParts) {
-                val res = session.insertFunctionalPart(stack.copy())
-                if (res is WorkbenchInsertResult.Rejected) return res.reason
+                val copy = stack.copy()
+                val res = session.insertFunctionalPart(copy)
+                if (res is WorkbenchInsertResult.Rejected) {
+                    val def = SuitPartItem.readPartDefinition(copy)
+                    if (def != null && def.slot == SuitPartSlot.SOFTWARE) {
+                        val targetIdx = (0 until SuitSlotLimits.MAX_SOFTWARE_SLOTS).firstOrNull { !escrow.softwareSlots.containsKey(it) }
+                        if (targetIdx != null) {
+                            escrow.softwareSlots[targetIdx] = EscrowedSlot(
+                                stack = copy,
+                                fromExistingSuit = false,
+                                partDef = def,
+                                deliveryEntry = ArmoryDeliveryItemEntry.PhysicalPart(def, 1)
+                            )
+                            continue
+                        }
+                    }
+                    return res.reason
+                }
             }
             return null
         }
-    }
-}
-
-/**
- * Pure single-editor lock ensuring at most one live player edits a placed [ArmoryStationBlock] at a time.
- */
-class ArmoryEditorLock {
-    @Volatile
-    var activeEditorUuid: UUID? = null
-        private set
-
-    @Synchronized
-    fun tryAcquire(playerUuid: UUID, isEditorActive: (UUID) -> Boolean = { true }): Boolean {
-        val current = activeEditorUuid
-        if (current != null && current != playerUuid && isEditorActive(current)) {
-            return false
-        }
-        activeEditorUuid = playerUuid
-        return true
-    }
-
-    @Synchronized
-    fun release(playerUuid: UUID) {
-        if (activeEditorUuid == playerUuid) {
-            activeEditorUuid = null
-        }
-    }
-
-    @Synchronized
-    fun forceClear() {
-        activeEditorUuid = null
     }
 }
 
@@ -207,20 +316,17 @@ class ArmoryEditorLock {
  * - Strictly 1-place conservation: items live EITHER inside this block entity OR inside the single active
  *   editor's [ArmoryWorkbenchSession], never both simultaneously.
  * - On block break: force-closes active viewer GUI and drops all stored parts/armor/core ONCE on the ground.
- * - Implements [WorldlyContainer] with empty face slots so hoppers/droppers cannot access workspace items
- *   while `:suit-zone` treats the station as a protected container in non-`BREACHED` zones.
+ * - Implements [WorldlyContainer] + [SuitGuiApi.SuitSguiBlockContainer] so `:suit-zone` enforces `CONTAINER_ACCESS`,
+ *   live revocation, and `WITHDRAW_ONLY` while empty face slots block hoppers/droppers.
  */
 class ArmoryStationBlockEntity(
     pos: BlockPos,
     state: BlockState
-) : BlockEntity(SuitItems.ARMORY_STATION_BLOCK_ENTITY, pos, state), WorldlyContainer {
+) : BlockEntity(SuitItems.ARMORY_STATION_BLOCK_ENTITY, pos, state), WorldlyContainer, SuitGuiApi.SuitSguiBlockContainer {
 
     @Volatile
     private var workspace: PersistedArmoryWorkspace = PersistedArmoryWorkspace.EMPTY
     val editorLock: ArmoryEditorLock = ArmoryEditorLock()
-
-    @Synchronized
-    fun peekWorkspace(): PersistedArmoryWorkspace = workspace
 
     /** Atomically moves persisted items OUT of the block entity into a newly opened editor session. */
     @Synchronized
@@ -238,6 +344,17 @@ class ArmoryStationBlockEntity(
     fun storeWorkspace(next: PersistedArmoryWorkspace) {
         workspace = next
         setChanged()
+    }
+
+    /**
+     * Stores [next] ONLY if the block entity currently holds no uncommitted items (prevents stale-view clobbering).
+     */
+    @Synchronized
+    fun storeWorkspaceIfEmpty(next: PersistedArmoryWorkspace): Boolean {
+        if (!workspace.isEmpty()) return false
+        workspace = next
+        setChanged()
+        return true
     }
 
     /** Atomically drains all stored physical drops ONCE and clears the block entity BEFORE returning. */
@@ -265,19 +382,89 @@ class ArmoryStationBlockEntity(
 
     override fun saveAdditional(output: ValueOutput) {
         super.saveAdditional(output)
+        output.discard(PersistedArmoryWorkspace.ROOT_KEY)
         val snap = workspace
         if (snap.isEmpty()) {
-            output.discard(PersistedArmoryWorkspace.ROOT_KEY)
+            output.discard(PersistedArmoryWorkspace.KEY_PRIMARY_STACK)
+            output.discard(PersistedArmoryWorkspace.KEY_ENTRIES_LIST)
+            output.discard(PersistedArmoryWorkspace.KEY_CLEARED_ARMOR)
+            output.discard(PersistedArmoryWorkspace.KEY_CLEARED_CORE)
+            output.discard(PersistedArmoryWorkspace.KEY_CLEARED_ACTIVE)
+            output.discard(PersistedArmoryWorkspace.KEY_CLEARED_SOFTWARE)
             return
         }
-        output.store(PersistedArmoryWorkspace.ROOT_KEY, CompoundTag.CODEC, snap.toCompoundTag(level?.registryAccess()))
+        // Uses ValueOutput's bound RegistryOps so off-level saves (`level == null`) preserve enchanted/trimmed stacks.
+        if (!snap.primary.isEmpty) {
+            output.store(PersistedArmoryWorkspace.KEY_PRIMARY_STACK, ItemStack.CODEC, snap.primary)
+        } else {
+            output.discard(PersistedArmoryWorkspace.KEY_PRIMARY_STACK)
+        }
+        val list = output.childrenList(PersistedArmoryWorkspace.KEY_ENTRIES_LIST)
+        fun addEntry(kind: String, key: String, stack: ItemStack) {
+            if (stack.isEmpty) return
+            val child = list.addChild()
+            child.putString("kind", kind)
+            child.putString("key", key)
+            child.store("item", ItemStack.CODEC, stack)
+        }
+        for ((slot, s) in snap.armorBySlot) addEntry("armor", slot.name, s)
+        for ((idx, s) in snap.coreParts.withIndex()) addEntry("core_part", idx.toString(), s)
+        for ((idx, s) in snap.activeByIndex.entries.sortedBy { it.key }) addEntry("active", idx.toString(), s)
+        for ((idx, s) in snap.softwareParts.withIndex()) addEntry("software", idx.toString(), s)
+        if (snap.clearedVirtualArmor.isNotEmpty()) {
+            output.putString(PersistedArmoryWorkspace.KEY_CLEARED_ARMOR, snap.clearedVirtualArmor.joinToString(",") { it.name })
+        }
+        if (snap.clearedVirtualCoreParts.isNotEmpty()) {
+            output.putString(PersistedArmoryWorkspace.KEY_CLEARED_CORE, snap.clearedVirtualCoreParts.joinToString(",") { it.name })
+        }
+        if (snap.clearedVirtualActiveIndices.isNotEmpty()) {
+            output.putString(PersistedArmoryWorkspace.KEY_CLEARED_ACTIVE, snap.clearedVirtualActiveIndices.sorted().joinToString(","))
+        }
+        if (snap.clearedVirtualSoftwareIndices.isNotEmpty()) {
+            output.putString(PersistedArmoryWorkspace.KEY_CLEARED_SOFTWARE, snap.clearedVirtualSoftwareIndices.sorted().joinToString(","))
+        }
     }
 
     override fun loadAdditional(input: ValueInput) {
         super.loadAdditional(input)
-        val tag = input.read(PersistedArmoryWorkspace.ROOT_KEY, CompoundTag.CODEC).orElse(null)
-        workspace = if (tag != null) {
-            PersistedArmoryWorkspace.fromCompoundTag(tag, input.lookup())
+        val primaryOpt = input.read(PersistedArmoryWorkspace.KEY_PRIMARY_STACK, ItemStack.CODEC)
+        val entriesOpt = input.childrenList(PersistedArmoryWorkspace.KEY_ENTRIES_LIST)
+        if (primaryOpt.isPresent || entriesOpt.isPresent) {
+            val primary = primaryOpt.orElse(ItemStack.EMPTY)
+            val armor = linkedMapOf<EquipmentSlot, ItemStack>()
+            val coreParts = mutableListOf<ItemStack>()
+            val active = linkedMapOf<Int, ItemStack>()
+            val software = mutableListOf<ItemStack>()
+            if (entriesOpt.isPresent) {
+                for (child in entriesOpt.get()) {
+                    val kind = child.getStringOr("kind", "")
+                    val key = child.getStringOr("key", "")
+                    val stack = child.read("item", ItemStack.CODEC).orElse(ItemStack.EMPTY)
+                    if (stack.isEmpty) continue
+                    when (kind) {
+                        "armor" -> runCatching { EquipmentSlot.valueOf(key) }.getOrNull()?.let { armor[it] = stack }
+                        "core_part" -> coreParts.add(stack)
+                        "active" -> key.toIntOrNull()?.let { active[it] = stack }
+                        "software" -> software.add(stack)
+                    }
+                }
+            }
+            fun csv(key: String): Set<String> =
+                input.getStringOr(key, "").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val cArmor = csv(PersistedArmoryWorkspace.KEY_CLEARED_ARMOR)
+                .mapNotNull { runCatching { EquipmentSlot.valueOf(it) }.getOrNull() }.toSet()
+            val cCore = csv(PersistedArmoryWorkspace.KEY_CLEARED_CORE)
+                .mapNotNull { runCatching { SuitPartSlot.valueOf(it) }.getOrNull() }.toSet()
+            val cActive = csv(PersistedArmoryWorkspace.KEY_CLEARED_ACTIVE)
+                .mapNotNull { it.toIntOrNull() }.toSet()
+            val cSoftware = csv(PersistedArmoryWorkspace.KEY_CLEARED_SOFTWARE)
+                .mapNotNull { it.toIntOrNull() }.toSet()
+            workspace = PersistedArmoryWorkspace(primary, armor, coreParts, active, software, cArmor, cCore, cActive, cSoftware)
+            return
+        }
+        val legacyTag = input.read(PersistedArmoryWorkspace.ROOT_KEY, CompoundTag.CODEC).orElse(null)
+        workspace = if (legacyTag != null) {
+            PersistedArmoryWorkspace.fromCompoundTag(legacyTag, input.lookup())
         } else {
             PersistedArmoryWorkspace.EMPTY
         }
@@ -292,6 +479,8 @@ class ArmoryStationBlockEntity(
     override fun removeItemNoUpdate(slot: Int): ItemStack = ItemStack.EMPTY
     override fun setItem(slot: Int, stack: ItemStack) {}
     override fun stillValid(player: Player): Boolean = !isRemoved && player.distanceToSqr(worldPosition.x + 0.5, worldPosition.y + 0.5, worldPosition.z + 0.5) <= 64.0
+    override fun canPlaceItem(index: Int, stack: ItemStack): Boolean = false
+    override fun canTakeItem(target: Container, index: Int, stack: ItemStack): Boolean = false
     override fun clearContent() {
         workspace = PersistedArmoryWorkspace.EMPTY
         setChanged()

@@ -586,7 +586,20 @@ class SuitMixinRegressionGameTest {
             helper.fail(Component.literal("INV-STR-003 failed: >64 KiB stack accepted into NbtStorageBlockEntity"))
         }
 
-        // 2. Deposit normal items & verify 2-player single-editor lock
+        // 1c. 29-C2: NbtStorageBlockItem cannot nest inside vanilla Shulker Boxes, Bundles, or via ShulkerBoxBlockEntity hopper face
+        if (nestedStorage.item.canFitInsideContainerItems()) {
+            helper.fail(Component.literal("29-C2 failed: NbtStorageBlockItem.canFitInsideContainerItems() must be false"))
+        }
+        val relShulker = BlockPos(2, 2, 4)
+        val absShulker = helper.absolutePos(relShulker)
+        helper.setBlock(relShulker, net.minecraft.world.level.block.Blocks.SHULKER_BOX)
+        val shulkerBe = helper.level.getBlockEntity(absShulker) as? net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity
+            ?: return helper.fail(Component.literal("Expected ShulkerBoxBlockEntity at $absShulker"))
+        if (shulkerBe.canPlaceItemThroughFace(0, nestedStorage, net.minecraft.core.Direction.UP)) {
+            helper.fail(Component.literal("29-C2 failed: ShulkerBoxNestingGuardMixin must reject NbtStorageBlockItem via hopper"))
+        }
+
+        // 2. Deposit normal items & verify 2-player single-editor lock + same-player re-open integrity (29-C1)
         val (depRes, moved) = be.tryDeposit(ItemStack(Items.DIAMOND, 12), lookup)
         if (!depRes.allowed || moved != 12) {
             helper.fail(Component.literal("Deposit failed: ${depRes.reason}, moved=$moved"))
@@ -596,8 +609,12 @@ class SuitMixinRegressionGameTest {
         if (!prd.minecraft.suit.storage.NbtStorageGui.open(p1, be, helper.level.dimension(), absPos)) {
             helper.fail(Component.literal("Player 1 failed to open NbtStorageGui"))
         }
+        // Same-player re-open must preserve lock ownership so Player 2 is STILL rejected
+        if (!prd.minecraft.suit.storage.NbtStorageGui.open(p1, be, helper.level.dimension(), absPos)) {
+            helper.fail(Component.literal("Player 1 same-player re-open failed"))
+        }
         if (prd.minecraft.suit.storage.NbtStorageGui.open(p2, be, helper.level.dimension(), absPos)) {
-            helper.fail(Component.literal("Single-editor lock failed: Player 2 opened while Player 1 active"))
+            helper.fail(Component.literal("29-C1 Single-editor lock failed: Player 2 opened after Player 1 re-open"))
         }
 
         // 3. Break block while GUI open -> single sealed shulker-style drop with MAX_STACK_SIZE=1, zero dupes
@@ -673,6 +690,11 @@ class SuitMixinRegressionGameTest {
         prd.minecraft.suit.exosuit.gui.SuitArmoryGui.open(p1, stationPos = absPos, stationLevelKey = helper.level.dimension())
         if (!be.isEmpty()) {
             helper.fail(Component.literal("1-place conservation violated: BE still holds items while session open"))
+        }
+        // 29-C1: Same-player re-open must NOT drop editorLock or lose items!
+        prd.minecraft.suit.exosuit.gui.SuitArmoryGui.open(p1, stationPos = absPos, stationLevelKey = helper.level.dimension())
+        if (!be.isEmpty() || be.editorLock.activeEditorUuid != p1.uuid) {
+            helper.fail(Component.literal("29-C1 failed: same-player re-open dropped lock (${be.editorLock.activeEditorUuid}) or left items in BE"))
         }
         // Player 2 cannot open while Player 1 holds lock
         prd.minecraft.suit.exosuit.gui.SuitArmoryGui.open(p2, stationPos = absPos, stationLevelKey = helper.level.dimension())

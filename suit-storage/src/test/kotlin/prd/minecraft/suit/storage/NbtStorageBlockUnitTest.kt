@@ -40,5 +40,16 @@ class NbtStorageBlockUnitTest {
 
         lock.release(p2)
         assertNull(lock.holderUuid)
+
+        // 29-C1: Token-bound release prevents stale GUI callback from releasing a newer session's lock
+        val t1 = lock.tryAcquireToken(p1) { true }!!
+        val t2 = lock.tryAcquireToken(p1) { true }!!
+        assertTrue(lock.isHeldBy(p1, t2))
+        assertFalse(lock.isHeldBy(p1, t1))
+        lock.release(p1, t1) // stale callback from prior GUI must be ignored
+        assertEquals(p1, lock.holderUuid)
+        assertTrue(lock.isHeldBy(p1, t2))
+        lock.release(p1, t2)
+        assertNull(lock.holderUuid)
     }
 }

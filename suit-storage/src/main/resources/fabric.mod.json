@@ -9,6 +9,9 @@
   ],
   "license": "All-Rights-Reserved",
   "environment": "server",
+  "mixins": [
+    "suit-storage.mixins.json"
+  ],
   "entrypoints": {
     "suit:module": [
       {

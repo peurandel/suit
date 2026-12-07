@@ -40,7 +40,15 @@ class ArmoryStationPersistenceTest {
     }
 
     @Test
-    fun `EMPTY PersistedArmoryWorkspace reports empty`() {
+    fun `EMPTY PersistedArmoryWorkspace reports empty and token lock ignores stale release`() {
         assertTrue(PersistedArmoryWorkspace.EMPTY.isEmpty())
+        val lock = ArmoryEditorLock()
+        val alice = UUID.randomUUID()
+        val t1 = lock.tryAcquireToken(alice) { true }!!
+        val t2 = lock.tryAcquireToken(alice) { true }!!
+        lock.release(alice, t1)
+        assertTrue(lock.isHeldBy(alice, t2))
+        lock.release(alice, t2)
+        assertNull(lock.activeEditorUuid)
     }
 }
