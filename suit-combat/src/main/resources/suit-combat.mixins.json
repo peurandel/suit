@@ -4,7 +4,8 @@
   "package": "prd.minecraft.suit.combat.mixin",
   "compatibilityLevel": "JAVA_25",
   "server": [
-    "CombatBallisticIframeMixin"
+    "CombatBallisticIframeMixin",
+    "CombatWeaponInputMixin"
   ],
   "injectors": {
     "defaultRequire": 1

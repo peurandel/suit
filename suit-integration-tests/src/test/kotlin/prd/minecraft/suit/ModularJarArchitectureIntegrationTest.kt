@@ -671,6 +671,7 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/economy/V1__rollback_create_bazaar_tables.sql"
             ),
             "suit-combat" to listOf(
+                "db/rollback/combat/V2__rollback.sql",
                 "db/rollback/combat/V1__rollback.sql"
             ),
             "suit-zone" to listOf(
@@ -687,7 +688,7 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/core/V1__rollback_core_users_and_parameters.sql"
             )
         )
-        assertEquals(30, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 30 rollback SQL scripts across 14 modules")
+        assertEquals(31, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 31 rollback SQL scripts across 14 modules")
 
         fun countAppliedMigrations(): Int {
             var total = 0
@@ -705,13 +706,13 @@ class ModularJarArchitectureIntegrationTest {
             return total
         }
 
-        // 1. UP: Run all 30 migrations across all 14 modules
+        // 1. UP: Run all 31 migrations across all 14 modules
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all12Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(30, countAppliedMigrations(), "All 30 migrations across 14 modules must apply cleanly on UP")
+        assertEquals(31, countAppliedMigrations(), "All 31 migrations across 14 modules must apply cleanly on UP")
 
-        // 2. DOWN: Execute all 30 rollback scripts in reverse module dependency & reverse version order
+        // 2. DOWN: Execute all 31 rollback scripts in reverse module dependency & reverse version order
         val cl = this::class.java.classLoader
         DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
             conn.autoCommit = false
@@ -745,15 +746,15 @@ class ModularJarArchitectureIntegrationTest {
                 ps.setString(1, schema)
                 ps.executeQuery().use { rs ->
                     assertTrue(rs.next())
-                    assertEquals(0, rs.getInt(1), "All tables must be removed after 30-script DOWN rollback")
+                    assertEquals(0, rs.getInt(1), "All tables must be removed after 31-script DOWN rollback")
                 }
             }
         }
 
-        // 3. RE-UP: Re-apply all 30 migrations on the rolled-back schema
+        // 3. RE-UP: Re-apply all 31 migrations on the rolled-back schema
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all12Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(30, countAppliedMigrations(), "All 30 migrations across 14 modules must re-apply cleanly on RE-UP")
+        assertEquals(31, countAppliedMigrations(), "All 31 migrations across 14 modules must re-apply cleanly on RE-UP")
     }
 }
