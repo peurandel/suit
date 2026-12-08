@@ -7,7 +7,7 @@
 
 ## Authentication and authorization boundary
 - Suit does not authenticate Microsoft or Mojang credentials. It trusts only the UUID supplied by an online-mode Minecraft server after login succeeds.
-- Commands derive the actor UUID from `ServerCommandSource.playerOrThrow`; a UUID supplied by a client is never accepted as proof of identity (`INV-IDN-001`).
+- Commands derive the actor UUID from `CommandSourceStack.getPlayerOrException()`; a UUID supplied by a client is never accepted as proof of identity (`INV-IDN-001`).
 - Order ownership and settlement ownership are always checked again in PostgreSQL (`INV-CNC-004`).
 - Deployments using offline mode cannot treat UUID alone as a secure identity boundary.
 - **Zanzibar ReBAC (`:suit-core`, `core V2`, `ADR-021`, `INV-AUTHZ-001 ~ 002`)**: `server`, `mothership`, and `command` permissions use `authz_relation_tuples` as SSOT with lock-free `AtomicReference` snapshots (`ZanzibarSnapshotCache`), `exclusion` (`but-not`) priority, immediate `expires_at` expiry, and monotonic `authz_changelog.zookie_seq` (`checkAtLeast`/`checkFresh`) checks for sensitive operations. `guild` and `zone` remain in their own normalized tables (`social V1~V3`, `zone V1~V2` — no `social V4`/`zone V3` backfill) and delegate lock-free reads via `ExternalRelationResolver`; `FabricPermissionsBridge` integrates `fabric-permissions-api:0.7.2`.

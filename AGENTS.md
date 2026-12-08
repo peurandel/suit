@@ -56,7 +56,7 @@
    - PostgreSQL 및 블로킹 I/O는 절대 Minecraft 서버 스레드에서 실행하지 않고 `SuitCoreRuntime.ioScope`(`Dispatchers.IO`)에서 실행합니다.
    - 인벤토리·플레이어·월드·GUI 상태 조회 및 변경은 반드시 서버 스레드(`server.execute`)에서만 수행하며, 비동기 즉시 지급 시 동일 플레이어 세션을 재검증합니다.
 3. **신원 및 오프라인 동등성 (`INV-IDN-001 ~ 004`)**:
-   - 행위자 UUID는 서버 측 인증 플레이어(`ServerCommandSource.playerOrThrow`)에서만 유도하며, 주문·정산 소유권은 DB 쿼리 조건에서 항상 재검증합니다.
+   - 행위자 UUID는 서버 측 인증 플레이어(`CommandSourceStack.getPlayerOrException()`)에서만 유도하며, 주문·정산 소유권은 DB 쿼리 조건에서 항상 재검증합니다.
    - maker의 오프라인 여부나 서버 재시작은 활성 주문 체결·유지에 영향을 주지 않습니다.
 4. **경제 보존 및 정산 안전성 (`INV-CONS-001 ~ 006`, `INV-CNC-001 ~ 005`)**:
    - 코인과 아이템은 영속화된 주문·체결·정산 사유 없이 생성되거나 소멸하지 않습니다.
@@ -72,7 +72,7 @@
 ## 4. 검증 및 완료 기준 (Definition of Done)
 
 - **요구사항-구현-테스트 추적성**: 모든 스펙과 계획은 `Requirement / INV ID → 구현 함수·SQL 경계 → 테스트` 추적표를 포함합니다.
-- **필수 동시성 테스트 트리거**: `Users.balance`, `BazaarOrders`, `BazaarSettlements`, BUY/SELL Escrow, `Suits` 상태·지급 전이 중 하나라도 변경하면 변경 크기와 무관하게 실제 경쟁 요청 기반 동시성 테스트를 작성·실행합니다.
+- **필수 동시성 테스트 트리거**: 아래 동시성 민감 테이블·상태 전이 중 하나라도 변경하면 변경 크기와 무관하게 실제 경쟁 요청 기반 동시성 테스트를 작성·실행합니다(상세 체크리스트: `.agent/testing.md`): `users.balance`(`Users.balance`), `authz_relation_tuples`/`authz_changelog`(`Zookie`), `guilds`/`guild_diplomacy`/`guild_invitations`/`guild_mercenary_contracts`, `zone_shield_schedules.shield_epoch`/`zone_leases`, `bazaar_orders`(`BazaarOrders`)·`bazaar_settlements`(`BazaarSettlements`)·BUY/SELL Escrow(`bazaar_escrow_ledger`)·`bazaar_idempotency_keys`, `storage_entries`·`storage_deliveries`·`storage_deposit_idempotency`, `vessels`·`vessel_warp_waves`, `mothership_treasury`·`mothership_shipyard_orders`·`mothership_council_proposals`/`mothership_council_votes`, `research_nodes`·`research_contributions`, `quest_contracts`·`quest_claims`·`quest_campaign_contributions`, `ops_sanctions`·`ops_circuit_breakers`·`ops_scheduled_events`·`ops_system_faucet_ledger`, `discord_outbox`·`discord_account_links`/`discord_link_challenges`, `suits`(`Suits`)·`suit_cores`·`armory_deliveries`·`suit_docked_stands`, `guild_ship_registry`·`guild_ship_duel_contracts`.
 - **Skip = 미검증**: 전용 테스트 DB(`SUIT_TEST_DB_*`) 부재로 skip된 통합 테스트는 통과로 간주하지 않으며 반드시 미검증 상태로 보고하고 후속 태스크를 남깁니다.
 - **테스트 DB 격리**: 통합 테스트는 `SUIT_TEST_DB_*`만 사용하며, 개발/운영 DB 기본값(`SUIT_DB_*`)을 절대 사용하지 않습니다.
 - **빌드 및 diff 검사**: 작업 완료 전 `./gradlew test`, `./gradlew build`, `git diff --check`를 확인합니다.

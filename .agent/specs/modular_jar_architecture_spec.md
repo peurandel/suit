@@ -41,7 +41,7 @@
 | 2 | **Event Bus** | `SuitEventBus`: 스레드 경계가 타입으로 명시된 2종 채널 — `ServerSyncEvent`(서버 스레드 동기·취소 가능, 20 TPS 핫패스) / `DomainAsyncEvent`(DB 커밋 후 `ioScope` 비동기 브로드캐스트, 뉴스·통계·감사 연동) | `INV-THR-001 ~ 002` 스레드 경계 컴파일/런타임 검증 |
 | 3 | **Entity / Polymer Registry** | `SuitEntityRegistry`, `SuitContentRegistry`: Polymer 블록·아이템·가상 Display Entity 팩토리, 모듈 네임스페이스(`suit:<module>_<id>`) 중복 등록 fail-fast, 서버사이드 패킷 프로젝션 헬퍼 | `SuitItems`, `ArmoryStationBlock` 등 Polymer 등록 표준화 |
 | 4 | **Persistent Data API** | `SuitPersistenceApi`: 공유 HikariCP/PostgreSQL 풀, **모듈별 독립 Flyway 실행기(`flyway_history_<module>`)**, Exposed `dbQuery` 서버 스레드 차단 가드, 버전 태깅된 Item `CUSTOM_DATA` 코덱(`SuitDataCodec`) | `DatabaseManager`, `DatabaseConfig`, `ServerSessionGuard`, `PROD` fail-closed 가드 (`ADR-005/007/009`) |
-| 5 | **Permission / Ownership API (`ADR-021` 개정)** | `SuitAuthzApi`(`SuitPermissionApi` 통합), `SuitOwnershipApi`: `ServerCommandSource.playerOrThrow` 신원 추출(`INV-IDN-001`), **`:suit-core` 내장 Zanzibar ReBAC 엔진**(`authz_relation_tuples` · `union`/`intersection`/`exclusion`/`tupleToUserset` · `expires_at` · `Zookie` 일관성 토큰 · `fabric-permissions-api-v0` 브릿지로 LuckPerms 대체; 길드 RBAC·구역 ACL은 `ExternalRelationResolver` 무잠금 위임) | `GuildDisbandGuard`, `ZoneDuelVerifier`, `SocialIffResolver` SPI 및 전 모듈 권한 일원화 |
+| 5 | **Permission / Ownership API (`ADR-021` 개정)** | `SuitAuthzApi`(`SuitPermissionApi` 통합), `SuitOwnershipApi`: `CommandSourceStack.getPlayerOrException()` 신원 추출(`INV-IDN-001`), **`:suit-core` 내장 Zanzibar ReBAC 엔진**(`authz_relation_tuples` · `union`/`intersection`/`exclusion`/`tupleToUserset` · `expires_at` · `Zookie` 일관성 토큰 · `fabric-permissions-api-v0` 브릿지로 LuckPerms 대체; 길드 RBAC·구역 ACL은 `ExternalRelationResolver` 무잠금 위임) | `GuildDisbandGuard`, `ZoneDuelVerifier`, `SocialIffResolver` SPI 및 전 모듈 권한 일원화 |
 | 6 | **Economy API** | `SuitEconomyApi`: `users` 원장(`balance >= 0`, `FOR NO KEY UPDATE` 전역 락 DAG 최상위), 원자적 입출금·에스크로 예약·동적 세율/파라미터 조회 포트 (`ShieldBatteryCostProvider` 등 통합) | `UsersTable`, `UserRepository`, `DynamicParameterRegistry`, `INV-CNC-002`, `INV-CONS-001` |
 | 7 | **GUI / Interaction API** | `SuitGuiApi`, `SuitTelemetryApi`: `sgui` 트랜잭션 세션 수명주기 래퍼(`refreshGeneration`, 2차 홉 세션 재검증 `INV-THR-003`), 디자인 컬러 토큰·ActionBar/BossBar 채널 중재(`Stage 4 core-design` 통합), 3D 파티클/단말기 상호작용 표준 | `ServerSessionGuard`, `sgui` 공통 가드, 구 `:core-design` 디자인 언어 흡수 |
 
@@ -61,18 +61,20 @@
 | **Service (3)** | `suit-combat` | EULA 준수 서버사이드 SF 가상 탄도체·히트박스·`armor_ignore`·엄폐 관통·SF 탄약/장전/5부착물·i-frame/핑보정(`ADR-020` 체감 어댑터 분리) | `suit-core`, `suit-social`, `suit-zone` | `suit-economy` (SF 탄약 바자 상장) |
 | **Service (4)** | `suit-storage` | 2계층 저장소: DB 가상 Cargo/선반(3단계 `DELIVERING`·모선 작위/범죄 제재·길드 `BREACHED` 약탈) + Item 내부 컴포넌트 저장소(중첩 깊이 1) | `suit-core` | `suit-social`, `suit-zone` (함선/거점 접근·`BREACHED` 약탈 판정) |
 | **Service (5)** | `suit-economy` | 바자(지정가/즉시·에스크로·정산함·지연 보관료), 중앙은행(부분지급준비), 비정형 경매장, 공장 AI 2-Tier | `suit-core` | `suit-storage` (몰수 자산 공공 경매 연동), `suit-research`, `suit-mothership` (거래세 국고 적립) |
-| **Service (6)** | `suit-vessel-core` | 공통 함선 기반: 함선 코어·함교·차원추진기(워프/잔류 파동)·방어막 브릿지·가상 격납고 포트 | `suit-core`, `suit-zone` | `suit-storage` (함선 Cargo), `suit-combat` (함선 무장) |
-| **Service (7)** | `suit-mothership` | 모선 허브: 공통 함선 기반 + 의회(개인 1인 1표/직책 임명)·**모선 공공 국고(`V3`)**·조선소(신규 함선 건조)·공공 서비스 마운트 | `suit-core`, `suit-vessel-core` | `suit-economy`, `suit-storage`, `suit-research`, `suit-news-quest` |
+| **Service (6)** | `suit-vessel-core` | 공통 함선 기반: 함선 코어·함교·차원추진기(워프/잔류 파동)·방어막 브릿지·가상 격납고 포트 | `suit-core`, `suit-social`, `suit-zone` | `suit-storage` (함선 Cargo), `suit-combat` (함선 무장) |
+| **Service (7)** | `suit-mothership` | 모선 허브: 공통 함선 기반 + 의회(개인 1인 1표/직책 임명)·**모선 공공 국고(`V3`)**·조선소(신규 함선 건조)·공공 서비스 마운트 | `suit-core`, `suit-zone`, `suit-vessel-core` | `suit-economy`, `suit-storage`, `suit-research`, `suit-news-quest` |
 | **Service (8)** | `suit-research` | 모선 시즌 전역 기술 해금(Global Tech Tree), `ResearchGate` SPI, 시간+기여 진행, EULA 준수 현금 후원 가속(Pacing Cap·영구 코스메틱) | `suit-core`, `suit-mothership` | `suit-economy`, `suit-news-quest` (연구 퀘스트/해금 속보) |
-| **Service (9)** | `suit-news-quest` | 계약형 퀘스트(유저/길드/공장 선에스크로 + NPC 고정 + **3대 이벤트 캠페인 아키타입 `V3`**), 크로니클러 AI/전속 기자/플레이어 언론, 광고비 스폰서 퀘스트 | `suit-core`, `suit-economy` | `suit-mothership`, `suit-social`, `suit-storage`, `suit-research` |
-| **Service (10)** | `suit-ops` | **2트랙 사법 제재 원장(`SYSTEM_*` vs `CIVIC_*`)**, **4대 `DELIVERING` 통합 복구기**, **도메인 서킷 브레이커**, **스태프 Vanish/읽기전용 감찰**, **Prometheus 익스포터**, **3계층 거버넌스 이벤트 스케줄러** | `suit-core` | `suit-economy`, `suit-mothership`, `suit-news-quest`, `suit-storage`, `suit-zone`, `suit-research`, `suit-discord` |
+| **Service (9)** | `suit-news-quest` | 계약형 퀘스트(유저/길드/공장 선에스크로 + NPC 고정 + **3대 이벤트 캠페인 아키타입 `V3`**), 크로니클러 AI/전속 기자/플레이어 언론, 광고비 스폰서 퀘스트 | `suit-core` | `suit-mothership`, `suit-social`, `suit-storage`, `suit-research` |
+| **Service (10)** | `suit-ops` | **2트랙 사법 제재 원장(`SYSTEM_*` vs `CIVIC_*`)**, **4대 `DELIVERING` 통합 복구기**, **도메인 서킷 브레이커**, **스태프 Vanish/읽기전용 감찰**, **Prometheus 익스포터**, **3계층 거버넌스 이벤트 스케줄러** | `suit-core` | `suit-economy`, `suit-mothership`, `suit-news-quest`, `suit-storage`, `suit-zone`, `suit-research`, `suit-exosuit`, `suit-vessel-core` |
 | **Service (11)** | `suit-discord` | **무의존 Java 25 `HttpClient` Discord REST v10**(Gateway WebSocket 유예), **PostgreSQL `discord_outbox`**, **OTP 1:1 계정 연동**, **Zanzibar 역할 동기화**, **예약 이벤트/뉴스 피드**, **`MC UUID + Zookie` 이중검증 운영 봇** | `suit-core` | `suit-ops`, `suit-news-quest`, `suit-mothership`, `suit-research`, `suit-social` |
 | **Service (12)** | `suit-construction` *(Phase 4 예정)* | 오픈 건축 청사진 틱 분할 자동 시공, 제한적 구조물 텔레포트 이설(바닐라 상자 제외·DB Cargo Unbind·교전 차단) | `suit-core`, `suit-zone` | `suit-economy` (바자 즉시 자재 조달), `suit-storage` (단말기 Unbind), `suit-research` |
-| **Feature (1)** | `suit-exosuit` | 다목적 외골격 슈트 캐리어·물리 무기고 워크벤치·암호키·나노입자·4대 전개 모드·전투/유틸 가상 핫바·Permadeath | `suit-core`, `suit-combat` | `suit-storage` (슈트 내부 저장소), `suit-research`, `suit-economy` |
-| **Feature (2)** | `suit-guild-ships` | 길드 함선(마인팜)·소형 개인정·승선권/객실 임대·선체 영속/모듈 파손 결투·조선소 건조 연동 | `suit-core`, `suit-social`, `suit-vessel-core` | `suit-mothership` (조선소), `suit-storage`, `suit-research` |
-| **Feature (3)** | `suit-robotics` *(Phase 4 예정)* | 고정형 터렛·Cymaera 프로시저럴 IK 스파이더 로봇(AA/자폭/로켓추진)·가상 궤도 격납고/순차 투하·3단계 LOD | `suit-core`, `suit-combat` | **`suit-storage` (보급 스파이더)**, **`suit-exosuit` (하우스 파티 프로토콜)**, `suit-vessel-core` (궤도 투하), `suit-research` |
+| **Feature (1)** | `suit-exosuit` | 다목적 외골격 슈트 캐리어·물리 무기고 워크벤치·암호키·나노입자·4대 전개 모드·전투/유틸 가상 핫바·Permadeath | `suit-core`, `suit-social`, `suit-zone`, `suit-combat` | `suit-storage` (슈트 내부 저장소), `suit-research`, `suit-economy` |
+| **Feature (2)** | `suit-guild-ships` | 길드 함선(마인팜)·소형 개인정·승선권/객실 임대·선체 영속/모듈 파손 결투·조선소 건조 연동 | `suit-core`, `suit-social`, `suit-zone`, `suit-vessel-core` | `suit-mothership` (조선소), `suit-storage`, `suit-research` |
+| **Feature (3)** | `suit-robotics` *(Phase 4 예정)* | 고정형 터렛·Cymaera 프로시저럴 IK 스파이더 로봇(AA/자폭/로켓추진)·가상 궤도 격납고/순차 투하·3단계 LOD | `suit-core`, `suit-social`, `suit-zone`, `suit-combat` | **`suit-storage` (보급 스파이더)**, **`suit-exosuit` (하우스 파티 프로토콜)**, `suit-vessel-core` (궤도 투하), `suit-research` |
 | **Feature (4)** | `suit-industry` *(Phase 4 예정)* | 노-레드스톤 Polymer 산업 설비 블록(수경 농장·정련기·조립기·촉매 배양기) 시간차 지연 연산 | `suit-core`, `suit-zone` | `suit-guild-ships`, `suit-storage`, `suit-economy`, `suit-research` |
 | **Feature (5)** | `suit-planets` *(Phase 4 예정)* | 저/중/고위험 외부 행성 차원·환경 기믹·마도공학 촉매·보존 문화재·대격변 방어전 계승형 소프트 시즌 | `suit-core`, `suit-zone`, `suit-vessel-core` | `suit-mothership`, `suit-research`, `suit-news-quest`, `suit-construction` |
+
+> *동기화 기준*: 구현된 14개 모듈의 `depends` 및 `suit-storage`·`suit-ops`·`suit-discord`의 `suggests`는 각 `fabric.mod.json` 선언과 1:1 일치한다(`BK-007` `suit-vessel-core → suit-social`, `BK-075` `suit-ops` `suggests` `suit-vessel-core` 반영; `suit-discord ↔ suit-ops`는 `suit-discord` 측 단방향 `suggests`). 그 외 행의 `suggests`는 설계 기준선상 선택 연동 대상을 함께 표기한다.
 
 ### 3.2. 계층 간 의존성 DAG
 
@@ -109,9 +111,10 @@ flowchart TD
     Storage --> Core
     Economy --> Core
     Vessel --> Zone
+    Vessel --> Social
     Mothership --> Vessel
     Research --> Mothership
-    NewsQuest --> Economy
+    NewsQuest --> Core
     Ops --> Core
     Discord --> Core
     Construction --> Zone

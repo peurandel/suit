@@ -40,7 +40,7 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JA
 | **Language / Runtime** | Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`), Java `25`, Gradle `9.8.2` |
 | **Database** | PostgreSQL `16`, Exposed ORM `1.6.1`, Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` **14도메인 · 31 마이그레이션 + 31 롤백 SQL** + 레거시 `V8.4` 브릿지), HikariCP `6.2.1` (`:suit-core` JiJ **13개** 공유 런타임 JAR 번들 — `fabric-permissions-api` `0.7.2` 포함 & `verifyCoreJarInJar` 검증) |
 | **Server UI & Items** | `polymer-core` `0.18.7+26.3`, `sgui` `2.2.1+26.3` |
-| **Testing & Packaging** | JUnit `6.1.3` (**정적 `@Test` `351`건** / 81개 테스트 파일 · **60/60 `INV-*` VERIFIED**) · Headless Server GameTest (**정적 `@GameTest` `15`건**, **29종 Mixin** 전수 감사) · `assembleModules` & `verifyModuleJars` (**14개 독립 JAR**, 0 split packages) *(최근 기록된 전체 Gradle 실행: PR #26 기준 JUnit `335/335` · GameTest `14/14`)* |
+| **Testing & Packaging** | JUnit `6.1.3` (**15개 모듈 79개 스위트 `359/359` 통과 · `0 skipped`**, 정적 `@Test` `359`건 / 81개 파일, `359/359 ()V` · **60/60 `INV-*` VERIFIED**) · Headless Server GameTest (**`16/16` 통과**, 정적 `@GameTest` `15`건 + 바닐라 기본 `1`건, **29종 Mixin** 전수 감사) · `assembleModules` & `verifyModuleJars` (**14개 독립 JAR**, `1,280` 클래스, `39` 고유 패키지, `0` split packages) · Suit Studio Python **`13/13` 통과** |
 
 ---
 
@@ -111,7 +111,7 @@ export SUIT_TEST_DB_PASSWORD=<password>
 # 전체 단위·통합 테스트, 14개 독립 JAR 조립(build/distributions/modules/) 및 무결성 검증
 ./gradlew test build assembleModules verifyModuleJars --no-daemon
 
-# 코드 탐색 도우미 (14+1모듈 요약 — 참고: 현재 code_map.py는 suit-ops·suit-discord 미포함)
+# 코드 탐색 도우미 (14+1모듈 요약)
 python3 scripts/code_map.py summary
 
 # diff 공백 및 충돌 마커 점검
