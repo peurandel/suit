@@ -7,6 +7,7 @@ import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceKey
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.util.Prediction
 import net.minecraft.world.Container
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.animal.equine.AbstractChestedHorse
@@ -25,6 +26,7 @@ import net.minecraft.world.inventory.ContainerInput
 import net.minecraft.world.level.ClipContext
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.LevelAccessor
+import net.minecraft.world.level.ServerExplosion
 import net.minecraft.world.level.block.ChestBlock
 import net.minecraft.world.level.block.entity.Hopper
 import net.minecraft.world.level.block.state.properties.ChestType
@@ -249,6 +251,84 @@ object ZoneBoundaryGuard {
         return decision.allowed
     }
 
+    internal fun effectiveExplosionRadius(rawRadius: Float): Double =
+        rawRadius.toDouble().coerceAtLeast(1.0)
+
+    internal fun explosionMaxBlastDistanceSq(rawRadius: Float): Double {
+        val diameter = effectiveExplosionRadius(rawRadius) * 2.0
+        return diameter * diameter
+    }
+
+    internal inline fun <T> filterExplosionCandidates(
+        candidates: List<T>,
+        rawRadius: Float,
+        ignoresExplosion: (T) -> Boolean,
+        distanceSq: (T) -> Double,
+        allow: (candidate: T, radius: Double, inBlastRange: Boolean) -> Boolean
+    ): List<T> {
+        if (candidates.isEmpty()) return candidates
+        val radius = effectiveExplosionRadius(rawRadius)
+        val maxDistSq = (radius * 2.0) * (radius * 2.0)
+        val filtered = ArrayList<T>(candidates.size)
+        for (candidate in candidates) {
+            val inBlastRange = !ignoresExplosion(candidate) && distanceSq(candidate) <= maxDistSq
+            if (allow(candidate, radius, inBlastRange)) {
+                filtered.add(candidate)
+            }
+        }
+        return filtered
+    }
+
+    internal inline fun filterBlockPositions(
+        blocks: MutableList<BlockPos>,
+        crossinline allow: (BlockPos) -> Boolean
+    ) {
+        blocks.removeIf { pos -> !allow(pos) }
+    }
+
+    @JvmStatic
+    fun filterExplosionEntities(
+        explosion: ServerExplosion,
+        candidates: List<Entity>,
+        shieldedZonesHit: MutableSet<UUID>
+    ): List<Entity> {
+        if (candidates.isEmpty()) return candidates
+        val level = explosion.level()
+        val center = explosion.center()
+        val causer = explosion.indirectSourceEntity as? ServerPlayer
+        return filterExplosionCandidates(
+            candidates = candidates,
+            rawRadius = explosion.radius(),
+            ignoresExplosion = { it.ignoreExplosion(explosion) },
+            distanceSq = { it.distanceToSqr(center) },
+            allow = { entity, radius, inBlastRange ->
+                allowExplosionEntity(level, center, entity, radius, shieldedZonesHit, inBlastRange, causer)
+            }
+        )
+    }
+
+    @JvmStatic
+    fun filterExplosionBlocks(
+        explosion: ServerExplosion,
+        blocks: MutableList<BlockPos>,
+        shieldedZonesHit: MutableSet<UUID>
+    ) {
+        val level = explosion.level()
+        val center = explosion.center()
+        val radius = effectiveExplosionRadius(explosion.radius())
+        val causer = explosion.indirectSourceEntity as? ServerPlayer
+        filterBlockPositions(blocks) { pos ->
+            allowExplosionBlock(level, center, pos, radius, shieldedZonesHit, causer)
+        }
+    }
+
+    @JvmStatic
+    fun filterExplosionFire(explosion: ServerExplosion, blocks: MutableList<BlockPos>) {
+        val level = explosion.level()
+        filterBlockPositions(blocks) { pos -> allowFireAt(level, pos) }
+    }
+
+    @JvmStatic
     fun allowFireAt(level: Level, pos: BlockPos): Boolean {
         if (level.isClientSide) return true
         val dimId = level.dimension().identifier().toString()
@@ -260,6 +340,7 @@ object ZoneBoundaryGuard {
         ).allowed
     }
 
+    @JvmStatic
     fun allowFluidFlow(levelAccessor: LevelAccessor, fromPos: BlockPos, toPos: BlockPos): Boolean {
         val level = levelAccessor as? Level ?: return true
         if (level.isClientSide) return true
@@ -326,6 +407,7 @@ object ZoneBoundaryGuard {
         return true
     }
 
+    @JvmStatic
     fun allowMobGriefBlock(level: Level, pos: BlockPos): Boolean {
         if (level.isClientSide) return true
         val dimId = level.dimension().identifier().toString()
@@ -410,6 +492,7 @@ object ZoneBoundaryGuard {
         return allowHopperTransfer(level, sourcePos, hopperPos)
     }
 
+    @JvmStatic
     fun allowProjectileImpact(projectile: Projectile, hitResult: HitResult): Boolean {
         val level = projectile.level()
         if (level.isClientSide) return true
@@ -517,6 +600,26 @@ object ZoneBoundaryGuard {
             }
             else -> true
         }
+    }
+
+    /**
+     * Recovers an allowed-pickup [ThrownTrident] into the thrower's inventory (falling back to a
+     * `SERVER_ONLY` ground drop when full), marks pickup `DISALLOWED`, and discards the blocked projectile.
+     */
+    @JvmStatic
+    fun handleBlockedProjectileHit(projectile: Projectile) {
+        if (projectile is ThrownTrident && projectile.pickup == AbstractArrow.Pickup.ALLOWED) {
+            val owner = projectile.owner as? ServerPlayer
+            val stack = projectile.pickupItemStackOrigin
+            if (owner != null && owner.isAlive && !stack.isEmpty) {
+                val copy = stack.copy()
+                if (!owner.inventory.add(copy)) {
+                    owner.drop(copy, false, Prediction.SERVER_ONLY)
+                }
+                projectile.pickup = AbstractArrow.Pickup.DISALLOWED
+            }
+        }
+        projectile.discard()
     }
 
     fun allowEnderPearlTeleport(

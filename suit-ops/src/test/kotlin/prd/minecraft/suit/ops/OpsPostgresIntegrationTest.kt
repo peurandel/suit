@@ -185,6 +185,9 @@ class OpsPostgresIntegrationTest {
             val text = exporter.renderMetricsText()
             assertTrue(text.contains("""suit_circuit_breaker_tripped{gate="BAZAAR_TRADING"} 1"""))
             assertTrue(text.contains("""suit_circuit_breaker_tripped{gate="ARMORY_COMMIT"} 0"""))
+            assertTrue(text.contains("suit_db_slow_queries_total "))
+            assertTrue(text.contains("suit_db_deadlocks_total "))
+            assertTrue(text.contains("suit_db_timeouts_total "))
 
             // Verify loopback HTTP server binds cleanly on kernel-assigned ephemeral port
             val bound = exporter.startOnLoopbackPort(0)
@@ -313,7 +316,7 @@ class OpsPostgresIntegrationTest {
                 val faucetCancel = fullScheduler.cancelEvent(admin, faucetEv.data!!.eventId, "called off")
                 assertTrue(faucetCancel.success, faucetCancel.message)
                 assertEquals(0L, faucetCancel.data)
-                val (faucetStatus, faucetRefunded) = readEventState(handle, faucetEv.data!!.eventId)
+                val (faucetStatus, faucetRefunded) = readEventState(handle, faucetEv.data.eventId)
                 assertEquals("CANCELLED", faucetStatus)
                 assertEquals(0L, faucetRefunded)
 
@@ -341,7 +344,7 @@ class OpsPostgresIntegrationTest {
                     }.awaitAll().sum()
                 }
                 assertEquals(1, concludedTotal)
-                val (stDone, refDone) = readEventState(handle, councilEv.data!!.eventId)
+                val (stDone, refDone) = readEventState(handle, councilEv.data.eventId)
                 assertEquals("CONCLUDED", stDone)
                 assertEquals(1_000L, refDone)
                 assertEquals(2_000L, treasuryBal.get())
@@ -433,6 +436,111 @@ class OpsPostgresIntegrationTest {
                     }
                 }
                 assertEquals(dbTripped, cb.isTripped(OpsCircuitBreakerGate.GATE_VESSEL_WARP))
+            }
+        }
+    }
+
+    @Test
+    fun `A-01 A-10 OpsCircuitBreakerRegistry reconciles dirty state after failure and EVENT_SCHEDULER blocks activation only`() {
+        runBlocking {
+            SuitAuthzEngine.registerCoreNamespaces()
+            OpsModule.registerZanzibarNamespaces()
+            openOpsDb("suit_ops_dirty_evt").use { handle ->
+                val admin = UUID.randomUUID()
+                val keyFig = UUID.randomUUID()
+                handle.dbQuery {
+                    val jdbc = jdbcConnection()
+                    SuitEconomyApi.ensureUserRow(jdbc, keyFig)
+                    SuitEconomyApi.creditLocked(jdbc, keyFig, 1_000L)
+                    SuitAuthzEngine.writeTuplesInTx(
+                        this,
+                        listOf(
+                            TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(admin)),
+                            TupleMutation.Upsert(AuthzObject("server", "global"), "key_figure", AuthzSubject.user(keyFig))
+                        ),
+                        null,
+                        "dirty reconcile setup"
+                    )
+                }
+                SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+                val cb = OpsCircuitBreakerRegistry()
+                cb.preloadFromDatabase(handle)
+                assertFalse(cb.isDirty())
+                assertFalse(cb.reconcileIfDirty(handle))
+
+                // Simulate committed DB update whose post-commit refresh failed
+                handle.dbQuery {
+                    jdbcConnection().prepareStatement(
+                        """
+                        INSERT INTO ops_circuit_breakers (gate_key, is_tripped, reason, updated_by, updated_at)
+                        VALUES (?, TRUE, 'transient refresh fail', NULL, NOW())
+                        ON CONFLICT (gate_key) DO UPDATE SET is_tripped = TRUE, reason = EXCLUDED.reason, updated_at = NOW()
+                        """.trimIndent()
+                    ).use { st ->
+                        st.setString(1, OpsCircuitBreakerGate.GATE_EVENT_SCHEDULER)
+                        st.executeUpdate()
+                    }
+                }
+                cb.markDirty()
+                assertTrue(cb.isDirty())
+
+                // Failed reconcile keeps dirty bit set
+                val closedHandle = openOpsDb("suit_ops_closed")
+                closedHandle.close()
+                assertFalse(cb.reconcileIfDirty(closedHandle))
+                assertTrue(cb.isDirty())
+                assertFalse(cb.isTripped(OpsCircuitBreakerGate.GATE_EVENT_SCHEDULER))
+
+                // Subsequent reconcile against live DB heals state and clears dirty bit
+                assertTrue(cb.reconcileIfDirty(handle))
+                assertFalse(cb.isDirty())
+                assertTrue(cb.isTripped(OpsCircuitBreakerGate.GATE_EVENT_SCHEDULER))
+
+                // Close gate to schedule events, activate one, then re-trip gate
+                assertTrue(cb.setGate(handle, admin, OpsCircuitBreakerGate.GATE_EVENT_SCHEDULER, false, "").success)
+                val noopCampaignPort = object : EventQuestCampaignPort {
+                    override suspend fun activateEventCampaigns(eventId: UUID): Int = 0
+                    override suspend fun settleEventCampaigns(eventId: UUID): CampaignSettlementSummary =
+                        CampaignSettlementSummary(eventId, 0, 0L, 0L, 0L)
+                }
+                val scheduler = OpsEventSchedulerService(handle, campaignPort = noopCampaignPort, circuitBreakers = cb)
+                val now = Instant.now()
+
+                val activeEv = scheduler.scheduleEvent(
+                    keyFig, EventHostTier.KEY_FIGURE, "Running Event", "desc",
+                    escrowedCoins = 400L, startsAt = now.minusSeconds(120), endsAt = now.plusSeconds(60)
+                ).data!!
+                assertEquals(1 to 0, scheduler.advanceLifecycle(now))
+                assertEquals("ACTIVE" to 0L, readEventState(handle, activeEv.eventId))
+
+                val pendingEv = scheduler.scheduleEvent(
+                    keyFig, EventHostTier.KEY_FIGURE, "Pending Event", "desc",
+                    escrowedCoins = 300L, startsAt = now.plusSeconds(10), endsAt = now.plusSeconds(300)
+                ).data!!
+                val cancelableEv = scheduler.scheduleEvent(
+                    keyFig, EventHostTier.KEY_FIGURE, "Cancelable Event", "desc",
+                    escrowedCoins = 300L, startsAt = now.plusSeconds(10), endsAt = now.plusSeconds(300)
+                ).data!!
+
+                // Trip EVENT_SCHEDULER: blocks new activations, while ending ACTIVE settles & cancel refunds safely
+                assertTrue(cb.setGate(handle, admin, OpsCircuitBreakerGate.GATE_EVENT_SCHEDULER, true, "maintenance").success)
+                val (activatedWhileTripped, concludedWhileTripped) = scheduler.advanceLifecycle(now.plusSeconds(120))
+                assertEquals(0, activatedWhileTripped)
+                assertEquals(1, concludedWhileTripped)
+                assertEquals("CONCLUDED" to 400L, readEventState(handle, activeEv.eventId))
+                assertEquals("SCHEDULED" to 0L, readEventState(handle, pendingEv.eventId))
+
+                val cancelRes = scheduler.cancelEvent(keyFig, cancelableEv.eventId, "refund while tripped")
+                assertTrue(cancelRes.success, cancelRes.message)
+                assertEquals(300L, cancelRes.data)
+                assertEquals("CANCELLED" to 300L, readEventState(handle, cancelableEv.eventId))
+
+                // Untripping resumes activation for pendingEv
+                assertTrue(cb.setGate(handle, admin, OpsCircuitBreakerGate.GATE_EVENT_SCHEDULER, false, "").success)
+                val (activatedAfterUntrip, _) = scheduler.advanceLifecycle(now.plusSeconds(120))
+                assertEquals(1, activatedAfterUntrip)
+                assertEquals("ACTIVE" to 0L, readEventState(handle, pendingEv.eventId))
             }
         }
     }

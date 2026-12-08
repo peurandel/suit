@@ -14,11 +14,15 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
@@ -333,6 +337,67 @@ class SuitArmoryPostgresConcurrencyIntegrationTest {
             }
         }
         assertEquals(15_000L, finalBalance, "Balance must be debited exactly once (5,000 coins)")
+    }
+
+    @Test
+    fun `A-10 ARMORY_COMMIT circuit breaker blocks purchaseCore, reserveArmoryDelivery, and reserveSuitDelivery while failing open`() {
+        runBlocking {
+            val db = handle!!
+            val users = UserRepository(db)
+            val armory = SuitArmoryService(db)
+            val suits = SuitService(db)
+            val owner = UUID.randomUUID()
+            users.upsertOnJoin(owner, "GateCheckPilot")
+            setBalance(db, owner, 20_000L)
+
+            val suit = suits.mintSuit(owner)
+            val partA = requireNotNull(SuitPartRegistry.findPart(SuitPartCatalog.CORE_STANDARD_MK1_ID))
+            val delivery = armory.createRollbackEscrowDelivery(
+                ownerUuid = owner,
+                payload = ArmoryDeliveryPayload(listOf(ArmoryDeliveryItemEntry.PhysicalPart(partA, 1))),
+                packageType = ArmoryDeliveryPackageType.ROLLBACK_ESCROW
+            )
+
+            val trippedGate = object : OpsCircuitBreakerGate {
+                override fun isTripped(gateKey: String): Boolean = gateKey == OpsCircuitBreakerGate.GATE_ARMORY_COMMIT
+                override fun reasonOf(gateKey: String): String? =
+                    if (gateKey == OpsCircuitBreakerGate.GATE_ARMORY_COMMIT) "maintenance" else null
+            }
+            SuitCoreRuntime.capabilities.registerCapability<OpsCircuitBreakerGate>(trippedGate)
+            try {
+                val ex = assertThrows(IllegalStateException::class.java) {
+                    runBlocking { armory.purchaseCore(owner, SuitPartCatalog.CORE_STANDARD_MK1_ID) }
+                }
+                assertTrue(ex.message?.contains("maintenance") == true)
+                assertThrows(IllegalStateException::class.java) {
+                    runBlocking { armory.purchaseCoreAndReserve(owner, SuitPartCatalog.CORE_STANDARD_MK1_ID) }
+                }
+                assertThrows(IllegalStateException::class.java) {
+                    runBlocking { armory.reserveArmoryDelivery(owner, delivery.deliveryId) }
+                }
+                assertThrows(IllegalStateException::class.java) {
+                    runBlocking { suits.reserveSuitDelivery(owner, suit.suitUuid) }
+                }
+
+                val balanceAfter = db.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT balance FROM users WHERE uuid = ?").use { stmt ->
+                        stmt.setObject(1, owner)
+                        stmt.executeQuery().use { rs -> rs.next(); rs.getLong("balance") }
+                    }
+                }
+                assertEquals(20_000L, balanceAfter)
+                assertEquals(SuitDeliveryStatus.AVAILABLE, suits.getSuit(suit.suitUuid)?.deliveryStatus)
+                assertEquals(SuitDeliveryStatus.AVAILABLE, armory.getArmoryDelivery(delivery.deliveryId)?.deliveryStatus)
+            } finally {
+                SuitCoreRuntime.capabilities.unregister(OpsCircuitBreakerGate::class.java, trippedGate)
+            }
+
+            // INV-MOD-001: fail-open when no OpsCircuitBreakerGate capability is registered
+            assertNotNull(armory.purchaseCore(owner, SuitPartCatalog.CORE_STANDARD_MK1_ID))
+            assertNotNull(armory.purchaseCoreAndReserve(owner, SuitPartCatalog.CORE_STANDARD_MK1_ID))
+            assertNotNull(armory.reserveArmoryDelivery(owner, delivery.deliveryId))
+            assertNotNull(suits.reserveSuitDelivery(owner, suit.suitUuid))
+        }
     }
 
     private suspend fun setBalance(db: DatabaseHandle, userUuid: UUID, amount: Long) {

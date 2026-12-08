@@ -65,7 +65,14 @@ class EconomyModuleBootstrap : SuitModuleBootstrap {
                 staleThresholdMinutes: Long
             ): List<StaleDeliveryEntry> = BazaarService(handle)
                 .findStaleDeliveries(staleThresholdMinutes)
-                .map { StaleDeliveryEntry(domainName, EconomyModule.formatStaleSummary(it)) }
+                .map {
+                    StaleDeliveryEntry(
+                        domain = domainName,
+                        summary = EconomyModule.formatStaleSummary(it),
+                        recordKey = it.id.toString(),
+                        reservedAt = it.reservedAt
+                    )
+                }
         })
 
         context.capabilities.registerCapability<StaleDeliveryAdminPort>(object : StaleDeliveryAdminPort {

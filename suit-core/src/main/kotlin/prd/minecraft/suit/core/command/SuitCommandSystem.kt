@@ -3,7 +3,6 @@ package prd.minecraft.suit.core.command
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.builder.LiteralArgumentBuilder
-import com.mojang.brigadier.tree.CommandNode
 import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
 import me.lucko.fabric.api.permissions.v0.Permissions as FabricPermissions
@@ -589,25 +588,6 @@ object SuitCommandRegistry {
         HelpTier.DEV -> SuitCommandAuthz.canUseDev(source, prodMode, devEnvValue)
     }
 
-    /**
-     * Removes an existing vanilla root literal (e.g., `HelpCommand`'s `help -> <command:greedyString>`)
-     * so Suit's `/help [topic]` is not shadowed by Brigadier's argument insertion order (`30-C2`).
-     */
-    private fun removeRootLiteral(dispatcher: CommandDispatcher<CommandSourceStack>, name: String) {
-        runCatching {
-            val root = dispatcher.root
-            for (fieldName in arrayOf("children", "literals", "arguments")) {
-                val field = CommandNode::class.java.getDeclaredField(fieldName)
-                field.isAccessible = true
-                @Suppress("UNCHECKED_CAST")
-                val map = field.get(root) as? MutableMap<String, *>
-                map?.remove(name)
-            }
-        }.onFailure { ex ->
-            SuitCoreRuntime.logger.warn("Could not remove existing root literal /{}: {}", name, ex.message)
-        }
-    }
-
     private fun LiteralArgumentBuilder<CommandSourceStack>.attachBranchesSafely(
         rootName: String,
         factories: List<() -> LiteralArgumentBuilder<CommandSourceStack>>
@@ -678,8 +658,7 @@ object SuitCommandRegistry {
             )
         }
 
-        // 3. /help [topic] — replace vanilla HelpCommand so clickable topic cards route cleanly
-        removeRootLiteral(dispatcher, "help")
+        // 3. /help [topic] — vanilla HelpCommand is suppressed by HelpCommandMixin (M-04) so clickable topic cards route cleanly
         dispatcher.register(
             Commands.literal("help")
                 .executes { ctx -> showHelpOverview(ctx.source, prodMode, devEnvValue) }

@@ -17,6 +17,7 @@ import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
 import java.sql.Timestamp
 import java.time.Clock
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -48,7 +49,9 @@ fun staleCutoffTimestamp(
  */
 data class StaleDeliveryEntry(
     val domain: String,
-    val summary: String
+    val summary: String,
+    val recordKey: String? = null,
+    val reservedAt: Instant? = null
 )
 
 /**

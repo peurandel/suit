@@ -1,22 +1,33 @@
 package prd.minecraft.suit.gametest
 
+import com.mojang.authlib.GameProfile
+import io.netty.channel.embedded.EmbeddedChannel
 import net.fabricmc.fabric.api.gametest.v1.GameTest
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.component.DataComponents
 import net.minecraft.gametest.framework.GameTestHelper
+import net.minecraft.network.Connection
 import net.minecraft.network.chat.Component
+import net.minecraft.network.protocol.PacketFlow
+import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.server.network.CommonListenerCookie
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResult
+import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.EntityTypes
+import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.item.ItemEntity
+import net.minecraft.world.entity.player.Player
 import net.minecraft.world.entity.vehicle.minecart.MinecartHopper
+import net.minecraft.world.inventory.ArmorSlot
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.BundleContents
 import net.minecraft.world.item.component.ItemContainerContents
+import net.minecraft.world.level.GameType
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.DispenserBlock
@@ -25,12 +36,14 @@ import net.minecraft.world.level.block.entity.DispenserBlockEntity
 import net.minecraft.world.level.block.entity.DropperBlockEntity
 import net.minecraft.world.level.block.entity.HopperBlockEntity
 import net.minecraft.world.level.block.piston.PistonBaseBlock
+import net.minecraft.world.level.material.Fluids
 import net.minecraft.world.phys.BlockHitResult
 import net.minecraft.world.phys.Vec3
 import net.fabricmc.fabric.api.event.player.UseBlockCallback
 import org.spongepowered.asm.mixin.MixinEnvironment
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.exosuit.CipherKeyItem
 import prd.minecraft.suit.exosuit.ExosuitCarrierItem
 import prd.minecraft.suit.exosuit.SuitBlueprint
 import prd.minecraft.suit.exosuit.SuitCarrierCodec
@@ -50,14 +63,15 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Headless Minecraft 26.3 Server GameTest & 29-Mixin regression suite (`ADR-020` M2, `AUD-45`, `AUD-46`).
+ * Headless Minecraft 26.3 Server GameTest & 29-Mixin regression suite (`ADR-020` M2, `AUD-45`, `AUD-46`, `M-10`).
  *
  * Runs without a client or external server via `./gradlew :suit-integration-tests:runGameTest`:
  * - Audits all 29 Mixins (`suit-core` 1 + `suit-zone` 20 + `suit-combat` 2 + `suit-storage` 1 + `suit-exosuit` 5) via [MixinEnvironment.audit]
  *   and verifies all 14 standalone Fabric JAR modules are loaded in topological order.
- * - Exercises live 20 TPS server tick + world Mixin behavior across pistons, explosions, fluids,
- *   hoppers, minecart hoppers, droppers, fire, lava, dispensers, falling blocks, UseBlock OFF_HAND,
- *   CoreCombatTagMixin, CombatBallisticIframeMixin, and exosuit carrier items.
+ * - Exercises live 20 TPS server tick + world Mixin behavior across `HelpCommandMixin`, pistons, explosions,
+ *   Wither grief, fluids, hoppers, minecart hoppers, droppers, fire, lava, dispensers, falling blocks,
+ *   UseBlock OFF_HAND, Fabric `ServerLivingEntityEvents` combat tagging, `CombatBallisticIframeMixin`,
+ *   and exosuit armor-slot/equippable/mitigation Mixins.
  */
 class SuitMixinRegressionGameTest {
 
@@ -338,10 +352,10 @@ class SuitMixinRegressionGameTest {
         val targetMob = helper.spawn(EntityTypes.ZOMBIE, BlockPos(2, 2, 2))
         CombatTagTracker.clearPlayer(player.uuid)
         val level = helper.level
-        // AUD-46: Exercise live CoreCombatTagMixin via real LivingEntity.hurtServer
+        // AUD-46 / M-09: Exercise live combat tagging via Fabric ServerLivingEntityEvents.AFTER_DAMAGE on hurtServer
         val hurtLanded = targetMob.hurtServer(level, level.damageSources().playerAttack(player), 2.0f)
         if (!hurtLanded || CombatTagTracker.lastCombatActivityMsOrNull(player.uuid) == null) {
-            helper.fail(Component.literal("CoreCombatTagMixin failed to record combat activity on live hurtServer (hurt=$hurtLanded)"))
+            helper.fail(Component.literal("CombatTagTracker failed to record combat activity on live hurtServer (hurt=$hurtLanded)"))
         }
         val nowMs = CombatTagTracker.monotonicMillis()
         CombatTagTracker.recordPvpCombatActivity(player.uuid, nowMs)
@@ -726,7 +740,257 @@ class SuitMixinRegressionGameTest {
         helper.succeed()
     }
 
+    @GameTest(maxTicks = 20)
+    fun helpCommandMixinSuppressesVanillaHelp(helper: GameTestHelper) {
+        val helpNode = helper.level.server.commands.dispatcher.root.getChild("help")
+            ?: return helper.fail(Component.literal("M-04 failed: expected Suit root command /help to be registered"))
+        if (helpNode.getChild("command") != null) {
+            helper.fail(Component.literal("M-04 HelpCommandMixin failed: vanilla /help <command> greedy-string node still present"))
+        }
+        helper.succeed()
+    }
+
+    @GameTest(maxTicks = 20)
+    fun coreCombatTagViaFabricEventsTagsKillerNotDeadVictim(helper: GameTestHelper) {
+        val zoneId = registerProtectedBox(
+            helper = helper,
+            relMin = BlockPos(0, 1, 0),
+            relMax = BlockPos(4, 4, 4),
+            flags = mapOf(
+                ZoneFlag.PVP_DAMAGE to FlagValue.ALLOW,
+                ZoneFlag.PVE_DAMAGE to FlagValue.ALLOW
+            )
+        )
+        val level = helper.level
+        val attacker = mockConnectedServerPlayer(helper)
+        val attackerAbs = helper.absolutePos(BlockPos(1, 2, 2))
+        attacker.setPos(attackerAbs.x + 0.5, attackerAbs.y.toDouble(), attackerAbs.z + 0.5)
+        val victim = mockSurvivalServerPlayer(helper, BlockPos(2, 2, 2))
+        try {
+            CombatTagTracker.clearPlayer(attacker.uuid)
+            CombatTagTracker.clearPlayer(victim.uuid)
+
+            // 1. Non-fatal hit via ServerLivingEntityEvents.AFTER_DAMAGE tags both attacker and victim (combat + PvP).
+            val nonFatal = victim.hurtServer(level, level.damageSources().playerAttack(attacker), 2.0f)
+            if (!nonFatal || victim.isDeadOrDying) {
+                helper.fail(Component.literal("M-09 setup failed: expected non-fatal PvP hit (hit=$nonFatal, dead=${victim.isDeadOrDying})"))
+            }
+            if (CombatTagTracker.lastCombatActivityMsOrNull(attacker.uuid) == null ||
+                !CombatTagTracker.isPvpCombatTagged(attacker.uuid) ||
+                CombatTagTracker.lastCombatActivityMsOrNull(victim.uuid) == null ||
+                !CombatTagTracker.isPvpCombatTagged(victim.uuid)
+            ) {
+                helper.fail(Component.literal("M-09 AFTER_DAMAGE failed to tag both attacker and victim on non-fatal PvP hit"))
+            }
+
+            // 2. Fatal killing blow skips AFTER_DAMAGE (isDeadOrDying=true); AFTER_DEATH tags killer ONLY, never re-tagging dead victim.
+            CombatTagTracker.clearPlayer(attacker.uuid)
+            CombatTagTracker.clearPlayer(victim.uuid)
+            victim.damageCooldownTime = 0
+            val fatal = victim.hurtServer(level, level.damageSources().playerAttack(attacker), 100.0f)
+            if (!fatal || !victim.isDeadOrDying) {
+                helper.fail(Component.literal("M-09 setup failed: expected fatal PvP hit (hit=$fatal, dead=${victim.isDeadOrDying})"))
+            }
+            if (CombatTagTracker.lastCombatActivityMsOrNull(attacker.uuid) == null ||
+                !CombatTagTracker.isPvpCombatTagged(attacker.uuid)
+            ) {
+                helper.fail(Component.literal("M-09 AFTER_DEATH failed to tag killer on fatal PvP blow"))
+            }
+            if (CombatTagTracker.lastCombatActivityMsOrNull(victim.uuid) != null ||
+                CombatTagTracker.isPvpCombatTagged(victim.uuid)
+            ) {
+                helper.fail(Component.literal("M-09 regression: dead victim was re-tagged on killing blow"))
+            }
+            helper.succeed()
+        } finally {
+            CombatTagTracker.clearPlayer(attacker.uuid)
+            CombatTagTracker.clearPlayer(victim.uuid)
+            level.server.playerList.remove(victim)
+            level.server.playerList.remove(attacker)
+            unregisterZone(zoneId)
+        }
+    }
+
+    @GameTest(maxTicks = 60)
+    fun zoneExplosionEntityAndWitherWrapOperationBlocked(helper: GameTestHelper) {
+        val zoneId = registerProtectedBox(
+            helper = helper,
+            relMin = BlockPos(0, 0, 0),
+            relMax = BlockPos(4, 4, 4),
+            flags = mapOf(
+                ZoneFlag.EXPLOSION_BLOCK_DAMAGE to FlagValue.DENY,
+                ZoneFlag.EXPLOSION_ENTITY_DAMAGE to FlagValue.DENY,
+                ZoneFlag.BLOCK_BREAK to FlagValue.DENY,
+                ZoneFlag.BLOCK_PLACE to FlagValue.DENY,
+                ZoneFlag.FIRE_SPREAD to FlagValue.DENY
+            )
+        )
+        val level = helper.level
+        var pigDiscarded = false
+        val pig = helper.spawn(EntityTypes.PIG, BlockPos(2, 2, 2))
+        var scheduledAsync = false
+        try {
+            // 1. ZoneExplosionMixin (@ModifyExpressionValue on hurtEntities): entity inside protected zone takes zero damage.
+            val maxHp = pig.maxHealth
+            val blastAbs = helper.absolutePos(BlockPos(2, 2, 2))
+            level.explode(
+                null,
+                blastAbs.x + 0.5,
+                blastAbs.y + 0.5,
+                blastAbs.z + 0.5,
+                4.0f,
+                Level.ExplosionInteraction.TNT
+            )
+            if (!pig.isAlive || pig.health < maxHp) {
+                helper.fail(Component.literal("M-02 ZoneExplosionMixin failed: protected pig hurt by explosion (hp=${pig.health}/$maxHp)"))
+            }
+            pig.discard()
+            pigDiscarded = true
+
+            // 2. ZoneLavaMixin (@WrapWithCondition on randomTick): repeated random ticks never place FIRE inside protected zone.
+            helper.setBlock(BlockPos(1, 2, 2), Blocks.LAVA)
+            helper.setBlock(BlockPos(1, 3, 2), Blocks.OAK_PLANKS)
+            helper.setBlock(BlockPos(1, 2, 3), Blocks.OAK_PLANKS)
+            val lavaAbs = helper.absolutePos(BlockPos(1, 2, 2))
+            val lavaState = Fluids.LAVA.defaultFluidState()
+            repeat(20) {
+                lavaState.randomTick(level, lavaAbs, level.random)
+            }
+            for (x in 0..4) {
+                for (y in 1..4) {
+                    for (z in 0..4) {
+                        if (level.getBlockState(helper.absolutePos(BlockPos(x, y, z))).`is`(Blocks.FIRE)) {
+                            helper.fail(Component.literal("M-02 ZoneLavaMixin failed: lava randomTick placed fire inside protected zone at ($x,$y,$z)"))
+                        }
+                    }
+                }
+            }
+            helper.setBlock(BlockPos(1, 2, 2), Blocks.AIR)
+            helper.setBlock(BlockPos(1, 3, 2), Blocks.AIR)
+            helper.setBlock(BlockPos(1, 2, 3), Blocks.AIR)
+
+            // 3. ZoneWitherGriefMixin (@WrapOperation on customServerAiStep destroyBlock): injured Wither cannot break adjacent walls.
+            val wallPositions = listOf(
+                BlockPos(1, 2, 2),
+                BlockPos(3, 2, 2),
+                BlockPos(2, 2, 1),
+                BlockPos(2, 2, 3)
+            )
+            for (wp in wallPositions) {
+                helper.setBlock(wp, Blocks.STONE)
+            }
+            val wither = helper.spawn(EntityTypes.WITHER, BlockPos(2, 1, 2))
+            val centerAbs = helper.absolutePos(BlockPos(2, 1, 2))
+            wither.invulnerableTicks = 0
+            wither.isSilent = true
+            wither.isNoGravity = true
+            wither.setPos(centerAbs.x + 0.5, centerAbs.y.toDouble(), centerAbs.z + 0.5)
+            wither.setDeltaMovement(Vec3.ZERO)
+            // Taking damage sets WitherBoss.destroyBlocksTick = 20; customServerAiStep tries destroyBlock when it hits 0.
+            wither.hurtServer(level, level.damageSources().generic(), 2.0f)
+
+            helper.runAfterDelay(19L) {
+                if (wither.isAlive) {
+                    wither.setPos(centerAbs.x + 0.5, centerAbs.y.toDouble(), centerAbs.z + 0.5)
+                    wither.setDeltaMovement(Vec3.ZERO)
+                }
+            }
+            helper.runAfterDelay(24L) {
+                try {
+                    for (wp in wallPositions) {
+                        helper.assertBlockPresent(Blocks.STONE, wp)
+                    }
+                    helper.succeed()
+                } finally {
+                    wither.discard()
+                    unregisterZone(zoneId)
+                }
+            }
+            scheduledAsync = true
+        } finally {
+            if (!pigDiscarded) pig.discard()
+            if (!scheduledAsync) unregisterZone(zoneId)
+        }
+    }
+
+    @GameTest(maxTicks = 20)
+    fun exosuitEquippableSwapAndDamageMitigationSmoke(helper: GameTestHelper) {
+        val zoneId = registerProtectedBox(
+            helper = helper,
+            relMin = BlockPos(0, 1, 0),
+            relMax = BlockPos(4, 4, 4),
+            flags = mapOf(
+                ZoneFlag.EXPLOSION_ENTITY_DAMAGE to FlagValue.ALLOW,
+                ZoneFlag.PVE_DAMAGE to FlagValue.ALLOW
+            )
+        )
+        val level = helper.level
+        val player = mockSurvivalServerPlayer(helper, BlockPos(2, 2, 2))
+        try {
+            val suitUuid = UUID.randomUUID()
+            val keyUuid = UUID.randomUUID()
+            val encryptedCarrier = ExosuitCarrierItem.createCarrierStack(
+                suitUuid = suitUuid,
+                blueprint = SuitBlueprint.STANDARD_MK1,
+                cipher = SuitCipherSlot(encryptionUuid = keyUuid, encryptionStrength = 100)
+            )
+            val chestSlot = player.inventoryMenu.slots
+                .filterIsInstance<ArmorSlot>()
+                .firstOrNull { it.mayPlace(ItemStack(Items.IRON_CHESTPLATE)) }
+                ?: return helper.fail(Component.literal("Expected chest ArmorSlot in player.inventoryMenu"))
+
+            // 1. ArmorSlotCipherMixin blocks unauthorized encrypted carrier placement.
+            if (chestSlot.mayPlace(encryptedCarrier)) {
+                helper.fail(Component.literal("M-10 ArmorSlotCipherMixin failed: unauthorized player allowed to place encrypted carrier"))
+            }
+
+            // 2. EquippableSwapMixin blocks unauthorized right-click equipment swap.
+            val equippable = encryptedCarrier.get(DataComponents.EQUIPPABLE)
+                ?: return helper.fail(Component.literal("Expected DataComponents.EQUIPPABLE on ExosuitCarrierItem"))
+            val swapResult = equippable.swapWithEquipmentSlot(encryptedCarrier.copy(), player)
+            if (swapResult != InteractionResult.FAIL || !player.getItemBySlot(EquipmentSlot.CHEST).isEmpty) {
+                helper.fail(Component.literal("M-10 EquippableSwapMixin failed: expected FAIL and empty chest, got $swapResult"))
+            }
+
+            // 3. Holding the matching physical cipher key permits placement.
+            player.inventory.add(CipherKeyItem.createKeyStack(keyUuid))
+            if (!chestSlot.mayPlace(encryptedCarrier)) {
+                helper.fail(Component.literal("M-10 ArmorSlotCipherMixin failed: player holding matching cipher key was rejected"))
+            }
+
+            // 4. ExosuitDamageMitigationMixin live hurtServer smoke on a survival ServerPlayer wearing the carrier.
+            player.setItemSlot(EquipmentSlot.CHEST, encryptedCarrier)
+            val hurtLanded = player.hurtServer(level, level.damageSources().explosion(null, null), 2.0f)
+            if (!hurtLanded || !player.isAlive) {
+                helper.fail(Component.literal("M-10 ExosuitDamageMitigationMixin smoke failed (hurt=$hurtLanded, alive=${player.isAlive})"))
+            }
+            helper.succeed()
+        } finally {
+            CombatTagTracker.clearPlayer(player.uuid)
+            level.server.playerList.remove(player)
+            unregisterZone(zoneId)
+        }
+    }
+
     @Suppress("DEPRECATION") // MC 26.3 makeMockServerPlayer(GameType) leaves connection=null; makeMockServerPlayerInLevel attaches mock ServerGamePacketListenerImpl.
     private fun mockConnectedServerPlayer(helper: GameTestHelper): ServerPlayer =
         helper.makeMockServerPlayerInLevel()
+
+    private fun mockSurvivalServerPlayer(helper: GameTestHelper, relPos: BlockPos): ServerPlayer {
+        val level = helper.level
+        val cookie = CommonListenerCookie.createInitial(GameProfile(UUID.randomUUID(), "gt-survival"), false)
+        val player = object : ServerPlayer(level.server, level, cookie.gameProfile(), cookie.clientInformation()) {
+            override fun gameMode(): GameType = GameType.SURVIVAL
+            override fun canHarmPlayer(other: Player): Boolean = true
+            override fun isInvulnerableTo(level: ServerLevel, source: DamageSource): Boolean = false
+        }
+        val connection = Connection(PacketFlow.SERVERBOUND)
+        EmbeddedChannel(connection)
+        level.server.playerList.placeNewPlayer(connection, player, cookie)
+        player.setGameMode(GameType.SURVIVAL)
+        player.abilities.invulnerable = false
+        val absPos = helper.absolutePos(relPos)
+        player.setPos(absPos.x + 0.5, absPos.y.toDouble(), absPos.z + 0.5)
+        return player
+    }
 }

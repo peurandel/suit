@@ -7,12 +7,14 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.network.chat.Component
 import net.minecraft.network.protocol.game.ClientboundPlayerRotationPacket
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket
 import net.minecraft.resources.Identifier
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.tags.BlockTags
 import net.minecraft.tags.FluidTags
+import net.minecraft.world.InteractionHand
 import net.minecraft.world.entity.LivingEntity
 import net.minecraft.world.entity.OwnableEntity
 import net.minecraft.world.entity.Pose
@@ -158,6 +160,48 @@ object CombatWorldRuntime {
     }
 
     // ---- Packet Input Handlers (called from CombatWeaponInputMixin on server thread) ----
+
+    @JvmStatic
+    fun handlePlayerActionPacket(player: ServerPlayer, action: ServerboundPlayerActionPacket.Action): Boolean {
+        if (!isHoldingSfWeapon(player)) return false
+        return when (action) {
+            ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND -> {
+                // Shift+F is reserved for Exosuit Combat Mode toggle
+                if (!player.isShiftKeyDown && onReloadKey(player)) {
+                    player.inventoryMenu.sendAllDataToRemote()
+                    true
+                } else {
+                    false
+                }
+            }
+            ServerboundPlayerActionPacket.Action.DROP_ITEM -> {
+                val handled = if (player.isShiftKeyDown) onCycleAmmoKey(player) else onCycleFireModeKey(player)
+                if (handled) {
+                    player.inventoryMenu.sendAllDataToRemote()
+                    true
+                } else {
+                    false
+                }
+            }
+            ServerboundPlayerActionPacket.Action.DROP_ALL_ITEMS -> {
+                // Prevent accidental hotbar gun drop; real dropping uses inventory window drag/drop
+                player.inventoryMenu.sendAllDataToRemote()
+                true
+            }
+            ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK -> onLeftClickAds(player)
+            else -> false
+        }
+    }
+
+    @JvmStatic
+    fun handleLeftClickPacket(player: ServerPlayer): Boolean =
+        isHoldingSfWeapon(player) && onLeftClickAds(player)
+
+    @JvmStatic
+    fun handleUseItemPacket(player: ServerPlayer, hand: InteractionHand): Boolean {
+        if (!isHoldingSfWeapon(player)) return false
+        return hand != InteractionHand.MAIN_HAND || onRightClickHold(player)
+    }
 
     @JvmStatic
     fun isHoldingSfWeapon(player: ServerPlayer): Boolean {

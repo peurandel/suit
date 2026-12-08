@@ -175,17 +175,20 @@ object LegacyFlywayMigrationBridge {
 }
 
 /**
- * Owns a PostgreSQL HikariCP pool, per-module Flyway migration lifecycle (`ADR-017`), and Exposed Database handle.
+ * Owns PostgreSQL HikariCP write & same-primary read bulkhead pools, per-module Flyway migration lifecycle (`ADR-017`, `A-04`),
+ * and Exposed Database handle.
  */
 class DatabaseHandle private constructor(
     private val dataSource: HikariDataSource,
+    private val readDataSource: HikariDataSource,
     val database: Database,
-    val schema: String?
+    val schema: String?,
+    private val slowQueryThresholdMs: Long
 ) : Closeable {
     private val open = AtomicBoolean(true)
 
     val isOpen: Boolean
-        get() = open.get() && !dataSource.isClosed
+        get() = open.get() && !dataSource.isClosed && !readDataSource.isClosed
 
     /**
      * Executes a database transaction on Dispatchers.IO (INV-THR-001).
@@ -194,29 +197,34 @@ class DatabaseHandle private constructor(
         ServerSessionGuard.checkNotOnBoundServerThread("DatabaseHandle.dbQuery")
         return withContext(Dispatchers.IO) {
             check(isOpen) { "DatabaseHandle is closed" }
-            transaction(database) {
-                block()
+            observeQuery("dbQuery") {
+                transaction(database) {
+                    block()
+                }
             }
         }
     }
 
     /**
-     * Executes a single read-only JDBC query on Dispatchers.IO without Exposed BEGIN/COMMIT round-trips (`OPT-04`, `INV-THR-001`).
+     * Executes a single read-only JDBC query on Dispatchers.IO via the same-primary read bulkhead pool
+     * without Exposed BEGIN/COMMIT round-trips (`OPT-04`, `INV-THR-001`, `A-04`).
      */
     suspend fun <T> readOnlyJdbc(block: (Connection) -> T): T {
         ServerSessionGuard.checkNotOnBoundServerThread("DatabaseHandle.readOnlyJdbc")
         return withContext(Dispatchers.IO) {
             check(isOpen) { "DatabaseHandle is closed" }
-            dataSource.connection.use { conn ->
-                val prevAutoCommit = conn.autoCommit
-                if (!prevAutoCommit) {
-                    conn.autoCommit = true
-                }
-                try {
-                    block(conn)
-                } finally {
-                    if (!prevAutoCommit && !conn.isClosed) {
-                        conn.autoCommit = false
+            observeQuery("readOnlyJdbc") {
+                readDataSource.connection.use { conn ->
+                    val prevAutoCommit = conn.autoCommit
+                    if (!prevAutoCommit) {
+                        conn.autoCommit = true
+                    }
+                    try {
+                        block(conn)
+                    } finally {
+                        if (!prevAutoCommit && !conn.isClosed) {
+                            conn.autoCommit = false
+                        }
                     }
                 }
             }
@@ -224,66 +232,192 @@ class DatabaseHandle private constructor(
     }
 
     /**
-     * Reads current HikariCP connection pool utilization metrics (`ADR-020` M2).
+     * Executes multi-statement snapshot reads on Dispatchers.IO under a single `REPEATABLE READ READ ONLY`
+     * transaction via the same-primary read bulkhead pool (`INV-THR-001`, `A-04`).
      */
-    fun poolMetrics(): prd.minecraft.suit.core.persistence.DbPoolMetrics {
-        val mx = dataSource.hikariPoolMXBean
+    // shortcut: same-primary bulkhead only; do NOT point at async read replica without splitting primaryRead (C-04/checkFresh) vs replicaSafeRead
+    suspend fun <T> readOnlyRepeatableReadJdbc(block: (Connection) -> T): T {
+        ServerSessionGuard.checkNotOnBoundServerThread("DatabaseHandle.readOnlyRepeatableReadJdbc")
+        return withContext(Dispatchers.IO) {
+            check(isOpen) { "DatabaseHandle is closed" }
+            observeQuery("readOnlyRepeatableReadJdbc") {
+                readDataSource.connection.use { conn ->
+                    conn.autoCommit = false
+                    try {
+                        conn.createStatement().use { stmt ->
+                            stmt.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                        }
+                        val result = block(conn)
+                        conn.commit()
+                        result
+                    } catch (ex: Throwable) {
+                        try {
+                            if (!conn.isClosed) conn.rollback()
+                        } catch (rbEx: Throwable) {
+                            ex.addSuppressed(rbEx)
+                        }
+                        throw ex
+                    } finally {
+                        try {
+                            if (!conn.isClosed && !conn.autoCommit) conn.autoCommit = true
+                        } catch (_: java.sql.SQLException) {
+                            // Connection is broken; HikariCP evicts it on close/return.
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private inline fun <T> observeQuery(operation: String, block: () -> T): T {
+        val startNs = System.nanoTime()
+        try {
+            val result = block()
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            if (elapsedMs >= slowQueryThresholdMs) {
+                prd.minecraft.suit.core.persistence.SuitMetricsRegistry.recordSlowQuery(
+                    operation = operation,
+                    elapsedMs = elapsedMs,
+                    thresholdMs = slowQueryThresholdMs
+                )
+            }
+            return result
+        } catch (ex: Throwable) {
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            when {
+                isPostgresDeadlock(ex) ->
+                    prd.minecraft.suit.core.persistence.SuitMetricsRegistry.recordDbDeadlock(operation, elapsedMs, ex.message)
+                isPostgresQueryCanceled(ex) ->
+                    prd.minecraft.suit.core.persistence.SuitMetricsRegistry.recordDbTimeout(operation, elapsedMs, ex.message)
+                elapsedMs >= slowQueryThresholdMs && ex !is kotlinx.coroutines.CancellationException ->
+                    prd.minecraft.suit.core.persistence.SuitMetricsRegistry.recordSlowQuery(
+                        operation = operation,
+                        elapsedMs = elapsedMs,
+                        thresholdMs = slowQueryThresholdMs
+                    )
+            }
+            throw ex
+        }
+    }
+
+    /**
+     * Reads current HikariCP write connection pool utilization metrics (`ADR-020` M2).
+     */
+    fun poolMetrics(): prd.minecraft.suit.core.persistence.DbPoolMetrics = buildPoolMetrics(dataSource)
+
+    /**
+     * Reads current HikariCP same-primary read bulkhead pool utilization metrics (`A-04`).
+     */
+    fun readPoolMetrics(): prd.minecraft.suit.core.persistence.DbPoolMetrics = buildPoolMetrics(readDataSource)
+
+    private fun buildPoolMetrics(pool: HikariDataSource): prd.minecraft.suit.core.persistence.DbPoolMetrics {
+        val mx = pool.hikariPoolMXBean
         return prd.minecraft.suit.core.persistence.DbPoolMetrics(
             activeConnections = mx?.activeConnections ?: 0,
             idleConnections = mx?.idleConnections ?: 0,
             totalConnections = mx?.totalConnections ?: 0,
             threadsAwaitingConnection = mx?.threadsAwaitingConnection ?: 0,
-            maxPoolSize = dataSource.maximumPoolSize
+            maxPoolSize = pool.maximumPoolSize
         )
     }
 
     override fun close() {
         if (open.compareAndSet(true, false)) {
-            dataSource.close()
+            var firstError: Throwable? = null
+            try {
+                dataSource.close()
+            } catch (t: Throwable) {
+                firstError = t
+            }
+            try {
+                readDataSource.close()
+            } catch (t: Throwable) {
+                if (firstError == null) firstError = t else firstError.addSuppressed(t)
+            }
+            if (firstError != null) throw firstError
         }
     }
 
     companion object {
         private val logger = LoggerFactory.getLogger(DatabaseHandle::class.java)
 
+        private fun buildHikariConfig(
+            config: DatabaseConfig,
+            poolName: String,
+            maxPool: Int,
+            readOnly: Boolean,
+            autoCommit: Boolean
+        ): HikariConfig = HikariConfig().apply {
+            jdbcUrl = config.jdbcUrl
+            username = config.username
+            password = config.password
+            maximumPoolSize = maxPool
+            this.poolName = poolName
+            isReadOnly = readOnly
+            isAutoCommit = autoCommit
+            if (readOnly) {
+                // Keep idle read connections modest (especially in isolated test schemas) while honoring readPoolSize ceiling.
+                minimumIdle = minOf(if (config.schema != null) 1 else 2, maxPool)
+            }
+            connectionTimeout = 10_000L
+            keepaliveTime = 300_000L
+            leakDetectionThreshold = 60_000L
+            addDataSourceProperty("reWriteBatchedInserts", "true")
+            addDataSourceProperty("tcpKeepAlive", "true")
+            addDataSourceProperty("connectTimeout", "10")
+            addDataSourceProperty("socketTimeout", "30")
+            addDataSourceProperty("options", "-c statement_timeout=25000")
+            if (!config.schema.isNullOrBlank()) {
+                // Use PostgreSQL startup-packet currentSchema so search_path is session-scoped
+                // and cannot be rolled back by isAutoCommit = false transactions.
+                addDataSourceProperty("currentSchema", config.schema)
+            }
+        }
+
         fun connect(
             config: DatabaseConfig,
             runMigrations: Boolean = true,
             migrationSpecs: List<ModuleMigrationSpec>? = null
         ): DatabaseHandle {
-            val hikariConfig = HikariConfig().apply {
-                jdbcUrl = config.jdbcUrl
-                username = config.username
-                password = config.password
-                maximumPoolSize = config.maxPoolSize
-                poolName = "suit-pg-pool"
-                isAutoCommit = false
-                connectionTimeout = 10_000L
-                keepaliveTime = 300_000L
-                leakDetectionThreshold = 60_000L
-                addDataSourceProperty("reWriteBatchedInserts", "true")
-                addDataSourceProperty("tcpKeepAlive", "true")
-                addDataSourceProperty("connectTimeout", "10")
-                addDataSourceProperty("socketTimeout", "30")
-                addDataSourceProperty("options", "-c statement_timeout=25000")
-                if (!config.schema.isNullOrBlank()) {
-                    // Use PostgreSQL startup-packet currentSchema so search_path is session-scoped
-                    // and cannot be rolled back by isAutoCommit = false transactions.
-                    addDataSourceProperty("currentSchema", config.schema)
-                }
-            }
-
-            val dataSource = HikariDataSource(hikariConfig)
+            val dataSource = HikariDataSource(
+                buildHikariConfig(
+                    config = config,
+                    poolName = "suit-pg-pool",
+                    maxPool = config.maxPoolSize,
+                    readOnly = false,
+                    autoCommit = false
+                )
+            )
+            var readDataSource: HikariDataSource? = null
             try {
                 if (runMigrations) {
                     val resolvedSpecs = migrationSpecs ?: resolveActiveMigrationSpecs()
                     migrateModules(dataSource, config.schema, resolvedSpecs)
                 }
 
+                // Open read bulkhead pool after migrations so any newly created custom schema already exists.
+                readDataSource = HikariDataSource(
+                    buildHikariConfig(
+                        config = config,
+                        poolName = "suit-pg-read-pool",
+                        maxPool = config.readPoolSize,
+                        readOnly = true,
+                        autoCommit = true
+                    )
+                )
                 val database = Database.connect(dataSource)
-                return DatabaseHandle(dataSource, database, config.schema)
+                return DatabaseHandle(dataSource, readDataSource, database, config.schema, config.slowQueryThresholdMs)
             } catch (ex: Throwable) {
-                dataSource.close()
+                try {
+                    readDataSource?.close()
+                } catch (t: Throwable) {
+                    ex.addSuppressed(t)
+                }
+                try {
+                    dataSource.close()
+                } catch (t: Throwable) {
+                    ex.addSuppressed(t)
+                }
                 throw ex
             }
         }

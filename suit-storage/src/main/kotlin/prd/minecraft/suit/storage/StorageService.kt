@@ -375,45 +375,51 @@ class StorageService(
     /**
      * Re-reserves an `AVAILABLE` delivery into `DELIVERING` with a fresh single-use token (`INV-STR-001`, `INV-CNC-003`).
      */
-    suspend fun reserveAvailableDelivery(actorUuid: UUID, deliveryId: UUID): StorageReservation? = db.dbQuery {
-        val conn = jdbcConnection()
-        val row = conn.prepareStatement(
-            """
-            SELECT * FROM storage_deliveries
-            WHERE delivery_id = ? AND actor_uuid = ? AND status = 'AVAILABLE'
-            FOR UPDATE
-            """.trimIndent()
-        ).use { stmt ->
-            stmt.setObject(1, deliveryId)
-            stmt.setObject(2, actorUuid)
-            stmt.executeQuery().use { rs -> if (rs.next()) rs.toDeliveryRecord() else null }
-        } ?: return@dbQuery null
-
-        val token = UUID.randomUUID()
-        val now = Timestamp.from(clock.instant())
-        conn.prepareStatement(
-            """
-            UPDATE storage_deliveries
-            SET status = 'DELIVERING', delivery_token = ?, reserved_at = ?
-            WHERE delivery_id = ? AND status = 'AVAILABLE'
-            """.trimIndent()
-        ).use { stmt ->
-            stmt.setObject(1, token)
-            stmt.setTimestamp(2, now)
-            stmt.setObject(3, deliveryId)
-            stmt.executeUpdate()
+    suspend fun reserveAvailableDelivery(actorUuid: UUID, deliveryId: UUID): StorageReservation? {
+        if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_STORAGE_WITHDRAW)) {
+            val reason = OpsCircuitBreakerGate.reasonGlobal(OpsCircuitBreakerGate.GATE_STORAGE_WITHDRAW).orEmpty()
+            throw IllegalStateException("스토리지 인출이 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}")
         }
+        return db.dbQuery {
+            val conn = jdbcConnection()
+            val row = conn.prepareStatement(
+                """
+                SELECT * FROM storage_deliveries
+                WHERE delivery_id = ? AND actor_uuid = ? AND status = 'AVAILABLE'
+                FOR UPDATE
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setObject(1, deliveryId)
+                stmt.setObject(2, actorUuid)
+                stmt.executeQuery().use { rs -> if (rs.next()) rs.toDeliveryRecord() else null }
+            } ?: return@dbQuery null
 
-        StorageReservation(
-            deliveryId = row.deliveryId,
-            containerUuid = row.containerUuid,
-            actorUuid = row.actorUuid,
-            resourceKind = row.resourceKind,
-            resourceKey = row.resourceKey,
-            payloadBytes = row.payloadBytes,
-            quantity = row.quantity,
-            deliveryToken = token
-        )
+            val token = UUID.randomUUID()
+            val now = Timestamp.from(clock.instant())
+            conn.prepareStatement(
+                """
+                UPDATE storage_deliveries
+                SET status = 'DELIVERING', delivery_token = ?, reserved_at = ?
+                WHERE delivery_id = ? AND status = 'AVAILABLE'
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setObject(1, token)
+                stmt.setTimestamp(2, now)
+                stmt.setObject(3, deliveryId)
+                stmt.executeUpdate()
+            }
+
+            StorageReservation(
+                deliveryId = row.deliveryId,
+                containerUuid = row.containerUuid,
+                actorUuid = row.actorUuid,
+                resourceKind = row.resourceKind,
+                resourceKey = row.resourceKey,
+                payloadBytes = row.payloadBytes,
+                quantity = row.quantity,
+                deliveryToken = token
+            )
+        }
     }
 
     /**

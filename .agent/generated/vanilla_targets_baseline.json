@@ -1,0 +1,323 @@
+{
+  "schemaVersion": 1,
+  "minecraftVersion": "26.3",
+  "fabricApiVersion": "0.167.0+26.3",
+  "note": "Bytecode SHA-256 fingerprints generated via `javap -c -p -s` against Loom-cached minecraft-SERVER-only.jar. Contains ZERO bytes of Mojang source or raw bytecode instructions.",
+  "targets": [
+    {
+      "targetClass": "net.minecraft.server.commands.HelpCommand",
+      "methodName": "register",
+      "descriptor": "(Lcom/mojang/brigadier/CommandDispatcher;)V",
+      "sha256": "a8179afe9889232daf72900f63f5d1761f4c30137f1b3e09d54ddc1ab7b83323",
+      "invokeCount": 9
+    },
+    {
+      "targetClass": "net.minecraft.server.level.ServerPlayer",
+      "methodName": "die",
+      "descriptor": "(Lnet/minecraft/world/damagesource/DamageSource;)V",
+      "sha256": "57e90974325d5dfb7819f96c1a9c73cba376ce028153308573e07f150ad7261d",
+      "invokeCount": 63
+    },
+    {
+      "targetClass": "net.minecraft.server.level.ServerPlayer",
+      "methodName": "drop",
+      "descriptor": "(Z)V",
+      "sha256": "dffc21e4b72788237fb73276b6fad6b65b53a4a37e4b71bc6c52646cd6a19727",
+      "invokeCount": 10
+    },
+    {
+      "targetClass": "net.minecraft.server.level.ServerPlayer",
+      "methodName": "openHorseInventory",
+      "descriptor": "(Lnet/minecraft/world/entity/animal/equine/AbstractHorse;Lnet/minecraft/world/Container;)V",
+      "sha256": "0698c34999f92f5282b6f1bcce26771a2a8daac31fa59af3c32ab76eabfc75e2",
+      "invokeCount": 9
+    },
+    {
+      "targetClass": "net.minecraft.server.network.ServerGamePacketListenerImpl",
+      "methodName": "handleAttack",
+      "descriptor": "(Lnet/minecraft/network/protocol/game/ServerboundAttackPacket;)V",
+      "sha256": "102bd05069ba36fab7811b6c46253768b5f0d002bde5aa1649891726a683fd3d",
+      "invokeCount": 24
+    },
+    {
+      "targetClass": "net.minecraft.server.network.ServerGamePacketListenerImpl",
+      "methodName": "handleContainerClick",
+      "descriptor": "(Lnet/minecraft/network/protocol/game/ServerboundContainerClickPacket;)V",
+      "sha256": "d07d823c0dfb8ae9ae744094c5ad12f529ce391a4114db319f9c09d7ee1a2bb8",
+      "invokeCount": 35
+    },
+    {
+      "targetClass": "net.minecraft.server.network.ServerGamePacketListenerImpl",
+      "methodName": "handlePlayerAction",
+      "descriptor": "(Lnet/minecraft/network/protocol/game/ServerboundPlayerActionPacket;)V",
+      "sha256": "98242ec86c990093cdd19f075319a46590cc0934428de3812c65b2595fc44cbb",
+      "invokeCount": 31
+    },
+    {
+      "targetClass": "net.minecraft.server.network.ServerGamePacketListenerImpl",
+      "methodName": "handlePunch",
+      "descriptor": "(Lnet/minecraft/network/protocol/game/ServerboundPunchPacket;)V",
+      "sha256": "8ab9e4c35a3a6648bc0f2428c4ae6f3cf62ec3544a2a42a6aa14219b73bb4400",
+      "invokeCount": 7
+    },
+    {
+      "targetClass": "net.minecraft.server.network.ServerGamePacketListenerImpl",
+      "methodName": "handleUseItem",
+      "descriptor": "(Lnet/minecraft/network/protocol/game/ServerboundUseItemPacket;)V",
+      "sha256": "89163bf0527bfdf2affdeadbeffe5ce6731d5a0869d5d5b742f739792398d992",
+      "invokeCount": 24
+    },
+    {
+      "targetClass": "net.minecraft.server.network.ServerGamePacketListenerImpl",
+      "methodName": "handleUseItemOn",
+      "descriptor": "(Lnet/minecraft/network/protocol/game/ServerboundUseItemOnPacket;)V",
+      "sha256": "13fed8cfed199df81b103dd2e3d40970a81430cfc2476f85497d5c5dfc76cac8",
+      "invokeCount": 63
+    },
+    {
+      "targetClass": "net.minecraft.world.entity.LivingEntity",
+      "methodName": "checkPositionAndTeleport",
+      "descriptor": "(DDDZLjava/util/function/Predicate;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;)Z",
+      "sha256": "83d95460126f7133f5a14710a33e7cd8a08dcca74ec3b80db154ea7da6ef588f",
+      "invokeCount": 13
+    },
+    {
+      "targetClass": "net.minecraft.world.entity.LivingEntity",
+      "methodName": "hurtServer",
+      "descriptor": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z",
+      "sha256": "eaf8f663a4acb31885ff2013c2a0f1e19f6a4f1271bc473107de512797411cb8",
+      "invokeCount": 48
+    },
+    {
+      "targetClass": "net.minecraft.world.entity.boss.wither.WitherBoss",
+      "methodName": "customServerAiStep",
+      "descriptor": "(Lnet/minecraft/server/level/ServerLevel;)V",
+      "sha256": "d172867026564aa60ea027c6b1c2e231b8b2b24414ca85e13008c7fe9aeb4622",
+      "invokeCount": 74
+    },
+    {
+      "targetClass": "net.minecraft.world.entity.item.FallingBlockEntity",
+      "methodName": "tick",
+      "descriptor": "()V",
+      "sha256": "49edf5a280f375eb7dfd141026d3af933742f3400609bb54757ab153339b483d",
+      "invokeCount": 114
+    },
+    {
+      "targetClass": "net.minecraft.world.entity.item.ItemEntity",
+      "methodName": "playerTouch",
+      "descriptor": "(Lnet/minecraft/world/entity/player/Player;)V",
+      "sha256": "547d95087f1e97774d2bdcac32596a1eac10ca3beecebd86185d45abe7d9a008",
+      "invokeCount": 16
+    },
+    {
+      "targetClass": "net.minecraft.world.entity.projectile.Projectile",
+      "methodName": "hitTargetOrDeflectSelf",
+      "descriptor": "(Lnet/minecraft/world/phys/HitResult;)Lnet/minecraft/world/entity/projectile/ProjectileDeflection;",
+      "sha256": "a926dff9c804ddd94ed798945304ca8af79f56c9578d0286e92998ba2ddba688",
+      "invokeCount": 11
+    },
+    {
+      "targetClass": "net.minecraft.world.entity.projectile.Projectile",
+      "methodName": "shoot",
+      "descriptor": "(DDDFF)V",
+      "sha256": "706076d716250c794a0dac760e7c36d3f648339071b5733ee7cd9f7d834c2c6d",
+      "invokeCount": 9
+    },
+    {
+      "targetClass": "net.minecraft.world.entity.projectile.Projectile",
+      "methodName": "tick",
+      "descriptor": "()V",
+      "sha256": "51eda7a1591d1f0afe9485224cfb625b18896be00bad6e03d3ec4fd81987628c",
+      "invokeCount": 4
+    },
+    {
+      "targetClass": "net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl",
+      "methodName": "onHit",
+      "descriptor": "(Lnet/minecraft/world/phys/HitResult;)V",
+      "sha256": "d477e872ecec9dd0a211b0ea4164e01d4d3fdd6e24ac65eaa84ab666777fb830",
+      "invokeCount": 47
+    },
+    {
+      "targetClass": "net.minecraft.world.entity.vehicle.minecart.MinecartHopper",
+      "methodName": "suckInItems",
+      "descriptor": "()Z",
+      "sha256": "0731983e7fa0c8cdc89d4cfcecf8314e84be9a81bd7a99cbd5a43feee6b3e4a9",
+      "invokeCount": 10
+    },
+    {
+      "targetClass": "net.minecraft.world.inventory.AbstractContainerMenu",
+      "methodName": "doClick",
+      "descriptor": "(IILnet/minecraft/world/inventory/ContainerInput;Lnet/minecraft/world/entity/player/Player;)V",
+      "sha256": "c2c188781b78632ec17e63dedb554141875204bb5249babd7cf516eec357433a",
+      "invokeCount": 185
+    },
+    {
+      "targetClass": "net.minecraft.world.inventory.ArmorSlot",
+      "methodName": "mayPickup",
+      "descriptor": "(Lnet/minecraft/world/entity/player/Player;)Z",
+      "sha256": "507111db0515b3fe861d702309d03a87694f96faa030c5e597e960d14a70bf04",
+      "invokeCount": 5
+    },
+    {
+      "targetClass": "net.minecraft.world.inventory.ArmorSlot",
+      "methodName": "mayPlace",
+      "descriptor": "(Lnet/minecraft/world/item/ItemStack;)Z",
+      "sha256": "ec33a2737969b3d5583ba6cd58d30c4efce3ddb6e3cc0634884566c7dfbd7b49",
+      "invokeCount": 1
+    },
+    {
+      "targetClass": "net.minecraft.world.inventory.ArmorSlot",
+      "methodName": "setByPlayer",
+      "descriptor": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;)V",
+      "sha256": "e71731a5a486f069ed007fc48fbbcf885f00966b9ae8215de7068970b8e3ec67",
+      "invokeCount": 2
+    },
+    {
+      "targetClass": "net.minecraft.world.item.consume_effects.TeleportRandomlyConsumeEffect",
+      "methodName": "apply",
+      "descriptor": "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/LivingEntity;)Z",
+      "sha256": "d3b5b8ae488bfe4d15accbdb1a72c3ed7ac1b53fff1ceff0ad8cbfbd44343f60",
+      "invokeCount": 29
+    },
+    {
+      "targetClass": "net.minecraft.world.item.equipment.Equippable",
+      "methodName": "swapWithEquipmentSlot",
+      "descriptor": "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/player/Player;)Lnet/minecraft/world/InteractionResult;",
+      "sha256": "2fd417fca8d9f8e3b5aceb3817e7d92221e6595af691b2958cb91c32570351af",
+      "invokeCount": 27
+    },
+    {
+      "targetClass": "net.minecraft.world.level.ServerExplosion",
+      "methodName": "createFire",
+      "descriptor": "(Ljava/util/List;)V",
+      "sha256": "7752574698be3f172eae90468d7b1be7131f32b120d8ca07e321e458320dadb2",
+      "invokeCount": 11
+    },
+    {
+      "targetClass": "net.minecraft.world.level.ServerExplosion",
+      "methodName": "hurtEntities",
+      "descriptor": "()V",
+      "sha256": "916cf8f9103103ef8e2c82a57f3c6b0d130966de649f775a36482cc8e130a1fd",
+      "invokeCount": 35
+    },
+    {
+      "targetClass": "net.minecraft.world.level.ServerExplosion",
+      "methodName": "interactWithBlocks",
+      "descriptor": "(Ljava/util/List;)V",
+      "sha256": "6a9129e2fa65feea7da660e28baf90908df8344f3074449efa04df3a4d96bdee",
+      "invokeCount": 12
+    },
+    {
+      "targetClass": "net.minecraft.world.level.block.CrafterBlock",
+      "methodName": "dispenseFrom",
+      "descriptor": "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;)V",
+      "sha256": "081459962dd8e07db2d1b1dbccbee2f2c585c76ae62610fe7d7f1235977282bf",
+      "invokeCount": 27
+    },
+    {
+      "targetClass": "net.minecraft.world.level.block.DispenserBlock",
+      "methodName": "dispenseFrom",
+      "descriptor": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)V",
+      "sha256": "1aeb1a16ff2962e612f3796526674c2d00fb5062b396ccaebf2a3b3b92323715",
+      "invokeCount": 14
+    },
+    {
+      "targetClass": "net.minecraft.world.level.block.DropperBlock",
+      "methodName": "dispenseFrom",
+      "descriptor": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;)V",
+      "sha256": "076a139e85660c2a258d67cb171a507c8f60d9390da703e9c30886da66de4604",
+      "invokeCount": 22
+    },
+    {
+      "targetClass": "net.minecraft.world.level.block.FireBlock",
+      "methodName": "checkBurnOut",
+      "descriptor": "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;ILnet/minecraft/util/RandomSource;I)V",
+      "sha256": "c669a0d95bfa7c00cff924f5499b110aa5957c7049133cd2a83fda0273a4e5da",
+      "invokeCount": 13
+    },
+    {
+      "targetClass": "net.minecraft.world.level.block.FireBlock",
+      "methodName": "getIgniteOdds",
+      "descriptor": "(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;)I",
+      "sha256": "127ee76af026146c1c41829069bea67b90978a58a420debc46569bd2ede98501",
+      "invokeCount": 6
+    },
+    {
+      "targetClass": "net.minecraft.world.level.block.FireBlock",
+      "methodName": "tick",
+      "descriptor": "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/util/RandomSource;)V",
+      "sha256": "82fd0a8397051757c3db0b085f47f41f5b3d4635be7e1d8355c63d93be76d5a2",
+      "invokeCount": 59
+    },
+    {
+      "targetClass": "net.minecraft.world.level.block.SpongeBlock",
+      "methodName": "tryAbsorbWater",
+      "descriptor": "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)V",
+      "sha256": "74acabc130448d427f81511c4e8bfed43c8fa52f37cccabe96ee8add08f88746",
+      "invokeCount": 4
+    },
+    {
+      "targetClass": "net.minecraft.world.level.block.entity.HopperBlockEntity",
+      "methodName": "ejectItems",
+      "descriptor": "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/entity/HopperBlockEntity;)Z",
+      "sha256": "aecf11fdcd2dc58dc07d9578282e15123bc0fdfeff2df43c83d7a21cb3a31c30",
+      "invokeCount": 13
+    },
+    {
+      "targetClass": "net.minecraft.world.level.block.entity.HopperBlockEntity",
+      "methodName": "suckInItems",
+      "descriptor": "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/entity/Hopper;)Z",
+      "sha256": "131ea1fa572f124aad1019349b570c8dcbd4871e1dfa6f3804577b23986e4991",
+      "invokeCount": 16
+    },
+    {
+      "targetClass": "net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity",
+      "methodName": "canPlaceItemThroughFace",
+      "descriptor": "(ILnet/minecraft/world/item/ItemStack;Lnet/minecraft/core/Direction;)Z",
+      "sha256": "ba33947f6c9660a189058c58faf704e768cbd9c94df2bf1d64f30631df1f53d6",
+      "invokeCount": 2
+    },
+    {
+      "targetClass": "net.minecraft.world.level.block.piston.PistonStructureResolver",
+      "methodName": "resolve",
+      "descriptor": "()Z",
+      "sha256": "3b6584e3fbd2e6e2b1a523d79901f53fba6860f7efc50c3568de5251eabbe979",
+      "invokeCount": 12
+    },
+    {
+      "targetClass": "net.minecraft.world.level.material.FlowingFluid",
+      "methodName": "canMaybePassThrough",
+      "descriptor": "(Lnet/minecraft/world/level/BlockGetter;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/Direction;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/material/FluidState;)Z",
+      "sha256": "7827f7057dd46013563762093a370e3b1dad2e789e60f19921c4d38ae85b061c",
+      "invokeCount": 3
+    },
+    {
+      "targetClass": "net.minecraft.world.level.material.FlowingFluid",
+      "methodName": "spreadTo",
+      "descriptor": "(Lnet/minecraft/world/level/LevelAccessor;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/Direction;Lnet/minecraft/world/level/material/FluidState;)V",
+      "sha256": "579a3f10befaf85f1d03299d6f5e369c7bba9bb9306b1fe6c611f8ef9dd064cb",
+      "invokeCount": 6
+    },
+    {
+      "targetClass": "net.minecraft.world.level.material.LavaFluid",
+      "methodName": "isFlammable",
+      "descriptor": "(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;)Z",
+      "sha256": "972dff27a46ab68e17f3618c5642f6665ada0cbfe391f9e580f14d851065bad7",
+      "invokeCount": 5
+    },
+    {
+      "targetClass": "net.minecraft.world.level.material.LavaFluid",
+      "methodName": "randomTick",
+      "descriptor": "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/material/FluidState;Lnet/minecraft/util/RandomSource;)V",
+      "sha256": "4e98e2324ea707e79ba320f86f4657d2322f6c505f3bd27482d12acc7e9528a5",
+      "invokeCount": 22
+    },
+    {
+      "targetClass": "net.minecraft.world.level.material.LavaFluid",
+      "methodName": "spreadTo",
+      "descriptor": "(Lnet/minecraft/world/level/LevelAccessor;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/Direction;Lnet/minecraft/world/level/material/FluidState;)V",
+      "sha256": "7ba490db100bd1fb761ac34f6320f906429725a9745af32a0209ba4abc983288",
+      "invokeCount": 8
+    }
+  ]
+}

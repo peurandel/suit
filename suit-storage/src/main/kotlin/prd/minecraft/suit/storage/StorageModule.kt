@@ -60,7 +60,14 @@ class StorageModuleBootstrap : SuitModuleBootstrap {
                 staleThresholdMinutes: Long
             ): List<StaleDeliveryEntry> = StorageService(handle)
                 .findStaleDeliveries(staleThresholdMinutes)
-                .map { StaleDeliveryEntry(domainName, StorageModule.formatStaleSummary(it)) }
+                .map {
+                    StaleDeliveryEntry(
+                        domain = domainName,
+                        summary = StorageModule.formatStaleSummary(it),
+                        recordKey = it.deliveryId.toString(),
+                        reservedAt = it.reservedAt
+                    )
+                }
         })
 
         context.capabilities.registerCapability<StaleDeliveryAdminPort>(object : StaleDeliveryAdminPort {

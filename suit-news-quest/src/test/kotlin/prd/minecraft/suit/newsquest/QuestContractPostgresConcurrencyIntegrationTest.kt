@@ -16,8 +16,11 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.persistence.EventEscrowBudgetPort
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
@@ -600,6 +603,63 @@ class QuestContractPostgresConcurrencyIntegrationTest {
             assertEquals(1, outcomes.count { it.success }, "Exactly one cancel/expire must succeed without 40P01 deadlock")
             assertEquals(2_000L, requireNotNull(users.findByUuid(issuer)).balance)
             assertEquals(0L, requireNotNull(users.findByUuid(expirer)).balance)
+        }
+    }
+
+    @Test
+    fun `A-10 QUEST_PUBLISH gate blocks QuestCampaignService createCampaignContract and fails open when unregistered`() {
+        runBlocking {
+            val council = UUID.randomUUID()
+            users.upsertOnJoin(council, "GateCouncil")
+            val budgetPort = object : EventEscrowBudgetPort {
+                override suspend fun escrowedBudgetForEvent(eventId: UUID): Long = 5_000L
+            }
+            val campaigns = QuestCampaignService(db!!) { budgetPort }
+            val parentEventId = UUID.randomUUID()
+
+            val trippedGate = object : OpsCircuitBreakerGate {
+                override fun isTripped(gateKey: String): Boolean = gateKey == OpsCircuitBreakerGate.GATE_QUEST_PUBLISH
+                override fun reasonOf(gateKey: String): String? = if (isTripped(gateKey)) "quest halt" else null
+            }
+            SuitCoreRuntime.capabilities.registerCapability<OpsCircuitBreakerGate>(trippedGate)
+            try {
+                assertThrows(IllegalStateException::class.java) {
+                    runBlocking {
+                        campaigns.createCampaignContract(
+                            parentEventId = parentEventId,
+                            issuerUuid = council,
+                            title = "Blocked Campaign",
+                            campaignMode = CampaignMode.GLOBAL_COOP,
+                            objectiveType = "DELIVERY",
+                            objectiveTarget = "minecraft:iron_ingot",
+                            targetAmount = 10L,
+                            escrowedCoins = 1_000L
+                        )
+                    }
+                }
+                val count = db!!.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT COUNT(*) FROM quest_contracts WHERE parent_event_id = ?").use { st ->
+                        st.setObject(1, parentEventId)
+                        st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+                    }
+                }
+                assertEquals(0, count)
+            } finally {
+                SuitCoreRuntime.capabilities.unregister(OpsCircuitBreakerGate::class.java, trippedGate)
+            }
+
+            // Fail-open when OpsCircuitBreakerGate capability is absent
+            val createdId = campaigns.createCampaignContract(
+                parentEventId = parentEventId,
+                issuerUuid = council,
+                title = "Allowed Campaign",
+                campaignMode = CampaignMode.GLOBAL_COOP,
+                objectiveType = "DELIVERY",
+                objectiveTarget = "minecraft:iron_ingot",
+                targetAmount = 10L,
+                escrowedCoins = 1_000L
+            )
+            assertNotNull(createdId)
         }
     }
 }

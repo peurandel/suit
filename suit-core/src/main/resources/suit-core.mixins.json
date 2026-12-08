@@ -4,7 +4,7 @@
   "package": "prd.minecraft.suit.core.mixin",
   "compatibilityLevel": "JAVA_25",
   "server": [
-    "CoreCombatTagMixin"
+    "HelpCommandMixin"
   ],
   "injectors": {
     "defaultRequire": 1

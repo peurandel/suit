@@ -71,7 +71,10 @@ services:
       SUIT_DB_URL: "jdbc:postgresql://postgres:5432/${SUIT_DB_NAME:-suit_prod}"
       SUIT_DB_USER: ${SUIT_DB_USER:-suit}
       SUIT_DB_PASSWORD: ${SUIT_DB_PASSWORD:?SUIT_DB_PASSWORD is required}
-      SUIT_DB_MAX_POOL_SIZE: ${SUIT_DB_MAX_POOL_SIZE:-16}
+      # Same-primary HikariCP bulkhead: write (12) + read (8) = 20 << PostgreSQL default max_connections (100)
+      SUIT_DB_MAX_POOL_SIZE: ${SUIT_DB_MAX_POOL_SIZE:-12}
+      SUIT_DB_READ_POOL_SIZE: "${SUIT_DB_READ_POOL_SIZE:-8}"
+      SUIT_DB_SLOW_QUERY_MS: "${SUIT_DB_SLOW_QUERY_MS:-500}"
       # Loopback-only Prometheus metrics endpoint (127.0.0.1:${SUIT_METRICS_PORT}/metrics, unset=disabled)
       SUIT_METRICS_PORT: ${SUIT_METRICS_PORT:-}
     volumes:

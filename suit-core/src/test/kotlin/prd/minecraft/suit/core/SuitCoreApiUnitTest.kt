@@ -247,9 +247,9 @@ class SuitCoreApiUnitTest {
         assertThrows(kotlinx.coroutines.CancellationException::class.java) {
             runBlocking {
                 val fakeHandle = prd.minecraft.suit.database.DatabaseHandle::class.java.declaredConstructors
-                    .first { it.parameterCount == 3 }
+                    .first { it.parameterCount == 5 }
                     .apply { isAccessible = true }
-                    .newInstance(null, null, null) as prd.minecraft.suit.database.DatabaseHandle
+                    .newInstance(null, null, null, null, 500L) as prd.minecraft.suit.database.DatabaseHandle
                 val cfg = prd.minecraft.suit.database.DatabaseConfig(
                     jdbcUrl = "jdbc:postgresql://localhost:5432/unused",
                     username = "u",
@@ -262,6 +262,54 @@ class SuitCoreApiUnitTest {
                     publishHandle = { _, _ -> }
                 )
             }
+        }
+    }
+
+    @Test
+    fun `M-09 CombatTagTracker gates blocked or dying hits and tags killer without re-tagging dead victim`() {
+        CombatTagTracker.clearAll()
+        try {
+            val methods = CombatTagTracker::class.java.declaredMethods.map { it.name }.toSet()
+            assertTrue("onLivingDamaged" in methods)
+            assertTrue("onLivingKilled" in methods)
+
+            assertTrue(CombatTagTracker.shouldTagOnDamage(damageTaken = 0.0f, blocked = false, isDeadOrDying = false))
+            assertTrue(CombatTagTracker.shouldTagOnDamage(damageTaken = 1.5f, blocked = true, isDeadOrDying = false))
+            assertFalse(CombatTagTracker.shouldTagOnDamage(damageTaken = 0.0f, blocked = true, isDeadOrDying = false))
+            assertFalse(CombatTagTracker.shouldTagOnDamage(damageTaken = Float.NaN, blocked = true, isDeadOrDying = false))
+            assertFalse(CombatTagTracker.shouldTagOnDamage(damageTaken = 10.0f, blocked = false, isDeadOrDying = true))
+
+            val killer = UUID.randomUUID()
+            val victim = UUID.randomUUID()
+
+            // Non-fatal PvP hit tags both players for general & PvP combat
+            CombatTagTracker.applyCombatTag(victimUuid = victim, attackerUuid = killer, includeVictim = true, nowMs = 1_000L)
+            assertTrue(CombatTagTracker.isCombatTagged(victim, nowMs = 2_000L))
+            assertTrue(CombatTagTracker.isPvpCombatTagged(victim, nowMs = 2_000L))
+            assertTrue(CombatTagTracker.isCombatTagged(killer, nowMs = 2_000L))
+            assertTrue(CombatTagTracker.isPvpCombatTagged(killer, nowMs = 2_000L))
+
+            // Killing blow (AFTER_DEATH): clears/skips dead victim, tags PvP killer
+            CombatTagTracker.clearAll()
+            CombatTagTracker.applyCombatTag(victimUuid = victim, attackerUuid = killer, includeVictim = false, nowMs = 3_000L)
+            assertFalse(CombatTagTracker.isCombatTagged(victim, nowMs = 3_500L))
+            assertFalse(CombatTagTracker.isPvpCombatTagged(victim, nowMs = 3_500L))
+            assertTrue(CombatTagTracker.isCombatTagged(killer, nowMs = 3_500L))
+            assertTrue(CombatTagTracker.isPvpCombatTagged(killer, nowMs = 3_500L))
+
+            // Self-kill on AFTER_DEATH must NOT re-tag the dead player
+            CombatTagTracker.clearAll()
+            CombatTagTracker.applyCombatTag(victimUuid = victim, attackerUuid = victim, includeVictim = false, nowMs = 4_000L)
+            assertFalse(CombatTagTracker.isCombatTagged(victim, nowMs = 4_100L))
+            assertFalse(CombatTagTracker.isPvpCombatTagged(victim, nowMs = 4_100L))
+
+            // PvE kill tags killer for general combat only (not PvP)
+            CombatTagTracker.clearAll()
+            CombatTagTracker.applyCombatTag(victimUuid = null, attackerUuid = killer, includeVictim = false, nowMs = 5_000L)
+            assertTrue(CombatTagTracker.isCombatTagged(killer, nowMs = 5_100L))
+            assertFalse(CombatTagTracker.isPvpCombatTagged(killer, nowMs = 5_100L))
+        } finally {
+            CombatTagTracker.clearAll()
         }
     }
 

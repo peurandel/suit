@@ -1,6 +1,8 @@
 package prd.minecraft.suit.combat
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import prd.minecraft.suit.core.persistence.SuitMetricsRegistry
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.zone.ZoneShieldDamageKind
@@ -22,6 +24,7 @@ class CombatDefinitionRegistry {
     )
 
     private val ref = AtomicReference(defaultSnapshot())
+    private val refreshMutex = Mutex()
 
     fun snapshot(): Snapshot = ref.get()
     fun ammo(key: String): SfAmmoDefinition? = ref.get().ammoByKey[key]
@@ -37,8 +40,8 @@ class CombatDefinitionRegistry {
         ref.set(defaultSnapshot())
     }
 
-    suspend fun refresh(handle: DatabaseHandle): Snapshot {
-        val loaded = handle.readOnlyJdbc { conn ->
+    suspend fun refresh(handle: DatabaseHandle): Snapshot = refreshMutex.withLock {
+        val loaded = handle.readOnlyRepeatableReadJdbc { conn ->
             val ammoMap = linkedMapOf<String, SfAmmoDefinition>()
             conn.prepareStatement("SELECT * FROM combat_ammo_definitions ORDER BY ammo_key").use { stmt ->
                 stmt.executeQuery().use { rs ->
@@ -171,7 +174,7 @@ class CombatDefinitionRegistry {
             Snapshot(ammoMap, weaponMap, attachMap)
         }
         publish(loaded)
-        return loaded
+        loaded
     }
 
     companion object {

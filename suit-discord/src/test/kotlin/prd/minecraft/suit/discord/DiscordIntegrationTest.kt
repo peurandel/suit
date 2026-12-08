@@ -332,6 +332,87 @@ class DiscordIntegrationTest {
         }
     }
 
+    @Test
+    fun `A-10 StaleDeliveryAlertSink deduplicates per domain and key, clears resolved keys, and re-reminds after 60m`() {
+        runBlocking {
+            openDiscordDb("suit_dsc_stale_dedup").use { handle ->
+                var nowMs = 1_000L
+                val dedup = StaleDeliveryAlertDeduplicator(nowProvider = { nowMs })
+                val sink = createStaleDeliveryAlertSink(
+                    alertChannelId = "staff-alerts",
+                    deduplicator = dedup,
+                    handleProvider = { handle }
+                )
+
+                suspend fun outboxCount(): Int = handle.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT COUNT(*) FROM discord_outbox").use { st ->
+                        st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+                    }
+                }
+
+                val e1Initial = StaleDeliveryEntry("bazaar-settlement", "#42 initial", recordKey = "42", reservedAt = Instant.EPOCH)
+                val e1UpdatedSummary = StaleDeliveryEntry("bazaar-settlement", "#42 different summary", recordKey = "42", reservedAt = Instant.EPOCH)
+                val e2NoKey = StaleDeliveryEntry("bazaar-settlement", "legacy summary without key")
+
+                // First observation alerts immediately once
+                sink.onStaleDeliveriesDetected("bazaar-settlement", 5L, listOf(e1Initial, e2NoKey))
+                assertEquals(1, outboxCount())
+
+                // Unchanged keys (including recordKey with altered summary) suppressed within 60 minutes
+                nowMs += 900_000L
+                sink.onStaleDeliveriesDetected("bazaar-settlement", 5L, listOf(e1UpdatedSummary, e2NoKey))
+                assertEquals(1, outboxCount())
+
+                // Disappearing key e2 is pruned from the domain map without alerting
+                nowMs += 900_000L
+                sink.onStaleDeliveriesDetected("bazaar-settlement", 5L, listOf(e1UpdatedSummary))
+                assertEquals(1, outboxCount())
+
+                // Re-observing previously resolved e2 alerts immediately while e1 stays suppressed
+                nowMs += 300_000L
+                sink.onStaleDeliveriesDetected("bazaar-settlement", 5L, listOf(e1UpdatedSummary, e2NoKey))
+                assertEquals(2, outboxCount())
+
+                // Identical recordKey in another domain alerts independently
+                sink.onStaleDeliveriesDetected(
+                    "storage-delivery",
+                    5L,
+                    listOf(StaleDeliveryEntry("storage-delivery", "storage #42", recordKey = "42"))
+                )
+                assertEquals(3, outboxCount())
+
+                // Still suppressed 1ms before 60-minute remind window for e1
+                nowMs = 1_000L + StaleDeliveryAlertDeduplicator.REMIND_INTERVAL_MS - 1L
+                sink.onStaleDeliveriesDetected("bazaar-settlement", 5L, listOf(e1UpdatedSummary, e2NoKey))
+                assertEquals(3, outboxCount())
+
+                // Re-reminds once at exactly 60 minutes, then suppresses again
+                nowMs = 1_000L + StaleDeliveryAlertDeduplicator.REMIND_INTERVAL_MS
+                sink.onStaleDeliveriesDetected("bazaar-settlement", 5L, listOf(e1UpdatedSummary, e2NoKey))
+                assertEquals(4, outboxCount())
+
+                nowMs += 60_000L
+                sink.onStaleDeliveriesDetected("bazaar-settlement", 5L, listOf(e1UpdatedSummary, e2NoKey))
+                assertEquals(4, outboxCount())
+
+                // Failed enqueue does not record alerted timestamp, so recovery sweep alerts immediately
+                val closedHandle = openDiscordDb("suit_dsc_closed")
+                closedHandle.close()
+                val failingSink = createStaleDeliveryAlertSink(
+                    alertChannelId = "staff-alerts",
+                    deduplicator = dedup,
+                    handleProvider = { closedHandle }
+                )
+                val e3 = StaleDeliveryEntry("bazaar-settlement", "#99 stuck", recordKey = "99")
+                assertThrows(Exception::class.java) {
+                    runBlocking { failingSink.onStaleDeliveriesDetected("bazaar-settlement", 5L, listOf(e1UpdatedSummary, e2NoKey, e3)) }
+                }
+                sink.onStaleDeliveriesDetected("bazaar-settlement", 5L, listOf(e1UpdatedSummary, e2NoKey, e3))
+                assertEquals(5, outboxCount())
+            }
+        }
+    }
+
     private class CancellingHttpClient : HttpClient() {
         override fun cookieHandler(): Optional<CookieHandler> = Optional.empty()
         override fun connectTimeout(): Optional<Duration> = Optional.empty()

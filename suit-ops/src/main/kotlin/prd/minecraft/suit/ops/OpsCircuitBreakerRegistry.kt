@@ -1,7 +1,9 @@
 package prd.minecraft.suit.ops
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.slf4j.LoggerFactory
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.economy.SuitEconomyApi
@@ -30,9 +32,16 @@ class OpsCircuitBreakerRegistry : OpsCircuitBreakerGate {
 
     fun snapshot(): Map<String, CircuitBreakerState> = statesRef.get()
 
+    fun isDirty(): Boolean = loadedVersion.get() < requestedVersion.get()
+
+    fun markDirty() {
+        requestedVersion.incrementAndGet()
+    }
+
     fun resetForTest() {
         statesRef.set(defaultClosedMap())
-        requestedVersion.incrementAndGet()
+        val v = requestedVersion.incrementAndGet()
+        loadedVersion.updateAndGet { maxOf(it, v) }
     }
 
     suspend fun preloadFromDatabase(db: DatabaseHandle): Map<String, CircuitBreakerState> {
@@ -47,6 +56,21 @@ class OpsCircuitBreakerRegistry : OpsCircuitBreakerGate {
                 SuitMetricsRegistry.recordSnapshotRefresh("ops_circuit_breakers")
             }
             latest
+        }
+    }
+
+    suspend fun reconcileIfDirty(db: DatabaseHandle): Boolean {
+        if (!isDirty()) return false
+        return try {
+            preloadFromDatabase(db)
+            true
+        } catch (ce: CancellationException) {
+            markDirty()
+            throw ce
+        } catch (ex: Exception) {
+            markDirty()
+            logger.warn("OpsCircuitBreakerRegistry refresh failed; kept dirty for periodic reconciliation", ex)
+            false
         }
     }
 
@@ -128,13 +152,24 @@ class OpsCircuitBreakerRegistry : OpsCircuitBreakerGate {
                 st.executeUpdate()
             }
         }
-        val refreshed = preloadFromDatabase(db)
+        val refreshed = try {
+            preloadFromDatabase(db)
+        } catch (ce: CancellationException) {
+            markDirty()
+            throw ce
+        } catch (ex: Exception) {
+            markDirty()
+            logger.warn("OpsCircuitBreakerRegistry post-commit refresh failed for '{}'; marked dirty for periodic reconciliation", gateKey, ex)
+            throw ex
+        }
         val state = refreshed.getValue(gateKey)
         val label = if (tripped) "동결(TRIPPED)" else "해제(CLOSED)"
         return OpsActionResult.ok("서킷 브레이커 '$gateKey' -> $label", state)
     }
 
     companion object {
+        private val logger = LoggerFactory.getLogger(OpsCircuitBreakerRegistry::class.java)
+
         private fun defaultClosedMap(): Map<String, CircuitBreakerState> =
             OpsCircuitBreakerGate.ALL_GATES.associateWith {
                 CircuitBreakerState(it, isTripped = false, reason = "", updatedBy = null, updatedAt = null)

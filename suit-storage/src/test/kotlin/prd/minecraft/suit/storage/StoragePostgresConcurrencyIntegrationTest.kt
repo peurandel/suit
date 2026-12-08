@@ -11,10 +11,14 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
@@ -807,6 +811,58 @@ class StoragePostgresConcurrencyIntegrationTest {
             assertEquals(1, capped.size)
             val allAudits = service.listSanctionAudits(container.containerUuid, limit = 10)
             assertTrue(allAudits.size >= 3)
+        }
+    }
+
+    @Test
+    fun `A-10 STORAGE_WITHDRAW gate blocks reserveAvailableDelivery and fails open when unregistered`() {
+        runBlocking {
+            val cfg = testDbConfig()
+            assumeTrue(cfg != null, "SUIT_TEST_DB_* must be set for PostgreSQL concurrency verification")
+
+            openHandle(cfg!!).use { handle ->
+                val service = StorageService(handle)
+                val owner = UUID.randomUUID()
+                val container = service.ensureMothershipPersonalContainer(owner)
+                val entry = service.depositEntry(
+                    containerUuid = container.containerUuid,
+                    actorUuid = owner,
+                    slotIndex = 0,
+                    resourceKind = StorageResourceKind.ITEM_STACK,
+                    resourceKey = "suit:gate_plate",
+                    payloadBytes = byteArrayOf(7),
+                    quantity = 4,
+                    isAuthorized = true
+                ).data!!
+                val initial = service.reserveWithdrawal(
+                    containerUuid = container.containerUuid,
+                    entryId = entry.entryId,
+                    actorUuid = owner,
+                    requestedQuantity = 4,
+                    isAuthorized = true
+                ).data!!
+                // Return to AVAILABLE with 0 delivered
+                val reopened = requireNotNull(service.finishDelivery(initial.deliveryId, initial.deliveryToken, deliveredQuantity = 0))
+                assertEquals(StorageDeliveryStatus.AVAILABLE, reopened.finalStatus)
+
+                val trippedGate = object : OpsCircuitBreakerGate {
+                    override fun isTripped(gateKey: String): Boolean = gateKey == OpsCircuitBreakerGate.GATE_STORAGE_WITHDRAW
+                    override fun reasonOf(gateKey: String): String? = if (isTripped(gateKey)) "withdraw halt" else null
+                }
+                SuitCoreRuntime.capabilities.registerCapability<OpsCircuitBreakerGate>(trippedGate)
+                try {
+                    assertThrows(IllegalStateException::class.java) {
+                        runBlocking { service.reserveAvailableDelivery(owner, initial.deliveryId) }
+                    }
+                    assertEquals(StorageDeliveryStatus.AVAILABLE, requireNotNull(service.getDelivery(initial.deliveryId)).status)
+                } finally {
+                    SuitCoreRuntime.capabilities.unregister(OpsCircuitBreakerGate::class.java, trippedGate)
+                }
+
+                // Fail-open when OpsCircuitBreakerGate capability is absent
+                val reReserved = requireNotNull(service.reserveAvailableDelivery(owner, initial.deliveryId))
+                assertEquals(initial.deliveryId, reReserved.deliveryId)
+            }
         }
     }
 }

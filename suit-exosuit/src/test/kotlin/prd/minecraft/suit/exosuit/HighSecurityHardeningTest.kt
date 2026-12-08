@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
-import prd.minecraft.suit.core.mixin.CoreCombatTagMixin
+import prd.minecraft.suit.core.combat.CombatTagTracker
 import prd.minecraft.suit.exosuit.mixin.ArmorSlotCipherMixin
 import prd.minecraft.suit.exosuit.mixin.EquippableSwapMixin
 import prd.minecraft.suit.exosuit.mixin.ExosuitDamageMitigationMixin
@@ -192,8 +192,9 @@ class HighSecurityHardeningTest {
     fun `H-3 and H-2 mixins are present with expected injection hooks`() {
         val mitigationMethods = ExosuitDamageMitigationMixin::class.java.declaredMethods.map { it.name }
         assertTrue("suitMitigateIncomingDamage" in mitigationMethods)
-        val combatTagMethods = CoreCombatTagMixin::class.java.declaredMethods.map { it.name }
-        assertTrue("suitCoreRecordCombatTagOnHurt" in combatTagMethods)
+        val combatTagMethods = CombatTagTracker::class.java.declaredMethods.map { it.name }
+        assertTrue("onLivingDamaged" in combatTagMethods)
+        assertTrue("onLivingKilled" in combatTagMethods)
 
         val equipSwapMethods = EquippableSwapMixin::class.java.declaredMethods.map { it.name }
         assertTrue("suitGuardEquipmentSwap" in equipSwapMethods)
