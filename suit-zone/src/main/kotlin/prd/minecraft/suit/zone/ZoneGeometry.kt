@@ -21,7 +21,7 @@ data class Point2D(val x: Double, val z: Double) {
 data class Point3D(val x: Double, val y: Double, val z: Double)
 
 /**
- * Spatial geometry abstraction for `:zone-protection` (`ADR-014` §4.1, `ADR-016`).
+ * Spatial geometry abstraction for `:suit-zone` (`ADR-014` §4.1, `ADR-016`).
  * Supports exact point membership, 3D containment (parent >= child subzone), sibling overlap checks,
  * chunk hash footprint enumeration (`INV-ZONE-003`), and wireframe particle sampling for `/zone view`.
  */

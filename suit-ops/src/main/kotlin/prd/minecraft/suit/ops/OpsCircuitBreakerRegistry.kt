@@ -1,5 +1,7 @@
 package prd.minecraft.suit.ops
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.economy.SuitEconomyApi
@@ -8,6 +10,7 @@ import prd.minecraft.suit.core.persistence.SuitMetricsRegistry
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.jdbcConnection
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -15,6 +18,9 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class OpsCircuitBreakerRegistry : OpsCircuitBreakerGate {
     private val statesRef = AtomicReference<Map<String, CircuitBreakerState>>(defaultClosedMap())
+    private val refreshMutex = Mutex()
+    private val requestedVersion = AtomicLong(0L)
+    private val loadedVersion = AtomicLong(0L)
 
     override fun isTripped(gateKey: String): Boolean =
         statesRef.get()[gateKey.uppercase()]?.isTripped == true
@@ -26,10 +32,26 @@ class OpsCircuitBreakerRegistry : OpsCircuitBreakerGate {
 
     fun resetForTest() {
         statesRef.set(defaultClosedMap())
+        requestedVersion.incrementAndGet()
     }
 
     suspend fun preloadFromDatabase(db: DatabaseHandle): Map<String, CircuitBreakerState> {
-        val loaded = db.readOnlyJdbc { conn ->
+        val targetVersion = requestedVersion.incrementAndGet()
+        return refreshMutex.withLock {
+            var latest = statesRef.get()
+            while (loadedVersion.get() < maxOf(targetVersion, requestedVersion.get())) {
+                val versionAtStart = requestedVersion.get()
+                latest = loadStatesFromDatabase(db)
+                statesRef.set(latest)
+                loadedVersion.updateAndGet { maxOf(it, versionAtStart) }
+                SuitMetricsRegistry.recordSnapshotRefresh("ops_circuit_breakers")
+            }
+            latest
+        }
+    }
+
+    private suspend fun loadStatesFromDatabase(db: DatabaseHandle): Map<String, CircuitBreakerState> =
+        db.readOnlyJdbc { conn ->
             val map = LinkedHashMap<String, CircuitBreakerState>(defaultClosedMap())
             conn.prepareStatement(
                 "SELECT gate_key, is_tripped, reason, updated_by, updated_at FROM ops_circuit_breakers"
@@ -49,9 +71,20 @@ class OpsCircuitBreakerRegistry : OpsCircuitBreakerGate {
             }
             map.toMap()
         }
-        statesRef.set(loaded)
-        SuitMetricsRegistry.recordSnapshotRefresh("ops_circuit_breakers")
-        return loaded
+
+    private suspend fun isStaffAdminFresh(db: DatabaseHandle, actorUuid: UUID): Boolean {
+        val latestSeq = db.readOnlyJdbc { conn ->
+            conn.prepareStatement("SELECT COALESCE(MAX(zookie_seq), 0) FROM authz_changelog").use { st ->
+                st.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+            }
+        }
+        val cur = SuitAuthzEngine.snapshotCache.snapshot()
+        val snap = if (cur.zookie.seq < latestSeq || SuitAuthzEngine.snapshotCache.isDirty()) {
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(db)
+        } else {
+            cur
+        }
+        return snap.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin", SuitAuthzEngine.registry)
     }
 
     suspend fun setGate(
@@ -66,7 +99,7 @@ class OpsCircuitBreakerRegistry : OpsCircuitBreakerGate {
         if (gateKey !in OpsCircuitBreakerGate.ALL_GATES) {
             return OpsActionResult.fail("알 수 없는 서킷 브레이커 키: $gateKey (허용: ${OpsCircuitBreakerGate.ALL_GATES.joinToString()})")
         }
-        if (!bypassAuthCheckForConsole && (actorUuid == null || !SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin"))) {
+        if (!bypassAuthCheckForConsole && (actorUuid == null || !isStaffAdminFresh(db, actorUuid))) {
             return OpsActionResult.fail("서킷 브레이커 제어는 staff_admin 이상만 가능합니다 (INV-OPS-001).")
         }
         val reason = rawReason.trim().take(255)

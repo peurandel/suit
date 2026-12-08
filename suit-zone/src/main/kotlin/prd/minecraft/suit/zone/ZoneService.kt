@@ -8,7 +8,7 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * PostgreSQL SSOT service for `:zone-protection` (`ADR-014` / `ADR-015` / `ADR-016`, `INV-ZONE-001 ~ 005`).
+ * PostgreSQL SSOT service for `:suit-zone` (`ADR-014` / `ADR-015` / `ADR-016`, `INV-ZONE-001 ~ 005`).
  *
  * Global PostgreSQL lock DAG (extends `:social` with zero lock cycles):
  * 1. `users` (`FOR NO KEY UPDATE`)
@@ -167,7 +167,7 @@ class ZoneService(
     suspend fun persistShieldHpCheckpoint(
         zoneId: UUID,
         currentHp: Long,
-        expectedEpoch: Long? = null
+        expectedEpoch: Long
     ): Boolean = shields.persistShieldHpCheckpoint(zoneId, currentHp, expectedEpoch)
 
     suspend fun persistShieldHpCheckpointsBatch(

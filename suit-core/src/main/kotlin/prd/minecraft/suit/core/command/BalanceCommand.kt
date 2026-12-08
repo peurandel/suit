@@ -22,17 +22,17 @@ object BalanceCommand {
             executes { ctx ->
                     val player = ctx.source.playerOrException
                     val playerUuid = player.uuid
+                    val handle = DatabaseManager.handleOrNull()
+                    if (handle == null) {
+                        ctx.source.sendFailure(Component.literal("[Suit] 데이터베이스가 아직 준비되지 않았습니다."))
+                        return@executes 0
+                    }
                     val remainingMs = cooldown.tryAcquire(playerUuid)
                     if (remainingMs > 0L) {
                         ctx.source.sendFailure(Component.literal("[Suit] 잠시 후 다시 시도하세요. (${(remainingMs + 999L) / 1000L}초 대기)"))
                         return@executes 0
                     }
                     val server = ctx.source.server
-                    val handle = DatabaseManager.handleOrNull()
-                    if (handle == null) {
-                        ctx.source.sendFailure(Component.literal("[Suit] 데이터베이스가 아직 준비되지 않았습니다."))
-                        return@executes 0
-                    }
 
                     SuitCoreRuntime.ioScope.launch {
                         try {

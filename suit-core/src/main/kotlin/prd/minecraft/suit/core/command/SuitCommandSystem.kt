@@ -206,6 +206,7 @@ object OpsConfirmRegistry {
     const val CONFIRM_TTL_MS: Long = 15_000L
     const val MAX_PENDING_PER_ACTOR: Int = 5
     const val MAX_PENDING_GLOBAL: Int = 256
+    const val MAX_REASON_LENGTH: Int = 255
     val CONSOLE_ACTOR_UUID: UUID = UUID(0L, 0L)
     private val rng = SecureRandom()
 
@@ -278,8 +279,8 @@ object OpsConfirmRegistry {
         if (cleanReason.isEmpty()) {
             return RequestResult.Rejected("감사 사유(reason)는 필수이며 비워둘 수 없습니다.")
         }
-        if (cleanReason.length > 256) {
-            return RequestResult.Rejected("감사 사유는 256자를 초과할 수 없습니다.")
+        if (cleanReason.length > MAX_REASON_LENGTH) {
+            return RequestResult.Rejected("감사 사유는 ${MAX_REASON_LENGTH}자를 초과할 수 없습니다.")
         }
         pruneExpired(nowMs)
         if (pending.size >= MAX_PENDING_GLOBAL) {

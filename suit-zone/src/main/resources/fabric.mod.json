@@ -3,7 +3,7 @@
   "id": "suit-zone",
   "version": "${version}",
   "name": "Suit Zone Protection",
-  "description": "Hierarchical 3D zone protection, Protoss plasma shields, expiring leases, and 19 boundary enforcement mixins.",
+  "description": "Hierarchical 3D zone protection, Protoss plasma shields, expiring leases, and 20 boundary enforcement mixins.",
   "authors": [
     "Suit Dev Team"
   ],

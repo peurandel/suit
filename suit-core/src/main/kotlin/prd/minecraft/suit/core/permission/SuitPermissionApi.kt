@@ -5,7 +5,7 @@ import net.minecraft.server.level.ServerPlayer
 import java.util.UUID
 
 /**
- * Server-authenticated player identity derived strictly from `ServerCommandSource.playerOrException` (`INV-IDN-001`).
+ * Server-authenticated player identity derived strictly from `CommandSourceStack.getPlayerOrException()` (`INV-IDN-001`).
  */
 data class ActorIdentity(
     val uuid: UUID,

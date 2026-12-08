@@ -1,6 +1,8 @@
 package prd.minecraft.suit.discord
 
+import kotlinx.coroutines.CancellationException
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.fetchDbNow
 import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Timestamp
 import java.time.Duration
@@ -46,7 +48,7 @@ class DiscordOutboxWorker(
      */
     suspend fun recoverStuckSending(staleTimeout: Duration = Duration.ofMinutes(2)): Int = db.dbQuery {
         val jdbc = jdbcConnection()
-        val cutoff = Instant.now().minus(staleTimeout)
+        val cutoff = jdbc.fetchDbNow().minus(staleTimeout)
         jdbc.prepareStatement(
             """
             UPDATE discord_outbox
@@ -98,13 +100,16 @@ class DiscordOutboxWorker(
                 }
             }
             if (rows.isNotEmpty()) {
-                for (r in rows) {
+                val idArray = jdbc.createArrayOf("bigint", rows.map { it.id }.toTypedArray())
+                try {
                     jdbc.prepareStatement(
-                        "UPDATE discord_outbox SET status = 'SENDING', updated_at = NOW() WHERE id = ?"
+                        "UPDATE discord_outbox SET status = 'SENDING', updated_at = NOW() WHERE id = ANY(?)"
                     ).use { st ->
-                        st.setLong(1, r.id)
+                        st.setArray(1, idArray)
                         st.executeUpdate()
                     }
+                } finally {
+                    runCatching { idArray.free() }
                 }
             }
             rows
@@ -124,6 +129,8 @@ class DiscordOutboxWorker(
 
             val resp = try {
                 restClient.execute(row.httpMethod, row.endpointPath, row.payloadJson)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (ex: Exception) {
                 DiscordHttpResponse(statusCode = 599, body = ex.message.orEmpty())
             }
@@ -144,7 +151,7 @@ class DiscordOutboxWorker(
                 val errorText = "HTTP ${resp.statusCode}: ${resp.body}".take(255)
                 if (resp.isRateLimited && resp.retryAfterSeconds != null) {
                     val clampedRetrySec = resp.retryAfterSeconds.coerceIn(1L, MAX_RETRY_AFTER_SECONDS)
-                    val resumeAt = Instant.now().plusSeconds(clampedRetrySec)
+                    val resumeAt = now.plusSeconds(clampedRetrySec)
                     routeBlockedUntil[row.routeBucket] = resumeAt
                     if (nextAttempts >= row.maxAttempts) {
                         markDeadLetter(row.id, nextAttempts, errorText)
@@ -158,7 +165,7 @@ class DiscordOutboxWorker(
                     deadLettered++
                 } else {
                     val backoffSec = (1L shl nextAttempts.coerceAtMost(6)) * 2L
-                    markRetry(row.id, nextAttempts, Instant.now().plusSeconds(backoffSec), errorText)
+                    markRetry(row.id, nextAttempts, now.plusSeconds(backoffSec), errorText)
                     retried++
                 }
             }

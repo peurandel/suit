@@ -262,7 +262,7 @@ class SocialIffResolver(
         )
     }
 
-    // Convenience O(1) read ports for downstream modules (:zone-protection, :combat-ballistics)
+    // Convenience O(1) read ports for downstream modules (:suit-zone, :suit-combat)
     fun guildIdOf(playerUuid: UUID): UUID? = snapshotCache.snapshot().guildIdOf(playerUuid)
 
     fun hasGuildPermission(playerUuid: UUID, guildId: UUID, permission: GuildPermission): Boolean =

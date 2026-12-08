@@ -152,6 +152,9 @@ class QuestContractService(private val db: DatabaseHandle) {
 
         val contract = lockContractForShare(conn, contractId)
             ?: return@dbQuery QuestActionResult.fail("존재하지 않는 퀘스트 계약입니다: $contractId")
+        if (isCampaignOrFactoryAi(contract)) {
+            return@dbQuery QuestActionResult.fail("캠페인(FACTORY_AI) 계약은 개별 수락할 수 없습니다.")
+        }
         if (contract.status != QuestContractStatus.OPEN) {
             return@dbQuery QuestActionResult.fail("수락할 수 없는 계약 상태입니다 (${contract.status}).")
         }
@@ -215,6 +218,9 @@ class QuestContractService(private val db: DatabaseHandle) {
             // Non-locking pre-read under user lock to avoid FOR SHARE -> FOR UPDATE upgrade deadlocks on completion.
             val preContract = findContractTx(conn, contractId)
                 ?: return@dbQuery QuestActionResult.fail("존재하지 않는 퀘스트 계약입니다: $contractId")
+            if (isCampaignOrFactoryAi(preContract)) {
+                return@dbQuery QuestActionResult.fail("캠페인(FACTORY_AI) 계약은 개별 정산할 수 없습니다 (INV-QST-001).")
+            }
             val preClaim = findActiveClaimTx(conn, contractId, claimerUuid)
                 ?: return@dbQuery QuestActionResult.fail("진행 중인 퀘스트 수락 내역이 없습니다.")
             val remainingNeededPre = (preContract.targetAmount - preClaim.progressAmount).coerceAtLeast(0L)
@@ -225,6 +231,9 @@ class QuestContractService(private val db: DatabaseHandle) {
             } else {
                 lockContractForShare(conn, contractId)
             } ?: return@dbQuery QuestActionResult.fail("존재하지 않는 퀘스트 계약입니다: $contractId")
+            if (isCampaignOrFactoryAi(contract)) {
+                return@dbQuery QuestActionResult.fail("캠페인(FACTORY_AI) 계약은 개별 정산할 수 없습니다 (INV-QST-001).")
+            }
             if (contract.status != QuestContractStatus.OPEN) {
                 return@dbQuery QuestActionResult.fail("종료된 계약은 정산할 수 없습니다 (${contract.status}).")
             }
@@ -331,8 +340,11 @@ class QuestContractService(private val db: DatabaseHandle) {
         usersToLock.forEach { SuitEconomyApi.ensureUserRow(conn, it) }
         SuitEconomyApi.lockUsersCanonical(conn, usersToLock)
 
-        val contract = lockContractForShare(conn, contractId)
+        val contract = lockContractForUpdate(conn, contractId)
             ?: return@dbQuery QuestActionResult.fail("존재하지 않는 퀘스트 계약입니다: $contractId")
+        if (isCampaignOrFactoryAi(contract)) {
+            return@dbQuery QuestActionResult.fail("캠페인(FACTORY_AI) 계약은 개별 취소·만료할 수 없습니다 (INV-QST-001).")
+        }
         if (contract.status != QuestContractStatus.OPEN) {
             return@dbQuery QuestActionResult.fail("이미 종료된 계약입니다 (${contract.status}).")
         }
@@ -385,7 +397,10 @@ class QuestContractService(private val db: DatabaseHandle) {
         conn.prepareStatement(
             """
             SELECT * FROM quest_contracts
-            WHERE status = 'OPEN' AND (expires_at IS NULL OR expires_at > NOW())
+            WHERE status = 'OPEN'
+              AND campaign_mode = 'INDIVIDUAL'
+              AND issuer_type <> 'FACTORY_AI'
+              AND (expires_at IS NULL OR expires_at > NOW())
             ORDER BY created_at ASC
             LIMIT ?
             """.trimIndent()
@@ -398,6 +413,9 @@ class QuestContractService(private val db: DatabaseHandle) {
             }
         }
     }
+
+    private fun isCampaignOrFactoryAi(contract: QuestContractRecord): Boolean =
+        contract.issuerType == QuestIssuerType.FACTORY_AI || contract.campaignMode != CampaignMode.INDIVIDUAL
 
     private fun findContractTx(conn: Connection, contractId: UUID): QuestContractRecord? =
         conn.prepareStatement("SELECT * FROM quest_contracts WHERE contract_id = ?").use { stmt ->
@@ -479,7 +497,8 @@ class QuestContractService(private val db: DatabaseHandle) {
         expiresAt = getTimestamp("expires_at")?.toInstant(),
         idempotencyKey = getObject("idempotency_key", UUID::class.java),
         createdAt = getTimestamp("created_at").toInstant(),
-        updatedAt = getTimestamp("updated_at").toInstant()
+        updatedAt = getTimestamp("updated_at").toInstant(),
+        campaignMode = CampaignMode.valueOf(getString("campaign_mode"))
     )
 
     private fun ResultSet.toClaimRecord(): QuestClaimRecord = QuestClaimRecord(

@@ -14,11 +14,13 @@ enum class QuestObjectiveType {
     DELIVERY,
     MINING,
     COORDINATE_REACH,
-    KILL
+    KILL,
+    RESEARCH_CONTRIBUTION
 }
 
 enum class QuestContractStatus {
     OPEN,
+    LOCKED_STAGE,
     COMPLETED,
     CANCELLED,
     EXPIRED
@@ -49,7 +51,8 @@ data class QuestContractRecord(
     val expiresAt: Instant?,
     val idempotencyKey: UUID?,
     val createdAt: Instant,
-    val updatedAt: Instant
+    val updatedAt: Instant,
+    val campaignMode: CampaignMode = CampaignMode.INDIVIDUAL
 )
 
 data class QuestClaimRecord(

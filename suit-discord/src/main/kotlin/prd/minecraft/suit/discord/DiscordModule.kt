@@ -23,6 +23,7 @@ import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.persistence.StaleDeliveryAlertSink
 import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
 import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.concurrent.atomic.AtomicReference
 
 object DiscordModule {
@@ -79,6 +80,8 @@ object DiscordRuntime {
 }
 
 object DiscordCommand {
+    private val logger = LoggerFactory.getLogger(DiscordCommand::class.java)
+
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         dispatcher.register(
             Commands.literal("discord")
@@ -106,20 +109,25 @@ object DiscordCommand {
             source.sendFailure(Component.literal("[Discord] DB가 초기화되지 않았습니다."))
             return 0
         }
+        val server = source.server
+        val playerUuid = player.uuid
         SuitCoreRuntime.ioScope.launch {
             try {
-                val res = DiscordAccountLinkService(handle).issueOtpChallenge(player.uuid)
-                source.server.execute {
-                    if (res.success) {
-                        source.sendSuccess({ Component.literal("[Discord] ${res.message}").withStyle(ChatFormatting.AQUA) }, false)
-                    } else {
-                        source.sendFailure(Component.literal("[Discord] ${res.message}"))
-                    }
+                val res = DiscordAccountLinkService(handle).issueOtpChallenge(playerUuid)
+                ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                    val color = if (res.success) ChatFormatting.AQUA else ChatFormatting.RED
+                    live.sendSystemMessage(Component.literal("[Discord] ${res.message}").withStyle(color))
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
-                source.server.execute { source.sendFailure(Component.literal("[Discord] 오류: ${ex.message}")) }
+                logger.error("Failed to issue Discord OTP challenge for {}", playerUuid, ex)
+                ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                    live.sendSystemMessage(
+                        Component.literal("[Discord] 연동 코드 발급 중 오류가 발생했습니다. 잠시 후 다시 시도하세요.")
+                            .withStyle(ChatFormatting.RED)
+                    )
+                }
             }
         }
         return 1
@@ -128,11 +136,25 @@ object DiscordCommand {
     private fun executeStatus(source: CommandSourceStack): Int {
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
+        val server = source.server
+        val playerUuid = player.uuid
         SuitCoreRuntime.ioScope.launch {
-            val linked = DiscordAccountLinkService(handle).findDiscordIdByMinecraftUuid(player.uuid)
-            source.server.execute {
-                val msg = if (linked != null) "[Discord] 연동된 Discord ID: $linked" else "[Discord] 연동된 계정이 없습니다 (/discord link)."
-                source.sendSuccess({ Component.literal(msg).withStyle(ChatFormatting.YELLOW) }, false)
+            try {
+                val linked = DiscordAccountLinkService(handle).findDiscordIdByMinecraftUuid(playerUuid)
+                ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                    val msg = if (linked != null) "[Discord] 연동된 Discord ID: $linked" else "[Discord] 연동된 계정이 없습니다 (/discord link)."
+                    live.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.YELLOW))
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to query Discord link status for {}", playerUuid, ex)
+                ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                    live.sendSystemMessage(
+                        Component.literal("[Discord] 연동 상태 조회 중 오류가 발생했습니다.")
+                            .withStyle(ChatFormatting.RED)
+                    )
+                }
             }
         }
         return 1
@@ -141,11 +163,25 @@ object DiscordCommand {
     private fun executeUnlink(source: CommandSourceStack): Int {
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
+        val server = source.server
+        val playerUuid = player.uuid
         SuitCoreRuntime.ioScope.launch {
-            val (ok, msg) = DiscordAccountLinkService(handle).unlinkAccount(player.uuid)
-            source.server.execute {
-                if (ok) source.sendSuccess({ Component.literal("[Discord] $msg").withStyle(ChatFormatting.YELLOW) }, false)
-                else source.sendFailure(Component.literal("[Discord] $msg"))
+            try {
+                val (ok, msg) = DiscordAccountLinkService(handle).unlinkAccount(playerUuid)
+                ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                    val color = if (ok) ChatFormatting.YELLOW else ChatFormatting.RED
+                    live.sendSystemMessage(Component.literal("[Discord] $msg").withStyle(color))
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to unlink Discord account for {}", playerUuid, ex)
+                ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                    live.sendSystemMessage(
+                        Component.literal("[Discord] 연동 해제 중 오류가 발생했습니다.")
+                            .withStyle(ChatFormatting.RED)
+                    )
+                }
             }
         }
         return 1

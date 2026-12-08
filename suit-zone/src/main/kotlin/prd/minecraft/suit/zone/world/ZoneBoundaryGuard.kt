@@ -97,7 +97,7 @@ object ZoneWithdrawOnlyGuard {
 }
 
 /**
- * Static Mixin bridge for `:zone-protection` physical boundary & container guards (`INV-ZONE-001`, `INV-ZONE-005`).
+ * Static Mixin bridge for `:suit-zone` physical boundary & container guards (`INV-ZONE-001`, `INV-ZONE-005`).
  */
 object ZoneBoundaryGuard {
     private val dimIdCache = ConcurrentHashMap<ResourceKey<Level>, String>()

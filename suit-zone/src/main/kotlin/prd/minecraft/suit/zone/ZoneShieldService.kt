@@ -355,51 +355,33 @@ internal class ZoneShieldService(
     // -------------------------------------------------------------------------
 
     /**
-     * Asynchronously checkpoints in-memory shield HP to PostgreSQL (`C-08`).
-     * When [expectedEpoch] is provided, enforces BOTH `shield_epoch = ?` AND monotonic downward `shield_hp > ?`
-     * so a stale async checkpoint can NEVER overwrite a newer paid Shield Battery recharge or admin config!
+     * Asynchronously checkpoints in-memory shield HP to PostgreSQL (`C-08`, `BK-006`).
+     * Enforces BOTH `shield_epoch = ?` AND monotonic downward `shield_hp > ?`
+     * so a stale async checkpoint can NEVER overwrite a newer paid Shield Battery recharge or admin config.
      */
     suspend fun persistShieldHpCheckpoint(
         zoneId: UUID,
         currentHp: Long,
-        expectedEpoch: Long? = null
+        expectedEpoch: Long
     ): Boolean = db.dbQuery {
         val jdbc = jdbcConnection()
         val clampedHp = currentHp.coerceAtLeast(0L)
-        if (expectedEpoch != null) {
-            jdbc.prepareStatement(
-                """
-                UPDATE zone_shield_schedules
-                SET shield_hp = LEAST(shield_max_hp, GREATEST(0, ?)),
-                    updated_at = NOW()
-                WHERE zone_id = ?
-                  AND shield_invulnerable = FALSE
-                  AND shield_epoch = ?
-                  AND shield_hp > LEAST(shield_max_hp, GREATEST(0, ?))
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setLong(1, clampedHp)
-                stmt.setObject(2, zoneId)
-                stmt.setLong(3, expectedEpoch)
-                stmt.setLong(4, clampedHp)
-                stmt.executeUpdate() > 0
-            }
-        } else {
-            jdbc.prepareStatement(
-                """
-                UPDATE zone_shield_schedules
-                SET shield_hp = LEAST(shield_max_hp, GREATEST(0, ?)),
-                    updated_at = NOW()
-                WHERE zone_id = ?
-                  AND shield_invulnerable = FALSE
-                  AND shield_hp > LEAST(shield_max_hp, GREATEST(0, ?))
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setLong(1, clampedHp)
-                stmt.setObject(2, zoneId)
-                stmt.setLong(3, clampedHp)
-                stmt.executeUpdate() > 0
-            }
+        jdbc.prepareStatement(
+            """
+            UPDATE zone_shield_schedules
+            SET shield_hp = LEAST(shield_max_hp, GREATEST(0, ?)),
+                updated_at = NOW()
+            WHERE zone_id = ?
+              AND shield_invulnerable = FALSE
+              AND shield_epoch = ?
+              AND shield_hp > LEAST(shield_max_hp, GREATEST(0, ?))
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setLong(1, clampedHp)
+            stmt.setObject(2, zoneId)
+            stmt.setLong(3, expectedEpoch)
+            stmt.setLong(4, clampedHp)
+            stmt.executeUpdate() > 0
         }
     }
 

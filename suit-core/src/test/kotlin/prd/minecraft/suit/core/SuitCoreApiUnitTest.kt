@@ -275,6 +275,11 @@ class SuitCoreApiUnitTest {
         assertEquals(750L, throttle.tryAcquire(p1, nowMs = 10_250L))
         assertEquals(0L, throttle.tryAcquire(p2, nowMs = 10_250L))
         assertEquals(0L, throttle.tryAcquire(p1, nowMs = 11_000L))
+
+        val monoThrottle = prd.minecraft.suit.core.command.CommandCooldownThrottle(cooldownMs = 60_000L)
+        val p3 = UUID.randomUUID()
+        assertEquals(0L, monoThrottle.tryAcquire(p3))
+        assertTrue(monoThrottle.tryAcquire(p3) in 1L..60_000L)
     }
 
     @Test

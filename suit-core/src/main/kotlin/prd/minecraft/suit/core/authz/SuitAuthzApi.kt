@@ -226,6 +226,42 @@ object SuitAuthzEngine : SuitAuthzApi {
         reason: String
     ): Zookie = writeTuplesInConnection(jdbc.jdbcConnection(), mutations, actorUuid, reason)
 
+    // DeleteByObject precedes per-subject ops; subject keys precede Delete/Upsert tie-break so mixed batches lock in one order (BK-002).
+    internal val tupleMutationComparator: Comparator<TupleMutation> = compareBy(
+        { it.namespace },
+        { it.objectId },
+        { it.relation },
+        { if (it is TupleMutation.DeleteByObject) 0 else 1 },
+        {
+            when (it) {
+                is TupleMutation.Upsert -> it.subjectNamespace
+                is TupleMutation.Delete -> it.subjectNamespace
+                is TupleMutation.DeleteByObject -> ""
+            }
+        },
+        {
+            when (it) {
+                is TupleMutation.Upsert -> it.subjectId
+                is TupleMutation.Delete -> it.subjectId
+                is TupleMutation.DeleteByObject -> ""
+            }
+        },
+        {
+            when (it) {
+                is TupleMutation.Upsert -> it.subjectRelation
+                is TupleMutation.Delete -> it.subjectRelation
+                is TupleMutation.DeleteByObject -> null
+            }
+        },
+        {
+            when (it) {
+                is TupleMutation.DeleteByObject -> 0
+                is TupleMutation.Delete -> 1
+                is TupleMutation.Upsert -> 2
+            }
+        }
+    )
+
     override fun writeTuplesInConnection(
         conn: Connection,
         mutations: List<TupleMutation>,
@@ -236,9 +272,7 @@ object SuitAuthzEngine : SuitAuthzApi {
         if (actorUuid != null) {
             SuitEconomyApi.ensureUserRow(conn, actorUuid)
         }
-        val sorted = mutations.sortedWith(
-            compareBy<TupleMutation>({ it.namespace }, { it.objectId }, { it.relation })
-        )
+        val sorted = mutations.sortedWith(tupleMutationComparator)
         val first = sorted.first()
         val opLabel = when (first) {
             is TupleMutation.Upsert -> "UPSERT"

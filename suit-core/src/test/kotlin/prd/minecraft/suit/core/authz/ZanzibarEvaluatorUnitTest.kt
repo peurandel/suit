@@ -1,6 +1,7 @@
 package prd.minecraft.suit.core.authz
 
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -115,5 +116,23 @@ class ZanzibarEvaluatorUnitTest {
         assertFalse(SuitAuthzEngine.checkCommand(modUuid, "suit.zone.delete"))
         assertTrue(SuitAuthzEngine.checkCommand(adminUuid, "suit.zone.delete"))
         assertFalse(SuitAuthzEngine.checkCommand(plainUuid, "suit.ops.sanction"))
+    }
+
+    @Test
+    fun `tupleMutationComparator orders DeleteByObject first, then canonical subject keys before Delete vs Upsert (BK-002)`() {
+        val delAll = TupleMutation.DeleteByObject("zone", "z1", "")
+        val delRel = TupleMutation.DeleteByObject("zone", "z1", "member")
+        val delA = TupleMutation.Delete("zone", "z1", "member", "user", "a", null)
+        val upsA = TupleMutation.Upsert("zone", "z1", "member", "user", "a", null)
+        val upsARel = TupleMutation.Upsert("zone", "z1", "member", "user", "a", "leader")
+        val delB = TupleMutation.Delete("zone", "z1", "member", "user", "b", null)
+        val upsB = TupleMutation.Upsert("zone", "z1", "member", "guild", "g1", "member")
+
+        val expected = listOf(delAll, delRel, upsB, delA, upsA, upsARel, delB)
+        assertEquals(expected, expected.reversed().sortedWith(SuitAuthzEngine.tupleMutationComparator))
+        assertEquals(
+            listOf(upsA, delB),
+            listOf(delB, upsA).sortedWith(SuitAuthzEngine.tupleMutationComparator)
+        )
     }
 }
