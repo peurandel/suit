@@ -2,7 +2,7 @@
 
 경제·인벤토리·주문·정산 변경은 아래 불변조건을 의무적으로 보존한다. ID는 안정적인 추적 키이며 의미를 다른 규칙으로 재사용하지 않는다. 변경 작업은 관련 ID를 스펙, 구현 주석 또는 테스트 이름, 추적표에 기록한다.
 
-상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-12-07` `develop` @ `3400638` PR #30 기준: **60/60 VERIFIED**, **정적 `@Test` 351개(81파일) + `@GameTest` 15개(1파일)**, **31-마이그레이션 + 31-롤백**, **29종 Mixin** — 직전 로컬 전체 실행 기록은 PR #26 `e6030f6` `JUnit 335/335 + GameTest 14/14`)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`와 `.agent/audit/2026-12-03-full-codebase-audit.md`는 각 감사 기준선과 해결 이력을 보존한다.
+상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-12-07` `fix/book-audit-sync`, 기반 `origin/develop` @ `c206d3d` / PR #32: **60/60 VERIFIED**, **JUnit `359/359` 통과(`15`모듈 `79`스위트, `0 skipped`, 정적 `@Test` `359`개/`81`파일) + Headless GameTest `16/16` 통과(정적 `@GameTest` `15`개/`1`파일 + 바닐라 기본 `1`개)**, **31-마이그레이션 + 31-롤백**, **29종 Mixin**)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`와 `.agent/audit/2026-12-03-full-codebase-audit.md`는 각 감사 기준선과 해결 이력을 보존한다.
 
 ## Identity and availability
 
@@ -96,7 +96,7 @@
 
 ## Implementation and test traceability
 
-> 2026-12-07 `develop` @ `3400638` (PR #30 `command-system-v2` · PR #29 `persistent-armory-and-nbt-storage` · PR #28 `combat-v2-ballistics-armor` 머지 완료) 기준 현행화 (**60/60 `VERIFIED`**, `14개 독립 JAR`, `13개 JiJ JAR`, `14모듈 31-마이그레이션 + 31-롤백`, `29종 Mixin`, 정적 테스트 정의: **JUnit 81개 파일 `@Test` 351개 · Headless GameTest 1개 파일 `@GameTest` 15개**; 직전 로컬 전체 Gradle 실행 기록은 `2026-12-06` PR #26 `e6030f6` `feature/gui-redesign` 기준 OpenJDK 25 + 격리 PG 16.15 `SUIT_TEST_DB_*`: `JUnit 15개 모듈 75개 스위트 335/335 통과, 0 skipped`, `GameTest 14/14 통과`, `30-마이그레이션 UP/DOWN/RE-UP` — `docs/sync-project-docs` 문서 전용 동기화에서는 Gradle 재실행 미수행).
+> `2026-12-07` `fix/book-audit-sync` (기반: `origin/develop` @ `c206d3d` / PR #32 문서 동기화 및 PR #28~#30 머지 완료) 격리 PG16(`SUIT_TEST_DB_*`) 통합 검증 완료 (**60/60 `VERIFIED`**, `14개 독립 JAR` / `1,280` 클래스 / `39` 고유 패키지 / `0` split packages, `13개 JiJ JAR`, `14모듈 31-마이그레이션 + 31-롤백 UP → DOWN → RE-UP` 통과, `29종 Mixin`, **JUnit `15`모듈 `79`스위트 `359/359` 통과 (`0 failed, 0 errors, 0 skipped`)** · 정적 `@Test` `359`개(`81`파일, `359/359 ()V`, `RS-001` 복구 `3`건 + 신규 `8`건 포함) · **Headless Server GameTest `16/16` 통과 (`7.080s`, 정적 `@GameTest` `15`개 + 바닐라 기본 `1`개)** · Suit Studio Python **`13/13` 통과**).
 
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|

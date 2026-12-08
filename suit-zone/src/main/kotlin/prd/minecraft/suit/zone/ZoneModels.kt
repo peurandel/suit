@@ -240,7 +240,7 @@ data class ZoneShieldScheduleRecord(
 
 /**
  * SF weapon-tier multipliers applied when hostile attacks strike an active Protoss Plasma Shield (`ADR-016`).
- * Downstream `:combat-ballistics` plugs directly into `BALLISTIC_HEAVY` / `BALLISTIC_LIGHT` / `SIEGE_EXPLOSION`.
+ * Downstream `:suit-combat` plugs directly into `BALLISTIC_HEAVY` / `BALLISTIC_LIGHT` / `SIEGE_EXPLOSION`.
  */
 enum class ZoneShieldDamageKind(val multiplier: Double) {
     SIEGE_EXPLOSION(2.5),

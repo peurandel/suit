@@ -6,6 +6,7 @@ import prd.minecraft.suit.core.module.CapabilityRegistry
 import prd.minecraft.suit.core.module.getCapability
 import prd.minecraft.suit.core.permission.SuitPermissionApi
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.fetchDbNow
 import prd.minecraft.suit.database.isPostgresUniqueViolation
 import prd.minecraft.suit.database.jdbcConnection
 import prd.minecraft.suit.vessel.VesselClass
@@ -87,8 +88,8 @@ class MothershipService(
         choice: CouncilVoteChoice,
         nowOverride: Instant? = null
     ): MothershipActionResult<CouncilProposalRecord> = db.dbQuery {
-        val now = nowOverride ?: Instant.now()
         val conn = jdbcConnection()
+        val now = nowOverride ?: conn.fetchDbNow()
         SuitEconomyApi.ensureUserRow(conn, voterUuid)
         SuitEconomyApi.lockUserForNoKeyUpdate(conn, voterUuid)
 
@@ -142,8 +143,8 @@ class MothershipService(
         proposalId: UUID,
         nowOverride: Instant? = null
     ): MothershipActionResult<CouncilProposalRecord> = db.dbQuery {
-        val now = nowOverride ?: Instant.now()
         val conn = jdbcConnection()
+        val now = nowOverride ?: conn.fetchDbNow()
         val proposal = lockProposalForUpdate(conn, proposalId)
             ?: return@dbQuery MothershipActionResult.fail("존재하지 않는 의회 안건입니다: $proposalId")
         if (proposal.status != CouncilProposalStatus.OPEN) {

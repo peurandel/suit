@@ -266,7 +266,7 @@ class EngineMicroBenchmarkTest {
     }
 
     @Test
-    fun `M5-3 Zanzibar SuitAuthzEngine check completes 100k lock-free checks under 100ms`() {
+    fun `M5-3 Zanzibar SuitAuthzEngine check completes 100k lock-free checks under 150ms strict (500ms default)`() {
         val registry = prd.minecraft.suit.core.authz.ZanzibarNamespaceRegistry().apply {
             register {
                 namespace("guild_role") { relation("assignee") { set(thisUserset()) } }

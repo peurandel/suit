@@ -62,7 +62,7 @@ dependencies {
 
 val verifyCoreJarInJar = tasks.register("verifyCoreJarInJar") {
     group = "verification"
-    description = "Verifies that suit-core JAR bundles all required PostgreSQL/Exposed/Flyway/HikariCP/Jackson/Polymer/sgui JiJ dependencies (ADR-017, C-03)."
+    description = "Verifies that suit-core JAR bundles all required PostgreSQL/Exposed/Flyway/HikariCP/Jackson/Polymer/sgui/fabric-permissions-api JiJ dependencies (ADR-017, C-03)."
     dependsOn(tasks.named("jar"))
     doLast {
         val jarFile = tasks.named<org.gradle.jvm.tasks.Jar>("jar").get().archiveFile.get().asFile

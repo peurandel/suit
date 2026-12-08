@@ -549,7 +549,7 @@ internal object ZoneSqlSupport {
 
 
     /**
-     * `:zone-protection` implementation of [prd.minecraft.suit.social.GuildDisbandGuard] (`H-05`).
+     * `:suit-zone` implementation of [prd.minecraft.suit.social.GuildDisbandGuard] (`H-05`).
      * Runs inside `SocialService.disbandGuild`'s transaction after `guilds(guildId)` is locked `FOR UPDATE`.
      *
      * - Rejects disbanding if any guild-owned zone/subzone still has an active or `EVICTION_GRACE` lease (`INV-ZONE-005`),

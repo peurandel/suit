@@ -70,7 +70,7 @@
 
 ### 코드 탐색 (`scripts/code_map.py`)
 ```bash
-python3 scripts/code_map.py summary                  # 14+1 모듈 요약 (참고: 현재 code_map.py는 suit-ops·suit-discord 누락으로 12+1만 집계)
+python3 scripts/code_map.py summary                  # 14+1 모듈 요약
 python3 scripts/code_map.py outline <파일경로>        # 단일 파일의 class/object/fun 아웃라인
 python3 scripts/code_map.py symbol <심볼명>           # 선언 위치 검색 (부분 일치 지원)
 python3 scripts/code_map.py usages <심볼명>           # 모듈 전체 참조 위치 검색

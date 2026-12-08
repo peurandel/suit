@@ -2,6 +2,7 @@ package prd.minecraft.suit.ops
 
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.slf4j.LoggerFactory
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.economy.SuitEconomyApi
@@ -65,6 +66,7 @@ class OpsEventSchedulerService(
     private val dailySystemFaucetCap: Long = 1_000_000L,
     private val perEventSystemFaucetCap: Long = 250_000L
 ) : EventEscrowBudgetPort {
+    private val logger = LoggerFactory.getLogger(OpsEventSchedulerService::class.java)
     private val lifecycleMutex = Mutex()
 
     override suspend fun escrowedBudgetForEvent(eventId: UUID): Long? = db.readOnlyJdbc { conn ->
@@ -281,13 +283,25 @@ class OpsEventSchedulerService(
                     ?: return@dbQuery OpsActionResult.fail<RefundOrder>("모선 국고 서비스가 초기화되지 않아 환불할 수 없습니다.")
                 port.refundFromEventInConnection(jdbc, remaining, eventId, "event cancelled: $reason")
             }
+            val refundedAmount = if (funding == EventFundingSource.SYSTEM_FAUCET) 0L else remaining
             jdbc.prepareStatement(
-                "UPDATE ops_scheduled_events SET status = 'CANCELLED', refunded_coins = escrowed_coins, updated_at = NOW() WHERE event_id = ?"
+                """
+                UPDATE ops_scheduled_events
+                SET status = 'CANCELLED',
+                    refunded_coins = CASE WHEN funding_source = 'SYSTEM_FAUCET' THEN refunded_coins ELSE escrowed_coins END,
+                    updated_at = NOW()
+                WHERE event_id = ?
+                """.trimIndent()
             ).use { st ->
                 st.setObject(1, eventId)
                 st.executeUpdate()
             }
-            OpsActionResult.ok("이벤트를 취소하고 선에스크로 ${remaining} 코인을 환불 처리했습니다.", RefundOrder(funding, remaining))
+            val msg = if (funding == EventFundingSource.SYSTEM_FAUCET) {
+                "시스템 Faucet 이벤트를 취소했습니다 (별도 계좌 환불 없음)."
+            } else {
+                "이벤트를 취소하고 선에스크로 ${refundedAmount} 코인을 환불 처리했습니다."
+            }
+            OpsActionResult.ok(msg, RefundOrder(funding, refundedAmount))
         }
 
         return if (outcome.success) {
@@ -328,7 +342,8 @@ class OpsEventSchedulerService(
             val eventId: UUID,
             val hostUuid: UUID,
             val funding: EventFundingSource,
-            val escrowed: Long
+            val escrowed: Long,
+            val campaignMode: String?
         )
         val toSettle = db.dbQuery {
             val jdbc = jdbcConnection()
@@ -337,7 +352,7 @@ class OpsEventSchedulerService(
                 UPDATE ops_scheduled_events
                 SET status = 'SETTLING', updated_at = NOW()
                 WHERE status = 'ACTIVE' AND ends_at <= ?
-                RETURNING event_id, host_uuid, funding_source, escrowed_coins
+                RETURNING event_id, host_uuid, funding_source, escrowed_coins, campaign_mode
                 """.trimIndent()
             ).use { st ->
                 st.setTimestamp(1, Timestamp.from(now))
@@ -349,7 +364,8 @@ class OpsEventSchedulerService(
                                     rs.getObject("event_id", UUID::class.java),
                                     rs.getObject("host_uuid", UUID::class.java),
                                     EventFundingSource.valueOf(rs.getString("funding_source")),
-                                    rs.getLong("escrowed_coins")
+                                    rs.getLong("escrowed_coins"),
+                                    rs.getString("campaign_mode")
                                 )
                             )
                         }
@@ -359,7 +375,7 @@ class OpsEventSchedulerService(
             val alreadyIds = newlySettling.mapTo(HashSet()) { it.eventId }
             val stuckSettling = jdbc.prepareStatement(
                 """
-                SELECT event_id, host_uuid, funding_source, escrowed_coins
+                SELECT event_id, host_uuid, funding_source, escrowed_coins, campaign_mode
                 FROM ops_scheduled_events
                 WHERE status = 'SETTLING'
                 ORDER BY ends_at ASC
@@ -375,7 +391,8 @@ class OpsEventSchedulerService(
                                         eid,
                                         rs.getObject("host_uuid", UUID::class.java),
                                         EventFundingSource.valueOf(rs.getString("funding_source")),
-                                        rs.getLong("escrowed_coins")
+                                        rs.getLong("escrowed_coins"),
+                                        rs.getString("campaign_mode")
                                     )
                                 )
                             }
@@ -388,7 +405,19 @@ class OpsEventSchedulerService(
 
         var concludedCount = 0
         for (ev in toSettle) {
-            val summary = campaignPort?.settleEventCampaigns(ev.eventId)
+            val summary = if (campaignPort != null) {
+                campaignPort.settleEventCampaigns(ev.eventId)
+            } else if (ev.campaignMode != null || ev.escrowed > 0L) {
+                logger.warn(
+                    "Deferring settlement of event {} (campaignMode={}, escrowed={}): EventQuestCampaignPort is unavailable",
+                    ev.eventId,
+                    ev.campaignMode,
+                    ev.escrowed
+                )
+                continue
+            } else {
+                null
+            }
             val cumulativePaid = summary?.cumulativeEventPaidCoins ?: 0L
             val expectedTotalRefund = (ev.escrowed - cumulativePaid).coerceIn(0L, ev.escrowed)
 
@@ -414,7 +443,15 @@ class OpsEventSchedulerService(
                             SuitEconomyApi.creditLocked(jdbc, ev.hostUuid, deltaRefund)
                         }
                         EventFundingSource.TREASURY_ESCROW -> {
-                            treasuryPort?.refundFromEventInConnection(
+                            val port = treasuryPort ?: run {
+                                logger.warn(
+                                    "Deferring settlement of TREASURY_ESCROW event {} (deltaRefund={}): MothershipTreasuryPort is unavailable",
+                                    ev.eventId,
+                                    deltaRefund
+                                )
+                                return@dbQuery false
+                            }
+                            port.refundFromEventInConnection(
                                 jdbc, deltaRefund, ev.eventId, "campaign settlement remainder"
                             )
                         }

@@ -8,7 +8,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ID | 제목 | 상태 | 상세 위치 |
 |---|---|---|---|
 | ADR-001 | PostgreSQL SSOT 및 `FOR UPDATE` 최종 동시성 경계 | Accepted | [archive](../history/decisions_archive.md#adr-001-postgresql을-단일-진실-원천ssot-및-최종-동시성-경계로-채택) |
-| ADR-002 | 서버 스레드(`server.execute`)와 DB I/O(`Suit.ioScope`) 분리 | Accepted | [archive](../history/decisions_archive.md#adr-002-서버-스레드와-db-io-스레드-경계-분리) |
+| ADR-002 | 서버 스레드(`server.execute`)와 DB I/O(`SuitCoreRuntime.ioScope`) 분리 | Accepted | [archive](../history/decisions_archive.md#adr-002-서버-스레드와-db-io-스레드-경계-분리) |
 | ADR-003 | 저장소 루트 `AGENTS.md` 프로젝트 규칙 SSOT 일원화 | Accepted | [archive](../history/decisions_archive.md#adr-003-저장소-루트-agentsmd를-프로젝트-규칙-ssot로-일원화) |
 | ADR-004 | 아이템 정산 3단계(`AVAILABLE→DELIVERING→DELIVERED`) & stale 미자동재지급 | Accepted | [archive](../history/decisions_archive.md#adr-004-아이템-정산-3단계-상태-전이-및-오래된-delivering-자동-재지급-금지) |
 | ADR-005 | 통합 테스트 전용 `SUIT_TEST_DB_*` 격리 (비폴백) | Accepted | [archive](../history/decisions_archive.md#adr-005-통합-테스트-전용-db-자격-증명suit_test_db_-격리) |
@@ -154,7 +154,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
      - **모선 개인 Cargo 보호·제재 경계 (`ADR-012` 결정 2 소형 개인 락커 개정)**: 모든 유저에게 첫 접속 시 기초 슬롯을 할당하고 공헌도·작위에 따라 확장한다. **타 유저·길드 약탈은 영구 불가(절대 보호 유지)**이되, 모선 공권력의 범죄 판정 시 **용량 축소(초과분 `WITHDRAW_ONLY` 반출 전용 동결) · 일시 접근 정지(압류) · 몰수(감사 로그 후 모선 국고/공공 경매 귀속)** 제재를 허용한다(`INV-STR-002`).
      - **길드 함선 Cargo & Item 내부 저장소**: 길드 함선 DB Cargo는 `BREACHED` 시 3단계 `DELIVERING` 잠금을 경유해 약탈 가능하며, Item-Component 저장소(가방·착용 슈트 내부 창고)는 `CUSTOM_DATA`에 저장하되 **중첩 깊이 1 제한**(가방 안 가방 금지)과 DB 입고 시 페이로드 크기 상한을 강제한다(`INV-STR-003`).
   2. **공통 함선 기반(`suit-vessel-core`) ← `suit-guild-ships` / `suit-mothership`**: 함선 코어·함교·차원추진기·방어막·가상 격납고 포트를 `suit-vessel-core`에 두고, `suit-mothership`이 이를 확장해 은행·바자·의회·**조선소(신규 길드 함선/개인정 건조)**·Cargo 허브·연구소·뉴스/퀘스트 게시판을 선택 마운트한다.
-  3. **모선 전역 연구(`suit-research`) & EULA 준수 현금 후원 가속**: 시간 경과 + 유저 인게임 자원/퀘스트 기여로 시즌 전역 기술(서비스·부품·터렛·함선·행성 좌표)을 순차 해금(`ResearchGate` SPI). 현금 후원은 **전 서버 공용 연구 진행도**만 가속하고 후원자에게는 **계정 영구 계승되는 칭호·해당 기능 전속 순수 외형 스킨(능력치 0)**만 지급해 Minecraft EULA를 준수하며, 노드별 **단축 상한(예: 최대 50% 또는 최소 잠금일)**과 멱등 영수증 키로 시즌 페이싱과 무결성을 보장한다(`INV-RES-001`).
+  3. **모선 전역 연구(`suit-research`) & EULA 준수 현금 후원 가속**: 시간 경과 + 유저 인게임 자원/퀘스트 기여로 시즌 전역 기술(서비스·부품·터렛·함선·행성 좌표)을 순차 해금(`ResearchGate` SPI). 현금 후원은 **전 서버 공용 연구 진행도**만 가속하고 후원자에게는 **계정 영구 계승되는 칭호·해당 기능 전속 순수 외형 스킨(능력치 0)**만 지급해 Minecraft EULA를 준수하며, 노드별 **단축 상한(예: 최대 50% 또는 최소 잠금일 — 구현 기본값 `0.30`)**과 멱등 영수증 키로 시즌 페이싱과 무결성을 보장한다(`INV-RES-001`).
 
 ---
 

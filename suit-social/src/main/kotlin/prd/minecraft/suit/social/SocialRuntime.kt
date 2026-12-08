@@ -5,7 +5,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Process-wide runtime facade for `:social`, exposing lock-free O(1) [iffResolver] and [partyManager]
- * to downstream modules (`:zone-protection`, `:combat-ballistics`, `:suit-game`).
+ * to downstream modules (`:suit-zone`, `:suit-combat`, `:suit-exosuit`).
  */
 object SocialRuntime {
     val snapshotCache: SocialSnapshotCache = SocialSnapshotCache()

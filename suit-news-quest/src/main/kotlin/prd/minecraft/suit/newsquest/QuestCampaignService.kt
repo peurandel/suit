@@ -64,8 +64,11 @@ class QuestCampaignService(
             require(rankPayouts.isNotEmpty() && rankPayouts.all { it > 0L }) {
                 "rankPayouts must contain positive amounts"
             }
-            require(rankPayouts.sum() <= escrowedCoins) {
-                "Sum of rankPayouts (${rankPayouts.sum()}) exceeds escrowedCoins ($escrowedCoins)"
+            val totalRankPayouts = runCatching { rankPayouts.fold(0L, Math::addExact) }.getOrElse {
+                throw IllegalArgumentException("Sum of rankPayouts exceeds Long range")
+            }
+            require(totalRankPayouts <= escrowedCoins) {
+                "Sum of rankPayouts ($totalRankPayouts) exceeds escrowedCoins ($escrowedCoins)"
             }
         }
 
@@ -316,11 +319,12 @@ class QuestCampaignService(
                 val payouts = LinkedHashMap<UUID, Long>()
                 when (row.mode) {
                     CampaignMode.GLOBAL_COOP, CampaignMode.PHASED_CAMPAIGN -> {
-                        val totalContrib = contributions.fold(0L) { acc, (_, amt) -> acc + amt }
+                        val totalBi = contributions.fold(BigInteger.ZERO) { acc, (_, amt) ->
+                            acc.add(BigInteger.valueOf(amt))
+                        }
                         // Only disburse escrow when collective target is reached; otherwise 100% refunds to origin.
-                        if (totalContrib >= row.targetAmount && totalContrib > 0L) {
+                        if (totalBi >= BigInteger.valueOf(row.targetAmount) && totalBi > BigInteger.ZERO) {
                             val escrowedBi = BigInteger.valueOf(row.remainingEscrow)
-                            val totalBi = BigInteger.valueOf(totalContrib)
                             for ((uid, amt) in contributions) {
                                 val share = escrowedBi.multiply(BigInteger.valueOf(amt)).divide(totalBi).toLong()
                                 if (share > 0L) payouts[uid] = share

@@ -161,7 +161,7 @@ $$\text{cycles} = \min\!\left(\left\lfloor \frac{\Delta t_{\text{eff}} + r_{\tex
 | `industry_recipes` | `recipe_key PK`, `recipe_family`, `machine_type`, `inputs_json`, `outputs_json`, `cycle_ms`, `power_watts`, `research_node_key` *(nullable)*, `commission_allowed`, `base_fee_coins` |
 | `industry_power_grids` | `grid_uuid PK`, `owner_type` (`MOTHERSHIP`/`GUILD`/`PLAYER`), `owner_id`, `zone_id`, `vessel_core_tier`, `battery_stored_wh`, `battery_capacity_wh`, `last_evaluated_at` |
 | `industry_machines` | `machine_uuid PK`, `owner_type`, `owner_id`, `grid_uuid FK`, `machine_type`, `dimension_id`, `bx`, `by`, `bz`, `active_recipe_key FK`, `status`, `remainder_ms`, `efficiency_start`, `efficiency_min`, `efficiency_dip_sec`, `efficiency_recover_sec`, `efficiency_elapsed_sec`, `last_evaluated_at`, `created_at` |
-| `industry_machine_buffers` | `(machine_uuid, io_kind ['INPUT'|'OUTPUT'], resource_key) PK`, `quantity BIGINT CHECK (quantity >= 0)`, `capacity BIGINT` |
+| `industry_machine_buffers` | `(machine_uuid, io_kind ['INPUT'\|'OUTPUT'], resource_key) PK`, `quantity BIGINT CHECK (quantity >= 0)`, `capacity BIGINT` |
 | `industry_links` | `link_id PK`, `source_kind` (`MACHINE`/`CARGO`/`STORAGE_NBT`), `source_ref`, `target_kind`, `target_ref`, `item_filter`, `priority INT`, `active BOOLEAN` |
 | `industry_commission_jobs` | `job_uuid PK`, `machine_uuid FK`, `customer_uuid FK users`, `recipe_key`, `quantity`, `fee_paid_coins`, `status` (`QUEUED`/`AVAILABLE`/`DELIVERING`/`DELIVERED`/`CANCELLED`), `delivery_token`, `idempotency_key`, `completes_at` |
 | `industry_policy_audit` | `audit_id PK`, `proposal_id`, `actor_uuid`, `policy_key`, `old_value`, `new_value`, `created_at` |

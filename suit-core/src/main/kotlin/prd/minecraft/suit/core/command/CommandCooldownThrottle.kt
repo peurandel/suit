@@ -1,5 +1,6 @@
 package prd.minecraft.suit.core.command
 
+import prd.minecraft.suit.core.combat.CombatTagTracker
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -15,7 +16,7 @@ class CommandCooldownThrottle(
     /**
      * Returns `0L` if the command is allowed (recording [nowMs]), or the remaining cooldown in milliseconds (> 0).
      */
-    fun tryAcquire(playerUuid: UUID, nowMs: Long = System.currentTimeMillis()): Long {
+    fun tryAcquire(playerUuid: UUID, nowMs: Long = CombatTagTracker.monotonicMillis()): Long {
         if (lastUsedAtMs.size >= maxEntries) {
             lastUsedAtMs.entries.removeIf { (_, ts) -> nowMs - ts >= cooldownMs }
         }

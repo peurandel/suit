@@ -78,6 +78,8 @@ class MultiModuleBoundaryTest {
         assertEquals(ModuleTier.SERVICE, byId.getValue(MothershipModule.MODULE_ID).tier)
         assertEquals(ModuleTier.SERVICE, byId.getValue(ResearchModule.MODULE_ID).tier)
         assertEquals(ModuleTier.SERVICE, byId.getValue(NewsQuestModule.MODULE_ID).tier)
+        assertEquals(ModuleTier.SERVICE, byId.getValue(OpsModule.MODULE_ID).tier)
+        assertEquals(ModuleTier.SERVICE, byId.getValue(DiscordModule.MODULE_ID).tier)
         assertEquals(ModuleTier.FEATURE, byId.getValue(ExosuitModule.MODULE_ID).tier)
         assertEquals(ModuleTier.FEATURE, byId.getValue(GuildShipsModule.MODULE_ID).tier)
 

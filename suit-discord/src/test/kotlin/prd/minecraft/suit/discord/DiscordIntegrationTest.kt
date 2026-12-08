@@ -1,6 +1,7 @@
 package prd.minecraft.suit.discord
 
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -8,6 +9,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
@@ -23,12 +25,23 @@ import prd.minecraft.suit.core.persistence.StaleResolutionOutcome
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
+import java.net.Authenticator
+import java.net.CookieHandler
 import java.net.InetSocketAddress
+import java.net.ProxySelector
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
 import java.sql.DriverManager
 import java.time.Duration
 import java.time.Instant
+import java.util.Optional
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLParameters
 
 class DiscordIntegrationTest {
 
@@ -212,5 +225,133 @@ class DiscordIntegrationTest {
                 DatabaseManager.shutdown()
             }
         }
+    }
+
+    @Test
+    fun `BK-012 DiscordOpsCommandDispatcher preserves discord attribution suffix within 255 chars`() {
+        val discordId = "998877665544332211"
+        val longReason = "r".repeat(300)
+        val formatted = DiscordOpsCommandDispatcher.formatAuditReason(longReason, discordId)
+        assertEquals(255, formatted.length)
+        assertTrue(formatted.endsWith(" [discord:$discordId]"))
+        assertEquals("[discord:$discordId]", DiscordOpsCommandDispatcher.formatAuditReason("   ", discordId))
+    }
+
+    @Test
+    fun `BK-036 NEW-006 DiscordOutboxWorker uses injected now for 429 retry and rethrows CancellationException`() {
+        runBlocking {
+            val mockServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            mockServer.createContext("/api/v10/channels/rl42/messages") { ex ->
+                ex.responseHeaders.add("Retry-After", "42")
+                val body = """{"message":"rate limited"}""".toByteArray()
+                ex.sendResponseHeaders(429, body.size.toLong())
+                ex.responseBody.use { it.write(body) }
+            }
+            mockServer.start()
+            try {
+                val baseUrl = "http://127.0.0.1:${mockServer.address.port}/api/v10"
+                openDiscordDb("suit_dsc_clock").use { handle ->
+                    val worker = DiscordOutboxWorker(handle, DiscordRestClient("tok", baseUrl))
+                    val rowId = worker.enqueue("bucket-rl42", "POST", "/channels/rl42/messages", "{}")
+                    val injectedNow = Instant.now().plusSeconds(600)
+                    val summary = worker.drainBatch(5, now = injectedNow)
+                    assertEquals(1, summary.retried)
+
+                    val scheduledAt = handle.readOnlyJdbc { conn ->
+                        conn.prepareStatement("SELECT next_attempt_at FROM discord_outbox WHERE id = ?").use { st ->
+                            st.setLong(1, rowId)
+                            st.executeQuery().use { rs -> rs.next(); rs.getTimestamp(1).toInstant() }
+                        }
+                    }
+                    val drift = Duration.between(injectedNow.plusSeconds(42), scheduledAt).abs()
+                    assertTrue(drift < Duration.ofMillis(10), "Expected retry at injectedNow+42s, drift=$drift")
+
+                    // NEW-006: CancellationException from restClient.execute must propagate rather than turn into HTTP 599
+                    val cancellingClient = DiscordRestClient("tok", baseUrl, CancellingHttpClient())
+                    val cancelWorker = DiscordOutboxWorker(handle, cancellingClient)
+                    cancelWorker.enqueue("bucket-cancel", "POST", "/channels/cancel/messages", "{}")
+                    assertThrows(CancellationException::class.java) {
+                        runBlocking { cancelWorker.drainBatch(5, now = injectedNow) }
+                    }
+                }
+            } finally {
+                mockServer.stop(0)
+            }
+        }
+    }
+
+    @Test
+    fun `BK-037 NEW-007 upsertRoleMapping returns existing UUID on conflict and role sync refreshes stale authz cache`() {
+        runBlocking {
+            SuitAuthzEngine.registerCoreNamespaces()
+            openDiscordDb("suit_dsc_sync").use { handle ->
+                val userUuid = UUID.randomUUID()
+                val linkSvc = DiscordAccountLinkService(handle)
+                val outbox = DiscordOutboxWorker(handle, DiscordRestClient("unused", "http://127.0.0.1:1"))
+                val roleSync = DiscordRoleSyncService(handle, linkSvc, outbox)
+
+                val firstId = roleSync.upsertRoleMapping("server", "global", "staff_admin", "role_1")
+                val dupId = roleSync.upsertRoleMapping("server", "global", "staff_admin", "role_1")
+                assertEquals(firstId, dupId, "Duplicate upsertRoleMapping must return the existing mapping_id")
+
+                val otp = requireNotNull(linkSvc.issueOtpChallenge(userUuid).code)
+                assertTrue(linkSvc.completeLink("554433221100", otp).first)
+                handle.dbQuery {
+                    SuitAuthzEngine.writeTuplesInTx(
+                        this,
+                        listOf(TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(userUuid))),
+                        null,
+                        "grant"
+                    )
+                }
+                SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+                // Revoke directly via SQL without markDirty() or refreshFromDatabase()
+                handle.dbQuery {
+                    val conn = connection.connection as java.sql.Connection
+                    conn.prepareStatement(
+                        "DELETE FROM authz_relation_tuples WHERE namespace = 'server' AND object_id = 'global' AND relation = 'staff_admin' AND subject_id = ?"
+                    ).use { st ->
+                        st.setString(1, userUuid.toString())
+                        st.executeUpdate()
+                    }
+                    conn.prepareStatement(
+                        "INSERT INTO authz_changelog (namespace, object_id, relation, op) VALUES ('server', 'global', 'staff_admin', 'DELETE')"
+                    ).use { it.executeUpdate() }
+                }
+                assertFalse(SuitAuthzEngine.snapshotCache.isDirty())
+                assertEquals(1, roleSync.enqueueRoleSyncForUser("guild_1", userUuid))
+
+                val method = handle.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT http_method FROM discord_outbox ORDER BY id DESC LIMIT 1").use { st ->
+                        st.executeQuery().use { rs -> rs.next(); rs.getString(1) }
+                    }
+                }
+                assertEquals("DELETE", method, "Role sync must observe DB-fresh revocation instead of stale cache")
+            }
+        }
+    }
+
+    private class CancellingHttpClient : HttpClient() {
+        override fun cookieHandler(): Optional<CookieHandler> = Optional.empty()
+        override fun connectTimeout(): Optional<Duration> = Optional.empty()
+        override fun followRedirects(): Redirect = Redirect.NEVER
+        override fun proxy(): Optional<ProxySelector> = Optional.empty()
+        override fun sslContext(): SSLContext = SSLContext.getDefault()
+        override fun sslParameters(): SSLParameters = SSLParameters()
+        override fun authenticator(): Optional<Authenticator> = Optional.empty()
+        override fun version(): Version = Version.HTTP_1_1
+        override fun executor(): Optional<Executor> = Optional.empty()
+        override fun <T> send(request: HttpRequest, responseBodyHandler: HttpResponse.BodyHandler<T>): HttpResponse<T> =
+            throw CancellationException("simulated shutdown cancellation")
+        override fun <T> sendAsync(
+            request: HttpRequest,
+            responseBodyHandler: HttpResponse.BodyHandler<T>
+        ): CompletableFuture<HttpResponse<T>> = throw UnsupportedOperationException()
+        override fun <T> sendAsync(
+            request: HttpRequest,
+            responseBodyHandler: HttpResponse.BodyHandler<T>,
+            pushPromiseHandler: HttpResponse.PushPromiseHandler<T>?
+        ): CompletableFuture<HttpResponse<T>> = throw UnsupportedOperationException()
     }
 }

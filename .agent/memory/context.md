@@ -15,7 +15,11 @@
   - **전투 v2 실월드 배선 완료 (PR #28 `5632888`, 리뷰 수정 `99626f7`, `combat-v2-ballistics-armor`)**: `combat V2`(+롤백), `CombatWorldRuntime` 20 TPS 배선(`MAX_ACTIVE_PROJECTILES=1500`), `SfCombatItems`, `CombatWeaponInputMixin`(Java), 3상태 경사장갑(`RICOCHET`/`BLUNT`/`PENETRATE`)·4방향 ERA·HE/APHE 신관·서브틱 RPM(`MAX_SHOTS_PER_TICK=4`)·`rho(y)`/수중 항력·2단계 재장전·아군 IFF 통과·슈트 탄도 포구 통합, `INV-CMB-006 ~ 007` 추가
   - **설치형 NBT `Storage` & 영구 `Armory` 워크스페이스 완료 (PR #29 `10049c3`, 리뷰 수정 `c13600f`, `persistent-armory-and-nbt-storage`)**: `:suit-core` `SingleBlockEditorLock`·`SuitSguiBlockContainer`·`ZoneContainerAccessPort` + `:suit-storage` `suit:nbt_storage`(`NbtStorageBlockEntity`, `ShulkerBoxNestingGuardMixin`) + `:suit-exosuit` `ArmoryStationBlockEntity`(1-place 보존, ESC/종료 보관·명시적 취소만 반환·파괴 시 강제 드레인 1회 드롭)
   - **명령어 시스템 v2 완료 (PR #30 `3400638`, 리뷰 수정 `147c2a0`, `command-system-v2`)**: 3계층 루트(`/menu`·`/settings`·`/help` 유저 · `/ops` 단일 운영 · `/suitdev` 비PROD 개발), `SuitCommandAuthz` Zanzibar 일원화, `OpsConfirmRegistry` 15초 2단계 확인·라이브 재인가, 8개 모듈 신규 명령어 연결, 레거시(`/suitcore`·`/bazaar admin`·`/suit admin`) 제거, `PlayerSettingsStore` 반동 킥 토글 배선(`90ce51e`)
-- **작업 브랜치**: `docs/sync-project-docs` (기반: `develop` @ `3400638` / PR #30 — 프로젝트 SSOT·스펙·운영 문서 동기화 진행 중)
+  - **기술서 감사 & 저장소 동기화 완료 (`2026-12-07`, `fix/book-audit-sync`, 기반 `origin/develop` @ `c206d3d` / PR #32)**:
+    - 테스트·CI·툴링: `RS-001` 비-`Unit` `@Test` 3건 복구 + `ci.yml` `tests < static_tests` 회귀 가드, `code_map.py` 14+1 모듈 동기화(`RS-002`), GameTest/빌드 메타데이터·이름 현행화(`RS-003`·`007~011`·`013`, `BK-075`, `BK-151`, `NEW-01`)
+    - 에스크로·퀘스트·운영: `:suit-ops` 이벤트 정산 fail-closed(`BK-001`·`NEW-004`)·faucet 취소 환불 `0L`(`NEW-009`), `:suit-news-quest` 캠페인/`FACTORY_AI` 개별 경로 차단(`NEW-001`·`BK-010`)·`V3` enum(`RESEARCH_CONTRIBUTION`/`LOCKED_STAGE`, `NEW-002`)·`FOR UPDATE`(`NEW-003`)·오버플로 가드(`NEW-008`)
+    - 코어·구역·경제·슈트·디스코드·함선: `BK-002`/`003`/`006`/`007`(`suit-vessel-core → suit-social` 명시)/`008`/`011`/`012`/`018`/`023`/`024`/`031`(`EquippableSwapMixin` 무상태 주입)/`036`/`037`/`044`/`048` + `NEW-006`/`007`/`010`, 활성 문서(`BK-049`/`050`/`060`/`248`/`249`, `NEW-02`/`03`, `RS-002`/`005`) & KDoc(`BK-062`, `SuitUtilityController`) 정비 *(참고: `BK-066` `SuitCoreRuntime.kt` `@Suppress("UNREACHABLE_CODE") true`는 Kotlin `2.4.21` K2 `while (true)` 타이핑 요구로 원복 유지)*
+- **작업 브랜치**: `fix/book-audit-sync` (기반: `origin/develop` @ `c206d3d` / PR #32 머지 완료 — 통합 검증 통과, 로컬 커밋·푸시 대기)
 - **다음 구현 대상**:
   - **`ADR-023` 후속 항목**: 디자인 언어 백엔드(`SuitTelemetryApi` 중재기·`SuitPostEffectAdapter`), `:suit-industry`(모선 단독 소유 우선), 신규 유저 오리진(비대칭 출발선) 상세 설계
   - **`M5-4` (전역 직전 잔여)**: Minecraft 최신 안정 버전(`27.x` 출시 후 — 현재 공식 최신 안정 버전은 `26.3`, 스냅샷 `26.4-rc-1`) 1회 일괄 포팅 및 29-Mixin Headless GameTest 회귀 검증 → 전역 후 3단계 라이브 런칭(CBT → 시즌 1 → Phase 4 확장팩, [roadmap.md](../plans/roadmap.md))
@@ -40,14 +44,16 @@
   - **`:suit-guild-ships`** (Feature JAR, fail-closed): `GuildShipsModuleBootstrap`(`guild_ships V1~V2` + `GuildDisbandGuard`), `GuildShipService`, `GuildShipDuelVerifier`, `GuildShipCommand`(`/ship duel`)
   - **`:suit-integration-tests`** (Test-Only): `IsolatedPostgresSchema` + 14모듈 크로스모듈 통합·동시성 + `ModularJarArchitectureIntegrationTest`(31 마이그레이션/롤백 UP→DOWN→RE-UP) + `EngineMicroBenchmarkTest` + Headless Server GameTest(`SuitMixinRegressionGameTest`, **29종 Mixin 전수 감사**, 정적 **15 `@GameTest`**)
 
-## 최근 검증 상태 (`2026-12-07` `develop` @ `3400638` / PR #30 기준)
-- **정적 코드베이스 검증 (`develop` @ `3400638`, PR #28 `5632888` · PR #29 `10049c3` · PR #30 `3400638` 리뷰 수정 및 머지 완료)**:
-  - **규모**: 프로덕션 **14 JAR** (`217` main 파일: Kotlin `212` + Java `5` Mixin, `63,761` LOC) + `:suit-integration-tests`
-  - **정적 테스트 정의 수** *(런타임 재실행 수치와 구분)*: JUnit 테스트 **81개 파일 · 정적 `@Test` 351개** (신규 `CombatBallisticsV2Test`, `NbtStorageBlockUnitTest`, `ArmoryStationPersistenceTest`, `SuitCommandSystemV2Test` 포함) · GameTest **1개 파일 · 정적 `@GameTest` 15개**
-  - **스키마·Mixin·JiJ**: **14도메인 31 마이그레이션 + 31 롤백 SQL** · **29종 Mixin**(`core 1`, `zone 20`, `combat 2`, `storage 1`, `exosuit 5`) · `:suit-core` **13개 JiJ JAR** · **7개 PROD fail-closed 모듈**
-  - *미실행 고지*: 현재 `docs/sync-project-docs` 문서 전용 작업에서는 Gradle `test`/`runGameTest`를 재실행하지 않았으므로 `3400638` 로컬 통합 런타임 합계는 미기재.
-- **직전 기록된 로컬 전체 Gradle 실행 (`2026-12-06`, PR #26 `e6030f6` `feature/gui-redesign` `ADR-022`, OpenJDK `25` + 격리 PG `16.15` `SUIT_TEST_DB_*` 전용)**:
-  - JUnit **15개 모듈 75개 스위트 335/335 통과 (`0 failed, 0 errors, 0 skipped`)** · Headless Server GameTest **14/14 통과** (`27종 Mixin`) · `verifyCoreJarInJar` 13 JiJ · `verifyModuleJars` 14 JAR (`0 split packages`) · 14모듈 `30 마이그레이션 + 30 롤백 UP → DOWN → RE-UP` 통과
+## 최근 검증 상태 (`2026-12-07` `fix/book-audit-sync`, 기반 `origin/develop` @ `c206d3d` / PR #32)
+- **코드베이스 규모 (`code_map.py summary`, `14+1` 모듈)**:
+  - 프로덕션 **14 JAR** (`217` main 파일: Kotlin `212` + Java `5` Mixin, **`63,992` main LOC**) + `:suit-integration-tests` · 테스트 **`82`개 파일**(`81` JUnit + `1` GameTest) · **`62` SQL**(`14`도메인 **`31` 마이그레이션 + `31` 롤백**)
+  - **Mixin · JiJ · fail-closed**: **29종 Mixin**(`core 1`, `zone 20`, `combat 2`, `storage 1`, `exosuit 5`) · `:suit-core` **13개 JiJ JAR** · **7개 PROD fail-closed 모듈**
+- **전체 통합 검증 통과 (`./gradlew test build assembleModules verifyModuleJars runGameTest`, 격리 PG16 `SUIT_TEST_DB_*` 전용)**:
+  - **JUnit**: **15개 모듈 79개 스위트 `359/359` 통과 (`0 failed, 0 errors, 0 skipped`)** · 정적 `@Test` **`359`개**와 1:1 일치(`javap` `359/359 ()V` 확인 — `RS-001` 복구 `3`건 + 신규 `8`건 포함)
+  - **Headless Server GameTest (`runGameTest`)**: **`16/16` 통과 (`7.080s`)** — 정적 `@GameTest` `15`개(`auditAll29MixinsAnd14Modules` / `MixinEnvironment.audit()` 포함) + 바닐라 기본 `1`개, `14`모듈·`29` Mixin 정상 로드
+  - **패키징·스키마**: `verifyCoreJarInJar` **13개 중첩 JiJ JAR** · `verifyModuleJars` **14개 독립 JAR (`1,280` 클래스, `39` 고유 패키지, `0` split packages)** · `31 마이그레이션 + 31 롤백 UP → DOWN → RE-UP` 통과
+  - **도구·컴파일러 경고**: Suit Studio Python **`13/13` 통과** · Kotlin `src/main` 경고 **`0`건** *(테스트 전용 경고 `4`건: 기존 `2` + `OpsPostgresIntegrationTest.kt` 중복 `!!` `2`)*
+  - *(직전 기준선 참고: `2026-12-06` PR #26 `e6030f6` `ADR-022` — JUnit `75`스위트 `335/335`, GameTest `14/14`, `30+30` SQL)*
 - **불변조건**: [invariants.md](../invariants.md) 기준 **60/60 `VERIFIED`** · 감사 기록 [2026-12-06-full-codebase-audit.md](../audit/2026-12-06-full-codebase-audit.md) (`#1~#20` RESOLVED) · [2026-12-05-full-codebase-audit.md](../audit/2026-12-05-full-codebase-audit.md) (69/69)
 
 ## 활성 계획·스펙 인덱스

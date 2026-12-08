@@ -284,7 +284,7 @@ class VesselService(private val db: DatabaseHandle) {
         }
 
     suspend fun listActiveWarpWaves(nowOverride: Instant? = null): List<VesselWarpWaveRecord> = db.readOnlyJdbc { conn ->
-        val now = nowOverride ?: Instant.now()
+        val now = nowOverride ?: conn.fetchDbNow()
         conn.prepareStatement(
             "SELECT * FROM vessel_warp_waves WHERE signature_expires_at > ? ORDER BY created_at DESC"
         ).use { stmt ->

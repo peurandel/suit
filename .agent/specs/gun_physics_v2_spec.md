@@ -10,7 +10,7 @@
 ## 1. 현황 기준선 & 확정된 14개 핵심 결정
 
 ### 1.1 참고 모드 및 코드베이스 기준선
-- **TaCG vs TaCZ**: 저장소([decisions.md](../memory/decisions.md), [platform_foundation_plan.md](../plans/platform_foundation_plan.md#L138-L214))는 *Timeless and Classics Guns*(TaCG)의 후속 리라이트인 **TaCZ(*Timeless and Classics Zero*)**의 탄도 수학·데이터 주도 상태 머신을 참고하며, Mojang EULA 리스크 차단을 위해 **비현실 SF 무장(에너지·레일·플라즈마·음향·나노)**으로 테마를 고정합니다.
+- **TaCG vs TaCZ**: 저장소([decisions.md](../memory/decisions.md), [platform_foundation_plan.md](../plans/platform_foundation_plan.md#L171-L249))는 *Timeless and Classics Guns*(TaCG)의 후속 리라이트인 **TaCZ(*Timeless and Classics Zero*)**의 탄도 수학·데이터 주도 상태 머신을 참고하며, Mojang EULA 리스크 차단을 위해 **비현실 SF 무장(에너지·레일·플라즈마·음향·나노)**으로 테마를 고정합니다.
 - **기존 `:suit-combat` 구현 자산 (`M3` 완료)**:
   - [`CombatModels.kt`](../../suit-combat/src/main/kotlin/prd/minecraft/suit/combat/CombatModels.kt) · [`VirtualProjectileEngine.kt`](../../suit-combat/src/main/kotlin/prd/minecraft/suit/combat/VirtualProjectileEngine.kt) · [`WeaponStateMachine.kt`](../../suit-combat/src/main/kotlin/prd/minecraft/suit/combat/WeaponStateMachine.kt) · [`LagCompensationBuffer.kt`](../../suit-combat/src/main/kotlin/prd/minecraft/suit/combat/LagCompensationBuffer.kt) · [`CombatResolutionPipeline.kt`](../../suit-combat/src/main/kotlin/prd/minecraft/suit/combat/CombatResolutionPipeline.kt) · [`CombatBallisticIframeMixin.java`](../../suit-combat/src/main/java/prd/minecraft/suit/combat/mixin/CombatBallisticIframeMixin.java) · [`V1__combat_sf_definitions.sql`](../../suit-combat/src/main/resources/db/migration/combat/V1__combat_sf_definitions.sql)
 - **조사 중 확인된 기존 코드 갭**:

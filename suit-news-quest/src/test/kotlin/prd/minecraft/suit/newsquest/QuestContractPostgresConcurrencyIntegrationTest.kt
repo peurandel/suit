@@ -10,12 +10,14 @@ import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.persistence.EventEscrowBudgetPort
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
@@ -448,5 +450,156 @@ class QuestContractPostgresConcurrencyIntegrationTest {
         }
         assertEquals(2, completions.count { it.success && it.data?.settledNow == true })
         assertEquals(2_000L, claimers.sumOf { requireNotNull(users.findByUuid(it)).balance })
+    }
+
+    @Test
+    fun `BK-010 NEW-001 NEW-002 NEW-008 campaign rows deserialize safely, are blocked from individual quest flows, and reject Long overflow`() {
+        runBlocking {
+            val council = UUID.randomUUID()
+            val player = UUID.randomUUID()
+            users.upsertOnJoin(council, "CampaignCouncil")
+            users.upsertOnJoin(player, "CampaignPlayer")
+            val budgetPort = object : EventEscrowBudgetPort {
+                override suspend fun escrowedBudgetForEvent(eventId: UUID): Long = 10_000L
+            }
+            val campaigns = QuestCampaignService(db!!) { budgetPort }
+            val parentEventId = UUID.randomUUID()
+
+            // NEW-008: rankPayouts Long sum overflow must be rejected with IllegalArgumentException
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking {
+                    campaigns.createCampaignContract(
+                        parentEventId = parentEventId,
+                        issuerUuid = council,
+                        title = "Overflow Ranked",
+                        campaignMode = CampaignMode.COMPETITIVE_RANKED,
+                        objectiveType = "DELIVERY",
+                        objectiveTarget = "minecraft:iron_ingot",
+                        targetAmount = 10L,
+                        escrowedCoins = 1_000L,
+                        rankPayouts = listOf(Long.MAX_VALUE, 1L)
+                    )
+                }
+            }
+
+            // NEW-002: RESEARCH_CONTRIBUTION (OPEN) and LOCKED_STAGE (phase 2) campaigns
+            val rankedId = campaigns.createCampaignContract(
+                parentEventId = parentEventId,
+                issuerUuid = council,
+                title = "Research Drive",
+                campaignMode = CampaignMode.COMPETITIVE_RANKED,
+                objectiveType = "RESEARCH_CONTRIBUTION",
+                objectiveTarget = "warp_mk2",
+                targetAmount = 50L,
+                escrowedCoins = 1_000L,
+                rankPayouts = listOf(600L, 400L)
+            )
+            val lockedStageId = campaigns.createCampaignContract(
+                parentEventId = parentEventId,
+                issuerUuid = council,
+                title = "Phased Stage 2",
+                campaignMode = CampaignMode.PHASED_CAMPAIGN,
+                objectiveType = "DELIVERY",
+                objectiveTarget = "minecraft:iron_ingot",
+                targetAmount = 50L,
+                escrowedCoins = 1_000L,
+                phaseIndex = 2
+            )
+            // Backdate expires_at on rankedId to verify BK-010 rejects asExpiration = true on FACTORY_AI
+            db!!.dbQuery {
+                val conn = connection.connection as Connection
+                conn.prepareStatement("UPDATE quest_contracts SET expires_at = NOW() - INTERVAL '1 minute' WHERE contract_id = ?").use { st ->
+                    st.setObject(1, rankedId)
+                    st.executeUpdate()
+                }
+            }
+
+            // listOpenContracts must NOT crash on RESEARCH_CONTRIBUTION and must hide campaign rows
+            val openList = service.listOpenContracts(limit = 500)
+            assertFalse(openList.any { it.contractId == rankedId || it.contractId == lockedStageId })
+
+            // NEW-001: acceptContract blocks both OPEN and LOCKED_STAGE campaign contracts without enum crash
+            assertFalse(service.acceptContract(rankedId, player).success)
+            assertFalse(service.acceptContract(lockedStageId, player).success)
+
+            // Defense-in-depth: even if a claim row existed, recordProgressAndSettle must refuse campaign rows
+            db!!.dbQuery {
+                val conn = connection.connection as Connection
+                conn.prepareStatement(
+                    """
+                    INSERT INTO quest_claims (claim_id, contract_id, claimer_uuid, progress_amount, status, payout_coins, claimed_at, paid_at)
+                    VALUES (?, ?, ?, 0, 'ACTIVE', 0, NOW(), NULL)
+                    """.trimIndent()
+                ).use { st ->
+                    st.setObject(1, UUID.randomUUID())
+                    st.setObject(2, rankedId)
+                    st.setObject(3, player)
+                    st.executeUpdate()
+                }
+            }
+            assertFalse(service.recordProgressAndSettle(rankedId, player, 100L).success)
+            assertEquals(0L, requireNotNull(users.findByUuid(player)).balance)
+
+            // BK-010 & NEW-001: neither issuer cancel nor third-party expiration can cancel/credit FACTORY_AI campaign
+            assertFalse(service.cancelOrExpireContract(rankedId, council, asExpiration = false).success)
+            assertFalse(service.cancelOrExpireContract(rankedId, player, asExpiration = true).success)
+            assertEquals(0L, requireNotNull(users.findByUuid(council)).balance)
+
+            val remaining = db!!.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT status, remaining_escrow_coins FROM quest_contracts WHERE contract_id = ?").use { st ->
+                    st.setObject(1, rankedId)
+                    st.executeQuery().use { rs -> rs.next(); rs.getString(1) to rs.getLong(2) }
+                }
+            }
+            assertEquals("OPEN" to 1_000L, remaining)
+        }
+    }
+
+    @Test
+    fun `NEW-003 concurrent cancelOrExpireContract storm uses FOR UPDATE without 40P01 deadlock and refunds strictly once`() {
+        runBlocking {
+            val issuer = UUID.randomUUID()
+            val expirer = UUID.randomUUID()
+            users.upsertOnJoin(issuer, "CancelStormIssuer")
+            users.upsertOnJoin(expirer, "CancelStormExpirer")
+            db!!.dbQuery {
+                val conn = connection.connection as Connection
+                SuitEconomyApi.creditLocked(conn, issuer, 2_000L)
+            }
+            val now = Instant.now()
+            val contract = service.publishEscrowedContract(
+                issuerType = QuestIssuerType.PLAYER,
+                issuerUuid = issuer,
+                title = "Cancel Storm Contract",
+                objectiveType = QuestObjectiveType.MINING,
+                objectiveTarget = "minecraft:iron_ore",
+                targetAmount = 5L,
+                rewardCoins = 2_000L,
+                maxCompletions = 1,
+                expiresAt = now.plusSeconds(60),
+                nowOverride = now
+            ).data!!
+            assertEquals(0L, requireNotNull(users.findByUuid(issuer)).balance)
+
+            val gate = CompletableDeferred<Unit>()
+            val outcomes = coroutineScope {
+                val cancels = (1..6).map {
+                    async(Dispatchers.IO) {
+                        gate.await()
+                        service.cancelOrExpireContract(contract.contractId, issuer, asExpiration = false, nowOverride = now.plusSeconds(10))
+                    }
+                }
+                val expires = (1..6).map {
+                    async(Dispatchers.IO) {
+                        gate.await()
+                        service.cancelOrExpireContract(contract.contractId, expirer, asExpiration = true, nowOverride = now.plusSeconds(120))
+                    }
+                }
+                (cancels + expires).also { gate.complete(Unit) }.awaitAll()
+            }
+            assertEquals(1, outcomes.count { it.success }, "Exactly one cancel/expire must succeed without 40P01 deadlock")
+            assertEquals(2_000L, requireNotNull(users.findByUuid(issuer)).balance)
+            assertEquals(0L, requireNotNull(users.findByUuid(expirer)).balance)
+        }
     }
 }

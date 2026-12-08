@@ -41,7 +41,7 @@ data class RepairBeamResult(
 
 /**
  * Pure deterministic non-combat utility module behavior handlers (`REQ-3A2-006`, `ADR-012`):
- * - `UTILITY_MINING_LASER`: zone-guarded block mining with zero PvP damage
+ * - `UTILITY_MINING_LASER`: zone-guarded block mining with low thermal cutting damage (6 DPS vs entities, IFF/safezone/combat-lock guarded)
  * - `UTILITY_ORE_SCANNER`: read-only spherical ore vein detection
  * - `UTILITY_PRECISION_HOVER`: vertical stabilization & construction reach assist
  * - `UTILITY_REPAIR_BEAM`: IFF-checked friendly/self armor durability repair

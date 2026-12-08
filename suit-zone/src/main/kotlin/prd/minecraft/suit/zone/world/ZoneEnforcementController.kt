@@ -87,7 +87,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Server-thread runtime enforcement controller for `:zone-protection` (`ADR-016`, `C-2`, `H-10`).
+ * Server-thread runtime enforcement controller for `:suit-zone` (`ADR-016`, `C-2`, `H-10`).
  */
 object ZoneEnforcementController {
     data class WithdrawOnlySession(

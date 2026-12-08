@@ -172,7 +172,7 @@ class AuditCriticalBatch2ZonePostgresIntegrationTest {
     }
 
     @Test
-    fun `C-07 C-08 C-09 C-10 H-18 shield epoch prevents stale checkpoint clobber, deleteZone blocked in war or siege, IFF blocks friendly fire, and interior PvE or explosion never drains shield`() = runBlocking {
+    fun `C-07 C-08 C-09 C-10 H-18 shield epoch prevents stale checkpoint clobber, deleteZone blocked in war or siege, IFF blocks friendly fire, and interior PvE or explosion never drains shield`() { runBlocking {
         val leaderA = UUID.randomUUID()
         val memberA = UUID.randomUUID()
         val allyLeader = UUID.randomUUID()
@@ -337,5 +337,5 @@ class AuditCriticalBatch2ZonePostgresIntegrationTest {
                 stmt.execute(forwardV83)
             }
         }
-    }
+    } }
 }

@@ -34,28 +34,48 @@ class DiscordRoleSyncService(
         discordRoleId: String
     ): UUID = db.dbQuery {
         val jdbc = jdbcConnection()
-        val id = UUID.randomUUID()
-        jdbc.prepareStatement(
+        val cleanNs = namespace.trim()
+        val cleanObj = objectId.trim()
+        val cleanRel = relation.trim()
+        val cleanRole = discordRoleId.trim()
+        val candidateId = UUID.randomUUID()
+        val insertedId = jdbc.prepareStatement(
             """
             INSERT INTO discord_role_mappings (mapping_id, zanzibar_namespace, zanzibar_object_id, zanzibar_relation, discord_role_id)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (zanzibar_namespace, zanzibar_object_id, zanzibar_relation, discord_role_id) DO NOTHING
+            RETURNING mapping_id
             """.trimIndent()
         ).use { st ->
-            st.setObject(1, id)
-            st.setString(2, namespace.trim())
-            st.setString(3, objectId.trim())
-            st.setString(4, relation.trim())
-            st.setString(5, discordRoleId.trim())
-            st.executeUpdate()
+            st.setObject(1, candidateId)
+            st.setString(2, cleanNs)
+            st.setString(3, cleanObj)
+            st.setString(4, cleanRel)
+            st.setString(5, cleanRole)
+            st.executeQuery().use { rs -> if (rs.next()) rs.getObject("mapping_id", UUID::class.java) else null }
         }
-        id
+        insertedId ?: jdbc.prepareStatement(
+            """
+            SELECT mapping_id
+            FROM discord_role_mappings
+            WHERE zanzibar_namespace = ? AND zanzibar_object_id = ? AND zanzibar_relation = ? AND discord_role_id = ?
+            """.trimIndent()
+        ).use { st ->
+            st.setString(1, cleanNs)
+            st.setString(2, cleanObj)
+            st.setString(3, cleanRel)
+            st.setString(4, cleanRole)
+            st.executeQuery().use { rs ->
+                check(rs.next()) { "discord_role_mappings row disappeared after conflict" }
+                rs.getObject("mapping_id", UUID::class.java)
+            }
+        }
     }
 
     suspend fun enqueueRoleSyncForUser(discordGuildId: String, minecraftUuid: UUID): Int {
         val discordUserId = linkService.findDiscordIdByMinecraftUuid(minecraftUuid) ?: return 0
-        val mappings = db.readOnlyJdbc { conn ->
-            conn.prepareStatement(
+        val (mappings, latestSeq) = db.readOnlyJdbc { conn ->
+            val rows = conn.prepareStatement(
                 "SELECT mapping_id, zanzibar_namespace, zanzibar_object_id, zanzibar_relation, discord_role_id FROM discord_role_mappings"
             ).use { st ->
                 st.executeQuery().use { rs ->
@@ -74,11 +94,22 @@ class DiscordRoleSyncService(
                     }
                 }
             }
+            val seq = conn.prepareStatement("SELECT COALESCE(MAX(zookie_seq), 0) FROM authz_changelog").use { st ->
+                st.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+            }
+            rows to seq
+        }
+        if (mappings.isEmpty()) return 0
+        val curSnap = SuitAuthzEngine.snapshotCache.snapshot()
+        val authzSnap = if (curSnap.zookie.seq < latestSeq || SuitAuthzEngine.snapshotCache.isDirty()) {
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(db)
+        } else {
+            curSnap
         }
         var enqueued = 0
         val subj = AuthzSubject.user(minecraftUuid)
         for (m in mappings) {
-            val holds = SuitAuthzEngine.check(subj, m.namespace, m.objectId, m.relation)
+            val holds = authzSnap.check(subj, m.namespace, m.objectId, m.relation, SuitAuthzEngine.registry)
             val method = if (holds) "PUT" else "DELETE"
             outbox.enqueue(
                 routeBucket = "guild-member-role:$discordGuildId",

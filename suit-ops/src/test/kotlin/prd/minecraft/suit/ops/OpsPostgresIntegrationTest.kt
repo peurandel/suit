@@ -1,5 +1,9 @@
 package prd.minecraft.suit.ops
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -12,8 +16,12 @@ import prd.minecraft.suit.core.authz.AuthzObject
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.authz.TupleMutation
+import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.core.module.CapabilityRegistry
 import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.CampaignSettlementSummary
+import prd.minecraft.suit.core.persistence.EventQuestCampaignPort
+import prd.minecraft.suit.core.persistence.MothershipTreasuryPort
 import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.core.persistence.StaleDeliveryAdminPort
 import prd.minecraft.suit.core.persistence.StaleDeliveryAuditor
@@ -22,11 +30,15 @@ import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.core.persistence.StaleResolutionOutcome
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.jdbcConnection
 import java.net.HttpURLConnection
 import java.net.URI
+import java.sql.Connection
 import java.sql.DriverManager
 import java.time.Duration
+import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 class OpsPostgresIntegrationTest {
 
@@ -237,4 +249,202 @@ class OpsPostgresIntegrationTest {
             assertEquals(StaleResolutionAction.CONFIRM_DELIVERED, resolvedAction)
         }
     }
+
+    @Test
+    fun `BK-001 NEW-004 NEW-009 event settlement fails closed without treasury or campaign port and faucet cancel refunds zero`() {
+        runBlocking {
+            SuitAuthzEngine.registerCoreNamespaces()
+            OpsModule.registerZanzibarNamespaces()
+            openOpsDb("suit_ops_evt").use { handle ->
+                val council = UUID.randomUUID()
+                val keyFig = UUID.randomUUID()
+                val admin = UUID.randomUUID()
+                handle.dbQuery {
+                    val jdbc = jdbcConnection()
+                    SuitEconomyApi.ensureUserRow(jdbc, keyFig)
+                    SuitEconomyApi.creditLocked(jdbc, keyFig, 700L)
+                    SuitAuthzEngine.writeTuplesInTx(
+                        this,
+                        listOf(
+                            TupleMutation.Upsert(AuthzObject("mothership", "main"), "council_member", AuthzSubject.user(council)),
+                            TupleMutation.Upsert(AuthzObject("server", "global"), "key_figure", AuthzSubject.user(keyFig)),
+                            TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(admin))
+                        ),
+                        null,
+                        "event test setup"
+                    )
+                }
+                SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+                val treasuryBal = AtomicLong(2_000L)
+                val fakeTreasury = object : MothershipTreasuryPort {
+                    override suspend fun balance(): Long = treasuryBal.get()
+                    override suspend fun deposit(sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
+                        treasuryBal.addAndGet(amount)
+                    override suspend fun escrowForEvent(amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean =
+                        escrowForEventInConnection(error("unused"), amount, actorUuid, eventId, reason)
+                    override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean {
+                        while (true) {
+                            val cur = treasuryBal.get()
+                            if (cur < amount) return false
+                            if (treasuryBal.compareAndSet(cur, cur - amount)) return true
+                        }
+                    }
+                    override suspend fun refundFromEvent(amount: Long, eventId: UUID, reason: String): Long =
+                        treasuryBal.addAndGet(amount)
+                    override fun refundFromEventInConnection(conn: Connection, amount: Long, eventId: UUID, reason: String): Long =
+                        treasuryBal.addAndGet(amount)
+                }
+                val noopCampaignPort = object : EventQuestCampaignPort {
+                    override suspend fun activateEventCampaigns(eventId: UUID): Int = 0
+                    override suspend fun settleEventCampaigns(eventId: UUID): CampaignSettlementSummary =
+                        CampaignSettlementSummary(eventId, 0, 0L, 0L, 0L)
+                }
+
+                val now = Instant.now()
+                val fullScheduler = OpsEventSchedulerService(handle, treasuryPort = fakeTreasury, campaignPort = noopCampaignPort)
+
+                // NEW-009: Cancelling a SYSTEM_FAUCET event leaves refunded_coins == 0 and reports 0 refunded
+                val faucetEv = fullScheduler.scheduleEvent(
+                    admin, EventHostTier.SYSTEM_ADMIN, "Faucet Event", "desc",
+                    escrowedCoins = 500L, startsAt = now.plusSeconds(60), endsAt = now.plusSeconds(3600)
+                )
+                assertTrue(faucetEv.success, faucetEv.message)
+                val faucetCancel = fullScheduler.cancelEvent(admin, faucetEv.data!!.eventId, "called off")
+                assertTrue(faucetCancel.success, faucetCancel.message)
+                assertEquals(0L, faucetCancel.data)
+                val (faucetStatus, faucetRefunded) = readEventState(handle, faucetEv.data!!.eventId)
+                assertEquals("CANCELLED", faucetStatus)
+                assertEquals(0L, faucetRefunded)
+
+                // BK-001: TREASURY_ESCROW settlement stays SETTLING when treasuryPort == null, then refunds once restored
+                val councilEv = fullScheduler.scheduleEvent(
+                    council, EventHostTier.COUNCIL, "Treasury Drive", "desc",
+                    escrowedCoins = 1_000L, startsAt = now.minusSeconds(120), endsAt = now.minusSeconds(10),
+                    campaignMode = "GLOBAL_COOP"
+                )
+                assertTrue(councilEv.success, councilEv.message)
+                assertEquals(1_000L, treasuryBal.get())
+
+                val noTreasuryScheduler = OpsEventSchedulerService(handle, treasuryPort = null, campaignPort = noopCampaignPort)
+                val (_, concludedWithoutTreasury) = noTreasuryScheduler.advanceLifecycle(now)
+                assertEquals(0, concludedWithoutTreasury)
+                val (stNoTreasury, refNoTreasury) = readEventState(handle, councilEv.data!!.eventId)
+                assertEquals("SETTLING", stNoTreasury)
+                assertEquals(0L, refNoTreasury)
+                assertEquals(1_000L, treasuryBal.get())
+
+                // Restoring treasuryPort under 4 concurrent sweeps refunds strictly once
+                val concludedTotal = coroutineScope {
+                    (1..4).map {
+                        async(Dispatchers.IO) { fullScheduler.advanceLifecycle(now).second }
+                    }.awaitAll().sum()
+                }
+                assertEquals(1, concludedTotal)
+                val (stDone, refDone) = readEventState(handle, councilEv.data!!.eventId)
+                assertEquals("CONCLUDED", stDone)
+                assertEquals(1_000L, refDone)
+                assertEquals(2_000L, treasuryBal.get())
+
+                // NEW-004: Missing campaignPort keeps campaign/escrowed events in SETTLING, while 0-escrow non-campaign settles
+                val campEv = fullScheduler.scheduleEvent(
+                    keyFig, EventHostTier.KEY_FIGURE, "Campaign Event", "desc",
+                    escrowedCoins = 500L, startsAt = now.minusSeconds(120), endsAt = now.minusSeconds(10),
+                    campaignMode = "GLOBAL_COOP"
+                ).data!!
+                val implicitEscrowEv = fullScheduler.scheduleEvent(
+                    keyFig, EventHostTier.KEY_FIGURE, "Escrowed Rally", "desc",
+                    escrowedCoins = 200L, startsAt = now.minusSeconds(120), endsAt = now.minusSeconds(10)
+                ).data!!
+                val socialEv = fullScheduler.scheduleEvent(
+                    keyFig, EventHostTier.KEY_FIGURE, "Town Hall", "desc",
+                    escrowedCoins = 0L, startsAt = now.minusSeconds(120), endsAt = now.minusSeconds(10)
+                ).data!!
+
+                val noCampaignScheduler = OpsEventSchedulerService(handle, treasuryPort = fakeTreasury, campaignPort = null)
+                val (_, concludedNoCampaign) = noCampaignScheduler.advanceLifecycle(now)
+                assertEquals(1, concludedNoCampaign)
+                assertEquals("SETTLING" to 0L, readEventState(handle, campEv.eventId))
+                assertEquals("SETTLING" to 0L, readEventState(handle, implicitEscrowEv.eventId))
+                assertEquals("CONCLUDED" to 0L, readEventState(handle, socialEv.eventId))
+            }
+        }
+    }
+
+    @Test
+    fun `BK-011 OpsCircuitBreakerRegistry setGate uses DB-fresh authz and serializes concurrent reloads`() {
+        runBlocking {
+            SuitAuthzEngine.registerCoreNamespaces()
+            OpsModule.registerZanzibarNamespaces()
+            openOpsDb("suit_ops_cb_fresh").use { handle ->
+                val adminUuid = UUID.randomUUID()
+                handle.dbQuery {
+                    SuitAuthzEngine.writeTuplesInTx(
+                        this,
+                        listOf(TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(adminUuid))),
+                        null,
+                        "grant admin"
+                    )
+                }
+                SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+                val cb = OpsCircuitBreakerRegistry()
+                assertTrue(cb.setGate(handle, adminUuid, OpsCircuitBreakerGate.GATE_BAZAAR_TRADING, true, "init").success)
+
+                // Simulate external DB revocation WITHOUT calling markDirty() or refreshFromDatabase()
+                handle.dbQuery {
+                    val jdbc = jdbcConnection()
+                    jdbc.prepareStatement(
+                        "DELETE FROM authz_relation_tuples WHERE namespace = 'server' AND object_id = 'global' AND relation = 'staff_admin' AND subject_id = ?"
+                    ).use { st ->
+                        st.setString(1, adminUuid.toString())
+                        st.executeUpdate()
+                    }
+                    jdbc.prepareStatement(
+                        "INSERT INTO authz_changelog (namespace, object_id, relation, op) VALUES ('server', 'global', 'staff_admin', 'DELETE')"
+                    ).use { it.executeUpdate() }
+                }
+                assertFalse(SuitAuthzEngine.snapshotCache.isDirty())
+                val revokedAttempt = cb.setGate(handle, adminUuid, OpsCircuitBreakerGate.GATE_BAZAAR_TRADING, false, "bypass")
+                assertFalse(revokedAttempt.success, "Revoked admin must be rejected immediately via DB zookie check")
+                assertTrue(cb.isTripped(OpsCircuitBreakerGate.GATE_BAZAAR_TRADING))
+
+                // Re-grant admin and execute 12 concurrent alternating updates; cached state must match DB final state
+                handle.dbQuery {
+                    SuitAuthzEngine.writeTuplesInTx(
+                        this,
+                        listOf(TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(adminUuid))),
+                        null,
+                        "re-grant admin"
+                    )
+                }
+                coroutineScope {
+                    (0 until 12).map { idx ->
+                        async(Dispatchers.IO) {
+                            val trip = idx % 2 == 0
+                            cb.setGate(handle, adminUuid, OpsCircuitBreakerGate.GATE_VESSEL_WARP, trip, if (trip) "r-$idx" else "")
+                        }
+                    }.awaitAll()
+                }
+                val dbTripped = handle.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT is_tripped FROM ops_circuit_breakers WHERE gate_key = ?").use { st ->
+                        st.setString(1, OpsCircuitBreakerGate.GATE_VESSEL_WARP)
+                        st.executeQuery().use { rs -> rs.next(); rs.getBoolean(1) }
+                    }
+                }
+                assertEquals(dbTripped, cb.isTripped(OpsCircuitBreakerGate.GATE_VESSEL_WARP))
+            }
+        }
+    }
+
+    private suspend fun readEventState(handle: DatabaseHandle, eventId: UUID): Pair<String, Long> =
+        handle.readOnlyJdbc { conn ->
+            conn.prepareStatement("SELECT status, refunded_coins FROM ops_scheduled_events WHERE event_id = ?").use { st ->
+                st.setObject(1, eventId)
+                st.executeQuery().use { rs ->
+                    rs.next()
+                    rs.getString("status") to rs.getLong("refunded_coins")
+                }
+            }
+        }
 }

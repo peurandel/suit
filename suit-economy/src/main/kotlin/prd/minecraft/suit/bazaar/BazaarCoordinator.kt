@@ -49,7 +49,7 @@ object BazaarCoordinator {
     internal sealed interface SellErrorProbeOutcome {
         data class AlreadyCommitted(val committed: CommittedSellOperation) : SellErrorProbeOutcome
         data object ConfirmedRolledBack : SellErrorProbeOutcome
-        data class IndeterminateDbUnreachable(val probeError: Throwable) : SellErrorProbeOutcome
+        data class IndeterminateDbUnreachable(val probeError: Exception) : SellErrorProbeOutcome
     }
 
     /**
@@ -69,7 +69,7 @@ object BazaarCoordinator {
         }
     } catch (ex: CancellationException) {
         throw ex
-    } catch (ex: Throwable) {
+    } catch (ex: Exception) {
         SellErrorProbeOutcome.IndeterminateDbUnreachable(ex)
     }
 

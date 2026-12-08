@@ -196,7 +196,7 @@ flowchart TD
 
 | ID | 핵심 보장 | 구현 경계 | 검증 테스트 |
 |---|---|---|---|
-| `INV-IDN-001` | 행위자 UUID는 `ServerCommandSource.playerOrThrow`에서만 유도 | 전 명령 핸들러 | 타인 대상 사칭/위조 불가 단위·통합 테스트 |
+| `INV-IDN-001` | 행위자 UUID는 `CommandSourceStack.getPlayerOrException()`에서만 유도 | 전 명령 핸들러 | 타인 대상 사칭/위조 불가 단위·통합 테스트 |
 | `INV-AUTHZ-001~002` | OP 하드코딩 제거, `FabricPermissions`→Zanzibar 단일 SSOT | `SuitCommandRegistry`, `/ops` 전 브랜치 | 역할별(`user`/`mod`/`admin`/`owner`/`council`) TAB 가시성·실행 차단 테스트 |
 | `INV-MOD-001` | 선택 모듈 미로드 시 해당 루트·`/ops` 브랜치만 생략, 무오류 기동 | `SuitCommandRegistry` 확장 훅 | `ModularJarArchitectureIntegrationTest` + 부분 모듈 부팅 테스트 |
 | `INV-OPS-001` | 고위험 `/ops` 사유 필수·15초 본인 확인 토큰·감사 로그 | `OpsConfirmRegistry`, `OpsCommand` | 만료 토큰·타인 토큰·빈 사유 거부 테스트 |

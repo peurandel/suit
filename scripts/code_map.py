@@ -27,6 +27,8 @@ MODULES = [
     "suit-mothership",
     "suit-research",
     "suit-news-quest",
+    "suit-ops",
+    "suit-discord",
     "suit-exosuit",
     "suit-guild-ships",
     "suit-integration-tests",
@@ -42,6 +44,15 @@ DECL_RE = re.compile(
     r"(?:[\w.<>?]+\.)?"
     r"(?P<name>`[^`]+`|[A-Za-z_][A-Za-z0-9_]*)"
 )
+
+JAVA_METHOD_RE = re.compile(
+    r"^(?P<indent>[ \t]*)"
+    r"(?:(?:public|private|protected|static|final|abstract|synchronized|native|default|strictfp)\s+)+"
+    r"(?:<[^>]+>\s+)?"
+    r"[\w.<>\[\]?,\s]+?\s+"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\("
+)
+JAVA_NON_METHOD_NAMES = {"if", "for", "while", "switch", "catch", "return", "new", "throw", "synchronized"}
 
 PACKAGE_RE = re.compile(r"^\s*package\s+([A-Za-z0-9_.]+)")
 INV_ROW_RE = re.compile(r"^\|\s*(INV-[A-Z0-9-]+)\s*\|(.*)$")
@@ -73,6 +84,7 @@ def extract_declarations(path: Path) -> tuple[str | None, list[tuple[int, int, s
     pkg: str | None = None
     decls: list[tuple[int, int, str, str]] = []
     in_block_comment = False
+    is_java = path.suffix == ".java"
     for lineno, raw in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
         stripped = raw.strip()
         if in_block_comment:
@@ -96,6 +108,11 @@ def extract_declarations(path: Path) -> tuple[str | None, list[tuple[int, int, s
             kind = m.group("kind")
             name = m.group("name").strip("`")
             decls.append((lineno, indent, kind, name))
+        elif is_java:
+            jm = JAVA_METHOD_RE.match(raw)
+            if jm and jm.group("name") not in JAVA_NON_METHOD_NAMES:
+                indent = len(jm.group("indent").expandtabs(4))
+                decls.append((lineno, indent, "method", jm.group("name")))
     return pkg, decls
 
 
@@ -265,13 +282,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_sym.add_argument("query", help="Symbol name or substring")
     p_sym.add_argument("--exact", action="store_true", help="Require exact symbol name match")
     p_sym.add_argument("--case-sensitive", action="store_true", help="Case-sensitive match")
-    p_sym.add_argument("--main-only", action="store_true", help="Exclude src/test files")
+    p_sym.add_argument("--main-only", action="store_true", help="Exclude src/test and src/gametest files")
     p_sym.add_argument("--limit", type=int, default=60, help="Max results (0 = unlimited)")
     p_sym.set_defaults(func=cmd_symbol)
 
     p_use = sub.add_parser("usages", help="Search whole-word usages of a symbol")
     p_use.add_argument("symbol", help="Exact symbol identifier to find")
-    p_use.add_argument("--main-only", action="store_true", help="Exclude src/test files")
+    p_use.add_argument("--main-only", action="store_true", help="Exclude src/test and src/gametest files")
     p_use.add_argument("--include-sql", action="store_true", help="Also search .sql files")
     p_use.add_argument("--limit", type=int, default=80, help="Max results (0 = unlimited)")
     p_use.set_defaults(func=cmd_usages)

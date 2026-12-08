@@ -3,6 +3,7 @@ package prd.minecraft.suit.vessel
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
+import prd.minecraft.suit.social.SocialModule
 import prd.minecraft.suit.zone.VirtualMothershipFallback
 import prd.minecraft.suit.zone.ZoneProtectionModule
 import prd.minecraft.suit.zone.ZoneRuntime
@@ -16,6 +17,7 @@ object VesselCoreModule {
 
     val requiredModules: List<String> = listOf(
         CoreModuleBootstrap.MODULE_ID,
+        SocialModule.MODULE_ID,
         ZoneProtectionModule.MODULE_ID
     )
 

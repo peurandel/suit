@@ -71,13 +71,13 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Build, verify 12 standalone JARs, run all unit/PostgreSQL/benchmark tests, and run Headless Server GameTest (27-Mixin audit)
+      - name: Build, verify 14 standalone JARs, run all unit/PostgreSQL/benchmark tests, and run Headless Server GameTest (29-Mixin audit)
         run: ./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary
 
-      - name: Enforce zero skipped tests (AGENTS.md §4 Skip = Unverified)
+      - name: Enforce zero skipped or silently dropped tests (AGENTS.md §4 Skip = Unverified)
         run: |
           python3 - <<'PY'
-          import glob, sys, xml.etree.ElementTree as ET
+          import glob, pathlib, re, sys, xml.etree.ElementTree as ET
 
           suites = sorted(glob.glob("*/build/test-results/test/TEST-*.xml"))
           if not suites:
@@ -96,10 +96,25 @@ jobs:
                   if tc.find("skipped") is not None:
                       skipped_cases.append(f"{tc.attrib.get('classname')}#{tc.attrib.get('name')}")
 
-          print(f"JUnit summary: suites={len(suites)}, tests={tests}, passed={tests - skips - fails - errs}, skipped={skips}, failures={fails}, errors={errs}")
+          # Guard against silently dropped JUnit @Test methods (e.g., Kotlin `= runBlocking { ... }` inferring non-Unit return type).
+          test_ann_re = re.compile(r"^\s*@(?:org\.junit\.jupiter\.api\.|kotlin\.test\.)?Test\b", re.M)
+          static_tests = sum(
+              len(test_ann_re.findall(p.read_text(encoding="utf-8")))
+              for p in sorted(pathlib.Path(".").glob("*/src/test/**/*"))
+              if p.is_file() and p.suffix in {".kt", ".java"}
+          )
+
+          print(f"JUnit summary: suites={len(suites)}, tests={tests}, static_@Test={static_tests}, passed={tests - skips - fails - errs}, skipped={skips}, failures={fails}, errors={errs}")
           if skips > 0 or fails > 0 or errs > 0 or tests == 0:
               for sc in skipped_cases:
                   print(f"  SKIPPED: {sc}", file=sys.stderr)
+              sys.exit(1)
+          if tests < static_tests:
+              print(
+                  f"ERROR: Executed JUnit tests ({tests}) < static @Test annotations ({static_tests}). "
+                  "Check for non-Unit `@Test fun ... = runBlocking { ... }` methods silently dropped by JUnit!",
+                  file=sys.stderr,
+              )
               sys.exit(1)
           PY
 

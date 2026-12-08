@@ -22,6 +22,7 @@ import prd.minecraft.suit.exosuit.SuitFlightController
  * 1) H-2 / H-5: Prevents right-clicking a vanilla chestplate (e.g. leather chestplate with `swappable=true`)
  *    to hot-swap an actively worn `ExosuitCarrierItem` during combat lock or mid-air flight.
  * 2) C-1 defense-in-depth: Blocks swapping in an encrypted `ExosuitCarrierItem` without a matching key.
+ * 3) BK-031: Clears `authorized_wearer_uuid` on a swapped-out carrier right before vanilla `copyAndClear()`.
  */
 @Mixin(Equippable::class)
 abstract class EquippableSwapMixin {
@@ -57,6 +58,27 @@ abstract class EquippableSwapMixin {
                 cir.returnValue = InteractionResult.FAIL
                 return
             }
+        }
+    }
+
+    // Runs only on server after all vanilla & HEAD denial checks pass, and before copyAndClear() empties wornChest (both count <= 1 and > 1).
+    @Inject(
+        method = ["swapWithEquipmentSlot"],
+        at = [At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/world/entity/player/Player;awardStat(Lnet/minecraft/stats/Stat;)V"
+        )]
+    )
+    private fun suitClearAuthorizedWearerBeforeSwap(
+        heldStack: ItemStack,
+        player: Player,
+        cir: CallbackInfoReturnable<InteractionResult>
+    ) {
+        if (slot != EquipmentSlot.CHEST) return
+        val serverPlayer = player as? ServerPlayer ?: return
+        val wornChest = serverPlayer.getItemBySlot(EquipmentSlot.CHEST)
+        if (ExosuitCarrierItem.isActiveSuitStack(wornChest)) {
+            SuitCarrierCodec.clearAuthorizedWearerUuid(wornChest)
         }
     }
 }

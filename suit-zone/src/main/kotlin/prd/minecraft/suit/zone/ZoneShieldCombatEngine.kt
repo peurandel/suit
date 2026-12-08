@@ -482,7 +482,7 @@ class ZoneShieldCombatEngine(
     }
 
     /**
-     * Drains all zones whose live HP changed since the last DB checkpoint for async persistence (`Suit.ioScope`).
+     * Drains all zones whose live HP changed since the last DB checkpoint for async persistence (`SuitCoreRuntime.ioScope`).
      */
     fun drainDirtyCheckpoints(): Map<UUID, Long> =
         drainDirtyCheckpointsWithEpoch().mapValues { it.value.hp }

@@ -102,7 +102,7 @@ class SuitMetricsAndAlertSpiTest {
     }
 
     @Test
-    fun `ADR-020 M2 StaleDeliveryMonitor invokes alert webhook SPI, records pool metrics, and isolates failing sinks`() = runBlocking {
+    fun `ADR-020 M2 StaleDeliveryMonitor invokes alert webhook SPI, records pool metrics, and isolates failing sinks`() { runBlocking {
         val cfg = DatabaseConfig.fromTestEnv()
         assumeTrue(cfg != null, "SUIT_TEST_DB_* is not set; skipping PostgreSQL integration test (unverified)")
         val db = DatabaseHandle.connect(cfg!!, runMigrations = false)
@@ -183,5 +183,5 @@ class SuitMetricsAndAlertSpiTest {
             }
             db.close()
         }
-    }
+    } }
 }

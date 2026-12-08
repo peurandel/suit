@@ -98,6 +98,13 @@ class SuitCommandSystemV2Test {
         val blank = OpsConfirmRegistry.request(alice, "trip bazaar", "   ", nowMs = 1_000L) { executions++ }
         assertTrue(blank is OpsConfirmRegistry.RequestResult.Rejected)
 
+        // Reason max length aligned to VARCHAR(255) (BK-003)
+        val tooLong = OpsConfirmRegistry.request(alice, "trip bazaar", "a".repeat(256), nowMs = 1_000L) { executions++ }
+        assertTrue(tooLong is OpsConfirmRegistry.RequestResult.Rejected)
+        val exactMax = OpsConfirmRegistry.request(alice, "trip bazaar", "a".repeat(255), nowMs = 1_000L) { executions++ }
+        assertTrue(exactMax is OpsConfirmRegistry.RequestResult.Created)
+        assertTrue(OpsConfirmRegistry.cancel(alice, (exactMax as OpsConfirmRegistry.RequestResult.Created).token))
+
         // Valid request — 64-bit hex token (16 hex chars)
         val created = OpsConfirmRegistry.request(alice, "trip bazaar", "exploit mitigation", nowMs = 1_000L) { executions++ }
         assertTrue(created is OpsConfirmRegistry.RequestResult.Created)

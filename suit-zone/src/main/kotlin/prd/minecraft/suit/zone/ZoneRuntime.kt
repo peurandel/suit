@@ -8,9 +8,9 @@ import prd.minecraft.suit.social.SocialRuntime
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * Process-wide runtime facade for `:zone-protection`, exposing O(1) [policyEvaluator],
+ * Process-wide runtime facade for `:suit-zone`, exposing O(1) [policyEvaluator],
  * [snapshotCache], and pluggable [ZoneEvictionHandler] SPI to downstream modules
- * (`:combat-ballistics`, `:suit-game`).
+ * (`:suit-combat`, `:suit-exosuit`).
  */
 object ZoneRuntime {
     private val logger = LoggerFactory.getLogger("suit-zone-protection")
@@ -40,7 +40,7 @@ object ZoneRuntime {
     }
 
     /**
-     * Registers `:zone-protection`'s disband cleanup hook at [ZONE_DISBAND_HOOK_PRIORITY] (`100`)
+     * Registers `:suit-zone`'s disband cleanup hook at [ZONE_DISBAND_HOOK_PRIORITY] (`100`)
      * so all downstream validators (default priority `0`, e.g. `:suit-guild-ships`) run BEFORE
      * `DELETE FROM zones` executes inside the disband transaction.
      */

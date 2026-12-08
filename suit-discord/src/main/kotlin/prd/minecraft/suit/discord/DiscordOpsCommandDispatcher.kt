@@ -106,7 +106,7 @@ class DiscordOpsCommandDispatcher(
                 val tripped = args["tripped"]?.toBooleanStrictOrNull()
                     ?: return DiscordCommandOutcome(false, "tripped(true/false) 인자가 필요합니다.", mcUuid)
                 val reason = args["reason"] ?: "discord /suitops circuit"
-                val (ok, msg) = ops.setCircuitBreaker(mcUuid, gate, tripped, "$reason [discord:$discordUserId]")
+                val (ok, msg) = ops.setCircuitBreaker(mcUuid, gate, tripped, formatAuditReason(reason, discordUserId))
                 DiscordCommandOutcome(ok, msg, mcUuid)
             }
             "stale" -> {
@@ -126,11 +126,29 @@ class DiscordOpsCommandDispatcher(
                     targetUuid = targetUuid,
                     sanctionType = type,
                     duration = if (minutes > 0L) Duration.ofMinutes(minutes) else null,
-                    reason = "$reason [discord:$discordUserId]"
+                    reason = formatAuditReason(reason, discordUserId)
                 )
                 DiscordCommandOutcome(ok, msg, mcUuid)
             }
             else -> DiscordCommandOutcome(false, "지원하지 않는 명령입니다.", mcUuid)
+        }
+    }
+
+    companion object {
+        const val MAX_AUDIT_REASON_LENGTH: Int = 255
+
+        internal fun formatAuditReason(
+            rawReason: String,
+            discordUserId: String,
+            maxLength: Int = MAX_AUDIT_REASON_LENGTH
+        ): String {
+            val tag = "[discord:$discordUserId]"
+            if (tag.length >= maxLength) return tag.take(maxLength)
+            val clean = rawReason.trim()
+            if (clean.isEmpty()) return tag
+            val suffix = " $tag"
+            val bodyLimit = (maxLength - suffix.length).coerceAtLeast(0)
+            return if (bodyLimit == 0) tag else "${clean.take(bodyLimit)}$suffix"
         }
     }
 }

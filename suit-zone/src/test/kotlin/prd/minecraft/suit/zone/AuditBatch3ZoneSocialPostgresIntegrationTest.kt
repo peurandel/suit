@@ -94,7 +94,7 @@ class AuditBatch3ZoneSocialPostgresIntegrationTest {
     }
 
     @Test
-    fun `H-01 H-17 cross-service concurrent rechargeShieldBattery vs SocialService and ZoneService writes have zero AB-BA deadlocks and auto-ensure actor user`() = runBlocking {
+    fun `H-01 H-17 cross-service concurrent rechargeShieldBattery vs SocialService and ZoneService writes have zero AB-BA deadlocks and auto-ensure actor user`() { runBlocking {
         val handle = db!!
         val leaderA = UUID.randomUUID()
         val officerA = UUID.randomUUID()
@@ -189,7 +189,7 @@ class AuditBatch3ZoneSocialPostgresIntegrationTest {
         }
         // Any PostgreSQL 40P01 deadlock would throw an exception here!
         jobs.awaitAll()
-    }
+    } }
 
     @Test
     fun `H-05 disbandGuild blocks when active lease, siege, or WAR exists and cleans peaceful unleased zones with instant cache and shield sync`() = runBlocking {
