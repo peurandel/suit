@@ -67,6 +67,7 @@
   - `suit-vessel-core`를 확장하며 모선 전용 서비스 마운트 지점을 제공한다(설계 7종: **중앙은행(Bank)**, **바자(Bazaar)**, **의회(Council — 개인 1인 1표/명성)**, **조선소(Shipyard — 신규 길드 함선 및 소형 개인정 건조/진수)**, **모선 Cargo 허브**, **연구소(Research Lab)**, **뉴스/퀘스트 게시판**).
   - **현재 마운트 현황 `[일부 미배선]`**: `MothershipModuleBootstrap`은 현재 **2/7종(`COUNCIL`, `SHIPYARD`)만 마운트**한다(나머지 모듈은 `SuitCommandRegistry`를 직접 사용하며, 모선 레이드/대격변 시 서비스 단위 셧다운 및 공공 복구 이벤트는 `[향후 계획]`).
   - **스키마 델타 (`mothership V2~V3`)**: `V2`는 조선소 멱등 인덱스를 `(buyer_uuid, idempotency_key)`로 스코핑(`AUD-34`). **`V3`**는 비인플레이션 공공 국고(**`mothership_treasury`**, `mothership_treasury_ledger` — `MothershipTreasuryPort` SPI)와 의회 안건 역할 컬럼(`proposal_type`, `target_user_uuid`, `target_role`, `role_ttl_seconds`)을 추가했다. 단, **`MothershipService.createProposal`은 현재 `proposal_type` 기본값 `GENERAL`만 기록**한다(`[일부 미배선]`).
+  - **`ADR-024` Phase 4 확장 (`[향후 계획]`)**: 단일 모선 체제를 유지한 채 내부 권력을 **시스템(자동 방위·보안 사무소·상시 `1.0` 구역)**과 **모선 의회(유저 정치·외교 기구)**로 이원화한다. 모선 직접 공격자(`-10.1 ~ -20.0`)는 시스템 금전 복구가 차단되며, 중립 외교 채널을 통한 모선 의회의 표준 외교 계약(`-10.1 ~ -15.0`) 및 본회의 사면 투표(`-15.1 ~ -20.0`, 장기 보복 방지용 법정 속죄 병행)로만 복권한다([orbital_security_and_cataclysm_spec.md](orbital_security_and_cataclysm_spec.md)).
 
 ### 2.2. `suit-research`: 시즌 전역 기술 해금 & EULA 준수 현금 후원 가속 (`ADR-018`) `[구현 완료 / 일부 미배선]`
 - **역할**: 시즌 내 시간 흐름에 따라 서버 전역의 기술·서비스·부품·설계도·터렛 티어·행성 워프 좌표를 순차 개방하는 **모선 전용 연구소 서비스**이자, 유저가 시즌 기술 성숙도를 직관적으로 확인하는 지표다.
@@ -173,6 +174,7 @@
 ### 5.5. 전투 · IFF · 보호구역 통합 파이프라인 의무화
 - 모든 고정 터렛, 스파이더 로봇(대공/기관포/자폭), 자율 슈트의 공격·폭발은 단 1건의 예외도 없이 **`suit-combat` `CombatResolutionPipeline`(`INV-CMB-001`)**을 경유한다.
 - 피아 식별은 소유자/길드 주체 기준 **`suit-social` `SocialIffResolver`(`INV-SOC-002`)**를 사용하여 아군 오사를 차단하고, **`suit-zone` `ZonePolicyEvaluator` / `ZoneShieldCombatEngine`(`INV-ZONE-001`, `INV-ZONE-004`)**를 경유해 안전구역 침범 차단 및 `SHIELD_ENGAGED` 플라즈마 방어막 배율 흡수를 동일하게 적용한다.
+- **`ADR-024` 모선 고보안 응징 AI 슈트 (`[향후 계획]`)**: Phase 4 고보안(`1.0 ~ 0.5`) 범법자 및 금지 구역(`-0.5` 이하 모선 등) 침입자 요격에 투입되는 모선 AI 슈트 강하 역시 동일한 동시 활성 상한·3단계 LOD(`INV-ROB-002`)와 `CombatResolutionPipeline`을 준수해 20 TPS를 보호한다.
 
 ---
 

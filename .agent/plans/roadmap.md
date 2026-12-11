@@ -1,6 +1,6 @@
 # Suit Mod Roadmap & Tasks
 
-> 기준: Minecraft `26.3` (Unobfuscated, **전역 전 버전 동결**) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-023`)
+> 기준: Minecraft `26.3` (Unobfuscated, **전역 전 버전 동결**) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-024`)
 > 완료된 Phase의 상세 체크리스트와 검증 기록은 [phases.md](../history/phases.md)에 보관합니다.
 
 ## 완료된 단계 요약 (Archived in `.agent/history/phases.md`)
@@ -92,14 +92,14 @@
 
 ---
 
-## 전역 후 3단계 점진적 라이브 런칭 (Vertical Slice — `ADR-020`)
+## 전역 후 3단계 점진적 라이브 런칭 (Vertical Slice — `ADR-020`, `ADR-024`)
 
 1. **1단계 — 코어 플레이 검증용 CBT (30~50명 규모)**:
-   - 완료된 핵심 백엔드(`core`/`social`/`zone`/`economy`/`exosuit`/`storage`/`research`/`combat` + 온보딩 퀘스트) + Stage 4 최소 3D 리소스팩 + 간이 모선 허브 & 개척 행성 1종 + 단순 룰 기반 콜드스타트 마켓메이커 결합 오픈
+   - 완료된 핵심 백엔드(`core`/`social`/`zone`/`economy`/`exosuit`/`storage`/`research`/`combat` + 온보딩 퀘스트) + Stage 4 최소 3D 리소스팩 + 간이 모선 허브 & 개척 행성 1종 + **기존 단순 치안 규칙(모선 안전구역 + 야생 약탈 + 길드 거점 프로토스 실드)** + 단순 룰 기반 콜드스타트 마켓메이커 결합 오픈
    - **실측·밸런싱 백로그**: 바닐라 전투 손맛(ADS/반동/핑 보정) 튜닝, 안티치트(GrimAC 등) 오탐 및 자체 이동/전투 검증 조율, **`SHIELD_ENGAGED` 전투 중 방어막 배터리 충전 쿨다운·체증 단가 밸런싱**(코인 물량전 방지), 10~15분 신규 온보딩 흐름 및 20 TPS 실측 검증
 2. **2단계 — 길드 전쟁·산업 시즌 1 정식 오픈**:
-   - `:suit-guild-ships` 실맵·결투, `:suit-mothership` 공공 허브, `:suit-research` EULA 준수 후원 가속, `:suit-industry`(노-레드스톤 Polymer 산업 설비), 비정형 경매장 투입
+   - `:suit-guild-ships` 실맵·결투, `:suit-mothership` 공공 허브, `:suit-research` EULA 준수 후원 가속, `:suit-industry`(노-레드스톤 Polymer 산업 설비), 비정형 경매장 투입(기존 단순 야생·길드 실드 규칙 유지)
    - Prometheus/OpenTelemetry 메트릭, `StaleDeliveryMonitor` 외부 웹훅 경보, 이중 저장소 백업 런북 프로덕션 표준화
-3. **3단계 — Phase 4 시즌 확장팩 & 클러스터 스케일아웃**:
-   - `:suit-news-quest`(3축 언론·스폰서 광고), `:suit-construction`, `:suit-robotics`, `:suit-planets`(대격변 소프트 시즌), Hermes LLM Factory AI 순차 전개
+3. **3단계 — Phase 4 시즌 확장팩(`ADR-024`) & 클러스터 스케일아웃**:
+   - `:suit-news-quest`(3축 언론·스폰서 광고), `:suit-construction`, `:suit-robotics`, `:suit-planets` 합류와 함께 **`ADR-024` 모선 궤도 보안 등급(`1.0~0.0`/무법지대 3~4권역 압축 · 자원 티어 비대칭 · `0.4~0.0` `WAR`/`GUILD_OUTPOST` 공존) · 개인 보안 등급(`-20.0~+5.0`) · 자생적 밀수 경제 · 속죄 4트랙 · 시즌 말 대격변 사전 공작** 정식 전개 ([orbital_security_and_cataclysm_spec.md](../specs/orbital_security_and_cataclysm_spec.md)) + Hermes LLM Factory AI
    - 동접이 단일 JVM 틱 한계에 근접할 때 Velocity/FabricProxy-Lite + `CacheInvalidationBus`(Redis 또는 PostgreSQL `LISTEN/NOTIFY`)·프록시 인벤토리 동기화 계층 도입
