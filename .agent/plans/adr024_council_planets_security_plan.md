@@ -1,6 +1,6 @@
 # 구현 계획서: 모선 의회 입법·집행 엔진 및 행성 궤도 보안·속죄·대격변 체계 (`ADR-024` / `:suit-planets`)
 
-> **상태**: Approved & In Implementation (`feature/adr-024-council-planets-security`, `2026-12-11`)  
+> **상태**: Phase 1 Implemented (`feature/adr-024-council-planets-security`, `2026-12-11`)
 > **기반 스펙**: [orbital_security_and_cataclysm_spec.md](../specs/orbital_security_and_cataclysm_spec.md) (`ADR-024`), [architecture.md](../architecture.md), [invariants.md](../invariants.md), [STRUCTURE.md](../../STRUCTURE.md)
 
 ---
