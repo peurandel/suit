@@ -422,6 +422,7 @@ internal class SocialGuildService(
             if (leaderUuid == memberUuid) {
                 return@dbQuery SocialActionResult.fail("길드장은 탈퇴하기 전에 길드장을 위임하거나 길드를 해산해야 합니다 (INV-SOC-001).")
             }
+            recordMemberHistoryBeforeDelete(jdbc, guildId, memberUuid, leaderUuid, "LEFT")
             val deleted = jdbc.prepareStatement(
                 "DELETE FROM guild_members WHERE user_uuid = ? AND guild_id = ?"
             ).use { stmt ->
@@ -459,6 +460,7 @@ internal class SocialGuildService(
             if (actorUuid != leaderUuid && actorPriority <= targetPriority) {
                 return@dbQuery SocialActionResult.fail("자신보다 높거나 같은 등급의 길드원은 추방할 수 없습니다.")
             }
+            recordMemberHistoryBeforeDelete(jdbc, guildId, targetUuid, leaderUuid, "KICKED")
             val deleted = jdbc.prepareStatement(
                 "DELETE FROM guild_members WHERE guild_id = ? AND user_uuid = ?"
             ).use { stmt ->
@@ -575,6 +577,7 @@ internal class SocialGuildService(
                     return@dbQuery SocialActionResult.fail(rejection)
                 }
             }
+            recordDisbandHistoryBeforeDelete(jdbc, guildId, actualLeader)
             jdbc.prepareStatement("DELETE FROM guilds WHERE guild_id = ?").use { stmt ->
                 stmt.setObject(1, guildId)
                 stmt.executeUpdate()
@@ -594,6 +597,50 @@ internal class SocialGuildService(
             }
         }
         return result
+    }
+
+    private fun recordMemberHistoryBeforeDelete(
+        jdbc: java.sql.Connection,
+        guildId: UUID,
+        userUuid: UUID,
+        leaderUuid: UUID,
+        eventType: String
+    ) {
+        jdbc.prepareStatement(
+            """
+            INSERT INTO guild_membership_history (guild_id, user_uuid, role_name, permissions_mask, was_leader, event_type, occurred_at)
+            SELECT gm.guild_id, gm.user_uuid, gr.name, gr.permissions_mask, (gm.user_uuid = ?), ?, NOW()
+            FROM guild_members gm
+            JOIN guild_roles gr ON gr.guild_id = gm.guild_id AND gr.role_id = gm.role_id
+            WHERE gm.guild_id = ? AND gm.user_uuid = ?
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, leaderUuid)
+            stmt.setString(2, eventType)
+            stmt.setObject(3, guildId)
+            stmt.setObject(4, userUuid)
+            stmt.executeUpdate()
+        }
+    }
+
+    private fun recordDisbandHistoryBeforeDelete(
+        jdbc: java.sql.Connection,
+        guildId: UUID,
+        leaderUuid: UUID
+    ) {
+        jdbc.prepareStatement(
+            """
+            INSERT INTO guild_membership_history (guild_id, user_uuid, role_name, permissions_mask, was_leader, event_type, occurred_at)
+            SELECT gm.guild_id, gm.user_uuid, gr.name, gr.permissions_mask, (gm.user_uuid = ?), 'DISBANDED', NOW()
+            FROM guild_members gm
+            JOIN guild_roles gr ON gr.guild_id = gm.guild_id AND gr.role_id = gm.role_id
+            WHERE gm.guild_id = ?
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, leaderUuid)
+            stmt.setObject(2, guildId)
+            stmt.executeUpdate()
+        }
     }
 
     // -------------------------------------------------------------------------

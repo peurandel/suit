@@ -36,4 +36,5 @@ dependencies {
     implementation(project(":suit-discord"))
     implementation(project(":suit-exosuit"))
     implementation(project(":suit-guild-ships"))
+    implementation(project(":suit-planets"))
 }

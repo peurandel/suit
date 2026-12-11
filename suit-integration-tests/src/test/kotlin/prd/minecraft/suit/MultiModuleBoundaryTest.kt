@@ -15,6 +15,7 @@ import prd.minecraft.suit.guildships.GuildShipsModule
 import prd.minecraft.suit.mothership.MothershipModule
 import prd.minecraft.suit.newsquest.NewsQuestModule
 import prd.minecraft.suit.ops.OpsModule
+import prd.minecraft.suit.planets.PlanetsModule
 import prd.minecraft.suit.research.ResearchModule
 import prd.minecraft.suit.social.SocialModule
 import prd.minecraft.suit.storage.StorageModule
@@ -22,7 +23,7 @@ import prd.minecraft.suit.vessel.VesselCoreModule
 import prd.minecraft.suit.zone.ZoneProtectionModule
 
 /**
- * Verifies the ADR-017 3-tier independent Fabric JAR module DAG and dependency boundaries (`INV-MOD-001 ~ 003`).
+ * Verifies the ADR-017 / ADR-024 3-tier independent Fabric JAR module DAG and dependency boundaries (`INV-MOD-001 ~ 003`).
  */
 class MultiModuleBoundaryTest {
 
@@ -46,7 +47,8 @@ class MultiModuleBoundaryTest {
                 OpsModule.MODULE_ID,
                 DiscordModule.MODULE_ID,
                 ExosuitModule.MODULE_ID,
-                GuildShipsModule.MODULE_ID
+                GuildShipsModule.MODULE_ID,
+                PlanetsModule.MODULE_ID
             ),
             ids.toSet(),
             "All production JAR modules must register via SuitModuleBootstrap ServiceLoader"
@@ -82,6 +84,7 @@ class MultiModuleBoundaryTest {
         assertEquals(ModuleTier.SERVICE, byId.getValue(DiscordModule.MODULE_ID).tier)
         assertEquals(ModuleTier.FEATURE, byId.getValue(ExosuitModule.MODULE_ID).tier)
         assertEquals(ModuleTier.FEATURE, byId.getValue(GuildShipsModule.MODULE_ID).tier)
+        assertEquals(ModuleTier.FEATURE, byId.getValue(PlanetsModule.MODULE_ID).tier)
 
         // Verify zero mutual/unintended coupling between Economy/Storage and Exosuit/Social/Zone.
         assertFalse(ExosuitModule.MODULE_ID in EconomyModule.requiredModules)

@@ -9,8 +9,37 @@ import java.util.UUID
 enum class CouncilProposalStatus {
     OPEN,
     PASSED,
+    AWAITING_OPS_REVIEW,
+    ENACTED,
     REJECTED,
-    EXPIRED
+    EXPIRED,
+    VETOED
+}
+
+enum class CouncilProposalType {
+    GENERAL,
+    APPOINT_ROLE,
+    TREASURY_EVENT,
+    MOVE_MOTHERSHIP,
+    SET_PLANET_SECURITY,
+    AMNESTY_DEAL,
+    AMEND_SECURITY_LAW;
+
+    fun defaultExecutionMode(): CouncilExecutionMode = when (this) {
+        GENERAL -> CouncilExecutionMode.DECLARATIVE
+        APPOINT_ROLE,
+        TREASURY_EVENT,
+        MOVE_MOTHERSHIP,
+        SET_PLANET_SECURITY,
+        AMNESTY_DEAL -> CouncilExecutionMode.AUTO_ENACT
+        AMEND_SECURITY_LAW -> CouncilExecutionMode.OPS_MANUAL_REVIEW
+    }
+}
+
+enum class CouncilExecutionMode {
+    DECLARATIVE,
+    AUTO_ENACT,
+    OPS_MANUAL_REVIEW
 }
 
 enum class CouncilVoteChoice {
@@ -29,7 +58,27 @@ data class CouncilProposalRecord(
     val noVotes: Int,
     val closesAt: Instant,
     val createdAt: Instant,
-    val finalizedAt: Instant?
+    val finalizedAt: Instant?,
+    val proposalType: CouncilProposalType = CouncilProposalType.GENERAL,
+    val executionMode: CouncilExecutionMode = proposalType.defaultExecutionMode(),
+    val payloadJson: String = "{}",
+    val targetUserUuid: UUID? = null,
+    val targetRole: String? = null,
+    val roleTtlSeconds: Long? = null,
+    val enactedAt: Instant? = null,
+    val reviewedBy: UUID? = null,
+    val reviewedAt: Instant? = null,
+    val reviewNote: String = "",
+    val executionResult: String = ""
+)
+
+data class MothershipStateRecord(
+    val stateId: String,
+    val mothershipVesselUuid: UUID?,
+    val orbitedPlanetKey: String?,
+    val orbitedDimensionId: String?,
+    val lastMovedProposalId: UUID?,
+    val updatedAt: Instant
 )
 
 enum class ShipyardOrderStatus {

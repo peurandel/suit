@@ -204,6 +204,32 @@ class OpsModuleBootstrap : SuitModuleBootstrap {
         context.events.subscribeSync<PlayerDisconnectedEvent> { ev ->
             OpsStaffTools.clearOnDisconnect(ev.playerUuid)
         }
+        context.events.subscribeAsync<prd.minecraft.suit.core.event.CouncilProposalAwaitingOpsReviewEvent> { ev ->
+            val srv = activeServerRef.get() ?: return@subscribeAsync
+            srv.execute {
+                val msg = net.minecraft.network.chat.Component.literal(
+                    "[Ops 알림] 모선 의회 보안 법률 개정 가결 — 검토 대기: ${ev.title} (${ev.proposalId}) | /ops council pending"
+                ).withStyle(net.minecraft.ChatFormatting.GOLD)
+                for (p in srv.playerList.players) {
+                    if (prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(p)) {
+                        p.sendSystemMessage(msg)
+                    }
+                }
+            }
+        }
+        context.events.subscribeAsync<prd.minecraft.suit.core.event.CataclysmEligibilityReachedEvent> { ev ->
+            val srv = activeServerRef.get() ?: return@subscribeAsync
+            srv.execute {
+                val msg = net.minecraft.network.chat.Component.literal(
+                    "[Ops 알림] 대격변 발동 조건 충족(ELIGIBLE): ${ev.seasonKey} — ${ev.satisfiedCriteriaSummary}"
+                ).withStyle(net.minecraft.ChatFormatting.LIGHT_PURPLE)
+                for (p in srv.playerList.players) {
+                    if (prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(p)) {
+                        p.sendSystemMessage(msg)
+                    }
+                }
+            }
+        }
         // Block PvP/world mutations while a staff member is vanished (REQ-OPS-003).
         AttackEntityCallback.EVENT.register { player, _, _, _, _ ->
             if (OpsStaffTools.shouldBlockCombatOrInteraction(player.uuid)) InteractionResult.FAIL else InteractionResult.PASS
@@ -215,6 +241,8 @@ class OpsModuleBootstrap : SuitModuleBootstrap {
             if (OpsStaffTools.shouldBlockCombatOrInteraction(player.uuid)) InteractionResult.FAIL else InteractionResult.PASS
         }
     }
+
+    private val activeServerRef = AtomicReference<MinecraftServer?>(null)
 
     override fun onRegisterCommands(
         dispatcher: CommandDispatcher<CommandSourceStack>,
@@ -228,11 +256,13 @@ class OpsModuleBootstrap : SuitModuleBootstrap {
     }
 
     override fun onServerStarted(server: MinecraftServer, context: SuitModuleContext) {
+        activeServerRef.set(server)
         OpsRuntime.prometheusExporter.startIfConfigured()
         OpsRuntime.startEventSchedulerPoller()
     }
 
     override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {
+        activeServerRef.set(null)
         OpsRuntime.stopEventSchedulerPoller()
         OpsRuntime.prometheusExporter.stop()
     }

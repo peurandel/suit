@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "suit-planets",
+  "version": "${version}",
+  "name": "Suit Planets & Orbital Security",
+  "description": "Data-driven planetary registry, Council-governed orbital security, personal security standing & 4 recovery tracks, organizational guild liability, and operator-declared Cataclysm state machine (ADR-024).",
+  "authors": [
+    "Suit Dev Team"
+  ],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": {
+    "suit:module": [
+      {
+        "adapter": "kotlin",
+        "value": "prd.minecraft.suit.planets.PlanetsModuleBootstrap"
+      }
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~${minecraft_version}",
+    "java": ">=25",
+    "fabric-api": "*",
+    "fabric-language-kotlin": ">=${fabric_kotlin_version}",
+    "suit-core": "*",
+    "suit-social": "*",
+    "suit-zone": "*",
+    "suit-vessel-core": "*",
+    "suit-mothership": "*"
+  }
+}

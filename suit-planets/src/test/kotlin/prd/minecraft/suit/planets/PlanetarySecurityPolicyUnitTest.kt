@@ -1,0 +1,180 @@
+package prd.minecraft.suit.planets
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import prd.minecraft.suit.core.persistence.SecurityAccessOutcome
+import prd.minecraft.suit.core.persistence.SecurityPvpContext
+import prd.minecraft.suit.core.persistence.SecurityPvpOutcome
+import prd.minecraft.suit.core.persistence.SecurityTier
+import java.time.Instant
+import java.util.UUID
+
+class PlanetarySecurityPolicyUnitTest {
+
+    private fun samplePlanet(
+        key: String,
+        dim: String,
+        tier: PlanetResourceTier,
+        baseMilli: Int,
+        orbitalY: Double = 320.0
+    ): PlanetRecord = PlanetRecord(
+        planetKey = key,
+        dimensionId = dim,
+        displayName = key,
+        resourceTier = tier,
+        baseSecurityMilli = baseMilli,
+        minSecurityMilli = -1_000,
+        maxSecurityMilli = 900,
+        orbitalAltitudeY = orbitalY,
+        orbitalDimensionId = null,
+        warpX = 0.0,
+        warpY = 192.0,
+        warpZ = 0.0,
+        enabled = true,
+        updatedByProposalId = null,
+        updatedAt = Instant.EPOCH
+    )
+
+    @Test
+    fun `INV-SEC-001 resolves Mothership interior 1_0, orbited auto 1_0, non-orbited base rating, and orbital space separation`() {
+        val cache = PlanetSecuritySnapshotCache()
+        val alpha = samplePlanet("alpha", "suit:alpha", PlanetResourceTier.LOW_TIER, 500)
+        val beta = samplePlanet("beta", "suit:beta", PlanetResourceTier.MID_TIER, 200)
+        val omega = samplePlanet("omega", "suit:omega", PlanetResourceTier.HIGH_TIER_CATALYST, -500)
+        cache.publish(
+            PlanetSecuritySnapshot(
+                planetsByKey = mapOf("alpha" to alpha, "beta" to beta, "omega" to omega),
+                planetsByDimension = mapOf(alpha.dimensionId to alpha, beta.dimensionId to beta, omega.dimensionId to omega),
+                orbitedPlanetKey = "beta",
+                orbitedDimensionId = "suit:beta"
+            )
+        )
+        val evaluator = PlanetarySecurityEvaluator(cache) { SecurityLawConfig(orbitalSecurityEnabled = true) }
+
+        // Mothership interior is ALWAYS 1.0 regardless of planet
+        val core = evaluator.resolveSecurityAt("suit:omega", 0.0, 64.0, 0.0, isMothershipInterior = true)
+        assertEquals(1_000, core.effectiveSecurityMilli)
+        assertEquals(SecurityTier.MOTHERSHIP_CORE, core.tier)
+
+        // Orbited planet beta auto-elevates from 0.2 -> 1.0
+        val betaSurface = evaluator.resolveSecurityAt("suit:beta", 10.0, 70.0, 10.0)
+        assertEquals(1_000, betaSurface.effectiveSecurityMilli)
+        assertEquals(SecurityTier.HIGH_SEC, betaSurface.tier)
+        assertTrue(betaSurface.isOrbitedByMothership)
+
+        // Above orbital_altitude_y on beta -> orbital space (ship combat lawful)
+        val betaOrbit = evaluator.resolveSecurityAt("suit:beta", 10.0, 350.0, 10.0)
+        assertTrue(betaOrbit.isOrbitalSpace)
+        assertEquals(SecurityTier.NULL_SEC, betaOrbit.tier)
+
+        // Non-orbited alpha uses baseSecurityMilli (0.5 -> HIGH_SEC)
+        val alphaSurface = evaluator.resolveSecurityAt("suit:alpha", 0.0, 64.0, 0.0)
+        assertEquals(500, alphaSurface.effectiveSecurityMilli)
+        assertEquals(SecurityTier.HIGH_SEC, alphaSurface.tier)
+
+        // Omega is Null-Sec (-0.5)
+        val omegaSurface = evaluator.resolveSecurityAt("suit:omega", 0.0, 64.0, 0.0)
+        assertEquals(-500, omegaSurface.effectiveSecurityMilli)
+        assertEquals(SecurityTier.NULL_SEC, omegaSurface.tier)
+    }
+
+    @Test
+    fun `INV-SEC-001 and INV-SEC-002 enforce Safety Pin, Low-Sec WAR exception, High-Sec WAR prohibition, and -0_5 access ban formula`() {
+        val law = SecurityLawConfig(orbitalSecurityEnabled = true)
+        // Formula check: -0.5 -> 1.0, -1.0 -> 0.9, -3.0 -> 0.5, -5.5 -> 0.0
+        assertNull(PlanetarySecurityEvaluator.computeForbiddenSecurityFromMilli(0, law))
+        assertNull(PlanetarySecurityEvaluator.computeForbiddenSecurityFromMilli(-499, law))
+        assertEquals(1_000, PlanetarySecurityEvaluator.computeForbiddenSecurityFromMilli(-500, law))
+        assertEquals(900, PlanetarySecurityEvaluator.computeForbiddenSecurityFromMilli(-1_000, law))
+        assertEquals(500, PlanetarySecurityEvaluator.computeForbiddenSecurityFromMilli(-3_000, law))
+        assertEquals(0, PlanetarySecurityEvaluator.computeForbiddenSecurityFromMilli(-5_500, law))
+
+        val attacker = UUID.randomUUID()
+        val victim = UUID.randomUUID()
+        val highPlanet = samplePlanet("high", "suit:high", PlanetResourceTier.LOW_TIER, 700)
+        val lowPlanet = samplePlanet("low", "suit:low", PlanetResourceTier.MID_TIER, 300)
+        val cache = PlanetSecuritySnapshotCache()
+        cache.publish(
+            PlanetSecuritySnapshot(
+                planetsByKey = mapOf("high" to highPlanet, "low" to lowPlanet),
+                planetsByDimension = mapOf(highPlanet.dimensionId to highPlanet, lowPlanet.dimensionId to lowPlanet),
+                standingsByUser = mapOf(
+                    attacker to PlayerSecurityRecord(
+                        userUuid = attacker,
+                        standingMilli = -3_000,
+                        safetyPinEnabled = true,
+                        criminalFlagUntil = null,
+                        outlawSince = Instant.EPOCH,
+                        fineCountToday = 0,
+                        fineWindowStartedAt = null,
+                        lastFineAt = null,
+                        totalFineRecoveries = 0,
+                        enlistmentPermanentlyBanned = false,
+                        updatedAt = Instant.EPOCH
+                    )
+                )
+            )
+        )
+        val evaluator = PlanetarySecurityEvaluator(cache) { law }
+
+        // Default Safety Pin blocks accidental hit in High-Sec
+        val safeHit = evaluator.evaluatePvpLegality(
+            SecurityPvpContext(attacker, victim, "suit:high", 0.0, 64.0, 0.0, isFormalGuildWar = true)
+        )
+        assertEquals(SecurityPvpOutcome.BLOCKED_BY_SAFETY_PIN, safeHit.outcome)
+        assertFalse(safeHit.allowDamage)
+
+        // Low-Sec official WAR is a legal exception even with Safety Pin enabled
+        val lowWarHit = evaluator.evaluatePvpLegality(
+            SecurityPvpContext(attacker, victim, "suit:low", 0.0, 64.0, 0.0, isFormalGuildWar = true)
+        )
+        assertEquals(SecurityPvpOutcome.LEGAL_EXCEPTION, lowWarHit.outcome)
+        assertTrue(lowWarHit.allowDamage)
+
+        // Standing -3.0 triggers INTERCEPT_WARNING in 0.7 High-Sec, ALLOWED in 0.3 Low-Sec
+        val highAccess = evaluator.evaluateAreaAccess(attacker, "suit:high", 0.0, 64.0, 0.0)
+        assertEquals(SecurityAccessOutcome.INTERCEPT_WARNING, highAccess.outcome)
+        val lowAccess = evaluator.evaluateAreaAccess(attacker, "suit:low", 0.0, 64.0, 0.0)
+        assertEquals(SecurityAccessOutcome.ALLOWED, lowAccess.outcome)
+    }
+
+    @Test
+    fun `INV-SEC-004 OrbitalEnforcementRuntime scales delay from 1_0 to 0_5, escalates Stage 1 to Stage 2, and enforces concurrency cap`() {
+        var now = 1_000L
+        val law = SecurityLawConfig(
+            orbitalSecurityEnabled = true,
+            highSecDelay10Ms = 1_000L,
+            highSecDelay05Ms = 18_000L,
+            maxConcurrentInterceptions = 2
+        )
+        assertEquals(1_000L, PlanetarySecurityEvaluator.computeHighSecResponseDelayMs(1_000, law))
+        assertEquals(18_000L, PlanetarySecurityEvaluator.computeHighSecResponseDelayMs(500, law))
+        assertEquals(9_500L, PlanetarySecurityEvaluator.computeHighSecResponseDelayMs(750, law))
+
+        val runtime = OrbitalEnforcementRuntime(lawProvider = { law }, clockMs = { now })
+        val u1 = UUID.randomUUID()
+        val u2 = UUID.randomUUID()
+        val u3 = UUID.randomUUID()
+
+        assertTrue(runtime.dispatchHighSecInterception(u1, "suit:high", 0.0, 64.0, 0.0, 1_000, "test1"))
+        assertTrue(runtime.dispatchHighSecInterception(u2, "suit:high", 0.0, 64.0, 0.0, 500, "test2"))
+        // 3rd concurrent offender throttled by maxConcurrentInterceptions=2 (20 TPS guard)
+        assertFalse(runtime.dispatchHighSecInterception(u3, "suit:high", 0.0, 64.0, 0.0, 1_000, "test3"))
+        assertEquals(2, runtime.activeInterceptionCount())
+
+        // At +1000ms: u1 transitions to STAGE1_AI_SUIT, u2 still PENDING_DELAY
+        now += 1_000L
+        val t1 = runtime.advanceSessions(now)
+        assertEquals(listOf(u1), t1.map { it.targetUuid })
+        assertEquals(InterceptionStage.STAGE1_AI_SUIT, runtime.sessionOf(u1)?.stage)
+        assertEquals(InterceptionStage.PENDING_DELAY, runtime.sessionOf(u2)?.stage)
+
+        // At +12000ms more: u1 survives Stage 1 -> escalates to STAGE2_ORBITAL_WEAPON
+        now += OrbitalEnforcementRuntime.STAGE1_DURATION_MS
+        val t2 = runtime.advanceSessions(now)
+        assertTrue(t2.any { it.targetUuid == u1 && it.stage == InterceptionStage.STAGE2_ORBITAL_WEAPON })
+    }
+}

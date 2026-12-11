@@ -33,7 +33,8 @@ val productionModuleNames = listOf(
     "suit-ops",
     "suit-discord",
     "suit-exosuit",
-    "suit-guild-ships"
+    "suit-guild-ships",
+    "suit-planets"
 )
 
 subprojects {
@@ -227,7 +228,8 @@ val verifyModuleJars = tasks.register("verifyModuleJars") {
                     "suit-ops" to setOf("suit-core"),
                     "suit-discord" to setOf("suit-core"),
                     "suit-exosuit" to setOf("suit-core", "suit-social", "suit-zone", "suit-combat"),
-                    "suit-guild-ships" to setOf("suit-core", "suit-social", "suit-zone", "suit-vessel-core")
+                    "suit-guild-ships" to setOf("suit-core", "suit-social", "suit-zone", "suit-vessel-core"),
+                    "suit-planets" to setOf("suit-core", "suit-social", "suit-zone", "suit-vessel-core", "suit-mothership")
                 )
                 @Suppress("UNCHECKED_CAST")
                 val depends = (modJson["depends"] as? Map<String, Any?>)?.keys ?: emptySet()

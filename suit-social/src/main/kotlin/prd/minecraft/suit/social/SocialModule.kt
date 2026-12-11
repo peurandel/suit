@@ -103,6 +103,90 @@ class SocialModuleBootstrap : SuitModuleBootstrap {
             }
         })
 
+        context.capabilities.registerCapability<prd.minecraft.suit.core.persistence.GuildMembershipHistoryPort>(
+            object : prd.minecraft.suit.core.persistence.GuildMembershipHistoryPort {
+                private val officerBits: Long =
+                    GuildPermission.KICK.bit or GuildPermission.DIPLOMACY.bit or GuildPermission.ZONE_MANAGE.bit
+
+                override fun isOfficerOrLeaderLockFree(userUuid: UUID, guildId: UUID): Boolean {
+                    val member = SocialRuntime.snapshotCache.snapshot().memberOf(userUuid) ?: return false
+                    if (member.guildId != guildId) return false
+                    return member.isLeader || (member.permissionsMask and officerBits) != 0L
+                }
+
+                override fun areSamePartyOrGuildLockFree(userA: UUID, userB: UUID): Boolean {
+                    if (userA == userB) return true
+                    val party = SocialRuntime.partyManager.snapshot().sameParty(userA, userB)
+                    if (party != null) return true
+                    val socialSnap = SocialRuntime.snapshotCache.snapshot()
+                    val gA = socialSnap.guildIdOf(userA)
+                    return gA != null && gA == socialSnap.guildIdOf(userB)
+                }
+
+                override fun snapshotGuildMembersAndRecentLeaversInTx(
+                    conn: java.sql.Connection,
+                    guildId: UUID,
+                    lookbackHours: Int
+                ): prd.minecraft.suit.core.persistence.GuildLiabilityRoster {
+                    val boundedHours = lookbackHours.coerceIn(1, 168)
+                    val byUser = LinkedHashMap<UUID, prd.minecraft.suit.core.persistence.GuildLiabilityMember>()
+                    conn.prepareStatement(
+                        """
+                        SELECT gm.user_uuid, gr.permissions_mask, (g.leader_uuid = gm.user_uuid) AS is_leader
+                        FROM guild_members gm
+                        JOIN guild_roles gr ON gr.guild_id = gm.guild_id AND gr.role_id = gm.role_id
+                        JOIN guilds g ON g.guild_id = gm.guild_id
+                        WHERE gm.guild_id = ?
+                        """.trimIndent()
+                    ).use { st ->
+                        st.setObject(1, guildId)
+                        st.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                val u = rs.getObject("user_uuid", UUID::class.java)
+                                val mask = rs.getLong("permissions_mask")
+                                val isLeader = rs.getBoolean("is_leader")
+                                byUser[u] = prd.minecraft.suit.core.persistence.GuildLiabilityMember(
+                                    userUuid = u,
+                                    isOfficerOrLeader = isLeader || (mask and officerBits) != 0L,
+                                    currentlyInGuild = true
+                                )
+                            }
+                        }
+                    }
+                    conn.prepareStatement(
+                        """
+                        SELECT DISTINCT ON (user_uuid) user_uuid, permissions_mask, was_leader
+                        FROM guild_membership_history
+                        WHERE guild_id = ? AND occurred_at >= NOW() - (? * INTERVAL '1 hour')
+                        ORDER BY user_uuid, occurred_at DESC
+                        """.trimIndent()
+                    ).use { st ->
+                        st.setObject(1, guildId)
+                        st.setInt(2, boundedHours)
+                        st.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                val u = rs.getObject("user_uuid", UUID::class.java)
+                                val mask = rs.getLong("permissions_mask")
+                                val wasLeader = rs.getBoolean("was_leader")
+                                val existing = byUser[u]
+                                if (existing == null) {
+                                    byUser[u] = prd.minecraft.suit.core.persistence.GuildLiabilityMember(
+                                        userUuid = u,
+                                        isOfficerOrLeader = wasLeader || (mask and officerBits) != 0L,
+                                        currentlyInGuild = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    return prd.minecraft.suit.core.persistence.GuildLiabilityRoster(
+                        guildId = guildId,
+                        membersAndRecentLeavers = byUser.values.toList()
+                    )
+                }
+            }
+        )
+
         context.events.subscribeSync<PlayerJoinedEvent> { ev ->
             SocialRuntime.partyManager.onPlayerReconnect(ev.playerUuid)
         }

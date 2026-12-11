@@ -281,6 +281,8 @@ class OpsPostgresIntegrationTest {
                     override suspend fun balance(): Long = treasuryBal.get()
                     override suspend fun deposit(sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
                         treasuryBal.addAndGet(amount)
+                    override fun depositInConnection(conn: Connection, sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
+                        treasuryBal.addAndGet(amount)
                     override suspend fun escrowForEvent(amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean =
                         escrowForEventInConnection(error("unused"), amount, actorUuid, eventId, reason)
                     override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean {
