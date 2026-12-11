@@ -1,25 +1,43 @@
 package prd.minecraft.suit.mothership
 
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.mojang.brigadier.arguments.DoubleArgumentType
+import com.mojang.brigadier.arguments.IntegerArgumentType
+import com.mojang.brigadier.arguments.LongArgumentType
+import com.mojang.brigadier.arguments.StringArgumentType
 import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
+import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.inventory.MenuType
 import net.minecraft.world.item.Items
+import org.slf4j.LoggerFactory
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.command.HelpTopic
 import prd.minecraft.suit.core.command.MenuEntry
+import prd.minecraft.suit.core.command.SuitCommandAuthz
 import prd.minecraft.suit.core.command.SuitCommandRegistry
 import prd.minecraft.suit.core.gui.SuitGuiApi
 import prd.minecraft.suit.core.module.SuitModuleContext
+import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.thread.ServerSessionGuard
+import java.time.Duration
+import java.time.Instant
+import java.util.UUID
+import kotlin.math.roundToInt
 
 /**
- * `/hub` (`/warp`) shared Mothership Hub command & `sgui` launcher (`ADR-023`, `INV-MOD-001`).
- * Optional modules (`:suit-research`, etc.) attach their own subcommands via [SuitCommandRegistry.registerHubBranch].
+ * `/hub` (`/warp`) shared Mothership Hub command & Council governance CLI (`ADR-023`, `ADR-024`, `INV-MSH-001 ~ 002`).
  */
 object MothershipCommand {
+    private val logger = LoggerFactory.getLogger(MothershipCommand::class.java)
+    private val mapper = ObjectMapper()
+
     fun register(context: SuitModuleContext) {
         SuitCommandRegistry.setHubRootExecutor { src ->
             val player = src.player
@@ -36,13 +54,158 @@ object MothershipCommand {
         }
         SuitCommandRegistry.registerHubBranch {
             Commands.literal("council")
-                .executes { ctx ->
-                    ctx.source.sendSuccess(
-                        { Component.literal("[Hub 의회] 모선 의회 거버넌스 안건은 1인 1표(mothership:main#council_member)로 처리됩니다.").withStyle(ChatFormatting.LIGHT_PURPLE) },
-                        false
-                    )
-                    1
-                }
+                .executes { ctx -> listProposalsCmd(ctx.source, null) }
+                .then(
+                    Commands.literal("list")
+                        .executes { ctx -> listProposalsCmd(ctx.source, null) }
+                        .then(
+                            Commands.argument("status", StringArgumentType.word())
+                                .executes { ctx -> listProposalsCmd(ctx.source, StringArgumentType.getString(ctx, "status")) }
+                        )
+                )
+                .then(
+                    Commands.literal("view")
+                        .then(
+                            Commands.argument("proposalId", StringArgumentType.word())
+                                .executes { ctx -> viewProposalCmd(ctx.source, StringArgumentType.getString(ctx, "proposalId")) }
+                        )
+                )
+                .then(
+                    Commands.literal("propose")
+                        .requires { src -> SuitCommandAuthz.isCouncil(src) || SuitCommandAuthz.isAdmin(src) }
+                        .then(
+                            Commands.literal("move")
+                                .then(
+                                    Commands.argument("planetKey", StringArgumentType.word())
+                                        .then(
+                                            Commands.argument("hours", IntegerArgumentType.integer(1, 168))
+                                                .then(
+                                                    Commands.argument("title", StringArgumentType.greedyString())
+                                                        .executes { ctx ->
+                                                            val planetKey = StringArgumentType.getString(ctx, "planetKey")
+                                                            val hours = IntegerArgumentType.getInteger(ctx, "hours")
+                                                            val title = StringArgumentType.getString(ctx, "title")
+                                                            val payload = mapper.writeValueAsString(mapOf("planetKey" to planetKey))
+                                                            proposeCmd(ctx.source, CouncilProposalType.MOVE_MOTHERSHIP, payload, hours, title)
+                                                        }
+                                                )
+                                        )
+                                )
+                        )
+                        .then(
+                            Commands.literal("security")
+                                .then(
+                                    Commands.argument("planetKey", StringArgumentType.word())
+                                        .then(
+                                            Commands.argument("rating", DoubleArgumentType.doubleArg(-1.0, 1.0))
+                                                .then(
+                                                    Commands.argument("hours", IntegerArgumentType.integer(1, 168))
+                                                        .then(
+                                                            Commands.argument("title", StringArgumentType.greedyString())
+                                                                .executes { ctx ->
+                                                                    val planetKey = StringArgumentType.getString(ctx, "planetKey")
+                                                                    val ratingMilli = (DoubleArgumentType.getDouble(ctx, "rating") * 1000.0).roundToInt()
+                                                                    val hours = IntegerArgumentType.getInteger(ctx, "hours")
+                                                                    val title = StringArgumentType.getString(ctx, "title")
+                                                                    val payload = mapper.writeValueAsString(
+                                                                        mapOf("planetKey" to planetKey, "baseSecurityMilli" to ratingMilli)
+                                                                    )
+                                                                    proposeCmd(ctx.source, CouncilProposalType.SET_PLANET_SECURITY, payload, hours, title)
+                                                                }
+                                                        )
+                                                )
+                                        )
+                                )
+                        )
+                        .then(
+                            Commands.literal("law")
+                                .then(
+                                    Commands.argument("paramKey", StringArgumentType.string())
+                                        .then(
+                                            Commands.argument("value", StringArgumentType.string())
+                                                .then(
+                                                    Commands.argument("hours", IntegerArgumentType.integer(1, 168))
+                                                        .then(
+                                                            Commands.argument("title", StringArgumentType.greedyString())
+                                                                .executes { ctx ->
+                                                                    val key = StringArgumentType.getString(ctx, "paramKey")
+                                                                    val value = StringArgumentType.getString(ctx, "value")
+                                                                    val hours = IntegerArgumentType.getInteger(ctx, "hours")
+                                                                    val title = StringArgumentType.getString(ctx, "title")
+                                                                    val payload = mapper.writeValueAsString(
+                                                                        mapOf("parameters" to mapOf(key to value))
+                                                                    )
+                                                                    proposeCmd(ctx.source, CouncilProposalType.AMEND_SECURITY_LAW, payload, hours, title)
+                                                                }
+                                                        )
+                                                )
+                                        )
+                                )
+                        )
+                        .then(
+                            Commands.literal("amnesty")
+                                .then(
+                                    Commands.argument("targetUuid", StringArgumentType.word())
+                                        .then(
+                                            Commands.argument("coins", LongArgumentType.longArg(0L))
+                                                .then(
+                                                    Commands.argument("probationHours", IntegerArgumentType.integer(0, 720))
+                                                        .then(
+                                                            Commands.argument("hours", IntegerArgumentType.integer(1, 168))
+                                                                .then(
+                                                                    Commands.argument("title", StringArgumentType.greedyString())
+                                                                        .executes { ctx ->
+                                                                            val target = StringArgumentType.getString(ctx, "targetUuid")
+                                                                            val coins = LongArgumentType.getLong(ctx, "coins")
+                                                                            val probH = IntegerArgumentType.getInteger(ctx, "probationHours")
+                                                                            val hours = IntegerArgumentType.getInteger(ctx, "hours")
+                                                                            val title = StringArgumentType.getString(ctx, "title")
+                                                                            val payload = mapper.writeValueAsString(
+                                                                                mapOf(
+                                                                                    "targetUserUuid" to target,
+                                                                                    "indemnityCoins" to coins,
+                                                                                    "probationHours" to probH
+                                                                                )
+                                                                            )
+                                                                            proposeCmd(ctx.source, CouncilProposalType.AMNESTY_DEAL, payload, hours, title)
+                                                                        }
+                                                                )
+                                                        )
+                                                )
+                                        )
+                                )
+                        )
+                )
+                .then(
+                    Commands.literal("vote")
+                        .then(
+                            Commands.argument("proposalId", StringArgumentType.word())
+                                .then(
+                                    Commands.argument("choice", StringArgumentType.word())
+                                        .executes { ctx ->
+                                            voteCmd(
+                                                ctx.source,
+                                                StringArgumentType.getString(ctx, "proposalId"),
+                                                StringArgumentType.getString(ctx, "choice")
+                                            )
+                                        }
+                                )
+                        )
+                )
+                .then(
+                    Commands.literal("finalize")
+                        .then(
+                            Commands.argument("proposalId", StringArgumentType.word())
+                                .executes { ctx -> finalizeCmd(ctx.source, StringArgumentType.getString(ctx, "proposalId")) }
+                        )
+                )
+                .then(
+                    Commands.literal("execute")
+                        .then(
+                            Commands.argument("proposalId", StringArgumentType.word())
+                                .executes { ctx -> executeCmd(ctx.source, StringArgumentType.getString(ctx, "proposalId")) }
+                        )
+                )
         }
         SuitCommandRegistry.registerHubBranch {
             Commands.literal("shipyard")
@@ -58,7 +221,7 @@ object MothershipCommand {
             MenuEntry(
                 id = "hub",
                 label = "모선 허브 (/hub)",
-                description = "의회 · 조선소 · 글로벌 연구 안내",
+                description = "의회 · 조선소 · 보안 사무소 · 연구",
                 icon = { Items.BEACON },
                 order = 15,
                 onClick = { p -> openHubGui(p, context) }
@@ -68,15 +231,249 @@ object MothershipCommand {
             HelpTopic(
                 topic = "hub",
                 title = "모선 허브 (/hub, /warp)",
-                summary = "모선 안전구역 좌표와 장착된 허브 서비스(의회·조선소·연구)를 엽니다.",
+                summary = "모선 안전구역 좌표, 의회 안건 발의/투표/집행, 조선소·연구 서비스를 엽니다.",
                 examples = listOf(
                     "/hub" to "모선 허브 통합 GUI 열기 (별칭: /warp)",
-                    "/hub council" to "모선 의회 안내",
-                    "/hub shipyard" to "모선 조선소 안내",
-                    "/hub research" to "글로벌 연구 노드 현황 (`:suit-research` 로드 시)"
+                    "/hub council list [open|awaiting_ops_review|enacted]" to "모선 의회 안건 목록",
+                    "/hub council propose move <planetKey> <hours> <title>" to "모선 이동 안건 발의",
+                    "/hub council propose security <planetKey> <rating> <hours> <title>" to "행성 보안 등급 조정 안건 발의",
+                    "/hub council propose law <paramKey> <value> <hours> <title>" to "보안 법률 개정 발의 (가결 시 운영자 검토 큐 등록)",
+                    "/hub council vote <proposalId> <yes|no>" to "1인 1표 안건 투표",
+                    "/hub council finalize <proposalId>" to "마감 안건 집계 및 집행"
                 )
             )
         )
+    }
+
+    private fun listProposalsCmd(source: CommandSourceStack, rawStatus: String?): Int {
+        val handle = DatabaseManager.handleOrNull() ?: run {
+            source.sendFailure(Component.literal("[Hub 의회] DB가 초기화되지 않았습니다."))
+            return 0
+        }
+        val status = rawStatus?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            CouncilProposalStatus.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                ?: run {
+                    source.sendFailure(Component.literal("[Hub 의회] 알 수 없는 상태입니다: $raw"))
+                    return 0
+                }
+        }
+        val player = source.player
+        val server = source.server
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val list = MothershipService(handle).listProposals(status, limit = 15)
+                val msg = buildString {
+                    append("[Hub 의회] 안건 목록 (${list.size}건)")
+                    if (list.isEmpty()) append(" — 없음")
+                    for (p in list) {
+                        append("\n - ${p.proposalId} | [${p.status}/${p.proposalType}] ${p.title} (찬 ${p.yesVotes} / 반 ${p.noVotes})")
+                    }
+                }
+                sendAsyncFeedback(server, source, player, msg, ChatFormatting.LIGHT_PURPLE)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to list council proposals", ex)
+                sendAsyncFeedback(server, source, player, "[Hub 의회] 조회 중 오류가 발생했습니다.", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun viewProposalCmd(source: CommandSourceStack, rawId: String): Int {
+        val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
+            source.sendFailure(Component.literal("[Hub 의회] 올바른 UUID가 아닙니다: $rawId"))
+            return 0
+        }
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val player = source.player
+        val server = source.server
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val p = MothershipService(handle).findProposal(id)
+                val msg = if (p == null) {
+                    "[Hub 의회] 존재하지 않는 안건입니다: $id"
+                } else {
+                    "[Hub 의회] ${p.title}\n" +
+                        " - ID: ${p.proposalId} | 유형: ${p.proposalType} (${p.executionMode}) | 상태: ${p.status}\n" +
+                        " - 득표: 찬성 ${p.yesVotes} / 반대 ${p.noVotes} (정족수 ${p.quorumVotes})\n" +
+                        " - 페이로드: ${p.payloadJson}\n" +
+                        " - 결과: ${p.executionResult.ifBlank { "-" }}"
+                }
+                sendAsyncFeedback(server, source, player, msg, if (p != null) ChatFormatting.AQUA else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to view council proposal {}", id, ex)
+                sendAsyncFeedback(server, source, player, "[Hub 의회] 안건 조회 중 오류가 발생했습니다.", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun proposeCmd(
+        source: CommandSourceStack,
+        type: CouncilProposalType,
+        payloadJson: String,
+        hours: Int,
+        title: String
+    ): Int {
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: run {
+            source.sendFailure(Component.literal("[Hub 의회] 인증된 발의자만 안건을 등록할 수 있습니다."))
+            return 0
+        }
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val player = source.player
+        val server = source.server
+        val closesAt = Instant.now().plus(Duration.ofHours(hours.toLong()))
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val res = MothershipService(handle).createTypedProposal(
+                    proposerUuid = actorUuid,
+                    proposalType = type,
+                    title = title,
+                    description = title,
+                    quorumVotes = 1,
+                    closesAt = closesAt,
+                    payloadJson = payloadJson
+                )
+                val msg = if (res.success && res.data != null) {
+                    val p = res.data
+                    val suffix = if (p.executionMode == CouncilExecutionMode.OPS_MANUAL_REVIEW) {
+                        " (가결 시 운영자 검토 큐로 전달)"
+                    } else {
+                        " (가결 시 자동 집행)"
+                    }
+                    "[Hub 의회] 안건 등록 완료: ${p.proposalId} [${p.proposalType}]$suffix"
+                } else {
+                    "[Hub 의회] 발의 실패: ${res.message}"
+                }
+                sendAsyncFeedback(server, source, player, msg, if (res.success) ChatFormatting.GREEN else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to create typed proposal", ex)
+                sendAsyncFeedback(server, source, player, "[Hub 의회] 안건 발의 중 오류가 발생했습니다.", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun voteCmd(source: CommandSourceStack, rawId: String, rawChoice: String): Int {
+        val player = source.player ?: run {
+            source.sendFailure(Component.literal("[Hub 의회] 투표는 인증된 플레이어만 참여할 수 있습니다 (INV-MSH-001)."))
+            return 0
+        }
+        val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
+            source.sendFailure(Component.literal("[Hub 의회] 올바른 UUID가 아닙니다: $rawId"))
+            return 0
+        }
+        val choice = when (rawChoice.lowercase()) {
+            "yes", "y", "찬성" -> CouncilVoteChoice.YES
+            "no", "n", "반대" -> CouncilVoteChoice.NO
+            else -> {
+                source.sendFailure(Component.literal("[Hub 의회] 선택지는 yes 또는 no여야 합니다."))
+                return 0
+            }
+        }
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val server = source.server
+        val voterUuid = player.uuid
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val res = MothershipService(handle).castVote(id, voterUuid, choice)
+                val msg = if (res.success && res.data != null) {
+                    "[Hub 의회] 투표 완료 (${choice.name}) — 현재 찬성 ${res.data.yesVotes} / 반대 ${res.data.noVotes}"
+                } else {
+                    "[Hub 의회] 투표 실패: ${res.message}"
+                }
+                ServerSessionGuard.runOnValidatedPlayer(server, voterUuid, player) { live ->
+                    live.sendSystemMessage(Component.literal(msg).withStyle(if (res.success) ChatFormatting.GREEN else ChatFormatting.RED))
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to cast vote on {}", id, ex)
+                ServerSessionGuard.runOnValidatedPlayer(server, voterUuid, player) { live ->
+                    live.sendSystemMessage(Component.literal("[Hub 의회] 투표 처리 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
+                }
+            }
+        }
+        return 1
+    }
+
+    private fun finalizeCmd(source: CommandSourceStack, rawId: String): Int {
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
+            source.sendFailure(Component.literal("[Hub 의회] 올바른 UUID가 아닙니다: $rawId"))
+            return 0
+        }
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val player = source.player
+        val server = source.server
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val res = MothershipService(handle).finalizeProposal(id, executorUuid = actorUuid)
+                val msg = if (res.success && res.data != null) {
+                    "[Hub 의회] 집계 완료 [${res.data.status}]: ${res.message.ifBlank { res.data.executionResult.ifBlank { res.data.title } }}"
+                } else {
+                    "[Hub 의회] 집계 실패: ${res.message}"
+                }
+                sendAsyncFeedback(server, source, player, msg, if (res.success) ChatFormatting.GOLD else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to finalize proposal {}", id, ex)
+                sendAsyncFeedback(server, source, player, "[Hub 의회] 집계 처리 중 오류가 발생했습니다.", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun executeCmd(source: CommandSourceStack, rawId: String): Int {
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
+            source.sendFailure(Component.literal("[Hub 의회] 올바른 UUID가 아닙니다: $rawId"))
+            return 0
+        }
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val player = source.player
+        val server = source.server
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val res = MothershipService(handle).enactPassedProposal(id, actorUuid)
+                val msg = if (res.success && res.data != null) {
+                    "[Hub 의회] 집행 결과 [${res.data.status}]: ${res.message.ifBlank { res.data.executionResult }}"
+                } else {
+                    "[Hub 의회] 집행 실패: ${res.message}"
+                }
+                sendAsyncFeedback(server, source, player, msg, if (res.success) ChatFormatting.GOLD else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to execute proposal {}", id, ex)
+                sendAsyncFeedback(server, source, player, "[Hub 의회] 집행 중 오류가 발생했습니다.", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun sendAsyncFeedback(
+        server: net.minecraft.server.MinecraftServer,
+        source: CommandSourceStack,
+        player: ServerPlayer?,
+        message: String,
+        color: ChatFormatting
+    ) {
+        if (player != null) {
+            ServerSessionGuard.runOnValidatedPlayer(server, player.uuid, player) { live ->
+                live.sendSystemMessage(Component.literal(message).withStyle(color))
+            }
+        } else {
+            server.execute {
+                source.sendSuccess({ Component.literal(message).withStyle(color) }, false)
+            }
+        }
     }
 
     private fun openHubGui(player: ServerPlayer, context: SuitModuleContext) {

@@ -92,6 +92,7 @@ class MothershipModuleBootstrap : SuitModuleBootstrap {
         }
         context.capabilities.registerCapability<MothershipHubService>(hub)
         context.capabilities.registerCapability<MothershipTreasuryPort>(LazyMothershipTreasuryPort)
+        context.capabilities.registerCapability<prd.minecraft.suit.core.persistence.CouncilOpsReviewPort>(LazyCouncilOpsReviewPort)
     }
 
     override fun onRegisterCommands(

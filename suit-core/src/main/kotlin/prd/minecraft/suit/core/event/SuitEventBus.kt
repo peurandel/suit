@@ -44,6 +44,32 @@ data class GuiBeforeOpenEvent(
     val guiId: String
 ) : ServerSyncEvent
 
+data class CouncilProposalAwaitingOpsReviewEvent(
+    val proposalId: UUID,
+    val proposalType: String,
+    val title: String,
+    val proposerUuid: UUID,
+    val payloadJson: String,
+    val passedAt: java.time.Instant
+) : DomainAsyncEvent
+
+data class MothershipOrbitedPlanetChangedEvent(
+    val vesselUuid: UUID,
+    val previousPlanetKey: String?,
+    val previousDimensionId: String?,
+    val newPlanetKey: String,
+    val newDimensionId: String,
+    val movedByProposalId: UUID?,
+    val occurredAt: java.time.Instant
+) : DomainAsyncEvent
+
+data class CataclysmEligibilityReachedEvent(
+    val campaignId: UUID,
+    val seasonKey: String,
+    val satisfiedCriteriaSummary: String,
+    val occurredAt: java.time.Instant
+) : DomainAsyncEvent
+
 /**
  * Core Event Bus (`ADR-017` Core API #2) separating server-thread synchronous gameplay hooks
  * from non-blocking IO asynchronous domain broadcasts (`INV-THR-001 ~ 002`).

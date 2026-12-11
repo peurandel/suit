@@ -335,6 +335,69 @@ object DynamicParameterRegistry {
         updatedRecord
     }
 
+    /**
+     * Atomically validates and updates multiple [system_parameters] rows inside an existing JDBC transaction
+     * in canonical key order (`INV-MOD-003`, `INV-MSH-002`). Caller must call [loadFromDatabase] after commit.
+     */
+    fun updateParametersBatchInConnection(
+        conn: Connection,
+        updates: Map<String, String>,
+        actorUuid: UUID? = null,
+        reason: String = "council law review",
+        allowedTiers: Set<ParameterAccessTier>? = null
+    ): List<SystemParameterRecord> {
+        require(updates.isNotEmpty()) { "updates must not be empty" }
+        if (actorUuid != null) {
+            ensureUserRow(conn, actorUuid)
+        }
+        val cleanReason = reason.ifBlank { "council law review" }.take(256)
+        val sortedKeys = updates.keys.sorted()
+        val updatedRecords = ArrayList<SystemParameterRecord>(sortedKeys.size)
+        for (paramKey in sortedKeys) {
+            val newValue = updates.getValue(paramKey)
+            val existing = lockParameterRow(conn, paramKey)
+                ?: throw IllegalArgumentException("Unknown system parameter: $paramKey")
+            if (allowedTiers != null && existing.accessTier !in allowedTiers) {
+                throw IllegalArgumentException(
+                    "Insufficient permission to modify ${existing.accessTier} parameter '$paramKey'"
+                )
+            }
+            validateValueAgainstConstraints(
+                paramKey = paramKey,
+                valueType = existing.valueType,
+                rawValue = newValue,
+                minValue = existing.minValue,
+                maxValue = existing.maxValue
+            )
+            val updated = conn.prepareStatement(
+                """
+                UPDATE system_parameters
+                SET param_value = ?, updated_by = ?, updated_at = NOW()
+                WHERE param_key = ?
+                RETURNING *
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setString(1, newValue)
+                stmt.setObject(2, actorUuid)
+                stmt.setString(3, paramKey)
+                stmt.executeQuery().use { rs ->
+                    check(rs.next()) { "Failed to update system_parameters row for $paramKey" }
+                    rs.toParameterRecord()
+                }
+            }
+            insertAuditLog(
+                conn = conn,
+                paramKey = paramKey,
+                oldValue = existing.paramValue,
+                newValue = newValue,
+                actorUuid = actorUuid,
+                reason = cleanReason
+            )
+            updatedRecords.add(updated)
+        }
+        return updatedRecords
+    }
+
     suspend fun upsertParameter(
         db: DatabaseHandle,
         paramKey: String,

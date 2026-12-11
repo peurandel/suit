@@ -53,6 +53,7 @@ import prd.minecraft.suit.newsquest.NewsQuestModule
 import prd.minecraft.suit.newsquest.NewsQuestModuleBootstrap
 import prd.minecraft.suit.discord.DiscordModuleBootstrap
 import prd.minecraft.suit.ops.OpsModuleBootstrap
+import prd.minecraft.suit.planets.PlanetsModuleBootstrap
 import prd.minecraft.suit.research.ResearchModule
 import prd.minecraft.suit.research.ResearchModuleBootstrap
 import prd.minecraft.suit.social.SocialModule
@@ -69,7 +70,7 @@ import java.sql.DriverManager
 import java.util.UUID
 
 /**
- * End-to-end modular JAR architecture invariant verification (`ADR-017`, `INV-MOD-001 ~ 003`):
+ * End-to-end modular JAR architecture invariant verification (`ADR-017`, `ADR-024`, `INV-MOD-001 ~ 003`):
  * - `INV-MOD-001`: Optional JAR subset isolation & capability/event decoupling without ClassNotFound/NPE.
  * - `INV-MOD-002`: Per-module independent Flyway history tables (`flyway_history_<module>`), incremental
  *   module addition on an existing schema, and zero-data-loss upgrade from legacy single-history V8.4 DB.
@@ -134,6 +135,7 @@ class ModularJarArchitectureIntegrationTest {
 
     private fun full14ModuleBootstraps(): List<SuitModuleBootstrap> = SuitModuleRegistry().registerAll(
         listOf(
+            PlanetsModuleBootstrap(),
             GuildShipsModuleBootstrap(),
             ExosuitModuleBootstrap(),
             ResearchModuleBootstrap(),
@@ -154,8 +156,8 @@ class ModularJarArchitectureIntegrationTest {
     private fun full14MigrationSpecs() = full14ModuleBootstraps().mapNotNull { it.migrationSpec }
 
     @Test
-    fun `INV-MOD-001 optional subset boot isolates missing feature modules and full 14-module stack wires all SPI hooks`() {
-        // 1. Subset [suit-core, suit-social, suit-zone] boots cleanly WITHOUT suit-exosuit or suit-economy.
+    fun `INV-MOD-001 optional subset boot isolates missing feature modules and full 15-module stack wires all SPI hooks`() {
+        // 1. Subset [suit-core, suit-social, suit-zone] boots cleanly WITHOUT suit-exosuit, suit-economy, or suit-planets.
         val (zoneReg, zoneCtx) = createIsolatedContext()
         val zoneSubset = listOf(CoreModuleBootstrap(), SocialModuleBootstrap(), ZoneModuleBootstrap())
         val sortedZone = zoneReg.registerAll(zoneSubset)
@@ -183,19 +185,25 @@ class ModularJarArchitectureIntegrationTest {
         assertEquals(listOf("bazaar-settlement"), econAuditors.map { it.domainName })
         assertNull(econCtx.capabilities.getCapability<SuitPermissionApi>())
 
-        // 3. Full 14-module stack sorts cleanly and wires all core/service/feature SPI capabilities (AUD-45).
+        // 3. Full 15-module stack sorts cleanly and wires all core/service/feature SPI capabilities (AUD-45, ADR-024).
         val (_, fullCtx) = createIsolatedContext()
         val sortedFull = full14ModuleBootstraps()
-        assertEquals(14, sortedFull.size)
-        assertEquals(14, sortedFull.mapNotNull { it.migrationSpec }.size)
+        assertEquals(15, sortedFull.size)
+        assertEquals(15, sortedFull.mapNotNull { it.migrationSpec }.size)
         SocialModuleBootstrap().onInitialize(fullCtx)
         ZoneModuleBootstrap().onInitialize(fullCtx)
         EconomyModuleBootstrap().onInitialize(fullCtx)
         StorageModuleBootstrap().onInitialize(fullCtx)
         MothershipModuleBootstrap().onInitialize(fullCtx)
         ResearchModuleBootstrap().onInitialize(fullCtx)
+        PlanetsModuleBootstrap().onInitialize(fullCtx)
         assertNotNull(fullCtx.capabilities.getCapability<SuitPermissionApi>())
         assertNotNull(fullCtx.capabilities.getCapability<SuitOwnershipApi>())
+        assertNotNull(fullCtx.capabilities.getCapability<prd.minecraft.suit.core.persistence.PlanetarySecurityPolicyPort>())
+        assertNotNull(fullCtx.capabilities.getCapability<prd.minecraft.suit.core.persistence.CouncilDecreeExecutionPort>())
+        assertNotNull(fullCtx.capabilities.getCapability<prd.minecraft.suit.core.persistence.CouncilOpsReviewPort>())
+        assertNotNull(fullCtx.capabilities.getCapability<prd.minecraft.suit.core.persistence.GuildMembershipHistoryPort>())
+        assertNotNull(fullCtx.capabilities.getCapability<prd.minecraft.suit.core.persistence.CataclysmOpsPort>())
         val fullAuditors = fullCtx.capabilities.getCapabilities<StaleDeliveryAuditor>()
         assertTrue(fullAuditors.any { it.domainName == "bazaar-settlement" })
         assertTrue(fullAuditors.any { it.domainName == "storage-delivery" })
@@ -616,18 +624,21 @@ class ModularJarArchitectureIntegrationTest {
     }
 
     @Test
-    fun `INV-MOD-002 full 14-module 31-migration UP then 31-rollback DOWN then 31 RE-UP leaves clean schema and succeeds`() {
+    fun `INV-MOD-002 full 15-module 34-migration UP then 34-rollback DOWN then 34 RE-UP leaves clean schema and succeeds`() {
         val base = testDbBaseConfig()
         assumeTrue(base != null, "SUIT_TEST_DB_* must be set for PostgreSQL integration verification")
         val schema = newIsolatedSchema("suit_mod_rb")
         val cfg = base!!.copy(schema = schema)
 
         val sortedModules = full14ModuleBootstraps()
-        val all14Specs = sortedModules.mapNotNull { it.migrationSpec }
-        assertEquals(14, all14Specs.size)
+        val all15Specs = sortedModules.mapNotNull { it.migrationSpec }
+        assertEquals(15, all15Specs.size)
 
-        // Reverse-version rollback resource paths per module (all 14 domains, 31 scripts)
+        // Reverse-version rollback resource paths per module (all 15 domains, 34 scripts)
         val rollbackResourcesByModule = mapOf(
+            "suit-planets" to listOf(
+                "db/rollback/planets/V1__rollback.sql"
+            ),
             "suit-exosuit" to listOf(
                 "db/rollback/exosuit/V5__rollback_loadout_blueprints_and_expand_slots.sql",
                 "db/rollback/exosuit/V4__rollback_phase3a2_nanoparticles_docks_and_utilities.sql",
@@ -654,6 +665,7 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/research/V1__rollback.sql"
             ),
             "suit-mothership" to listOf(
+                "db/rollback/mothership/V4__rollback.sql",
                 "db/rollback/mothership/V3__rollback.sql",
                 "db/rollback/mothership/V2__rollback_scope_shipyard_idempotency_to_buyer.sql",
                 "db/rollback/mothership/V1__rollback_create_mothership_council_and_shipyard.sql"
@@ -679,6 +691,7 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/zone/V1__rollback_zone_protection_tables.sql"
             ),
             "suit-social" to listOf(
+                "db/rollback/social/V4__rollback_guild_membership_history.sql",
                 "db/rollback/social/V3__rollback_social_guild_invitations_and_index_cleanup.sql",
                 "db/rollback/social/V2__rollback_social_consent_and_constraints.sql",
                 "db/rollback/social/V1__rollback_social_tables.sql"
@@ -688,12 +701,12 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/core/V1__rollback_core_users_and_parameters.sql"
             )
         )
-        assertEquals(31, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 31 rollback SQL scripts across 14 modules")
+        assertEquals(34, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 34 rollback SQL scripts across 15 modules")
 
         fun countAppliedMigrations(): Int {
             var total = 0
             DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
-                for (spec in all14Specs) {
+                for (spec in all15Specs) {
                     conn.createStatement().use { st ->
                         st.executeQuery(
                             "SELECT COUNT(*) FROM \"$schema\".\"${spec.historyTable}\" WHERE success = TRUE AND type = 'SQL'"
@@ -706,13 +719,13 @@ class ModularJarArchitectureIntegrationTest {
             return total
         }
 
-        // 1. UP: Run all 31 migrations across all 14 modules
-        DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all14Specs).use { handle ->
+        // 1. UP: Run all 34 migrations across all 15 modules
+        DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all15Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(31, countAppliedMigrations(), "All 31 migrations across 14 modules must apply cleanly on UP")
+        assertEquals(34, countAppliedMigrations(), "All 34 migrations across 15 modules must apply cleanly on UP")
 
-        // 2. DOWN: Execute all 31 rollback scripts in reverse module dependency & reverse version order
+        // 2. DOWN: Execute all 34 rollback scripts in reverse module dependency & reverse version order
         val cl = this::class.java.classLoader
         DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
             conn.autoCommit = false
@@ -730,7 +743,7 @@ class ModularJarArchitectureIntegrationTest {
                             st.execute(sql)
                         }
                     }
-                    for (spec in all14Specs) {
+                    for (spec in all15Specs) {
                         st.execute("DROP TABLE IF EXISTS \"$schema\".\"${spec.historyTable}\"")
                     }
                 }
@@ -746,15 +759,15 @@ class ModularJarArchitectureIntegrationTest {
                 ps.setString(1, schema)
                 ps.executeQuery().use { rs ->
                     assertTrue(rs.next())
-                    assertEquals(0, rs.getInt(1), "All tables must be removed after 31-script DOWN rollback")
+                    assertEquals(0, rs.getInt(1), "All tables must be removed after 34-script DOWN rollback")
                 }
             }
         }
 
-        // 3. RE-UP: Re-apply all 31 migrations on the rolled-back schema
-        DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all14Specs).use { handle ->
+        // 3. RE-UP: Re-apply all 34 migrations on the rolled-back schema
+        DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all15Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(31, countAppliedMigrations(), "All 31 migrations across 14 modules must re-apply cleanly on RE-UP")
+        assertEquals(34, countAppliedMigrations(), "All 34 migrations across 15 modules must re-apply cleanly on RE-UP")
     }
 }

@@ -184,87 +184,123 @@ class VesselService(private val db: DatabaseHandle) {
         }
 
         return db.dbQuery {
-            val conn = jdbcConnection()
-            val now = nowOverride ?: conn.fetchDbNow()
-            SuitEconomyApi.ensureUserRow(conn, actorUuid)
-            SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
-
-            val vessel = lockVesselForUpdate(conn, vesselUuid)
-                ?: return@dbQuery VesselActionResult.fail("존재하지 않는 함선입니다: $vesselUuid")
-            if (!isActorAuthorizedForVessel(vessel, actorUuid, isAuthorized)) {
-                return@dbQuery VesselActionResult.fail("해당 함선을 워프할 권한이 없습니다 (INV-VSL-001).")
-            }
-            if (vessel.status == VesselStatus.DECOMMISSIONED) {
-                return@dbQuery VesselActionResult.fail("퇴역한 함선은 워프할 수 없습니다.")
-            }
-            val cooldownUntil = vessel.warpCooldownUntil
-            if (cooldownUntil != null && now.isBefore(cooldownUntil)) {
-                return@dbQuery VesselActionResult.fail("차원추진기가 냉각 중입니다 (종료: $cooldownUntil).")
-            }
-
-            val fuelCost = calculateWarpFuelCost(vessel.coordinates, destination)
-            if (vessel.fuel < fuelCost) {
-                return@dbQuery VesselActionResult.fail("워프 연료가 부족합니다 (필요: $fuelCost, 보유: ${vessel.fuel}).")
-            }
-
-            val nextCooldown = now.plus(cooldown)
-            val updatedVessel = conn.prepareStatement(
-                """
-                UPDATE vessels
-                SET fuel = fuel - ?,
-                    warp_dim_id = ?,
-                    warp_x = ?,
-                    warp_y = ?,
-                    warp_z = ?,
-                    warp_cooldown_until = ?,
-                    status = 'DEPLOYED',
-                    updated_at = NOW()
-                WHERE vessel_uuid = ? AND fuel >= ?
-                RETURNING *
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setLong(1, fuelCost)
-                stmt.setString(2, destination.dimensionId)
-                stmt.setDouble(3, destination.x)
-                stmt.setDouble(4, destination.y)
-                stmt.setDouble(5, destination.z)
-                stmt.setTimestamp(6, Timestamp.from(nextCooldown))
-                stmt.setObject(7, vesselUuid)
-                stmt.setLong(8, fuelCost)
-                stmt.executeQuery().use { rs ->
-                    if (rs.next()) rs.toVesselRecord() else null
-                }
-            } ?: return@dbQuery VesselActionResult.fail("동시 워프 경합으로 연료 차감에 실패했습니다.")
-
-            val wave = conn.prepareStatement(
-                """
-                INSERT INTO vessel_warp_waves (
-                    wave_id, vessel_uuid, origin_dim_id, origin_x, origin_y, origin_z,
-                    dest_dim_id, dest_x, dest_y, dest_z, fuel_spent, signature_expires_at, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
-                RETURNING *
-                """.trimIndent()
-            ).use { stmt ->
-                stmt.setObject(1, UUID.randomUUID())
-                stmt.setObject(2, vesselUuid)
-                stmt.setString(3, vessel.coordinates.dimensionId)
-                stmt.setDouble(4, vessel.coordinates.x)
-                stmt.setDouble(5, vessel.coordinates.y)
-                stmt.setDouble(6, vessel.coordinates.z)
-                stmt.setString(7, destination.dimensionId)
-                stmt.setDouble(8, destination.x)
-                stmt.setDouble(9, destination.y)
-                stmt.setDouble(10, destination.z)
-                stmt.setLong(11, fuelCost)
-                stmt.setTimestamp(12, Timestamp.from(now.plus(waveTtl)))
-                stmt.executeQuery().use { rs ->
-                    check(rs.next())
-                    rs.toWarpWaveRecord()
-                }
-            }
-
-            VesselActionResult.ok(VesselWarpResult(updatedVessel, wave))
+            executeWarpInConnection(
+                conn = jdbcConnection(),
+                actorUuid = actorUuid,
+                vesselUuid = vesselUuid,
+                destination = destination,
+                cooldown = cooldown,
+                waveTtl = waveTtl,
+                nowOverride = nowOverride,
+                isAuthorized = isAuthorized
+            )
         }
+    }
+
+    /**
+     * Executes a warp inside an existing JDBC transaction under `users (FOR NO KEY UPDATE) -> vessels (FOR UPDATE)`
+     * so callers such as `:suit-mothership` (`MOVE_MOTHERSHIP`) can commit vessel warp and domain state atomically.
+     */
+    fun executeWarpInConnection(
+        conn: Connection,
+        actorUuid: UUID,
+        vesselUuid: UUID,
+        destination: VesselCoordinates,
+        cooldown: Duration = DEFAULT_WARP_COOLDOWN,
+        waveTtl: Duration = DEFAULT_WAVE_SIGNATURE_TTL,
+        nowOverride: Instant? = null,
+        isAuthorized: Boolean = false
+    ): VesselActionResult<VesselWarpResult> {
+        if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_VESSEL_WARP)) {
+            return VesselActionResult.fail("함선 워프가 긴급 동결(TRIPPED) 상태입니다.")
+        }
+        if (cooldown.isNegative) return VesselActionResult.fail("워프 쿨다운은 0 이상이어야 합니다.")
+        if (waveTtl.isNegative || waveTtl.isZero) return VesselActionResult.fail("워프 잔향 TTL은 0보다 커야 합니다.")
+        if (destination.dimensionId.isBlank() || destination.dimensionId.length > 128 ||
+            !destination.x.isFinite() || !destination.y.isFinite() || !destination.z.isFinite()
+        ) {
+            return VesselActionResult.fail("유효하지 않은 워프 목적지 좌표입니다.")
+        }
+
+        val now = nowOverride ?: conn.fetchDbNow()
+        SuitEconomyApi.ensureUserRow(conn, actorUuid)
+        SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
+
+        val vessel = lockVesselForUpdate(conn, vesselUuid)
+            ?: return VesselActionResult.fail("존재하지 않는 함선입니다: $vesselUuid")
+        if (!isActorAuthorizedForVessel(vessel, actorUuid, isAuthorized)) {
+            return VesselActionResult.fail("해당 함선을 워프할 권한이 없습니다 (INV-VSL-001).")
+        }
+        if (vessel.status == VesselStatus.DECOMMISSIONED) {
+            return VesselActionResult.fail("퇴역한 함선은 워프할 수 없습니다.")
+        }
+        val cooldownUntil = vessel.warpCooldownUntil
+        if (cooldownUntil != null && now.isBefore(cooldownUntil)) {
+            return VesselActionResult.fail("차원추진기가 냉각 중입니다 (종료: $cooldownUntil).")
+        }
+
+        val fuelCost = calculateWarpFuelCost(vessel.coordinates, destination)
+        if (vessel.fuel < fuelCost) {
+            return VesselActionResult.fail("워프 연료가 부족합니다 (필요: $fuelCost, 보유: ${vessel.fuel}).")
+        }
+
+        val nextCooldown = now.plus(cooldown)
+        val updatedVessel = conn.prepareStatement(
+            """
+            UPDATE vessels
+            SET fuel = fuel - ?,
+                warp_dim_id = ?,
+                warp_x = ?,
+                warp_y = ?,
+                warp_z = ?,
+                warp_cooldown_until = ?,
+                status = 'DEPLOYED',
+                updated_at = NOW()
+            WHERE vessel_uuid = ? AND fuel >= ?
+            RETURNING *
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setLong(1, fuelCost)
+            stmt.setString(2, destination.dimensionId)
+            stmt.setDouble(3, destination.x)
+            stmt.setDouble(4, destination.y)
+            stmt.setDouble(5, destination.z)
+            stmt.setTimestamp(6, Timestamp.from(nextCooldown))
+            stmt.setObject(7, vesselUuid)
+            stmt.setLong(8, fuelCost)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) rs.toVesselRecord() else null
+            }
+        } ?: return VesselActionResult.fail("동시 워프 경합으로 연료 차감에 실패했습니다.")
+
+        val wave = conn.prepareStatement(
+            """
+            INSERT INTO vessel_warp_waves (
+                wave_id, vessel_uuid, origin_dim_id, origin_x, origin_y, origin_z,
+                dest_dim_id, dest_x, dest_y, dest_z, fuel_spent, signature_expires_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+            RETURNING *
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, UUID.randomUUID())
+            stmt.setObject(2, vesselUuid)
+            stmt.setString(3, vessel.coordinates.dimensionId)
+            stmt.setDouble(4, vessel.coordinates.x)
+            stmt.setDouble(5, vessel.coordinates.y)
+            stmt.setDouble(6, vessel.coordinates.z)
+            stmt.setString(7, destination.dimensionId)
+            stmt.setDouble(8, destination.x)
+            stmt.setDouble(9, destination.y)
+            stmt.setDouble(10, destination.z)
+            stmt.setLong(11, fuelCost)
+            stmt.setTimestamp(12, Timestamp.from(now.plus(waveTtl)))
+            stmt.executeQuery().use { rs ->
+                check(rs.next())
+                rs.toWarpWaveRecord()
+            }
+        }
+
+        return VesselActionResult.ok(VesselWarpResult(updatedVessel, wave))
     }
 
     private fun isActorAuthorizedForVessel(vessel: VesselRecord, actorUuid: UUID, isAuthorized: Boolean): Boolean =

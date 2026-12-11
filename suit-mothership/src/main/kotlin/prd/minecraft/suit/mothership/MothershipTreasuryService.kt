@@ -36,13 +36,24 @@ class MothershipTreasuryService(
     ): Long {
         require(amount > 0L) { "Deposit amount must be positive" }
         return db.dbQuery {
-            val jdbc = jdbcConnection()
-            if (actorUuid != null) SuitEconomyApi.ensureUserRow(jdbc, actorUuid)
-            val current = lockMainTreasury(jdbc)
-            val next = Math.addExact(current, amount)
-            updateTreasuryAndLedger(jdbc, amount, next, sourceTag, referenceId, actorUuid, reason)
-            next
+            depositInConnection(jdbcConnection(), sourceTag, amount, actorUuid, referenceId, reason)
         }
+    }
+
+    override fun depositInConnection(
+        conn: Connection,
+        sourceTag: String,
+        amount: Long,
+        actorUuid: UUID?,
+        referenceId: UUID?,
+        reason: String
+    ): Long {
+        require(amount > 0L) { "Deposit amount must be positive" }
+        if (actorUuid != null) SuitEconomyApi.ensureUserRow(conn, actorUuid)
+        val current = lockMainTreasury(conn)
+        val next = Math.addExact(current, amount)
+        updateTreasuryAndLedger(conn, amount, next, sourceTag, referenceId, actorUuid, reason)
+        return next
     }
 
     override suspend fun escrowForEvent(
@@ -196,6 +207,9 @@ internal object LazyMothershipTreasuryPort : MothershipTreasuryPort {
 
     override suspend fun deposit(sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
         svc().deposit(sourceTag, amount, actorUuid, referenceId, reason)
+
+    override fun depositInConnection(conn: Connection, sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
+        svc().depositInConnection(conn, sourceTag, amount, actorUuid, referenceId, reason)
 
     override suspend fun escrowForEvent(amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean =
         svc().escrowForEvent(amount, actorUuid, eventId, reason)

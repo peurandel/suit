@@ -17,6 +17,15 @@ interface MothershipTreasuryPort {
         reason: String
     ): Long
 
+    fun depositInConnection(
+        conn: Connection,
+        sourceTag: String,
+        amount: Long,
+        actorUuid: UUID? = null,
+        referenceId: UUID? = null,
+        reason: String
+    ): Long
+
     suspend fun escrowForEvent(
         amount: Long,
         actorUuid: UUID,

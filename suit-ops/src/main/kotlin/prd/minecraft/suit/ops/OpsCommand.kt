@@ -200,6 +200,222 @@ object OpsCommand {
                     1
                 }
         }
+        SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("council")
+                .requires(::hasAdminOpsPermission)
+                .then(Commands.literal("pending").executes { ctx -> listPendingCouncilCmd(ctx.source) })
+                .then(
+                    Commands.literal("approve")
+                        .then(
+                            Commands.argument("proposalId", StringArgumentType.word())
+                                .then(
+                                    Commands.argument("reason", StringArgumentType.greedyString())
+                                        .executes { ctx ->
+                                            val pid = StringArgumentType.getString(ctx, "proposalId")
+                                            val reason = StringArgumentType.getString(ctx, "reason")
+                                            OpsConfirmRegistry.promptConfirmation(
+                                                source = ctx.source,
+                                                summary = "의회 법률 개정 승인 반영: $pid",
+                                                reason = reason,
+                                                authorize = ::hasAdminOpsPermission
+                                            ) { liveSrc ->
+                                                approveCouncilCmd(liveSrc, pid, null, reason.trim())
+                                            }
+                                        }
+                                )
+                        )
+                )
+                .then(
+                    Commands.literal("approve-edited")
+                        .then(
+                            Commands.argument("proposalId", StringArgumentType.word())
+                                .then(
+                                    Commands.argument("overrideJson", StringArgumentType.string())
+                                        .then(
+                                            Commands.argument("reason", StringArgumentType.greedyString())
+                                                .executes { ctx ->
+                                                    val pid = StringArgumentType.getString(ctx, "proposalId")
+                                                    val overrideJson = StringArgumentType.getString(ctx, "overrideJson")
+                                                    val reason = StringArgumentType.getString(ctx, "reason")
+                                                    OpsConfirmRegistry.promptConfirmation(
+                                                        source = ctx.source,
+                                                        summary = "의회 법률 개정 수정 승인 반영: $pid",
+                                                        reason = reason,
+                                                        authorize = ::hasAdminOpsPermission
+                                                    ) { liveSrc ->
+                                                        approveCouncilCmd(liveSrc, pid, overrideJson, reason.trim())
+                                                    }
+                                                }
+                                        )
+                                )
+                        )
+                )
+                .then(
+                    Commands.literal("veto")
+                        .then(
+                            Commands.argument("proposalId", StringArgumentType.word())
+                                .then(
+                                    Commands.argument("reason", StringArgumentType.greedyString())
+                                        .executes { ctx ->
+                                            val pid = StringArgumentType.getString(ctx, "proposalId")
+                                            val reason = StringArgumentType.getString(ctx, "reason")
+                                            OpsConfirmRegistry.promptConfirmation(
+                                                source = ctx.source,
+                                                summary = "의회 안건 Layer-1 거부(VETO): $pid",
+                                                reason = reason,
+                                                authorize = ::hasAdminOpsPermission
+                                            ) { liveSrc ->
+                                                vetoCouncilCmd(liveSrc, pid, reason.trim())
+                                            }
+                                        }
+                                )
+                        )
+                )
+        }
+        SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("security")
+                .requires(::hasAdminOpsPermission)
+                .then(
+                    Commands.literal("enable")
+                        .then(
+                            Commands.argument("reason", StringArgumentType.greedyString())
+                                .executes { ctx ->
+                                    val reason = StringArgumentType.getString(ctx, "reason")
+                                    OpsConfirmRegistry.promptConfirmation(
+                                        source = ctx.source,
+                                        summary = "ADR-024 궤도 보안 체계 활성화 (ON)",
+                                        reason = reason,
+                                        authorize = ::hasAdminOpsPermission
+                                    ) { liveSrc ->
+                                        toggleOrbitalSecurityCmd(liveSrc, true, reason.trim())
+                                    }
+                                }
+                        )
+                )
+                .then(
+                    Commands.literal("disable")
+                        .then(
+                            Commands.argument("reason", StringArgumentType.greedyString())
+                                .executes { ctx ->
+                                    val reason = StringArgumentType.getString(ctx, "reason")
+                                    OpsConfirmRegistry.promptConfirmation(
+                                        source = ctx.source,
+                                        summary = "ADR-024 궤도 보안 체계 비활성화 (OFF)",
+                                        reason = reason,
+                                        authorize = ::hasAdminOpsPermission
+                                    ) { liveSrc ->
+                                        toggleOrbitalSecurityCmd(liveSrc, false, reason.trim())
+                                    }
+                                }
+                        )
+                )
+                .then(
+                    Commands.literal("standing")
+                        .then(
+                            Commands.literal("set")
+                                .then(
+                                    Commands.argument("targetUuid", StringArgumentType.word())
+                                        .then(
+                                            Commands.argument("standingMilli", com.mojang.brigadier.arguments.IntegerArgumentType.integer(-20_000, 5_000))
+                                                .then(
+                                                    Commands.argument("reason", StringArgumentType.greedyString())
+                                                        .executes { ctx ->
+                                                            val target = StringArgumentType.getString(ctx, "targetUuid")
+                                                            val milli = com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "standingMilli")
+                                                            val reason = StringArgumentType.getString(ctx, "reason")
+                                                            OpsConfirmRegistry.promptConfirmation(
+                                                                source = ctx.source,
+                                                                summary = "개인 보안 등급 조정: $target -> $milli",
+                                                                reason = reason,
+                                                                authorize = ::hasAdminOpsPermission
+                                                            ) { liveSrc ->
+                                                                adjustStandingCmd(liveSrc, target, milli, reason.trim())
+                                                            }
+                                                        }
+                                                )
+                                        )
+                                )
+                        )
+                )
+        }
+        SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("cataclysm")
+                .requires(::hasAdminOpsPermission)
+                .executes { ctx -> cataclysmStatusOpsCmd(ctx.source) }
+                .then(Commands.literal("status").executes { ctx -> cataclysmStatusOpsCmd(ctx.source) })
+                .then(
+                    Commands.literal("declare")
+                        .then(
+                            Commands.argument("reason", StringArgumentType.greedyString())
+                                .executes { ctx ->
+                                    val reason = StringArgumentType.getString(ctx, "reason")
+                                    OpsConfirmRegistry.promptConfirmation(
+                                        source = ctx.source,
+                                        summary = "대격변 사전 공작 페이즈 공식 선언 (ELIGIBLE -> CATACLYSM_PREP)",
+                                        reason = reason,
+                                        authorize = ::hasAdminOpsPermission
+                                    ) { liveSrc ->
+                                        cataclysmTransitionCmd(liveSrc, "declare", null, reason.trim())
+                                    }
+                                }
+                        )
+                )
+                .then(
+                    Commands.literal("activate")
+                        .then(
+                            Commands.argument("reason", StringArgumentType.greedyString())
+                                .executes { ctx ->
+                                    val reason = StringArgumentType.getString(ctx, "reason")
+                                    OpsConfirmRegistry.promptConfirmation(
+                                        source = ctx.source,
+                                        summary = "대격변 본전 개시 (CATACLYSM_PREP -> CATACLYSM_ACTIVE)",
+                                        reason = reason,
+                                        authorize = ::hasAdminOpsPermission
+                                    ) { liveSrc ->
+                                        cataclysmTransitionCmd(liveSrc, "activate", null, reason.trim())
+                                    }
+                                }
+                        )
+                )
+                .then(
+                    Commands.literal("conclude")
+                        .then(
+                            Commands.argument("outcome", StringArgumentType.word())
+                                .then(
+                                    Commands.argument("reason", StringArgumentType.greedyString())
+                                        .executes { ctx ->
+                                            val outcome = StringArgumentType.getString(ctx, "outcome")
+                                            val reason = StringArgumentType.getString(ctx, "reason")
+                                            OpsConfirmRegistry.promptConfirmation(
+                                                source = ctx.source,
+                                                summary = "대격변 종결 ($outcome)",
+                                                reason = reason,
+                                                authorize = ::hasAdminOpsPermission
+                                            ) { liveSrc ->
+                                                cataclysmTransitionCmd(liveSrc, "conclude", outcome, reason.trim())
+                                            }
+                                        }
+                                )
+                        )
+                )
+                .then(
+                    Commands.literal("abort")
+                        .then(
+                            Commands.argument("reason", StringArgumentType.greedyString())
+                                .executes { ctx ->
+                                    val reason = StringArgumentType.getString(ctx, "reason")
+                                    OpsConfirmRegistry.promptConfirmation(
+                                        source = ctx.source,
+                                        summary = "대격변 긴급 중단 (ABORTED)",
+                                        reason = reason,
+                                        authorize = ::hasAdminOpsPermission
+                                    ) { liveSrc ->
+                                        cataclysmTransitionCmd(liveSrc, "abort", null, reason.trim())
+                                    }
+                                }
+                        )
+                )
+        }
     }
 
     private fun openOpsDashboard(player: ServerPlayer) {
@@ -520,5 +736,179 @@ object OpsCommand {
             }
         }
         return 1
+    }
+
+    private fun listPendingCouncilCmd(source: CommandSourceStack): Int {
+        val reviewPort = SuitCoreRuntime.capabilities.getOrNull(
+            prd.minecraft.suit.core.persistence.CouncilOpsReviewPort::class.java
+        ) ?: run {
+            source.sendFailure(Component.literal("[Ops Council] :suit-mothership 의회 검토 포트가 로드되지 않았습니다."))
+            return 0
+        }
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val pending = reviewPort.listPendingOpsReviews()
+                val msg = buildString {
+                    append("[Ops Council] 운영자 검토 대기 안건 (${pending.size}건)")
+                    if (pending.isEmpty()) append(" — 없음")
+                    for (p in pending) {
+                        append("\n - ${p.proposalId} | [${p.proposalType}] ${p.title} (찬 ${p.yesVotes}/반 ${p.noVotes}) payload=${p.payloadJson}")
+                    }
+                }
+                deliverOpsResult(source, caller, msg, ChatFormatting.GOLD)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Council] 조회 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun approveCouncilCmd(source: CommandSourceStack, rawId: String, overrideJson: String?, reason: String): Int {
+        val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: return 0
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val reviewPort = SuitCoreRuntime.capabilities.getOrNull(
+            prd.minecraft.suit.core.persistence.CouncilOpsReviewPort::class.java
+        ) ?: return 0
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val (ok, msg) = reviewPort.approveReviewedProposal(id, actorUuid, overrideJson, reason)
+                deliverOpsResult(source, caller, "[Ops Council] $msg", if (ok) ChatFormatting.GREEN else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Council] 승인 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun vetoCouncilCmd(source: CommandSourceStack, rawId: String, reason: String): Int {
+        val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: return 0
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val reviewPort = SuitCoreRuntime.capabilities.getOrNull(
+            prd.minecraft.suit.core.persistence.CouncilOpsReviewPort::class.java
+        ) ?: return 0
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val (ok, msg) = reviewPort.vetoProposal(id, actorUuid, reason)
+                deliverOpsResult(source, caller, "[Ops Council] $msg", if (ok) ChatFormatting.YELLOW else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Council] 거부 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun toggleOrbitalSecurityCmd(source: CommandSourceStack, enabled: Boolean, reason: String): Int {
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val opsPort = SuitCoreRuntime.capabilities.getOrNull(
+            prd.minecraft.suit.core.persistence.CataclysmOpsPort::class.java
+        ) ?: run {
+            source.sendFailure(Component.literal("[Ops Security] :suit-planets 모듈이 로드되지 않았습니다."))
+            return 0
+        }
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val (ok, msg) = opsPort.setOrbitalSecurityEnabled(actorUuid, enabled, reason)
+                deliverOpsResult(source, caller, "[Ops Security] $msg", if (ok) ChatFormatting.GREEN else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Security] 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun adjustStandingCmd(source: CommandSourceStack, rawTarget: String, milli: Int, reason: String): Int {
+        val target = runCatching { UUID.fromString(rawTarget) }.getOrNull() ?: return 0
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val opsPort = SuitCoreRuntime.capabilities.getOrNull(
+            prd.minecraft.suit.core.persistence.CataclysmOpsPort::class.java
+        ) ?: return 0
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val (ok, msg) = opsPort.adminAdjustStanding(actorUuid, target, milli, reason)
+                deliverOpsResult(source, caller, "[Ops Security] $msg", if (ok) ChatFormatting.GREEN else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Security] 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun cataclysmStatusOpsCmd(source: CommandSourceStack): Int {
+        val opsPort = SuitCoreRuntime.capabilities.getOrNull(
+            prd.minecraft.suit.core.persistence.CataclysmOpsPort::class.java
+        ) ?: run {
+            source.sendFailure(Component.literal("[Ops Cataclysm] :suit-planets 모듈이 로드되지 않았습니다."))
+            return 0
+        }
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val s = opsPort.getActiveCampaignSummary()
+                val msg = if (s == null) "[Ops Cataclysm] 활성 캠페인이 없습니다."
+                else "[Ops Cataclysm] ${s.seasonKey} | 상태=${s.status} | 루트=${s.selectedRouteKey ?: "-"} | 공작자금=${s.rebelEscrowCoins} | 파괴노드=${s.destroyedNodes}/${s.totalNodes}"
+                deliverOpsResult(source, caller, msg, ChatFormatting.LIGHT_PURPLE)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Cataclysm] 조회 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun cataclysmTransitionCmd(source: CommandSourceStack, action: String, outcome: String?, reason: String): Int {
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val opsPort = SuitCoreRuntime.capabilities.getOrNull(
+            prd.minecraft.suit.core.persistence.CataclysmOpsPort::class.java
+        ) ?: return 0
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val (ok, msg) = when (action) {
+                    "declare" -> opsPort.declareCataclysmPrep(actorUuid, reason)
+                    "activate" -> opsPort.activateCataclysm(actorUuid, reason)
+                    "conclude" -> opsPort.concludeCataclysm(actorUuid, outcome ?: "DEFENDED", reason)
+                    "abort" -> opsPort.abortCataclysm(actorUuid, reason)
+                    else -> false to "알 수 없는 명령: $action"
+                }
+                deliverOpsResult(source, caller, "[Ops Cataclysm] $msg", if (ok) ChatFormatting.GOLD else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Cataclysm] 처리 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun deliverOpsResult(
+        source: CommandSourceStack,
+        caller: ServerPlayer?,
+        message: String,
+        color: ChatFormatting
+    ) {
+        val comp = Component.literal(message).withStyle(color)
+        if (caller != null) {
+            ServerSessionGuard.runOnValidatedPlayer(source.server, caller.uuid, caller) { live ->
+                live.sendSystemMessage(comp)
+            }
+        } else {
+            source.server.execute { source.sendSuccess({ comp }, false) }
+        }
     }
 }

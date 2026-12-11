@@ -681,6 +681,80 @@ object ZoneEnforcementController {
                 }
                 return@register false
             }
+
+            // ADR-024 (`INV-SEC-001 ~ 002`): Lock-free orbital security PvP check (Safety Pin, Low-Sec WAR exception, High-Sec retaliation)
+            if (entity is ServerPlayer && attacker != null && attacker.uuid != entity.uuid && !isZoneAdmin(attacker)) {
+                val secPort = SuitCoreRuntime.capabilities.getOrNull(
+                    prd.minecraft.suit.core.persistence.PlanetarySecurityPolicyPort::class.java
+                )
+                if (secPort != null && secPort.isOrbitalSecurityActive()) {
+                    val primary = ZoneRuntime.policyEvaluator.primaryZoneAt(dimId, entity.x, entity.y, entity.z)
+                    val isMothership = primary?.zoneType == prd.minecraft.suit.zone.ZoneType.MOTHERSHIP
+                    val iff = prd.minecraft.suit.social.SocialRuntime.iffResolver.resolve(
+                        attacker.uuid,
+                        entity.uuid,
+                        prd.minecraft.suit.social.IffContext.COMBAT_DAMAGE
+                    )
+                    val isWar = iff.relation == prd.minecraft.suit.social.IffRelation.WAR
+                    val effState = primary?.let {
+                        ZoneRuntime.policyEvaluator.effectiveOperationalState(it, ZoneRuntime.snapshotCache.snapshot(), Instant.now())
+                    }
+                    val isDuel = effState == prd.minecraft.suit.zone.ZoneOperationalState.DUEL_COMBAT
+                    val isOutpostSiege = primary?.zoneType == prd.minecraft.suit.zone.ZoneType.GUILD_OUTPOST &&
+                        (effState == prd.minecraft.suit.zone.ZoneOperationalState.SHIELD_ENGAGED ||
+                            effState == prd.minecraft.suit.zone.ZoneOperationalState.BREACHED)
+                    val verdict = secPort.evaluatePvpLegality(
+                        prd.minecraft.suit.core.persistence.SecurityPvpContext(
+                            attackerUuid = attacker.uuid,
+                            victimUuid = entity.uuid,
+                            dimensionId = dimId,
+                            x = entity.x,
+                            y = entity.y,
+                            z = entity.z,
+                            isMothershipInterior = isMothership,
+                            isFormalGuildWar = isWar,
+                            isFormalDuel = isDuel,
+                            isGuildOutpostSiege = isOutpostSiege
+                        )
+                    )
+                    if (!verdict.allowDamage) {
+                        warnPlayer(attacker, verdict.reason)
+                        return@register false
+                    }
+                    if (verdict.outcome == prd.minecraft.suit.core.persistence.SecurityPvpOutcome.ILLEGAL_HIGH_SEC ||
+                        verdict.outcome == prd.minecraft.suit.core.persistence.SecurityPvpOutcome.ILLEGAL_LOW_SEC ||
+                        verdict.outcome == prd.minecraft.suit.core.persistence.SecurityPvpOutcome.ENLISTEE_VIOLATION
+                    ) {
+                        val crimePort = SuitCoreRuntime.capabilities.getOrNull(
+                            prd.minecraft.suit.core.persistence.SecurityCrimeReportPort::class.java
+                        )
+                        val isHighSec = verdict.tier == prd.minecraft.suit.core.persistence.SecurityTier.HIGH_SEC ||
+                            verdict.tier == prd.minecraft.suit.core.persistence.SecurityTier.MOTHERSHIP_CORE
+                        crimePort?.recordSelfDefenseWindow(entity.uuid, attacker.uuid)
+                        crimePort?.recordIllegalPvpAssaultAsync(
+                            attackerUuid = attacker.uuid,
+                            victimUuid = entity.uuid,
+                            dimensionId = dimId,
+                            effectiveSecurityMilli = verdict.effectiveSecurityMilli,
+                            isHighSec = isHighSec,
+                            isEnlisteeViolation = verdict.outcome == prd.minecraft.suit.core.persistence.SecurityPvpOutcome.ENLISTEE_VIOLATION
+                        )
+                        if (isHighSec) {
+                            SuitCoreRuntime.capabilities.getOrNull(
+                                prd.minecraft.suit.core.persistence.OrbitalEnforcementPort::class.java
+                            )?.dispatchHighSecInterception(
+                                targetUuid = attacker.uuid,
+                                dimensionId = dimId,
+                                x = attacker.x,
+                                y = attacker.y,
+                                z = attacker.z,
+                                effectiveSecurityMilli = verdict.effectiveSecurityMilli,
+                                reason = verdict.reason
+                            )
+                        }
+                    }
+                }
+            }
             true
         }
 

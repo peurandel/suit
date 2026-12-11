@@ -218,6 +218,38 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
                 )
             }
         })
+        context.events.subscribeAsync<prd.minecraft.suit.core.event.CouncilProposalAwaitingOpsReviewEvent> { ev ->
+            val channel = alertChannelId ?: return@subscribeAsync
+            val handle = DatabaseManager.handleOrNull() ?: return@subscribeAsync
+            val payload = alertMapper.writeValueAsString(
+                mapOf(
+                    "content" to "[COUNCIL REVIEW] 보안 법률 개정 가결 (`${ev.proposalId}`): **${ev.title}**\nPayload: `${ev.payloadJson.take(1200)}`\n인게임 `/ops council pending`으로 검토 후 수동 반영하세요.".take(1900)
+                )
+            )
+            DiscordOutboxWorker.enqueue(
+                db = handle,
+                routeBucket = "channel-msg:$channel",
+                httpMethod = "POST",
+                endpointPath = "/channels/$channel/messages",
+                payloadJson = payload
+            )
+        }
+        context.events.subscribeAsync<prd.minecraft.suit.core.event.CataclysmEligibilityReachedEvent> { ev ->
+            val channel = alertChannelId ?: return@subscribeAsync
+            val handle = DatabaseManager.handleOrNull() ?: return@subscribeAsync
+            val payload = alertMapper.writeValueAsString(
+                mapOf(
+                    "content" to "[CATACLYSM ELIGIBLE] 대격변 발동 조건 충족 (`${ev.seasonKey}`): ${ev.satisfiedCriteriaSummary}\n운영자 선언 대기: `/ops cataclysm declare <reason>`".take(1900)
+                )
+            )
+            DiscordOutboxWorker.enqueue(
+                db = handle,
+                routeBucket = "channel-msg:$channel",
+                httpMethod = "POST",
+                endpointPath = "/channels/$channel/messages",
+                payloadJson = payload
+            )
+        }
     }
 
     override fun onRegisterCommands(

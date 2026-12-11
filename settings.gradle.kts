@@ -33,9 +33,10 @@ include(
     "suit-news-quest",
     "suit-ops",
     "suit-discord",
-    // Feature Tier (2 JARs)
+    // Feature Tier (3 JARs)
     "suit-exosuit",
     "suit-guild-ships",
+    "suit-planets",
     // Test-only Cross-Module Integration Harness (not distributed)
     "suit-integration-tests"
 )

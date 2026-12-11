@@ -31,6 +31,7 @@ MODULES = [
     "suit-discord",
     "suit-exosuit",
     "suit-guild-ships",
+    "suit-planets",
     "suit-integration-tests",
 ]
 
