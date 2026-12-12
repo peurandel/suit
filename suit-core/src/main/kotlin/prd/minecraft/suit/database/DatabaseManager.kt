@@ -174,14 +174,20 @@ object LegacyFlywayMigrationBridge {
 
 /**
  * Receiver of [DatabaseHandle.dbQuery]: one pooled JDBC connection inside a single READ COMMITTED transaction.
- * [rollback] discards everything written so far; the scope still commits (nothing) on normal return.
+ * Calling [rollback] immediately rolls back everything written so far and skips the trailing `commit()` when the block returns.
  */
 class SuitTransaction internal constructor(val connection: Connection) {
-    fun rollback() = connection.rollback()
+    internal var rolledBack: Boolean = false
+        private set
+
+    fun rollback() {
+        connection.rollback()
+        rolledBack = true
+    }
 }
 
 /**
- * Owns a PostgreSQL HikariCP pool, per-module Flyway migration lifecycle (`ADR-017`), and plain JDBC transactions (`ADR-007`).
+ * Owns a PostgreSQL HikariCP pool, per-module Flyway migration lifecycle (`ADR-017`), and plain JDBC transactions (`ADR-007`, `ADR-025`).
  */
 class DatabaseHandle private constructor(
     private val dataSource: HikariDataSource,
@@ -193,44 +199,16 @@ class DatabaseHandle private constructor(
         get() = open.get() && !dataSource.isClosed
 
     /**
-     * Executes a database transaction on Dispatchers.IO (INV-THR-001).
-     * Commits on normal return, rolls back on any exception, and re-runs [block] on [SQLException]
-     * up to [MAX_TX_ATTEMPTS] times (same contract the former Exposed `transaction {}` default provided).
+     * Executes a database transaction on Dispatchers.IO (`INV-THR-001`).
+     * Commits on normal return (unless [SuitTransaction.rollback] was called), rolls back on any exception,
+     * and retries pre-commit transient PostgreSQL serialization failures (`SQLState 40001`) up to [MAX_TX_ATTEMPTS] times.
      */
     suspend fun <T> dbQuery(block: SuitTransaction.() -> T): T {
         ServerSessionGuard.checkNotOnBoundServerThread("DatabaseHandle.dbQuery")
+        checkNotNestedTransaction("DatabaseHandle.dbQuery")
         return withContext(Dispatchers.IO) {
             check(isOpen) { "DatabaseHandle is closed" }
-            runTransaction(block)
-        }
-    }
-
-    private fun <T> runTransaction(block: SuitTransaction.() -> T): T {
-        var attempt = 1
-        while (true) {
-            dataSource.connection.use { conn ->
-                try {
-                    val result = SuitTransaction(conn).block()
-                    conn.commit()
-                    return result
-                } catch (ex: SQLException) {
-                    rollbackQuietly(conn, ex)
-                    if (attempt >= MAX_TX_ATTEMPTS) throw ex
-                    logger.debug("Retrying transaction after SQLException (attempt {}/{}): {}", attempt, MAX_TX_ATTEMPTS, ex.message)
-                } catch (ex: Throwable) {
-                    rollbackQuietly(conn, ex)
-                    throw ex
-                }
-            }
-            attempt++
-        }
-    }
-
-    private fun rollbackQuietly(conn: Connection, cause: Throwable) {
-        try {
-            if (!conn.isClosed) conn.rollback()
-        } catch (rollbackEx: SQLException) {
-            cause.addSuppressed(rollbackEx)
+            executeWithRetry({ dataSource.connection }, block)
         }
     }
 
@@ -239,6 +217,7 @@ class DatabaseHandle private constructor(
      */
     suspend fun <T> readOnlyJdbc(block: (Connection) -> T): T {
         ServerSessionGuard.checkNotOnBoundServerThread("DatabaseHandle.readOnlyJdbc")
+        checkNotNestedTransaction("DatabaseHandle.readOnlyJdbc")
         return withContext(Dispatchers.IO) {
             check(isOpen) { "DatabaseHandle is closed" }
             dataSource.connection.use { conn ->
@@ -279,7 +258,79 @@ class DatabaseHandle private constructor(
 
     companion object {
         private val logger = LoggerFactory.getLogger(DatabaseHandle::class.java)
-        private const val MAX_TX_ATTEMPTS = 3
+        internal const val MAX_TX_ATTEMPTS = 3
+        private val ACTIVE_TX_DEPTH: ThreadLocal<Int> = ThreadLocal.withInitial { 0 }
+
+        private fun checkNotNestedTransaction(caller: String) {
+            check(ACTIVE_TX_DEPTH.get() == 0) {
+                "Nested $caller is not permitted inside an active SuitTransaction on the same thread; pass the existing JDBC Connection instead."
+            }
+        }
+
+        /**
+         * Returns `true` only for PostgreSQL transient serialization failures (`40001`) whose transaction is guaranteed
+         * to have been rolled back by the server. Never retries deterministic errors (`23*`/`22*`/`42*`), statement
+         * timeouts (`57014`), connection/commit-ambiguous errors (`08*`), or deadlocks (`40P01`, which must be fixed
+         * in the global lock DAG rather than masked, `INV-CNC-002`).
+         */
+        internal fun isRetryableTransactionFailure(ex: Throwable): Boolean {
+            var cur: Throwable? = ex
+            while (cur != null) {
+                if (cur is SQLException && cur.sqlState == "40001") return true
+                cur = cur.cause
+            }
+            return false
+        }
+
+        internal fun <T> executeWithRetry(
+            connectionSupplier: () -> Connection,
+            block: SuitTransaction.() -> T
+        ): T {
+            checkNotNestedTransaction("DatabaseHandle.dbQuery")
+            var attempt = 1
+            while (true) {
+                var commitStarted = false
+                connectionSupplier().use { conn ->
+                    ACTIVE_TX_DEPTH.set(ACTIVE_TX_DEPTH.get() + 1)
+                    try {
+                        val tx = SuitTransaction(conn)
+                        val result = tx.block()
+                        if (!tx.rolledBack) {
+                            commitStarted = true
+                            conn.commit()
+                        }
+                        return result
+                    } catch (ex: SQLException) {
+                        rollbackQuietly(conn, ex)
+                        if (commitStarted || attempt >= MAX_TX_ATTEMPTS || !isRetryableTransactionFailure(ex)) {
+                            throw ex
+                        }
+                        logger.warn(
+                            "Retrying transaction after transient PostgreSQL SQLState {} (attempt {}/{}): {}",
+                            ex.sqlState,
+                            attempt,
+                            MAX_TX_ATTEMPTS,
+                            ex.message
+                        )
+                    } catch (ex: Throwable) {
+                        rollbackQuietly(conn, ex)
+                        throw ex
+                    } finally {
+                        val nextDepth = ACTIVE_TX_DEPTH.get() - 1
+                        if (nextDepth <= 0) ACTIVE_TX_DEPTH.remove() else ACTIVE_TX_DEPTH.set(nextDepth)
+                    }
+                }
+                attempt++
+            }
+        }
+
+        private fun rollbackQuietly(conn: Connection, cause: Throwable) {
+            try {
+                if (!conn.isClosed) conn.rollback()
+            } catch (rollbackEx: SQLException) {
+                cause.addSuppressed(rollbackEx)
+            }
+        }
 
         fun connect(
             config: DatabaseConfig,

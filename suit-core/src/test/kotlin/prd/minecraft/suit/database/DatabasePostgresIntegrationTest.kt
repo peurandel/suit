@@ -181,4 +181,81 @@ class DatabasePostgresIntegrationTest {
             }
         }
     }
+
+    @Test
+    fun `ADR-025 SuitTransaction enforces READ COMMITTED, mid-block rollback, single-attempt deterministic SQLException, and nested-call fail-fast`(): Unit = runBlocking {
+        val db = requireNotNull(handle)
+        val repo = UserRepository(db)
+
+        // 1. Isolation level is TRANSACTION_READ_COMMITTED
+        val isolation = db.dbQuery { connection.transactionIsolation }
+        assertEquals(java.sql.Connection.TRANSACTION_READ_COMMITTED, isolation)
+
+        // 2. Explicit mid-block rollback() discards writes even on normal return
+        val rolledBackUser = UUID.randomUUID()
+        val rbOutcome = db.dbQuery {
+            SuitEconomyApi.ensureUserRow(connection, rolledBackUser, "RolledBackUser")
+            rollback()
+            "rolled_back"
+        }
+        assertEquals("rolled_back", rbOutcome)
+        assertEquals(null, repo.findByUuid(rolledBackUser))
+
+        // 3. RuntimeException rolls back writes and executes exactly once
+        val thrownUser = UUID.randomUUID()
+        var runtimeAttempts = 0
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                db.dbQuery {
+                    runtimeAttempts++
+                    SuitEconomyApi.ensureUserRow(connection, thrownUser, "ThrownUser")
+                    throw IllegalStateException("abort tx")
+                }
+            }
+        }
+        assertEquals(1, runtimeAttempts)
+        assertEquals(null, repo.findByUuid(thrownUser))
+
+        // 4. Deterministic PostgreSQL CHECK violation (23514) fails fast in 1 attempt (never retried 3x)
+        val checkUser = UUID.randomUUID()
+        repo.upsertOnJoin(checkUser, "CheckOnce")
+        var sqlAttempts = 0
+        assertThrows(SQLException::class.java) {
+            runBlocking {
+                db.dbQuery {
+                    sqlAttempts++
+                    connection.prepareStatement("UPDATE users SET balance = -1 WHERE uuid = ?").use { st ->
+                        st.setObject(1, checkUser)
+                        st.executeUpdate()
+                    }
+                }
+            }
+        }
+        assertEquals(1, sqlAttempts, "Deterministic CHECK violation (23514) must not be retried")
+
+        // 5. Nested dbQuery / readOnlyJdbc on a maxPoolSize=1 pool fails fast with IllegalStateException instead of deadlocking
+        val cfg = requireNotNull(baseConfig)
+        val singlePool = DatabaseHandle.connect(
+            cfg.copy(schema = isolatedSchema, maxPoolSize = 1),
+            runMigrations = false
+        )
+        try {
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking {
+                    singlePool.dbQuery {
+                        runBlocking { singlePool.dbQuery {} }
+                    }
+                }
+            }
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking {
+                    singlePool.dbQuery {
+                        runBlocking { singlePool.readOnlyJdbc {} }
+                    }
+                }
+            }
+        } finally {
+            singlePool.close()
+        }
+    }
 }
