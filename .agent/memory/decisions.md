@@ -31,7 +31,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-022 | GUI v2 & 무기고 로드아웃 재설계 — `:suit-core` `SuitInputGui`(표지판), 하이픽셀형 `BazaarMarketGui` v2, 통합 핫바 1~8(무장 0개 허용·동일 `MUZZLE` 중복 장착/쿨다운 공유), 27칸 소프트웨어 베이, `exosuit V5` 개인 청사진 18칸·종이·ID(`UUID`)·`SLB1:` | Accepted & Implemented (`14 JARs`, `335/335`, `30 migrations`) | 본 문서 하단 |
 | ADR-023 | 차기 4대 통합 스펙 — SF 총기 물리 v2(3상태 각도 관통·도탄·HE 신관·링크탄), 바닐라+ 생활형 SF 디자인 언어 & MC `26.3` `/posteffect` & 프로토스 대형 모선, 3계층 명령어(`/ops`/`/suitdev`), 모선 우선 공장 로직 & `Cargo`(DB) vs `Storage`(NBT 셜커 회수) · `Armory` 영구 워크스페이스 | Accepted & Partially Implemented (PR #28/#29/#30 머지 완료 — 디자인/공장/오리진은 후속) | 본 문서 하단 |
 | ADR-024 | 모선 궤도 보안 등급(`1.0~0.0`/무법지대 3~4권역 압축) · 개인 보안 등급(`-20.0~+5.0`) · 자생적 밀수 경제 · 속죄 4트랙 · 시즌 말 대격변 사전 공작 (`Phase 4` 절충형 2단계 정합 기준선) | Accepted & Implemented (기본 틀 — `planets.orbital_security_enabled=false` 기본 격리) | 본 문서 하단 |
-| ADR-025 | Exposed ORM 제거 → `:suit-core` 순수 JDBC `SuitTransaction` (`READ COMMITTED`, `SQLException` 최대 3회 재시도) | Accepted & Implemented | 본 문서 하단 |
+| ADR-025 | Exposed ORM 제거 → `:suit-core` 순수 JDBC `SuitTransaction` (`READ COMMITTED`, pre-commit `40001` 한정 재시도 · 중첩 가드) | Accepted & Implemented | 본 문서 하단 |
 
 ---
 
@@ -272,10 +272,12 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 
 ## ADR-025: Exposed ORM 제거 → `:suit-core` 순수 JDBC `SuitTransaction`
 
-- **상태**: 채택 및 구현 (Accepted & Implemented, `2026-12-11`, `fix/structure-audit-followups`)
-- **배경**: 구조 전수 감사 결과 Exposed DSL 테이블 정의는 `UsersTable` 1개뿐이었고, 모든 도메인 SQL은 이미 `jdbcConnection()` 위 `PreparedStatement`로 작성되어 있었다. Exposed는 `transaction {}` 경계 제공만을 위해 `:suit-core` JiJ 3개 JAR와 버전 결합 비용을 부담하고 있었다.
+- **상태**: 채택 및 구현 (Accepted & Implemented, `2026-12-11` PR #36 `fix/structure-audit-followups` · `2026-12-12` `fix/pr36-review-hardening` 보강)
+- **배경**: 구조 전수 감사 결과 Exposed DSL 테이블 정의는 `UsersTable` 1개뿐이었고, 모든 도메인 SQL은 이미 `jdbcConnection()` 위 `PreparedStatement`로 작성되어 있었다. Exposed는 `transaction {}` 경계 제공만을 위해 `:suit-core` JiJ 3개 JAR와 버전 결합 비용을 부담하고 있었다. 또한 PR #36 코드 리뷰에서 모든 `SQLException` 무조건 3회 재시도(결정적 `23*` 오류·`40P01` 데드락·`57014` 타임아웃 증폭 및 `commit()` 이후 모호한 실패 재시도)와 `ThreadLocal` 중첩 TX 풀 고갈 위험이 확인되었다.
 - **결정**:
-  - `DatabaseManager.dbQuery { }`는 `SuitTransaction`(풀 커넥션 래퍼, `rollback()` 제공) 수신자로 블록을 실행하고, 성공 시 커밋·예외 시 롤백하며, `SQLException`에 한해 최대 `MAX_TX_ATTEMPTS = 3`회 재시도한다(기존 Exposed `transaction {}` 기본값과 동일 계약). Hikari 기본 격리 수준은 `TRANSACTION_READ_COMMITTED`로 명시한다.
-  - 블록 중간 `rollback()`은 즉시 롤백하고 종료 시 커밋은 빈 TX가 되어, 기존 실패 분기(`rollback(); return fail`) 의미를 보존한다.
-  - `SuitTransaction.jdbcConnection()` 확장으로 기존 호출부 시그니처를 유지하고, `exposed_version`·Exposed JiJ를 제거한다(JiJ `13 → 10`). `coreJarInJarLibs` 단일 목록이 `api`/`include`/`verifyCoreJarInJar`를 함께 구동한다.
-- **결과**: 동작 변화 없이 런타임 의존성 3개 축소. 신규 SQL은 계속 `PreparedStatement` + 명시적 `FOR UPDATE`/`FOR NO KEY UPDATE`로 작성한다(`INV-CNC-*`, `INV-MOD-002`).
+  - `DatabaseHandle.dbQuery { }`는 `SuitTransaction`(풀 커넥션 래퍼, `rollback()`·`rolledBack` 플래그 제공) 수신자로 `DatabaseHandle.executeWithRetry`를 통해 블록을 실행하고, 성공 시 커밋·예외 시 롤백한다. Hikari 기본 격리 수준은 `TRANSACTION_READ_COMMITTED`로 명시한다.
+  - **재시도 정책**: `commit()` 진입 전 발생한 `SQLState == "40001"`(직렬화 실패, cause 체인 순회)에 한해 최대 `MAX_TX_ATTEMPTS = 3`회 재시도하며 경고 로그를 남긴다. 결정적 오류(`23*`, `42*`), 데드락(`40P01`), 타임아웃(`57014`), 연결 단절(`08*`), 그리고 `commit()` 시작 이후 예외는 절대 재시도하지 않는다(부작용 중복 및 데드락 은폐 차단).
+  - **중첩 TX 및 중간 롤백 계약**: 동일 스레드의 `dbQuery`/`readOnlyJdbc` 중첩 호출은 `ThreadLocal<Int>` 깊이 가드로 즉시 `IllegalStateException` fail-fast 처리해 단일 커넥션 풀 고갈 데드락을 방지한다. 블록 중간 `rollback()` 호출 시 `rolledBack` 플래그가 기록되어 종료 시 불필요한 빈 `commit()`을 건너뛰며, `rollback()` 중 2차 예외는 원래 예외에 `addSuppressed`로 보존한다.
+  - `SuitTransaction.jdbcConnection()` 확장으로 기존 호출부 시그니처를 유지하고, `exposed_version`·Exposed JiJ를 제거한다(JiJ `13 → 10`). `coreJarInJarLibs` 단일 목록이 `api`/`include`/`verifyCoreJarInJar`(누락 및 예기치 않은 JAR 양방향 실패)를 함께 구동한다.
+  - **연관 경계 (`fix/pr36-review-hardening`)**: `dbQuery` 블록 외부 `var` 캡처·변이를 0건으로 제거해 재시도 시에도 상태 오염을 차단하고, `:suit-mothership` 의회 집행은 `CouncilDecreeExecutionPort.extractLockUserUuids` SPI로 도메인 독립 선잠금(`users` 무부호 정렬)과 `Savepoint` 기반 지연(`deferred`) 집행 격리를 강제하며, `/ops cataclysm route` 2단계 확인 및 비활성 시 비관리자 궤도 보안 의회 안건 제안 게이트를 추가했다.
+- **결과**: 런타임 의존성 3개 축소 + 트랜잭션 재시도/중첩/롤백 계약의 단위·PG16 통합 검증 확보(`SuitTransactionContractUnitTest`, `DatabasePostgresIntegrationTest`). 신규 SQL은 계속 `PreparedStatement` + 명시적 `FOR UPDATE`/`FOR NO KEY UPDATE`로 작성한다(`INV-CNC-*`, `INV-MOD-002`).

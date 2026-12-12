@@ -194,7 +194,7 @@
 - **최종 검증 (`2026-12-04`, OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 `SUIT_TEST_DB_*`)**:
   - `./gradlew test build assembleModules verifyModuleJars --no-daemon --rerun-tasks --warning-mode=summary` 및 `git diff --check` 통과: **47개 스위트 총 198/198 통과, 0 skipped, Kotlin 경고 0건, `verifyCoreJarInJar` 12개 중첩 JAR 통과, `verifyModuleJars` 8개 독립 JAR(645클래스/30패키지/0 split packages) 통과, `39/39 INV VERIFIED`**.
 
-## 구조 감사 후속 정비 (`ADR-025`, `2026-12-11`, `fix/structure-audit-followups`)
+## 구조 감사 후속 정비 (`ADR-025`, `2026-12-11`, PR #36 `fd8c36a`)
 - **배경**: 프로젝트 구조 개편 비평 → `/ponytail` 전수 검증으로 실제 결함만 선별(P0-3 오탐, P0-1 도달 불가, P0-2→P2, P1-5→P3로 하향).
 - **변경**:
   - `:suit-integration-tests`: `SuitMixinRegressionGameTest` `expectedMods`에 `suit-planets` 추가(`auditAll29MixinsAnd15Modules`), `ModularJarArchitectureIntegrationTest` `full15*` 명명.
@@ -203,3 +203,13 @@
   - `:suit-core`: Exposed 제거 → `SuitTransaction`(READ COMMITTED, `SQLException` 3회 재시도), `coreJarInJarLibs` 단일 목록, `UsersTable` 삭제.
   - 문서: `INV-MSH-002`/`INV-SEC-001~004` 정의문, 동시성 트리거 목록 SQL 테이블명 통일 + planets 테이블 추가, 14→15 JAR·31→34 SQL·13→10 JiJ·7→8 fail-closed 동기화, `.agents/teamwork/` 제거.
 - **검증**: `./gradlew build` (격리 PG16 `SUIT_TEST_DB_*`) — JUnit `16`모듈 `81`스위트 `367/367` (`0 skipped`), GameTest `16/16`, `verifyCoreJarInJar` 10 JAR, `verifyModuleJars` 15 JAR(`1,438` 클래스, `0` split). 신규 동시성 테스트는 `MothershipService` 수정 전 코드에서 실패(보안 등급 행 누수)함을 확인.
+
+---
+
+## PR #36 코드 리뷰 하드닝 (`ADR-025` 보강, `2026-12-12`, `fix/pr36-review-hardening`)
+- **배경**: PR #36 코드 리뷰에서 도출된 High/Medium/Low 결함(모든 `SQLException` 및 `commit()` 이후 재시도 위험, 중첩 TX 풀 고갈 위험, `dbQuery` 외부 `var` 변이, `:suit-mothership`의 `AMNESTY_DEAL` JSON 결합 및 지연 집행 `Savepoint` 미격리, `/cataclysm route` 콘솔/2단계 확인 부재, 비활성 시 궤도 보안 안건 제안 허용, `verifyCoreJarInJar` 불필요 JAR 미차단, 문서 잔여 오기)을 전수 수정.
+- **변경**:
+  - `:suit-core`: `DatabaseHandle.executeWithRetry` pre-commit `40001` 한정 재시도(경고 로그), `commit()` 시작 이후 재시도 차단, `SuitTransaction.rolledBack` 커밋 생략, `ThreadLocal<Int>` 중첩 TX fail-fast, `rollbackQuietly` suppressed 보존, `verifyCoreJarInJar` `unexpected` JAR 실패 추가. `CouncilDecreeExecutionPort.extractLockUserUuids` 및 `CataclysmOpsPort.selectCataclysmAttackRoute` SPI 확장.
+  - `:suit-mothership` / `:suit-planets` / `:suit-ops` / `:suit-social` / `:suit-zone`: `enactPassedProposal` SPI 기반 `users` 무부호 선잠금 + `Savepoint("council_decree")` 지연 격리 + `EnactTxOutcome` 로컬 반환, 메인 코드 `dbQuery` 외부 `var` 변이 0건 제거, `/ops cataclysm route` 2단계 확인·감사 로그, `/cataclysm` 콘솔/RCON 지원(`actorUuidOrNull`) 및 잘못된 UUID 피드백, 비활성 시 비관리자 궤도 보안 의회 안건 제안 차단.
+  - 테스트 & 문서: `SuitTransactionContractUnitTest`(4건), `DatabasePostgresIntegrationTest` ADR-025 계약(1건), `OrbitalSecurityAndCouncilPostgresIntegrationTest`(직접 `enactPassedProposal` 배리어 경합 + Savepoint 격리), `PlanetarySecurityPolicyUnitTest`·`MothershipSafezoneTest` 추가 및 `decisions.md`/`architecture.md`/`invariants.md`/`context.md`/`roadmap.md`/`STRUCTURE.md`/`README.md` 정합화.
+- **검증**: `./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary` (격리 PG16 `SUIT_TEST_DB_*`) — JUnit `16`모듈 `82`스위트 `374/374` (`0 skipped`), GameTest `16/16`, `verifyCoreJarInJar` 10 JAR, `verifyModuleJars` 15 JAR(`1,442` 클래스, `40` 패키지, `0` split), `git diff --check` 통과.
