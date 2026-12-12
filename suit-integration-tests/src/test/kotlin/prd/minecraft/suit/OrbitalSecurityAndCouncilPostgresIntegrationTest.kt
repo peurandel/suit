@@ -246,6 +246,79 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
     }
 
     @Test
+    fun `INV-MSH-002 and INV-CNC-002 symmetric AMNESTY_DEAL enactments lock payload targets first and roll back failed decrees`() = runBlocking {
+        openIsolatedHandle("suit_adr024_amn").use { handle ->
+            DynamicParameterRegistry.loadFromDatabase(handle)
+            val caps = CapabilityRegistry()
+            val cache = PlanetSecuritySnapshotCache()
+            caps.registerCapability<MothershipTreasuryPort>(MothershipTreasuryService(handle))
+            caps.registerCapability<CouncilDecreeExecutionPort>(PlanetsCouncilDecreeAdapter({ handle }, cache))
+            val standing = SecurityStandingService(handle, cache, caps)
+
+            val users = UserRepository(handle)
+            val hostile = UUID.randomUUID()
+            val neutral = UUID.randomUUID()
+            users.upsertOnJoin(hostile, "HostileTarget")
+            users.upsertOnJoin(neutral, "NeutralTarget")
+            assertTrue(standing.adminSetStanding(neutral, hostile, -15_000, "test setup").success)
+            assertEquals(null, standing.getStanding(neutral))
+
+            val msh = MothershipService(handle, VesselService(handle), caps, SuitEventBus { SuitCoreRuntime.ioScope })
+            val closesAt = Instant.now().plusSeconds(60)
+            fun amnestyPayload(target: UUID) =
+                """{"targetUserUuid":"$target","indemnityCoins":1000,"probationHours":24}"""
+            // Same shape as `/hub council propose amnesty`: target lives only in payloadJson (target_user_uuid = NULL).
+            val validProp = msh.createTypedProposal(
+                proposerUuid = neutral,
+                proposalType = CouncilProposalType.AMNESTY_DEAL,
+                title = "Amnesty for hostile",
+                description = "valid plenary amnesty",
+                quorumVotes = 1,
+                closesAt = closesAt,
+                payloadJson = amnestyPayload(hostile)
+            ).data!!
+            val invalidProp = msh.createTypedProposal(
+                proposerUuid = hostile,
+                proposalType = CouncilProposalType.AMNESTY_DEAL,
+                title = "Amnesty for neutral",
+                description = "target is not mothership-hostile",
+                quorumVotes = 1,
+                closesAt = closesAt,
+                payloadJson = amnestyPayload(neutral)
+            ).data!!
+            assertEquals(null, validProp.targetUserUuid)
+            assertTrue(msh.castVote(validProp.proposalId, neutral, CouncilVoteChoice.YES, closesAt.minusSeconds(10)).success)
+            assertTrue(msh.castVote(invalidProp.proposalId, hostile, CouncilVoteChoice.YES, closesAt.minusSeconds(10)).success)
+
+            // Symmetric A->B / B->A enactments race on users rows; neither may deadlock (40P01) or throw.
+            val afterClose = closesAt.plusSeconds(5)
+            coroutineScope {
+                (1..6).flatMap {
+                    listOf(
+                        async { msh.finalizeProposal(validProp.proposalId, nowOverride = afterClose, executorUuid = neutral) },
+                        async { msh.finalizeProposal(invalidProp.proposalId, nowOverride = afterClose, executorUuid = hostile) }
+                    )
+                }.awaitAll()
+            }
+
+            assertEquals(CouncilProposalStatus.ENACTED, msh.findProposal(validProp.proposalId)!!.status)
+            assertEquals(CouncilProposalStatus.PASSED, msh.findProposal(invalidProp.proposalId)!!.status)
+            val dealsByUser = handle.dbQuery {
+                jdbcConnection().prepareStatement(
+                    "SELECT user_uuid, COUNT(*) FROM security_amnesty_deals WHERE deal_track = 'COUNCIL_PLENARY' GROUP BY user_uuid"
+                ).use { st ->
+                    st.executeQuery().use { rs ->
+                        buildMap { while (rs.next()) put(rs.getObject(1, UUID::class.java), rs.getLong(2)) }
+                    }
+                }
+            }
+            assertEquals(mapOf(hostile to 1L), dealsByUser)
+            // Failed decree must not leave the standing row it created for the neutral target.
+            assertEquals(null, standing.getStanding(neutral))
+        }
+    }
+
+    @Test
     fun `INV-SEC-002 and INV-SEC-003 enforce standing floor, concurrent fine conservation, outlaw anti-farming, enlistment desertion, and amnesty tracks`() = runBlocking {
         openIsolatedHandle("suit_adr024_sec").use { handle ->
             DynamicParameterRegistry.loadFromDatabase(handle)

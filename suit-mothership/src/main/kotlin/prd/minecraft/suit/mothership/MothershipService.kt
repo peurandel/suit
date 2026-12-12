@@ -326,7 +326,7 @@ class MothershipService(
             // Global lock DAG step 1: users (FOR NO KEY UPDATE)
             val usersToLock = buildList {
                 add(actorUuid)
-                initialProposal.targetUserUuid?.let {
+                lockTargetOf(initialProposal)?.let {
                     SuitEconomyApi.ensureUserRow(conn, it)
                     add(it)
                 }
@@ -448,6 +448,8 @@ class MothershipService(
                         return@dbQuery if (outcome.deferred) {
                             recordDeferredOutcome(conn, proposalId, outcome.message)
                         } else {
+                            // Discard rows the decree port may already have written in this transaction.
+                            rollback()
                             MothershipActionResult.fail(outcome.message)
                         }
                     }
@@ -901,6 +903,17 @@ class MothershipService(
                 }
             }
         }
+    }
+
+    /**
+     * Users that [enactPassedProposal] must lock in the `users` DAG step before the proposal row.
+     * `AMNESTY_DEAL` carries its target only in `payloadJson`, so read it from there (`INV-CNC-002`).
+     */
+    private fun lockTargetOf(proposal: CouncilProposalRecord): UUID? {
+        proposal.targetUserUuid?.let { return it }
+        if (proposal.proposalType != CouncilProposalType.AMNESTY_DEAL) return null
+        val raw = parseJsonOrNull(proposal.payloadJson)?.path("targetUserUuid")?.asText("").orEmpty()
+        return runCatching { UUID.fromString(raw.trim()) }.getOrNull()
     }
 
     private fun parseJsonOrNull(raw: String): JsonNode? = try {
