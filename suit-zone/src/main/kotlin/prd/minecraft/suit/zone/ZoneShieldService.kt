@@ -428,17 +428,16 @@ internal class ZoneShieldService(
         zoneId: UUID,
         nowOverride: Instant? = null
     ): ZoneActionResult<ZoneOperationalState> {
-        var committedEpoch: Long? = null
-        val result: ZoneActionResult<ZoneOperationalState> = db.dbQuery {
+        val (result, committedEpoch) = db.dbQuery<Pair<ZoneActionResult<ZoneOperationalState>, Long?>> {
             val jdbc = jdbcConnection()
             val preGuildId = ZoneSqlSupport.findZoneOwnerGuildId(jdbc, zoneId)
             if (preGuildId != null) ZoneSqlSupport.lockGuildLeader(jdbc, preGuildId)
             val zone = ZoneSqlSupport.lockZoneForUpdate(jdbc, zoneId)
-                ?: return@dbQuery ZoneActionResult.fail("존재하지 않는 구역입니다.")
+                ?: return@dbQuery ZoneActionResult.fail<ZoneOperationalState>("존재하지 않는 구역입니다.") to null
             val schedule = ZoneSqlSupport.loadShieldScheduleForUpdate(jdbc, zoneId)
-                ?: return@dbQuery ZoneActionResult.fail("방어막 스케줄이 존재하지 않습니다.")
+                ?: return@dbQuery ZoneActionResult.fail<ZoneOperationalState>("방어막 스케줄이 존재하지 않습니다.") to null
             if (schedule.shieldInvulnerable) {
-                return@dbQuery ZoneActionResult.fail("무적 방어막 구역은 붕괴되지 않습니다.")
+                return@dbQuery ZoneActionResult.fail<ZoneOperationalState>("무적 방어막 구역은 붕괴되지 않습니다.") to null
             }
 
             val now = nowOverride ?: jdbc.fetchDbNow()
@@ -448,11 +447,11 @@ internal class ZoneShieldService(
                 zone.operationalState
             }
             if (effectiveState != ZoneOperationalState.SHIELD_ENGAGED && effectiveState != ZoneOperationalState.DUEL_COMBAT) {
-                return@dbQuery ZoneActionResult.fail("현재 방어막 교전 상태가 아닙니다 (${effectiveState.name}).")
+                return@dbQuery ZoneActionResult.fail<ZoneOperationalState>("현재 방어막 교전 상태가 아닙니다 (${effectiveState.name}).") to null
             }
 
             val lockoutUntil = now.plus(ZoneShieldEvaluator.SHIELD_REBOOT_LOCKOUT)
-            committedEpoch = jdbc.prepareStatement(
+            val collapsedEpoch = jdbc.prepareStatement(
                 """
                 UPDATE zone_shield_schedules
                 SET shield_hp = 0,
@@ -483,11 +482,10 @@ internal class ZoneShieldService(
             }
 
             ZoneSqlSupport.recordAudit(jdbc, zoneId, "SHIELD_COLLAPSED", null, null, """{"lockoutSeconds":${ZoneShieldEvaluator.SHIELD_REBOOT_LOCKOUT.seconds}}""")
-            val collapsedEpoch: Long = committedEpoch
             shieldCombatEngine?.let { engine ->
                 engine.recordEpochDamageWatermark(zoneId, collapsedEpoch, engine.currentTotalDamage(zoneId))
             }
-            ZoneActionResult.ok("구역 '${zone.zoneKey}'의 프로토스 방어막이 붕괴되어 BREACHED 상태에 진입했습니다!", ZoneOperationalState.BREACHED)
+            ZoneActionResult.ok("구역 '${zone.zoneKey}'의 프로토스 방어막이 붕괴되어 BREACHED 상태에 진입했습니다!", ZoneOperationalState.BREACHED) to collapsedEpoch
         }
         if (result.success) {
             shieldCombatEngine?.applyAuthoritativeHp(
@@ -521,29 +519,28 @@ internal class ZoneShieldService(
             return ZoneActionResult.fail("충전할 실드 HP는 1 이상 ${ZoneService.MAX_SHIELD_HP} 이하여야 합니다.")
         }
 
-        var committedCapturedDamage = 0L
-        val result: ZoneActionResult<ShieldRechargeResult> = db.dbQuery {
+        val (result, committedCapturedDamage) = db.dbQuery<Pair<ZoneActionResult<ShieldRechargeResult>, Long>> {
             val jdbc = jdbcConnection()
             // Global lock order: 1. users -> 2. guilds -> 3. zones -> 4. zone_shield_schedules
             val currentBalance = ZoneSqlSupport.lockUserBalanceForUpdate(jdbc, actorUuid)
-                ?: return@dbQuery ZoneActionResult.fail("플레이어 계정을 찾을 수 없습니다.")
+                ?: return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("플레이어 계정을 찾을 수 없습니다.") to 0L
 
             val preGuildId = ZoneSqlSupport.findZoneOwnerGuildId(jdbc, zoneId)
             val leaderUuid = if (preGuildId != null) ZoneSqlSupport.lockGuildLeader(jdbc, preGuildId) else null
             val zone = ZoneSqlSupport.lockZoneForUpdate(jdbc, zoneId)
-                ?: return@dbQuery ZoneActionResult.fail("존재하지 않는 구역입니다.")
+                ?: return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("존재하지 않는 구역입니다.") to 0L
 
             val authorized = isAdmin ||
                 ZoneSqlSupport.canManageZone(jdbc, actorUuid, false, zone, leaderUuid) ||
                 (zone.ownerGuildId != null && ZoneSqlSupport.isMemberOfGuild(jdbc, actorUuid, zone.ownerGuildId))
             if (!authorized) {
-                return@dbQuery ZoneActionResult.fail("이 구역의 실드 배터리를 충전할 권한이 없습니다.")
+                return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("이 구역의 실드 배터리를 충전할 권한이 없습니다.") to 0L
             }
 
             val schedule = ZoneSqlSupport.loadShieldScheduleForUpdate(jdbc, zoneId)
-                ?: return@dbQuery ZoneActionResult.fail("방어막 스케줄이 존재하지 않는 구역입니다.")
+                ?: return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("방어막 스케줄이 존재하지 않는 구역입니다.") to 0L
             if (schedule.shieldInvulnerable || schedule.shieldMaxHp <= 0L) {
-                return@dbQuery ZoneActionResult.fail("영구 과충전(무적) 방어막은 별도 충전이 필요하지 않습니다.")
+                return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("영구 과충전(무적) 방어막은 별도 충전이 필요하지 않습니다.") to 0L
             }
 
             // Capture consistent (hp, epoch, totalDamageDealt) once from live combat engine so damage already
@@ -571,7 +568,7 @@ internal class ZoneShieldService(
             }
             val missingHp = (schedule.shieldMaxHp - effectiveCurrentHp).coerceAtLeast(0L)
             if (missingHp <= 0L) {
-                return@dbQuery ZoneActionResult.fail("방어막이 이미 최대치(${schedule.shieldMaxHp} HP)입니다.")
+                return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("방어막이 이미 최대치(${schedule.shieldMaxHp} HP)입니다.") to 0L
             }
             val hpToAdd = requestedHp.coerceAtMost(missingHp)
             val nextHp = effectiveCurrentHp + hpToAdd
@@ -585,15 +582,15 @@ internal class ZoneShieldService(
                 val lockedUntil = schedule.shieldRebootLockedUntil
                 if (!isAdmin && lockedUntil != null && now.isBefore(lockedUntil)) {
                     val remainingSec = Duration.between(now, lockedUntil).seconds.coerceAtLeast(1L)
-                    return@dbQuery ZoneActionResult.fail(
+                    return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>(
                         "방어막 붕괴 과부하 락아웃 중입니다 (${remainingSec}초 후 배터리 재가동 가능)."
-                    )
+                    ) to 0L
                 }
                 val minReboot = ZoneShieldEvaluator.minRebootHp(schedule.shieldMaxHp)
                 if (nextHp < minReboot) {
-                    return@dbQuery ZoneActionResult.fail(
+                    return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>(
                         "붕괴된 방어막을 재가동하려면 최소 ${minReboot} HP(최대 실드의 25%) 이상 일괄 충전해야 합니다."
-                    )
+                    ) to 0L
                 }
                 rebootedState = when {
                     isWindowStillActive && zone.stateReason == ZoneStateReason.WAR_SHIELD_TIMER ->
@@ -611,15 +608,15 @@ internal class ZoneShieldService(
                 try {
                     costProvider.calculateCoinCost(zone, hpToAdd)
                 } catch (_: ArithmeticException) {
-                    return@dbQuery ZoneActionResult.fail("실드 배터리 비용 계산 범위를 초과했습니다.")
+                    return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("실드 배터리 비용 계산 범위를 초과했습니다.") to 0L
                 }
             }
             if (coinCost < 0L) {
-                return@dbQuery ZoneActionResult.fail("실드 배터리 비용이 유효하지 않습니다.")
+                return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("실드 배터리 비용이 유효하지 않습니다.") to 0L
             }
             if (coinCost > 0L) {
                 if (currentBalance < coinCost) {
-                    return@dbQuery ZoneActionResult.fail("잔고가 부족합니다 (필요: ${coinCost} 코인, 보유: ${currentBalance} 코인).")
+                    return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("잔고가 부족합니다 (필요: ${coinCost} 코인, 보유: ${currentBalance} 코인).") to 0L
                 }
                 jdbc.prepareStatement("UPDATE users SET balance = balance - ? WHERE uuid = ? AND balance >= ?").use { stmt ->
                     stmt.setLong(1, coinCost)
@@ -627,7 +624,7 @@ internal class ZoneShieldService(
                     stmt.setLong(3, coinCost)
                     val debited = stmt.executeUpdate()
                     if (debited == 0) {
-                        return@dbQuery ZoneActionResult.fail("잔고 차감에 실패했습니다.")
+                        return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("잔고 차감에 실패했습니다.") to 0L
                     }
                 }
             }
@@ -677,7 +674,6 @@ internal class ZoneShieldService(
                 null,
                 """{"addedHp":$hpToAdd,"currentHp":$nextHp,"maxHp":${schedule.shieldMaxHp},"cost":$coinCost,"epoch":$nextEpoch,"rebooted":"${rebootedState?.name ?: ""}"}"""
             )
-            committedCapturedDamage = capturedDamage
             shieldCombatEngine?.recordEpochDamageWatermark(zoneId, nextEpoch, capturedDamage)
 
             val msg = if (rebootedState != null) {
@@ -697,7 +693,7 @@ internal class ZoneShieldService(
                     addedHp = hpToAdd,
                     shieldEpoch = nextEpoch
                 )
-            )
+            ) to capturedDamage
         }
 
         if (result.success && result.data != null) {

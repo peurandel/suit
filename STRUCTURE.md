@@ -14,7 +14,7 @@
 :suit-core ────────────┼─► :suit-social ──► :suit-zone ──► :suit-combat ──► :suit-exosuit
   (7대 API+Zanzibar    │                               ├──► :suit-vessel-core ──► :suit-mothership ──► :suit-research
    +OrbitalSecurity    │                               │                                          └──► :suit-planets
-   JiJ 13 JARs)        │                               └────────────────────────► :suit-guild-ships
+   JiJ 10 JARs)        │                               └────────────────────────► :suit-guild-ships
                        ├─► :suit-ops (운영 제어면·서킷브레이커·2트랙 제재·의회 검토·대격변 선언)
                        ├─► :suit-discord (무의존 Java 25 Outbox·OTP 1:1 연동·Zookie 이중 검증·운영 알림)
                        └─► (Phase 4 후속: :suit-industry, :suit-construction, :suit-robotics)
@@ -28,7 +28,7 @@
 
 | 모듈 | 계층 | 상태 | 독립 Flyway (`flyway_history_*`) | Mixin | 핵심 파일 & 책임 |
 |---|---|---|---|---|---|
-| **`:suit-core`** | **Core** | 완료 | `core` `V1~V2` (+rollback) | `suit-core.mixins.json` (`CoreCombatTagMixin` **1종**) | `SuitCoreRuntime`/`SuitCoreMod`, 7대 API + `OrbitalSecuritySpi`(7대 SPI) + `SuitAuthzApi`/`SuitAuthzEngine`(Zanzibar) + `ResearchGate` + `OpsCoreSpi`/`EventGovernanceSpi` + `SuitMetricsRegistry`, `DynamicParameterRegistry`(배치 TX), `SuitCommandSystem.kt`, **JiJ 13 JAR 번들** |
+| **`:suit-core`** | **Core** | 완료 | `core` `V1~V2` (+rollback) | `suit-core.mixins.json` (`CoreCombatTagMixin` **1종**) | `SuitCoreRuntime`/`SuitCoreMod`, 7대 API + `OrbitalSecuritySpi`(7대 SPI) + `SuitAuthzApi`/`SuitAuthzEngine`(Zanzibar) + `ResearchGate` + `OpsCoreSpi`/`EventGovernanceSpi` + `SuitMetricsRegistry`, `DynamicParameterRegistry`(배치 TX), `SuitCommandSystem.kt`, 순수 JDBC `SuitTransaction`(`ADR-025`), **JiJ 10 JAR 번들** |
 | **`:suit-social`** | **Service** | 완료 | `social` `V1~V4` (+rollback) | 없음 | `SocialModuleBootstrap`(`ExternalRelationResolver("guild")`, `GuildMembershipHistoryPort`), `guild_membership_history`, `SocialModels`, `PartyManager`, `SocialSnapshotCache`, `SocialIffResolver`, `SocialService`(+4종 분리), `SocialCommand`(`/guild`·`/party`·`/friend`) |
 | **`:suit-zone`** | **Service** | 완료 | `zone` `V1~V2` (+rollback) | `suit-zone.mixins.json` (`Zone*Mixin` **20종**) | `ZoneModuleBootstrap`(`ExternalRelationResolver("zone")`), `ZoneModels`, `ZoneGeometry`, `ZoneShieldEvaluator`, `ZoneShieldCombatEngine`, `ZoneSnapshotCache`, `ZonePolicyEvaluator`, `ZoneService`(+4종 분리), `ZoneEnforcementController`(안전핀·궤도보안 SPI 연결), `/zone` · `/ops zone` |
 | **`:suit-combat`** | **Service** | 완료 | `combat` `V1~V2` (+rollback) | `suit-combat.mixins.json` (`CombatBallisticIframeMixin`, `CombatWeaponInputMixin` **2종**) | `CombatModuleBootstrap`, `CombatDefinitionRegistry`, `VirtualProjectileEngine`, `WeaponStateMachine`, `LagCompensationBuffer`, `CombatResolutionPipeline`, `CombatWorldRuntime`, `SfCombatItems`, `CombatFeelAdapter`, `CombatCommand` |

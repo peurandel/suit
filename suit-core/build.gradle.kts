@@ -56,9 +56,10 @@ val verifyCoreJarInJar = tasks.register("verifyCoreJarInJar") {
         }
         val requiredPrefixes = coreJarInJarLibs.map { (coordinate, _) -> "META-INF/jars/${coordinate.substringAfter(':')}-" }
         val missing = requiredPrefixes.filter { prefix -> nestedJars.none { it.startsWith(prefix) } }
-        if (missing.isNotEmpty()) {
+        val unexpected = nestedJars.filter { jar -> requiredPrefixes.none { prefix -> jar.startsWith(prefix) } }
+        if (missing.isNotEmpty() || unexpected.isNotEmpty()) {
             throw GradleException(
-                "suit-core JAR is missing required Jar-in-Jar entries (ADR-017/C-03): $missing\nFound: $nestedJars"
+                "suit-core JAR Jar-in-Jar mismatch (ADR-017/C-03/ADR-025): missing=$missing, unexpected=$unexpected\nFound: $nestedJars"
             )
         }
         logger.lifecycle("verifyCoreJarInJar PASSED: ${nestedJars.size} nested JARs verified in ${jarFile.name}")

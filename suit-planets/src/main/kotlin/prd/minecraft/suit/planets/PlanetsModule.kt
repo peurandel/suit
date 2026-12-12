@@ -139,6 +139,18 @@ class PlanetsCouncilDecreeAdapter(
         }
     }
 
+    override fun extractLockUserUuids(proposalType: String, payloadJson: String): Set<UUID> {
+        if (proposalType != "AMNESTY_DEAL") return emptySet()
+        val raw = runCatching { mapper.readTree(payloadJson) }
+            .getOrNull()
+            ?.path("targetUserUuid")
+            ?.asText("")
+            .orEmpty()
+            .trim()
+        val target = runCatching { UUID.fromString(raw) }.getOrNull() ?: return emptySet()
+        return setOf(target)
+    }
+
     override fun executePassedDecreeInTx(
         conn: Connection,
         proposalId: UUID,
@@ -370,6 +382,26 @@ class PlanetsModuleBootstrap : SuitModuleBootstrap {
             override suspend fun declareCataclysmPrep(actorUuid: UUID, reason: String): Pair<Boolean, String> {
                 val h = DatabaseManager.handleOrNull() ?: return false to "DB가 초기화되지 않았습니다."
                 val r = CataclysmService(h, PlanetsRuntime.snapshotCache).declareCataclysmPrep(actorUuid, reason)
+                return r.success to r.message
+            }
+
+            override suspend fun selectCataclysmAttackRoute(
+                actorUuid: UUID,
+                routeKey: String,
+                reason: String
+            ): Pair<Boolean, String> {
+                val cleanReason = reason.trim()
+                if (cleanReason.isEmpty()) return false to "감사 사유(reason)는 필수입니다."
+                val h = DatabaseManager.handleOrNull() ?: return false to "DB가 초기화되지 않았습니다."
+                val r = CataclysmService(h, PlanetsRuntime.snapshotCache).selectAttackRoute(routeKey)
+                if (r.success) {
+                    logger.info(
+                        "Cataclysm attack route set to '{}' by operator {} (reason={})",
+                        r.data?.selectedRouteKey ?: routeKey,
+                        actorUuid,
+                        cleanReason
+                    )
+                }
                 return r.success to r.message
             }
 

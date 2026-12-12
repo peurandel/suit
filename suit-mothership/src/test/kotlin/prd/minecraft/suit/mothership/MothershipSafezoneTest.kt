@@ -37,4 +37,15 @@ class MothershipSafezoneTest {
             MothershipSafezoneConfig(radius = 1e200)
         }
     }
+
+    @Test
+    fun `INV-MSH-002 MothershipCommand gates orbital security proposal types behind orbital_security_enabled`() {
+        assertTrue(MothershipCommand.requiresOrbitalSecurityEnabled(CouncilProposalType.SET_PLANET_SECURITY))
+        assertTrue(MothershipCommand.requiresOrbitalSecurityEnabled(CouncilProposalType.AMNESTY_DEAL))
+        assertTrue(MothershipCommand.requiresOrbitalSecurityEnabled(CouncilProposalType.AMEND_SECURITY_LAW))
+        assertFalse(MothershipCommand.requiresOrbitalSecurityEnabled(CouncilProposalType.MOVE_MOTHERSHIP))
+        assertFalse(MothershipCommand.requiresOrbitalSecurityEnabled(CouncilProposalType.GENERAL))
+        assertFalse(MothershipCommand.requiresOrbitalSecurityEnabled(CouncilProposalType.APPOINT_ROLE))
+        assertFalse(MothershipCommand.requiresOrbitalSecurityEnabled(CouncilProposalType.TREASURY_EVENT))
+    }
 }

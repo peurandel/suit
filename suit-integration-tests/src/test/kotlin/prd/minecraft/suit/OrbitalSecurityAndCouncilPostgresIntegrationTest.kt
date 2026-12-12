@@ -143,7 +143,7 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
             val msh = MothershipService(handle, vessels, caps, eventBus)
             assertTrue(msh.bindMothershipVessel(mothershipVessel.vesselUuid, "alpha", "suit:alpha").success)
 
-            // 1. Concurrent finalize/enact on MOVE_MOTHERSHIP -> must warp EXACTLY ONCE!
+            // 1. Concurrent finalize + direct enactPassedProposal on MOVE_MOTHERSHIP -> must warp EXACTLY ONCE!
             val closesAt = Instant.now().plusSeconds(60)
             val moveProp = msh.createTypedProposal(
                 proposerUuid = proposer,
@@ -157,10 +157,22 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
             assertTrue(msh.castVote(moveProp.proposalId, proposer, CouncilVoteChoice.YES, closesAt.minusSeconds(10)).success)
 
             val afterClose = closesAt.plusSeconds(5)
+            val moveBarrier = java.util.concurrent.CountDownLatch(1)
             val results = coroutineScope {
-                (1..8).map {
-                    async { msh.finalizeProposal(moveProp.proposalId, nowOverride = afterClose, executorUuid = proposer) }
-                }.awaitAll()
+                val jobs = (1..8).map { idx ->
+                    async(kotlinx.coroutines.Dispatchers.IO) {
+                        moveBarrier.await()
+                        if (idx % 2 == 0) {
+                            msh.finalizeProposal(moveProp.proposalId, nowOverride = afterClose, executorUuid = proposer)
+                        } else {
+                            // Race finalizeProposal with direct enactPassedProposal
+                            msh.finalizeProposal(moveProp.proposalId, nowOverride = afterClose, executorUuid = proposer)
+                            msh.enactPassedProposal(moveProp.proposalId, actorUuid = proposer, nowOverride = afterClose)
+                        }
+                    }
+                }
+                moveBarrier.countDown()
+                jobs.awaitAll()
             }
             assertTrue(results.all { it.success })
 
@@ -246,7 +258,7 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
     }
 
     @Test
-    fun `INV-MSH-002 and INV-CNC-002 symmetric AMNESTY_DEAL enactments lock payload targets first and roll back failed decrees`() = runBlocking {
+    fun `INV-MSH-002 and INV-CNC-002 symmetric AMNESTY_DEAL enactments lock payload targets first, roll back failed decrees, and isolate deferred Savepoints`() = runBlocking {
         openIsolatedHandle("suit_adr024_amn").use { handle ->
             DynamicParameterRegistry.loadFromDatabase(handle)
             val caps = CapabilityRegistry()
@@ -258,12 +270,19 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
             val users = UserRepository(handle)
             val hostile = UUID.randomUUID()
             val neutral = UUID.randomUUID()
+            val deferredTarget = UUID.randomUUID()
             users.upsertOnJoin(hostile, "HostileTarget")
             users.upsertOnJoin(neutral, "NeutralTarget")
+            users.upsertOnJoin(deferredTarget, "DeferredTarget")
             assertTrue(standing.adminSetStanding(neutral, hostile, -15_000, "test setup").success)
             assertEquals(null, standing.getStanding(neutral))
+            assertEquals(null, standing.getStanding(deferredTarget))
 
-            val msh = MothershipService(handle, VesselService(handle), caps, SuitEventBus { SuitCoreRuntime.ioScope })
+            val vessels = VesselService(handle)
+            // Use an empty CapabilityRegistry for finalizeProposal so both proposals transition OPEN -> PASSED
+            // without enacting yet, letting all 12 coroutines genuinely race on enactPassedProposal().
+            val mshNoPort = MothershipService(handle, vessels, CapabilityRegistry(), SuitEventBus { SuitCoreRuntime.ioScope })
+            val msh = MothershipService(handle, vessels, caps, SuitEventBus { SuitCoreRuntime.ioScope })
             val closesAt = Instant.now().plusSeconds(60)
             fun amnestyPayload(target: UUID) =
                 """{"targetUserUuid":"$target","indemnityCoins":1000,"probationHours":24}"""
@@ -290,16 +309,36 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
             assertTrue(msh.castVote(validProp.proposalId, neutral, CouncilVoteChoice.YES, closesAt.minusSeconds(10)).success)
             assertTrue(msh.castVote(invalidProp.proposalId, hostile, CouncilVoteChoice.YES, closesAt.minusSeconds(10)).success)
 
-            // Symmetric A->B / B->A enactments race on users rows; neither may deadlock (40P01) or throw.
             val afterClose = closesAt.plusSeconds(5)
-            coroutineScope {
-                (1..6).flatMap {
+            assertTrue(mshNoPort.finalizeProposal(validProp.proposalId, nowOverride = afterClose, executorUuid = neutral).success)
+            assertTrue(mshNoPort.finalizeProposal(invalidProp.proposalId, nowOverride = afterClose, executorUuid = hostile).success)
+            assertEquals(CouncilProposalStatus.PASSED, msh.findProposal(validProp.proposalId)!!.status)
+            assertEquals(CouncilProposalStatus.PASSED, msh.findProposal(invalidProp.proposalId)!!.status)
+
+            // Symmetric A->B / B->A direct enactPassedProposal race behind a barrier; 40P01 is NOT retried by dbQuery,
+            // so any lock-order inversion immediately fails this test.
+            val barrier = java.util.concurrent.CountDownLatch(1)
+            val outcomes = coroutineScope {
+                val jobs = (1..6).flatMap {
                     listOf(
-                        async { msh.finalizeProposal(validProp.proposalId, nowOverride = afterClose, executorUuid = neutral) },
-                        async { msh.finalizeProposal(invalidProp.proposalId, nowOverride = afterClose, executorUuid = hostile) }
+                        async(kotlinx.coroutines.Dispatchers.IO) {
+                            barrier.await()
+                            "valid" to msh.enactPassedProposal(validProp.proposalId, actorUuid = neutral, nowOverride = afterClose)
+                        },
+                        async(kotlinx.coroutines.Dispatchers.IO) {
+                            barrier.await()
+                            "invalid" to msh.enactPassedProposal(invalidProp.proposalId, actorUuid = hostile, nowOverride = afterClose)
+                        }
                     )
-                }.awaitAll()
+                }
+                barrier.countDown()
+                jobs.awaitAll()
             }
+            val validOutcomes = outcomes.filter { it.first == "valid" }.map { it.second }
+            val invalidOutcomes = outcomes.filter { it.first == "invalid" }.map { it.second }
+            assertEquals(6, validOutcomes.count { it.success }, "All valid enact calls must succeed (1 commit + 5 idempotent)")
+            assertEquals(5, validOutcomes.count { it.message == "already enacted" }, "Exactly 5 valid callers must hit idempotent already-enacted")
+            assertEquals(6, invalidOutcomes.count { !it.success }, "All invalid enact calls must fail and roll back")
 
             assertEquals(CouncilProposalStatus.ENACTED, msh.findProposal(validProp.proposalId)!!.status)
             assertEquals(CouncilProposalStatus.PASSED, msh.findProposal(invalidProp.proposalId)!!.status)
@@ -315,6 +354,55 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
             assertEquals(mapOf(hostile to 1L), dealsByUser)
             // Failed decree must not leave the standing row it created for the neutral target.
             assertEquals(null, standing.getStanding(neutral))
+
+            // Savepoint isolation: a decree port that writes a row then returns deferred=true must not leak that row.
+            val deferredProp = msh.createTypedProposal(
+                proposerUuid = neutral,
+                proposalType = CouncilProposalType.AMNESTY_DEAL,
+                title = "Deferred amnesty",
+                description = "tests Savepoint rollback on deferred outcome",
+                quorumVotes = 1,
+                closesAt = closesAt,
+                payloadJson = amnestyPayload(deferredTarget)
+            ).data!!
+            assertTrue(msh.castVote(deferredProp.proposalId, neutral, CouncilVoteChoice.YES, closesAt.minusSeconds(10)).success)
+            assertTrue(mshNoPort.finalizeProposal(deferredProp.proposalId, nowOverride = afterClose, executorUuid = neutral).success)
+
+            val leakyDeferredCaps = CapabilityRegistry()
+            leakyDeferredCaps.registerCapability<CouncilDecreeExecutionPort>(object : CouncilDecreeExecutionPort {
+                override fun validateProposalPayload(proposalType: String, payloadJson: String) = true to ""
+                override fun extractLockUserUuids(proposalType: String, payloadJson: String) = setOf(deferredTarget)
+                override fun executePassedDecreeInTx(
+                    conn: java.sql.Connection,
+                    proposalId: UUID,
+                    proposalType: String,
+                    payloadJson: String,
+                    actorUuid: UUID?
+                ): prd.minecraft.suit.core.persistence.CouncilDecreeOutcome {
+                    conn.prepareStatement(
+                        "INSERT INTO player_security_standings (user_uuid, standing_milli) VALUES (?, -12000)"
+                    ).use { st ->
+                        st.setObject(1, deferredTarget)
+                        st.executeUpdate()
+                    }
+                    return prd.minecraft.suit.core.persistence.CouncilDecreeOutcome(false, "temporarily deferred", deferred = true)
+                }
+                override fun applyReviewedSecurityLawInTx(
+                    conn: java.sql.Connection,
+                    proposalId: UUID,
+                    effectivePayloadJson: String,
+                    reviewerUuid: UUID,
+                    reason: String
+                ) = prd.minecraft.suit.core.persistence.CouncilDecreeOutcome(false, "unused")
+                override fun resolvePlanetWarpTargetInTx(conn: java.sql.Connection, planetKey: String) = null
+                override suspend fun refreshSecurityCachesAfterCommit() = Unit
+            })
+            val mshDeferred = MothershipService(handle, vessels, leakyDeferredCaps, SuitEventBus { SuitCoreRuntime.ioScope })
+            val defRes = mshDeferred.enactPassedProposal(deferredProp.proposalId, actorUuid = neutral, nowOverride = afterClose)
+            assertTrue(defRes.success)
+            assertEquals(CouncilProposalStatus.PASSED, msh.findProposal(deferredProp.proposalId)!!.status)
+            assertTrue(msh.findProposal(deferredProp.proposalId)!!.executionResult.contains("DEFERRED: temporarily deferred"))
+            assertEquals(null, standing.getStanding(deferredTarget), "Savepoint must discard decree writes before recording DEFERRED outcome")
         }
     }
 

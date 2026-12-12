@@ -236,10 +236,11 @@ class SecurityStandingService(
 
         var result: MothershipAttackResult? = null
         for (attempt in 0 until 3) {
-            val outcome = db.dbQuery {
+            val currentCandidates = candidateUsers
+            val (outcome, expandedCandidates) = db.dbQuery {
                 val conn = jdbcConnection()
                 val now = nowOverride ?: conn.fetchDbNow()
-                val sortedCandidates = candidateUsers.sortedWith(Comparator { a, b -> compareUuidsUnsigned(a, b) })
+                val sortedCandidates = currentCandidates.sortedWith(Comparator { a, b -> compareUuidsUnsigned(a, b) })
                 for (u in sortedCandidates) {
                     SuitEconomyApi.ensureUserRow(conn, u)
                     SuitEconomyApi.lockUserForNoKeyUpdate(conn, u)
@@ -259,10 +260,9 @@ class SecurityStandingService(
                             law.guildLeaveLookbackHours
                         )
                         val liveIds = (liveRoster.membersAndRecentLeavers.map { it.userUuid } + attackerUuid).toSet()
-                        if (!candidateUsers.containsAll(liveIds) && attempt < 2) {
-                            candidateUsers = candidateUsers + liveIds
+                        if (!currentCandidates.containsAll(liveIds) && attempt < 2) {
                             rollback()
-                            return@dbQuery null // retry with expanded user set in strict lock order
+                            return@dbQuery null to (currentCandidates + liveIds) // retry with expanded user set in strict lock order
                         }
                         rosterMembers = liveRoster.membersAndRecentLeavers
                     }
@@ -322,7 +322,7 @@ class SecurityStandingService(
 
                 val affectedUsers = if (collectiveTriggered) {
                     (rosterMembers.map { it.userUuid } + attackerUuid).distinct()
-                        .filter { it in candidateUsers }
+                        .filter { it in currentCandidates }
                         .sortedWith(Comparator { a, b -> compareUuidsUnsigned(a, b) })
                 } else {
                     listOf(attackerUuid)
@@ -395,11 +395,14 @@ class SecurityStandingService(
                     attackerStandingAfterMilli = attackerAfter,
                     collectiveLiabilityTriggered = collectiveTriggered,
                     affectedGuildMembers = affectedUsers
-                )
+                ) to null
             }
             if (outcome != null) {
                 result = outcome
                 break
+            }
+            if (expandedCandidates != null) {
+                candidateUsers = expandedCandidates
             }
         }
 

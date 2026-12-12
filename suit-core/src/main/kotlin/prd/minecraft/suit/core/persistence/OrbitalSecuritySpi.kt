@@ -226,7 +226,16 @@ interface CouncilDecreeExecutionPort {
     fun validateProposalPayload(proposalType: String, payloadJson: String): Pair<Boolean, String>
 
     /**
+     * Returns any user UUIDs embedded inside [payloadJson] that `:suit-mothership` must lock in the
+     * global lock DAG step 1 (`users FOR NO KEY UPDATE`) before locking the proposal row (`INV-CNC-002`).
+     * Keeps payload schema ownership encapsulated inside `:suit-planets`.
+     */
+    fun extractLockUserUuids(proposalType: String, payloadJson: String): Set<UUID> = emptySet()
+
+    /**
      * Executes an AUTO_ENACT planetary decree (`SET_PLANET_SECURITY`, `AMNESTY_DEAL`) inside the caller's transaction.
+     * On `success = false, deferred = false`, the caller rolls back the entire transaction; on `deferred = true`,
+     * the caller rolls back to a JDBC Savepoint taken right before this call before recording the deferred reason.
      */
     fun executePassedDecreeInTx(
         conn: Connection,
@@ -358,6 +367,8 @@ interface CataclysmOpsPort {
     suspend fun getActiveCampaignSummary(): CataclysmCampaignSummary?
 
     suspend fun declareCataclysmPrep(actorUuid: UUID, reason: String): Pair<Boolean, String>
+
+    suspend fun selectCataclysmAttackRoute(actorUuid: UUID, routeKey: String, reason: String): Pair<Boolean, String>
 
     suspend fun activateCataclysm(actorUuid: UUID, reason: String): Pair<Boolean, String>
 
