@@ -261,10 +261,10 @@ class ModularJarArchitectureIntegrationTest {
             assertTrue(partLoad.snapshot.allActive().isNotEmpty())
         }
 
-        // Phase C: Drop in the remaining 9 modules on the SAME existing schema -> all 14 history tables exist!
-        val all14Specs = full15MigrationSpecs()
-        DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all14Specs).use { _ ->
-            for (spec in all14Specs) {
+        // Phase C: Drop in the remaining 10 modules on the SAME existing schema -> all 15 history tables exist!
+        val all15Specs = full15MigrationSpecs()
+        DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all15Specs).use { _ ->
+            for (spec in all15Specs) {
                 assertTrue(
                     tableExists(cfg, schema, spec.historyTable),
                     "Incremental addition must create ${spec.historyTable}"
