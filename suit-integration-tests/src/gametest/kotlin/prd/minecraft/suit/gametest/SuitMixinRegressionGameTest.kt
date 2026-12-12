@@ -54,7 +54,7 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * Runs without a client or external server via `./gradlew :suit-integration-tests:runGameTest`:
  * - Audits all 29 Mixins (`suit-core` 1 + `suit-zone` 20 + `suit-combat` 2 + `suit-storage` 1 + `suit-exosuit` 5) via [MixinEnvironment.audit]
- *   and verifies all 14 standalone Fabric JAR modules are loaded in topological order.
+ *   and verifies all 15 standalone Fabric JAR modules are loaded in topological order.
  * - Exercises live 20 TPS server tick + world Mixin behavior across pistons, explosions, fluids,
  *   hoppers, minecart hoppers, droppers, fire, lava, dispensers, falling blocks, UseBlock OFF_HAND,
  *   CoreCombatTagMixin, CombatBallisticIframeMixin, and exosuit carrier items.
@@ -125,11 +125,11 @@ class SuitMixinRegressionGameTest {
     }
 
     @GameTest(maxTicks = 20)
-    fun auditAll29MixinsAnd14Modules(helper: GameTestHelper) {
-        // 1. Force Sponge Mixin to transform & verify EVERY Mixin across all 14 mods (defaultRequire = 1)
+    fun auditAll29MixinsAnd15Modules(helper: GameTestHelper) {
+        // 1. Force Sponge Mixin to transform & verify EVERY Mixin across all 15 mods (defaultRequire = 1)
         MixinEnvironment.getCurrentEnvironment().audit()
 
-        // 2. Verify all 14 standalone Fabric modules are loaded and registered in topological order (AUD-45)
+        // 2. Verify all 15 standalone Fabric modules are loaded and registered in topological order (AUD-45)
         val expectedMods = listOf(
             "suit-core",
             "suit-social",
@@ -144,7 +144,8 @@ class SuitMixinRegressionGameTest {
             "suit-ops",
             "suit-discord",
             "suit-exosuit",
-            "suit-guild-ships"
+            "suit-guild-ships",
+            "suit-planets"
         )
         val loader = FabricLoader.getInstance()
         for (modId in expectedMods) {
