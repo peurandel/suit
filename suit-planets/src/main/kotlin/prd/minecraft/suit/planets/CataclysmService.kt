@@ -181,13 +181,12 @@ class CataclysmService(
      * When satisfied, transitions `PEACETIME -> ELIGIBLE` and notifies operators (`CataclysmEligibilityReachedEvent`).
      */
     suspend fun evaluateAndAdvanceEligibility(): PlanetsActionResult<CataclysmCampaignRecord> {
-        var reachedEvent: CataclysmEligibilityReachedEvent? = null
-        val res = db.dbQuery {
+        val (res, reachedEvent) = db.dbQuery {
             val conn = jdbcConnection()
             val camp = lockOpenCampaignForUpdate(conn)
-                ?: return@dbQuery PlanetsActionResult.fail("진행 중인 대격변 캠페인이 없습니다.")
+                ?: return@dbQuery PlanetsActionResult.fail<CataclysmCampaignRecord>("진행 중인 대격변 캠페인이 없습니다.") to null
             if (camp.status != CataclysmStatus.PEACETIME) {
-                return@dbQuery PlanetsActionResult.ok(camp, "이미 ${camp.status} 상태입니다.")
+                return@dbQuery PlanetsActionResult.ok(camp, "이미 ${camp.status} 상태입니다.") to null
             }
 
             val requiredNodes = parseRequiredResearchNodes(camp.unlockCriteriaJson)
@@ -198,7 +197,7 @@ class CataclysmService(
                     if (missingNodes.isNotEmpty()) append("미해금 연구: ${missingNodes.joinToString(",")}; ")
                     if (!escrowMet) append("공작 자금 부족: ${camp.rebelEscrowCoins}/${camp.requiredRebelEscrowCoins}")
                 }
-                return@dbQuery PlanetsActionResult.ok(camp, "조건 미충족 — $detail")
+                return@dbQuery PlanetsActionResult.ok(camp, "조건 미충족 — $detail") to null
             }
 
             val updated = conn.prepareStatement(
@@ -216,13 +215,13 @@ class CataclysmService(
                 }
             }
             val summary = "연구(${requiredNodes.size}개) 및 공작 에스크로(${updated.rebelEscrowCoins}) 충족 — 운영자 /ops cataclysm declare 대기"
-            reachedEvent = CataclysmEligibilityReachedEvent(
+            val ev = CataclysmEligibilityReachedEvent(
                 campaignId = updated.campaignId,
                 seasonKey = updated.seasonKey,
                 satisfiedCriteriaSummary = summary,
                 occurredAt = updated.eligibleAt ?: Instant.now()
             )
-            PlanetsActionResult.ok(updated, summary)
+            PlanetsActionResult.ok(updated, summary) to ev
         }
         reachedEvent?.let {
             snapshotCache.refreshBestEffort(db)

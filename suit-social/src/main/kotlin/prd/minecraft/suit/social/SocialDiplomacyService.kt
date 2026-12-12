@@ -510,8 +510,7 @@ internal class SocialDiplomacyService(
         actorUuid: UUID,
         contractId: UUID
     ): SocialActionResult<Unit> {
-        var wasAccepted = false
-        val result: SocialActionResult<Unit> = db.dbQuery {
+        val (result, wasAccepted) = db.dbQuery<Pair<SocialActionResult<Unit>, Boolean>> {
             val jdbc = jdbcConnection()
             // Step 1: non-locking lookup of employer_guild_id
             val employerGuildId = jdbc.prepareStatement(
@@ -521,11 +520,11 @@ internal class SocialDiplomacyService(
                 stmt.executeQuery().use { rs ->
                     if (rs.next()) rs.getObject("employer_guild_id", UUID::class.java) else null
                 }
-            } ?: return@dbQuery SocialActionResult.fail("활성 용병 계약을 찾을 수 없습니다.")
+            } ?: return@dbQuery SocialActionResult.fail<Unit>("활성 용병 계약을 찾을 수 없습니다.") to false
 
             // Step 2: lock parent guild BEFORE child contract (matches disbandGuild lock order)
             val leaderUuid = SocialSqlSupport.lockGuildLeader(jdbc, employerGuildId)
-                ?: return@dbQuery SocialActionResult.fail("고용 길드가 존재하지 않습니다.")
+                ?: return@dbQuery SocialActionResult.fail<Unit>("고용 길드가 존재하지 않습니다.") to false
 
             // Step 3: lock child contract row and verify active & unexpired
             val contractInfo = jdbc.prepareStatement(
@@ -545,14 +544,14 @@ internal class SocialDiplomacyService(
                         null
                     }
                 }
-            } ?: return@dbQuery SocialActionResult.fail("활성 용병 계약을 찾을 수 없습니다.")
+            } ?: return@dbQuery SocialActionResult.fail<Unit>("활성 용병 계약을 찾을 수 없습니다.") to false
 
             val (mercenaryUuid, status) = contractInfo
             val allowed = actorUuid == mercenaryUuid ||
                 SocialSqlSupport.hasPermissionInGuild(jdbc, actorUuid, employerGuildId, leaderUuid, GuildPermission.DIPLOMACY) ||
                 SocialSqlSupport.hasPermissionInGuild(jdbc, actorUuid, employerGuildId, leaderUuid, GuildPermission.RECRUIT)
             if (!allowed) {
-                return@dbQuery SocialActionResult.fail("용병 계약 해지 권한이 없습니다.")
+                return@dbQuery SocialActionResult.fail<Unit>("용병 계약 해지 권한이 없습니다.") to false
             }
 
             jdbc.prepareStatement(
@@ -561,8 +560,7 @@ internal class SocialDiplomacyService(
                 stmt.setObject(1, contractId)
                 stmt.executeUpdate()
             }
-            wasAccepted = (status == MercenaryContractStatus.ACCEPTED)
-            SocialActionResult.ok("용병 계약을 해지했습니다.")
+            SocialActionResult.ok<Unit>("용병 계약을 해지했습니다.") to (status == MercenaryContractStatus.ACCEPTED)
         }
         if (result.success && wasAccepted) {
             snapshotCache.refreshBestEffort(db)
