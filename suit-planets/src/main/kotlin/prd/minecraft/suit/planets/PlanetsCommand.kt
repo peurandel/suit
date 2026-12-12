@@ -18,6 +18,7 @@ import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.command.HelpTopic
 import prd.minecraft.suit.core.command.MenuEntry
+import prd.minecraft.suit.core.command.SuitCommandAuthz
 import prd.minecraft.suit.core.command.SuitCommandRegistry
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.thread.ServerSessionGuard
@@ -97,6 +98,8 @@ object PlanetsCommand {
                 )
                 .then(
                     Commands.literal("route")
+                        // Global campaign route is an operator decision, never a free-for-all player write (INV-IDN-001).
+                        .requires { SuitCommandAuthz.isAdmin(it) }
                         .then(
                             Commands.argument("routeKey", StringArgumentType.word())
                                 .executes { ctx -> selectRouteCmd(ctx.source, StringArgumentType.getString(ctx, "routeKey")) }
@@ -131,6 +134,16 @@ object PlanetsCommand {
                 )
             )
         )
+    }
+
+    /**
+     * `planets.orbital_security_enabled=false` (CBT/Season 1) keeps every state-mutating planets command closed;
+     * read-only status/laws/list commands stay available.
+     */
+    private fun requireOrbitalSecurityEnabled(source: CommandSourceStack): Boolean {
+        if (SecurityLawConfig.from(DynamicParameterRegistry.snapshot()).orbitalSecurityEnabled) return true
+        source.sendFailure(Component.literal("[행성 보안] 궤도 보안 체계가 비활성(CBT/시즌1) 상태라 사용할 수 없는 명령입니다."))
+        return false
     }
 
     private fun listPlanetsCmd(source: CommandSourceStack): Int {
@@ -192,6 +205,7 @@ object PlanetsCommand {
     }
 
     private fun setSafetyPinCmd(source: CommandSourceStack, enabled: Boolean): Int {
+        if (!requireOrbitalSecurityEnabled(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -211,6 +225,7 @@ object PlanetsCommand {
     }
 
     private fun payFineCmd(source: CommandSourceStack, recoverMilli: Int): Int {
+        if (!requireOrbitalSecurityEnabled(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -230,6 +245,7 @@ object PlanetsCommand {
     }
 
     private fun enlistCmd(source: CommandSourceStack): Int {
+        if (!requireOrbitalSecurityEnabled(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -249,6 +265,7 @@ object PlanetsCommand {
     }
 
     private fun desertCmd(source: CommandSourceStack): Int {
+        if (!requireOrbitalSecurityEnabled(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -273,6 +290,7 @@ object PlanetsCommand {
     }
 
     private fun openDiplomacyCmd(source: CommandSourceStack, fallback: Boolean): Int {
+        if (!requireOrbitalSecurityEnabled(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -297,6 +315,7 @@ object PlanetsCommand {
     }
 
     private fun payAmnestyCmd(source: CommandSourceStack, rawId: String): Int {
+        if (!requireOrbitalSecurityEnabled(source)) return 0
         val player = source.player ?: return 0
         val dealId = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
             source.sendFailure(Component.literal("[의회 외교] 올바른 계약 UUID가 아닙니다."))
@@ -320,6 +339,7 @@ object PlanetsCommand {
     }
 
     private fun completeAmnestyCmd(source: CommandSourceStack, rawId: String): Int {
+        if (!requireOrbitalSecurityEnabled(source)) return 0
         val player = source.player ?: return 0
         val dealId = runCatching { UUID.fromString(rawId) }.getOrNull() ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
@@ -366,6 +386,7 @@ object PlanetsCommand {
     }
 
     private fun contributeCataclysmCmd(source: CommandSourceStack, coins: Long): Int {
+        if (!requireOrbitalSecurityEnabled(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -385,12 +406,14 @@ object PlanetsCommand {
     }
 
     private fun selectRouteCmd(source: CommandSourceStack, routeKey: String): Int {
+        if (!requireOrbitalSecurityEnabled(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
         SuitCoreRuntime.ioScope.launch {
             try {
                 val res = CataclysmService(handle, PlanetsRuntime.snapshotCache).selectAttackRoute(routeKey)
+                if (res.success) logger.info("Cataclysm attack route set to '{}' by operator {}", routeKey, player.uuid)
                 sendPlayerMsg(server, player, "[대격변] ${res.message}", if (res.success) ChatFormatting.GOLD else ChatFormatting.RED)
             } catch (ce: CancellationException) {
                 throw ce

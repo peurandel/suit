@@ -27,12 +27,13 @@
   },
   "suggests": {
     "suit-economy": "*",
+    "suit-exosuit": "*",
     "suit-mothership": "*",
     "suit-news-quest": "*",
+    "suit-planets": "*",
+    "suit-research": "*",
     "suit-storage": "*",
     "suit-vessel-core": "*",
-    "suit-zone": "*",
-    "suit-research": "*",
-    "suit-exosuit": "*"
+    "suit-zone": "*"
   }
 }
