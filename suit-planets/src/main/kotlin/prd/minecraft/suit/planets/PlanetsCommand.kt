@@ -136,12 +136,16 @@ object PlanetsCommand {
         )
     }
 
+    internal fun isOrbitalSecurityMutationAllowed(
+        config: SecurityLawConfig = SecurityLawConfig.from(DynamicParameterRegistry.snapshot())
+    ): Boolean = config.orbitalSecurityEnabled
+
     /**
      * `planets.orbital_security_enabled=false` (CBT/Season 1) keeps every state-mutating planets command closed;
      * read-only status/laws/list commands stay available.
      */
     private fun requireOrbitalSecurityEnabled(source: CommandSourceStack): Boolean {
-        if (SecurityLawConfig.from(DynamicParameterRegistry.snapshot()).orbitalSecurityEnabled) return true
+        if (isOrbitalSecurityMutationAllowed()) return true
         source.sendFailure(Component.literal("[행성 보안] 궤도 보안 체계가 비활성(CBT/시즌1) 상태라 사용할 수 없는 명령입니다."))
         return false
     }
@@ -341,7 +345,10 @@ object PlanetsCommand {
     private fun completeAmnestyCmd(source: CommandSourceStack, rawId: String): Int {
         if (!requireOrbitalSecurityEnabled(source)) return 0
         val player = source.player ?: return 0
-        val dealId = runCatching { UUID.fromString(rawId) }.getOrNull() ?: return 0
+        val dealId = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
+            source.sendFailure(Component.literal("[의회 외교] 올바른 계약 UUID가 아닙니다."))
+            return 0
+        }
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
         val uuid = player.uuid
@@ -371,11 +378,7 @@ object PlanetsCommand {
                 } else {
                     "[대격변] 시즌=${summary.seasonKey} | 상태=${summary.status} | 루트=${summary.selectedRouteKey ?: "미설정"} | 공작자금=${summary.rebelEscrowCoins} | 파괴된 보급거점=${summary.destroyedNodes}/${summary.totalNodes}"
                 }
-                if (player != null) {
-                    sendPlayerMsg(server, player, msg, ChatFormatting.LIGHT_PURPLE)
-                } else {
-                    server.execute { source.sendSuccess({ Component.literal(msg).withStyle(ChatFormatting.LIGHT_PURPLE) }, false) }
-                }
+                sendAsyncFeedback(server, source, player, msg, ChatFormatting.LIGHT_PURPLE)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
@@ -407,22 +410,47 @@ object PlanetsCommand {
 
     private fun selectRouteCmd(source: CommandSourceStack, routeKey: String): Int {
         if (!requireOrbitalSecurityEnabled(source)) return 0
-        val player = source.player ?: return 0
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: run {
+            source.sendFailure(Component.literal("[대격변] 관리자 권한으로만 공격 루트를 설정할 수 있습니다."))
+            return 0
+        }
         val handle = DatabaseManager.handleOrNull() ?: return 0
+        val player = source.player
         val server = source.server
         SuitCoreRuntime.ioScope.launch {
             try {
                 val res = CataclysmService(handle, PlanetsRuntime.snapshotCache).selectAttackRoute(routeKey)
-                if (res.success) logger.info("Cataclysm attack route set to '{}' by operator {}", routeKey, player.uuid)
-                sendPlayerMsg(server, player, "[대격변] ${res.message}", if (res.success) ChatFormatting.GOLD else ChatFormatting.RED)
+                if (res.success) logger.info("Cataclysm attack route set to '{}' by operator {}", routeKey, actorUuid)
+                val suffix = if (res.success) " (감사 사유 포함 2단계 확인은 /ops cataclysm route 사용 권장)" else ""
+                sendAsyncFeedback(
+                    server,
+                    source,
+                    player,
+                    "[대격변] ${res.message}$suffix",
+                    if (res.success) ChatFormatting.GOLD else ChatFormatting.RED
+                )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
                 logger.error("Failed to select cataclysm route", ex)
-                sendPlayerMsg(server, player, "[대격변] 루트 설정 중 오류가 발생했습니다.", ChatFormatting.RED)
+                sendAsyncFeedback(server, source, player, "[대격변] 루트 설정 중 오류가 발생했습니다.", ChatFormatting.RED)
             }
         }
         return 1
+    }
+
+    private fun sendAsyncFeedback(
+        server: MinecraftServer,
+        source: CommandSourceStack,
+        player: ServerPlayer?,
+        msg: String,
+        color: ChatFormatting
+    ) {
+        if (player != null) {
+            sendPlayerMsg(server, player, msg, color)
+        } else {
+            server.execute { source.sendSuccess({ Component.literal(msg).withStyle(color) }, false) }
+        }
     }
 
     private fun sendPlayerMsg(server: MinecraftServer, player: ServerPlayer, msg: String, color: ChatFormatting) {

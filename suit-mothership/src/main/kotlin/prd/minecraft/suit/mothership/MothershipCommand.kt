@@ -311,6 +311,11 @@ object MothershipCommand {
         return 1
     }
 
+    internal fun requiresOrbitalSecurityEnabled(type: CouncilProposalType): Boolean =
+        type == CouncilProposalType.SET_PLANET_SECURITY ||
+            type == CouncilProposalType.AMNESTY_DEAL ||
+            type == CouncilProposalType.AMEND_SECURITY_LAW
+
     private fun proposeCmd(
         source: CommandSourceStack,
         type: CouncilProposalType,
@@ -320,6 +325,13 @@ object MothershipCommand {
     ): Int {
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: run {
             source.sendFailure(Component.literal("[Hub 의회] 인증된 발의자만 안건을 등록할 수 있습니다."))
+            return 0
+        }
+        if (requiresOrbitalSecurityEnabled(type) &&
+            !SuitCommandAuthz.isAdmin(source) &&
+            !prd.minecraft.suit.config.DynamicParameterRegistry.snapshot().booleanOr("planets.orbital_security_enabled", false)
+        ) {
+            source.sendFailure(Component.literal("[Hub 의회] 궤도 보안 체계가 비활성(CBT/시즌1) 상태에서는 보안/사면/법률 안건을 발의할 수 없습니다."))
             return 0
         }
         val handle = DatabaseManager.handleOrNull() ?: return 0

@@ -361,6 +361,27 @@ object OpsCommand {
                         )
                 )
                 .then(
+                    Commands.literal("route")
+                        .then(
+                            Commands.argument("routeKey", StringArgumentType.word())
+                                .then(
+                                    Commands.argument("reason", StringArgumentType.greedyString())
+                                        .executes { ctx ->
+                                            val routeKey = StringArgumentType.getString(ctx, "routeKey")
+                                            val reason = StringArgumentType.getString(ctx, "reason")
+                                            OpsConfirmRegistry.promptConfirmation(
+                                                source = ctx.source,
+                                                summary = "대격변 공격 루트 설정: $routeKey",
+                                                reason = reason,
+                                                authorize = ::hasAdminOpsPermission
+                                            ) { liveSrc ->
+                                                cataclysmTransitionCmd(liveSrc, "route", routeKey, reason.trim())
+                                            }
+                                        }
+                                )
+                        )
+                )
+                .then(
                     Commands.literal("activate")
                         .then(
                             Commands.argument("reason", StringArgumentType.greedyString())
@@ -881,6 +902,7 @@ object OpsCommand {
             try {
                 val (ok, msg) = when (action) {
                     "declare" -> opsPort.declareCataclysmPrep(actorUuid, reason)
+                    "route" -> opsPort.selectCataclysmAttackRoute(actorUuid, outcome ?: "", reason)
                     "activate" -> opsPort.activateCataclysm(actorUuid, reason)
                     "conclude" -> opsPort.concludeCataclysm(actorUuid, outcome ?: "DEFENDED", reason)
                     "abort" -> opsPort.abortCataclysm(actorUuid, reason)

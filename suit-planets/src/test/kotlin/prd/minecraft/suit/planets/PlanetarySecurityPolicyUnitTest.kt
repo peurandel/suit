@@ -177,4 +177,28 @@ class PlanetarySecurityPolicyUnitTest {
         val t2 = runtime.advanceSessions(now)
         assertTrue(t2.any { it.targetUuid == u1 && it.stage == InterceptionStage.STAGE2_ORBITAL_WEAPON })
     }
+
+    @Test
+    fun `INV-SEC-003 and INV-CNC-002 PlanetsCommand gate defaults closed and decree adapter extracts AMNESTY_DEAL lock targets`() {
+        assertFalse(PlanetsCommand.isOrbitalSecurityMutationAllowed(SecurityLawConfig(orbitalSecurityEnabled = false)))
+        assertTrue(PlanetsCommand.isOrbitalSecurityMutationAllowed(SecurityLawConfig(orbitalSecurityEnabled = true)))
+
+        val adapter = PlanetsCouncilDecreeAdapter(dbProvider = { null })
+        val target = UUID.randomUUID()
+        assertEquals(
+            setOf(target),
+            adapter.extractLockUserUuids(
+                "AMNESTY_DEAL",
+                """{"targetUserUuid":"$target","indemnityCoins":500,"probationHours":12}"""
+            )
+        )
+        assertEquals(
+            emptySet<UUID>(),
+            adapter.extractLockUserUuids("SET_PLANET_SECURITY", """{"planetKey":"alpha","baseSecurityMilli":800}""")
+        )
+        assertEquals(
+            emptySet<UUID>(),
+            adapter.extractLockUserUuids("AMNESTY_DEAL", """{"targetUserUuid":"not-a-uuid"}""")
+        )
+    }
 }
