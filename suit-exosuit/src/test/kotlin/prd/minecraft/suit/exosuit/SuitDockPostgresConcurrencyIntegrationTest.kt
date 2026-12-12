@@ -87,7 +87,7 @@ class SuitDockPostgresConcurrencyIntegrationTest {
 
         // Credit owner and purchase a suit to obtain a real ACTIVE suits row
         db!!.dbQuery {
-            val conn = connection.connection as java.sql.Connection
+            val conn = connection
             conn.prepareStatement("UPDATE users SET balance = 100000 WHERE uuid = ?").use { st ->
                 st.setObject(1, owner)
                 st.executeUpdate()

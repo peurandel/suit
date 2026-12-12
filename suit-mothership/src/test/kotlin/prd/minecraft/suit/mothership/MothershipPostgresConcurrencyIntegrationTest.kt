@@ -113,7 +113,7 @@ class MothershipPostgresConcurrencyIntegrationTest {
         val buyer = UUID.randomUUID()
         users.upsertOnJoin(buyer, "ShipyardBuyer")
         db!!.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = connection
             SuitEconomyApi.creditLocked(conn, buyer, 300_000L)
         }
 
@@ -176,7 +176,7 @@ class MothershipPostgresConcurrencyIntegrationTest {
         users.upsertOnJoin(buyerA, "BuyerA")
         users.upsertOnJoin(buyerB, "BuyerB")
         db!!.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = connection
             SuitEconomyApi.creditLocked(conn, buyerA, 200_000L)
             SuitEconomyApi.creditLocked(conn, buyerB, 200_000L)
         }
@@ -242,7 +242,7 @@ class MothershipPostgresConcurrencyIntegrationTest {
         val guildId = UUID.randomUUID()
         users.upsertOnJoin(buyer, "GuildShipBuyer")
         db!!.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = connection
             SuitEconomyApi.creditLocked(conn, buyer, 500_000L)
         }
 

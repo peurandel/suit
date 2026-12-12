@@ -28,7 +28,7 @@ class UserRepository(private val db: DatabaseHandle) {
             RETURNING uuid, username, balance, first_joined_at, last_seen_at, (xmax = 0) AS is_first_join
         """.trimIndent()
 
-        val jdbcConnection = connection.connection as java.sql.Connection
+        val jdbcConnection = connection
         jdbcConnection.prepareStatement(sql).use { stmt ->
             stmt.setObject(1, playerUuid)
             stmt.setString(2, username.take(32))

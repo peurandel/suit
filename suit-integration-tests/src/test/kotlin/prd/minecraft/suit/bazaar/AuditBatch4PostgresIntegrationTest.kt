@@ -118,7 +118,7 @@ class AuditBatch4PostgresIntegrationTest {
 
         // Create 60 DELIVERED settlements FIRST, then 3 older AVAILABLE settlements (backdated created_at)
         db.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = connection
             conn.prepareStatement(
                 """
                 INSERT INTO bazaar_settlements (

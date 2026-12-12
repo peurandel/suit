@@ -55,7 +55,7 @@ class SocialPostgresConcurrencyIntegrationTest {
             runBlocking {
                 runCatching {
                     handle.dbQuery {
-                        exec("DROP SCHEMA IF EXISTS $schema CASCADE")
+                        connection.createStatement().use { it.execute("DROP SCHEMA IF EXISTS $schema CASCADE") }
                     }
                 }
             }
@@ -457,7 +457,7 @@ class SocialPostgresConcurrencyIntegrationTest {
         val offer = service.offerMercenaryContract(leader, guild.guildId, pendingMerc, Duration.ofMinutes(30)).data!!
 
         handle.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.createStatement().use { stmt ->
                 stmt.execute(rollbackV82)
                 stmt.execute(rollbackV71)
@@ -478,7 +478,7 @@ class SocialPostgresConcurrencyIntegrationTest {
 
         // Full V8_2 -> V7_1 -> V7 rollback and forward re-apply
         handle.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.createStatement().use { stmt ->
                 stmt.execute(rollbackV82)
                 stmt.execute(rollbackV71)

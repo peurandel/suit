@@ -85,7 +85,7 @@ class QuestContractPostgresConcurrencyIntegrationTest {
         val issuer = UUID.randomUUID()
         users.upsertOnJoin(issuer, "QuestIssuer")
         db!!.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = connection
             SuitEconomyApi.creditLocked(conn, issuer, 50_000L)
         }
 
@@ -153,7 +153,7 @@ class QuestContractPostgresConcurrencyIntegrationTest {
         users.upsertOnJoin(claimerB, "RaceClaimerB")
 
         db!!.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = connection
             SuitEconomyApi.creditLocked(conn, issuer, 40_000L)
         }
 
@@ -232,7 +232,7 @@ class QuestContractPostgresConcurrencyIntegrationTest {
         users.upsertOnJoin(issuerA, "PublishIssuerA")
         users.upsertOnJoin(issuerB, "PublishIssuerB")
         db!!.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = connection
             SuitEconomyApi.creditLocked(conn, issuerA, 25_000L)
             SuitEconomyApi.creditLocked(conn, issuerB, 25_000L)
         }
@@ -297,7 +297,7 @@ class QuestContractPostgresConcurrencyIntegrationTest {
         val issuer = UUID.randomUUID()
         users.upsertOnJoin(issuer, "CapAndReplayIssuer")
         db!!.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = connection
             SuitEconomyApi.creditLocked(conn, issuer, 1_000_000L)
         }
 
@@ -341,7 +341,7 @@ class QuestContractPostgresConcurrencyIntegrationTest {
         // Insert an already-expired OPEN row directly to verify listOpenContracts filters expires_at > NOW()
         val expiredContractId = UUID.randomUUID()
         db!!.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = connection
             conn.prepareStatement(
                 """
                 INSERT INTO quest_contracts (
@@ -398,7 +398,7 @@ class QuestContractPostgresConcurrencyIntegrationTest {
         val issuer = UUID.randomUUID()
         users.upsertOnJoin(issuer, "ShareIssuer")
         db!!.dbQuery {
-            val conn = connection.connection as Connection
+            val conn = connection
             SuitEconomyApi.creditLocked(conn, issuer, 100_000L)
         }
         val contract = service.publishEscrowedContract(
@@ -507,7 +507,7 @@ class QuestContractPostgresConcurrencyIntegrationTest {
             )
             // Backdate expires_at on rankedId to verify BK-010 rejects asExpiration = true on FACTORY_AI
             db!!.dbQuery {
-                val conn = connection.connection as Connection
+                val conn = connection
                 conn.prepareStatement("UPDATE quest_contracts SET expires_at = NOW() - INTERVAL '1 minute' WHERE contract_id = ?").use { st ->
                     st.setObject(1, rankedId)
                     st.executeUpdate()
@@ -524,7 +524,7 @@ class QuestContractPostgresConcurrencyIntegrationTest {
 
             // Defense-in-depth: even if a claim row existed, recordProgressAndSettle must refuse campaign rows
             db!!.dbQuery {
-                val conn = connection.connection as Connection
+                val conn = connection
                 conn.prepareStatement(
                     """
                     INSERT INTO quest_claims (claim_id, contract_id, claimer_uuid, progress_amount, status, payout_coins, claimed_at, paid_at)
@@ -563,7 +563,7 @@ class QuestContractPostgresConcurrencyIntegrationTest {
             users.upsertOnJoin(issuer, "CancelStormIssuer")
             users.upsertOnJoin(expirer, "CancelStormExpirer")
             db!!.dbQuery {
-                val conn = connection.connection as Connection
+                val conn = connection
                 SuitEconomyApi.creditLocked(conn, issuer, 2_000L)
             }
             val now = Instant.now()

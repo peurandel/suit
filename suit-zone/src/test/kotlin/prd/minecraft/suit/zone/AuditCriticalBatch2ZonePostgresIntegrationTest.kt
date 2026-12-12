@@ -294,7 +294,7 @@ class AuditCriticalBatch2ZonePostgresIntegrationTest {
         // Persist the 5,000 HP hit, credit leaderA, and recharge +3,000 HP -> 8,000 HP with epoch+1!
         assertTrue(zoneService.persistShieldHpCheckpoint(outpost.zoneId, 5_000L, expectedEpoch = initialEpoch))
         db!!.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.prepareStatement("UPDATE users SET balance = 100000 WHERE uuid = ?").use { stmt ->
                 stmt.setObject(1, leaderA)
                 stmt.executeUpdate()
@@ -331,7 +331,7 @@ class AuditCriticalBatch2ZonePostgresIntegrationTest {
         val rollbackV83 = cl.getResourceAsStream("db/rollback/zone/V2__rollback_zone_shield_epoch_and_param_seed.sql")!!.bufferedReader().use { it.readText() }
         val forwardV83 = cl.getResourceAsStream("db/migration/zone/V2__zone_shield_epoch_and_param_seed.sql")!!.bufferedReader().use { it.readText() }
         db!!.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.createStatement().use { stmt ->
                 stmt.execute(rollbackV83)
                 stmt.execute(forwardV83)

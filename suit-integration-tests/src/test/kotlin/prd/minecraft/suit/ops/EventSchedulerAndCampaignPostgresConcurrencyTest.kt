@@ -69,7 +69,7 @@ class EventSchedulerAndCampaignPostgresConcurrencyTest {
             val p3 = UUID.randomUUID()
 
             handle.dbQuery {
-                val conn = connection.connection as java.sql.Connection
+                val conn = connection
                 for ((u, bal) in listOf(keyFig to 1_000L, council to 0L, admin to 0L, p1 to 0L, p2 to 0L, p3 to 0L)) {
                     conn.prepareStatement("INSERT INTO users (uuid, username, balance) VALUES (?, ?, ?)").use { st ->
                         st.setObject(1, u)
@@ -207,7 +207,7 @@ class EventSchedulerAndCampaignPostgresConcurrencyTest {
             )
             assertTrue(crashEv.success, crashEv.message)
             handle.dbQuery {
-                val conn = connection.connection as java.sql.Connection
+                val conn = connection
                 conn.prepareStatement("UPDATE ops_scheduled_events SET status = 'SETTLING' WHERE event_id = ?").use { st ->
                     st.setObject(1, crashEv.data!!.eventId)
                     st.executeUpdate()
@@ -308,7 +308,7 @@ class EventSchedulerAndCampaignPostgresConcurrencyTest {
             val handle = iso.handle
             val player = UUID.randomUUID()
             handle.dbQuery {
-                val conn = connection.connection as java.sql.Connection
+                val conn = connection
                 conn.prepareStatement("INSERT INTO users (uuid, username, balance) VALUES (?, 'Trader', 10000)").use { st ->
                     st.setObject(1, player)
                     st.executeUpdate()

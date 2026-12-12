@@ -983,7 +983,7 @@ class SuitArmoryService(
 
     // --- Internal JDBC helpers ---
 
-    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection = jdbcConnection()
+    private fun prd.minecraft.suit.database.SuitTransaction.jdbc(): Connection = jdbcConnection()
 
     private fun insertCoreRow(
         conn: Connection,

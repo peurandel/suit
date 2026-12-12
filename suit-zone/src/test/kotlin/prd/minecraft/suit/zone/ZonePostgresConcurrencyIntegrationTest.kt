@@ -65,7 +65,7 @@ class ZonePostgresConcurrencyIntegrationTest {
         if (handle != null && schema != null) {
             runBlocking {
                 runCatching {
-                    handle.dbQuery { exec("DROP SCHEMA IF EXISTS $schema CASCADE") }
+                    handle.dbQuery { connection.createStatement().use { it.execute("DROP SCHEMA IF EXISTS $schema CASCADE") } }
                 }
             }
             handle.close()
@@ -335,7 +335,7 @@ class ZonePostgresConcurrencyIntegrationTest {
 
         // Credit defender with 50,000 coins (enough for ONE 3,000 HP reboot at 10 coins/HP = 30,000 coins, NOT two!)
         db!!.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.prepareStatement("UPDATE users SET balance = 50000 WHERE uuid = ?").use { stmt ->
                 stmt.setObject(1, leaderA)
                 stmt.executeUpdate()
@@ -386,7 +386,7 @@ class ZonePostgresConcurrencyIntegrationTest {
 
         // Verify zero balance overdraft: 50,000 - 30,000 = 20,000 exact!
         val remainingBalance = db!!.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.prepareStatement("SELECT balance FROM users WHERE uuid = ?").use { stmt ->
                 stmt.setObject(1, leaderA)
                 stmt.executeQuery().use { rs -> rs.next(); rs.getLong("balance") }
@@ -560,7 +560,7 @@ class ZonePostgresConcurrencyIntegrationTest {
         )
         // Backdate pending_effective_at into the past so it is matured in PostgreSQL
         db!!.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.prepareStatement("UPDATE zone_shield_schedules SET pending_effective_at = NOW() - INTERVAL '1 hour' WHERE zone_id = ?").use { stmt ->
                 stmt.setObject(1, ship.zoneId)
                 stmt.executeUpdate()
@@ -614,7 +614,7 @@ class ZonePostgresConcurrencyIntegrationTest {
         val forwardV83 = readClasspathResource("db/migration/zone/V2__zone_shield_epoch_and_param_seed.sql")
 
         handle.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.createStatement().use { stmt ->
                 stmt.execute(rollbackV8)
                 stmt.execute(forwardV8)
@@ -789,7 +789,7 @@ class ZonePostgresConcurrencyIntegrationTest {
         val leader = UUID.randomUUID()
         users.upsertOnJoin(leader, "ShieldCaptain")
         db!!.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.prepareStatement("UPDATE users SET balance = 500000 WHERE uuid = ?").use {
                 it.setObject(1, leader)
                 it.executeUpdate()
@@ -908,7 +908,7 @@ class ZonePostgresConcurrencyIntegrationTest {
         val leader = UUID.randomUUID()
         users.upsertOnJoin(leader, "ShieldConserve")
         db!!.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.prepareStatement("UPDATE users SET balance = 500000 WHERE uuid = ?").use {
                 it.setObject(1, leader)
                 it.executeUpdate()
@@ -1004,7 +1004,7 @@ class ZonePostgresConcurrencyIntegrationTest {
         users.upsertOnJoin(landlord, "DuelLandlord")
         users.upsertOnJoin(tenant, "DuelTenant")
         db!!.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.prepareStatement("UPDATE users SET balance = 500000 WHERE uuid = ?").use {
                 it.setObject(1, landlord)
                 it.executeUpdate()

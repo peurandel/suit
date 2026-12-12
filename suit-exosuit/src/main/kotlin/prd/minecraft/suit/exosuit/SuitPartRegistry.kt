@@ -231,7 +231,7 @@ object SuitPartRegistry {
     fun exportPartJson(partId: String): String? =
         currentSnapshot.get().find(partId)?.toFullJson()
 
-    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection = jdbcConnection()
+    private fun prd.minecraft.suit.database.SuitTransaction.jdbc(): Connection = jdbcConnection()
 
     private fun loadAllRowsFaultIsolated(conn: Connection): Pair<List<SuitPartDefinition>, Int> {
         val loaded = mutableListOf<SuitPartDefinition>()

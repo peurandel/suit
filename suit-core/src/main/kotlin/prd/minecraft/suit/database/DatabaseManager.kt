@@ -6,9 +6,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.flywaydb.core.Flyway
 import org.flywaydb.core.api.configuration.FluentConfiguration
-import org.jetbrains.exposed.v1.jdbc.Database
-import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
-import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.module.ModuleMigrationSpec
@@ -16,6 +13,7 @@ import prd.minecraft.suit.core.module.SuitModuleRegistry
 import prd.minecraft.suit.thread.ServerSessionGuard
 import java.io.Closeable
 import java.sql.Connection
+import java.sql.SQLException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import javax.sql.DataSource
@@ -175,11 +173,18 @@ object LegacyFlywayMigrationBridge {
 }
 
 /**
- * Owns a PostgreSQL HikariCP pool, per-module Flyway migration lifecycle (`ADR-017`), and Exposed Database handle.
+ * Receiver of [DatabaseHandle.dbQuery]: one pooled JDBC connection inside a single READ COMMITTED transaction.
+ * [rollback] discards everything written so far; the scope still commits (nothing) on normal return.
+ */
+class SuitTransaction internal constructor(val connection: Connection) {
+    fun rollback() = connection.rollback()
+}
+
+/**
+ * Owns a PostgreSQL HikariCP pool, per-module Flyway migration lifecycle (`ADR-017`), and plain JDBC transactions (`ADR-007`).
  */
 class DatabaseHandle private constructor(
     private val dataSource: HikariDataSource,
-    val database: Database,
     val schema: String?
 ) : Closeable {
     private val open = AtomicBoolean(true)
@@ -189,19 +194,48 @@ class DatabaseHandle private constructor(
 
     /**
      * Executes a database transaction on Dispatchers.IO (INV-THR-001).
+     * Commits on normal return, rolls back on any exception, and re-runs [block] on [SQLException]
+     * up to [MAX_TX_ATTEMPTS] times (same contract the former Exposed `transaction {}` default provided).
      */
-    suspend fun <T> dbQuery(block: JdbcTransaction.() -> T): T {
+    suspend fun <T> dbQuery(block: SuitTransaction.() -> T): T {
         ServerSessionGuard.checkNotOnBoundServerThread("DatabaseHandle.dbQuery")
         return withContext(Dispatchers.IO) {
             check(isOpen) { "DatabaseHandle is closed" }
-            transaction(database) {
-                block()
+            runTransaction(block)
+        }
+    }
+
+    private fun <T> runTransaction(block: SuitTransaction.() -> T): T {
+        var attempt = 1
+        while (true) {
+            dataSource.connection.use { conn ->
+                try {
+                    val result = SuitTransaction(conn).block()
+                    conn.commit()
+                    return result
+                } catch (ex: SQLException) {
+                    rollbackQuietly(conn, ex)
+                    if (attempt >= MAX_TX_ATTEMPTS) throw ex
+                    logger.debug("Retrying transaction after SQLException (attempt {}/{}): {}", attempt, MAX_TX_ATTEMPTS, ex.message)
+                } catch (ex: Throwable) {
+                    rollbackQuietly(conn, ex)
+                    throw ex
+                }
             }
+            attempt++
+        }
+    }
+
+    private fun rollbackQuietly(conn: Connection, cause: Throwable) {
+        try {
+            if (!conn.isClosed) conn.rollback()
+        } catch (rollbackEx: SQLException) {
+            cause.addSuppressed(rollbackEx)
         }
     }
 
     /**
-     * Executes a single read-only JDBC query on Dispatchers.IO without Exposed BEGIN/COMMIT round-trips (`OPT-04`, `INV-THR-001`).
+     * Executes a single read-only JDBC query on Dispatchers.IO without dbQuery BEGIN/COMMIT round-trips (`OPT-04`, `INV-THR-001`).
      */
     suspend fun <T> readOnlyJdbc(block: (Connection) -> T): T {
         ServerSessionGuard.checkNotOnBoundServerThread("DatabaseHandle.readOnlyJdbc")
@@ -245,6 +279,7 @@ class DatabaseHandle private constructor(
 
     companion object {
         private val logger = LoggerFactory.getLogger(DatabaseHandle::class.java)
+        private const val MAX_TX_ATTEMPTS = 3
 
         fun connect(
             config: DatabaseConfig,
@@ -258,6 +293,7 @@ class DatabaseHandle private constructor(
                 maximumPoolSize = config.maxPoolSize
                 poolName = "suit-pg-pool"
                 isAutoCommit = false
+                transactionIsolation = "TRANSACTION_READ_COMMITTED"
                 connectionTimeout = 10_000L
                 keepaliveTime = 300_000L
                 leakDetectionThreshold = 60_000L
@@ -280,8 +316,7 @@ class DatabaseHandle private constructor(
                     migrateModules(dataSource, config.schema, resolvedSpecs)
                 }
 
-                val database = Database.connect(dataSource)
-                return DatabaseHandle(dataSource, database, config.schema)
+                return DatabaseHandle(dataSource, config.schema)
             } catch (ex: Throwable) {
                 dataSource.close()
                 throw ex
