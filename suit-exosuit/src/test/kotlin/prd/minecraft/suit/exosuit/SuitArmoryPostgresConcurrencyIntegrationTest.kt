@@ -337,7 +337,7 @@ class SuitArmoryPostgresConcurrencyIntegrationTest {
 
     private suspend fun setBalance(db: DatabaseHandle, userUuid: UUID, amount: Long) {
         db.dbQuery {
-            val conn = connection.connection as java.sql.Connection
+            val conn = connection
             conn.prepareStatement("UPDATE users SET balance = ? WHERE uuid = ?").use { stmt ->
                 stmt.setLong(1, amount)
                 stmt.setObject(2, userUuid)

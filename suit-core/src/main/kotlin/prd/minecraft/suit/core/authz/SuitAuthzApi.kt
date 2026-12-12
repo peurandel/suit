@@ -1,10 +1,10 @@
 package prd.minecraft.suit.core.authz
 
-import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.database.SuitTransaction
 import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.sql.Timestamp
@@ -58,7 +58,7 @@ interface SuitAuthzApi {
     ): Boolean
 
     fun writeTuplesInTx(
-        jdbc: JdbcTransaction,
+        jdbc: SuitTransaction,
         mutations: List<TupleMutation>,
         actorUuid: UUID? = null,
         reason: String = ""
@@ -220,7 +220,7 @@ object SuitAuthzEngine : SuitAuthzApi {
     }
 
     override fun writeTuplesInTx(
-        jdbc: JdbcTransaction,
+        jdbc: SuitTransaction,
         mutations: List<TupleMutation>,
         actorUuid: UUID?,
         reason: String

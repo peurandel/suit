@@ -308,7 +308,7 @@ class DiscordIntegrationTest {
 
                 // Revoke directly via SQL without markDirty() or refreshFromDatabase()
                 handle.dbQuery {
-                    val conn = connection.connection as java.sql.Connection
+                    val conn = connection
                     conn.prepareStatement(
                         "DELETE FROM authz_relation_tuples WHERE namespace = 'server' AND object_id = 'global' AND relation = 'staff_admin' AND subject_id = ?"
                     ).use { st ->

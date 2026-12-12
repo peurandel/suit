@@ -26,9 +26,10 @@
     "suit-core": "*"
   },
   "suggests": {
-    "suit-ops": "*",
-    "suit-news-quest": "*",
     "suit-mothership": "*",
+    "suit-news-quest": "*",
+    "suit-ops": "*",
+    "suit-planets": "*",
     "suit-research": "*",
     "suit-social": "*"
   }

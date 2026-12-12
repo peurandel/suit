@@ -721,7 +721,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         // 2. Per-row fault isolation: insert a row with invalid negative cost_coins in spec_json
         val db = requireNotNull(handle)
         db.dbQuery {
-            val conn = connection.connection as java.sql.Connection
+            val conn = connection
             conn.prepareStatement(
                 """
                 INSERT INTO suit_part_definitions (part_id, revision, slot_type, display_name, summary, detach_policy, spec_json)
@@ -737,7 +737,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
             assertNotNull(SuitPartRegistry.findCore(SuitPartCatalog.CORE_STANDARD_MK1_ID))
         } finally {
             db.dbQuery {
-                val conn = connection.connection as java.sql.Connection
+                val conn = connection
                 conn.prepareStatement("DELETE FROM suit_part_definitions WHERE part_id = 'corrupt_test_part'").use { it.executeUpdate() }
             }
         }
@@ -761,7 +761,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         val missingDestroyedAt = assertThrows(SQLException::class.java) {
             runBlocking {
                 db.dbQuery {
-                    val conn = connection.connection as java.sql.Connection
+                    val conn = connection
                     conn.prepareStatement("UPDATE suit_cores SET status = 'DESTROYED', destroyed_at = NULL WHERE core_uuid = ?").use {
                         it.setObject(1, core2.coreUuid)
                         it.executeUpdate()
@@ -775,7 +775,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         val halfNullDestroyed = assertThrows(SQLException::class.java) {
             runBlocking {
                 db.dbQuery {
-                    val conn = connection.connection as java.sql.Connection
+                    val conn = connection
                     conn.prepareStatement(
                         "UPDATE suit_cores SET status = 'DESTROYED', assembled_suit_uuid = NULL, assembled_at = NOW(), destroyed_at = NOW() WHERE core_uuid = ?"
                     ).use {
@@ -790,7 +790,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         // 3. Valid unassembled core DESTROYED (both null + destroyed_at NOT NULL) succeeds
         val core3 = armory.mintCore(pilot, SuitPartCatalog.CORE_STANDARD_MK1_ID)
         db.dbQuery {
-            val conn = connection.connection as java.sql.Connection
+            val conn = connection
             conn.prepareStatement(
                 "UPDATE suit_cores SET status = 'DESTROYED', destroyed_at = NOW() WHERE core_uuid = ?"
             ).use {
@@ -804,7 +804,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         val oneSidedSuitEx = assertThrows(SQLException::class.java) {
             runBlocking {
                 db.dbQuery {
-                    val conn = connection.connection as java.sql.Connection
+                    val conn = connection
                     conn.prepareStatement(
                         """
                         INSERT INTO suits (suit_uuid, owner_uuid, model_id, blueprint_revision, status, delivery_status, fuel, max_fuel, heat, max_heat, core_uuid)
@@ -826,7 +826,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         val crossLinkEx = assertThrows(SQLException::class.java) {
             runBlocking {
                 db.dbQuery {
-                    val conn = connection.connection as java.sql.Connection
+                    val conn = connection
                     conn.prepareStatement(
                         "UPDATE suit_cores SET status = 'ASSEMBLED', assembled_suit_uuid = ?, assembled_at = NOW() WHERE core_uuid = ?"
                     ).use {
@@ -843,7 +843,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         val badSlotEx = assertThrows(SQLException::class.java) {
             runBlocking {
                 db.dbQuery {
-                    val conn = connection.connection as java.sql.Connection
+                    val conn = connection
                     conn.prepareStatement(
                         """
                         INSERT INTO suit_part_definitions (part_id, revision, slot_type, display_name, detach_policy, spec_json)
@@ -876,7 +876,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
             val fwV4 = requireNotNull(cl.getResourceAsStream("db/migration/exosuit/V4__phase3a2_nanoparticles_docks_and_utilities.sql")).bufferedReader().use { it.readText() }
             val fwV5 = requireNotNull(cl.getResourceAsStream("db/migration/exosuit/V5__create_loadout_blueprints_and_expand_slots.sql")).bufferedReader().use { it.readText() }
             rbHandle.dbQuery {
-                val conn = connection.connection as java.sql.Connection
+                val conn = connection
                 conn.createStatement().use { stmt ->
                     stmt.execute(rbV5)
                     stmt.execute(rbV4)
@@ -1167,7 +1167,7 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
 
     private suspend fun setBalance(db: DatabaseHandle, userUuid: UUID, amount: Long) {
         db.dbQuery {
-            val conn = connection.connection as java.sql.Connection
+            val conn = connection
             conn.prepareStatement("UPDATE users SET balance = ? WHERE uuid = ?").use { stmt ->
                 stmt.setLong(1, amount)
                 stmt.setObject(2, userUuid)

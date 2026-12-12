@@ -129,7 +129,7 @@ object SuitBlueprintRegistry {
         changed
     }
 
-    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection = jdbcConnection()
+    private fun prd.minecraft.suit.database.SuitTransaction.jdbc(): Connection = jdbcConnection()
 
     private fun loadAllMap(conn: Connection): Map<String, SuitBlueprint> =
         conn.prepareStatement("SELECT * FROM suit_blueprints ORDER BY blueprint_id ASC").use { stmt ->

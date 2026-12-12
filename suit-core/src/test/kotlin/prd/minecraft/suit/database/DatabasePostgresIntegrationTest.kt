@@ -79,7 +79,7 @@ class DatabasePostgresIntegrationTest {
         assertEquals("64.0", snapshot.rawValueOrNull("mothership.safezone.radius"))
 
         val historyExists = db.dbQuery {
-            val conn = connection.connection as java.sql.Connection
+            val conn = connection
             conn.prepareStatement(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?"
             ).use { stmt ->
@@ -100,7 +100,7 @@ class DatabasePostgresIntegrationTest {
         val thrown = assertThrows(SQLException::class.java) {
             runBlocking {
                 db.dbQuery {
-                    val jdbcConn = connection.connection as java.sql.Connection
+                    val jdbcConn = connection
                     jdbcConn.prepareStatement("UPDATE users SET balance = -1 WHERE uuid = ?").use { stmt ->
                         stmt.setObject(1, playerUuid)
                         stmt.executeUpdate()
@@ -114,7 +114,7 @@ class DatabasePostgresIntegrationTest {
         )
 
         db.dbQuery {
-            val conn = connection.connection as java.sql.Connection
+            val conn = connection
             assertEquals(500L, SuitEconomyApi.creditLocked(conn, playerUuid, 500L))
             assertEquals(500L, SuitEconomyApi.lockBalanceForNoKeyUpdate(conn, playerUuid))
             assertEquals(300L, SuitEconomyApi.tryDebitLocked(conn, playerUuid, 200L))
@@ -162,7 +162,7 @@ class DatabasePostgresIntegrationTest {
                 .bufferedReader().use { it.readText() }
 
             rbHandle.dbQuery {
-                val conn = connection.connection as java.sql.Connection
+                val conn = connection
                 conn.createStatement().use { stmt ->
                     stmt.execute(v2RollbackSql)
                     stmt.execute(v1RollbackSql)

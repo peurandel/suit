@@ -133,7 +133,7 @@ class ModularJarArchitectureIntegrationTest {
         }
     }
 
-    private fun full14ModuleBootstraps(): List<SuitModuleBootstrap> = SuitModuleRegistry().registerAll(
+    private fun full15ModuleBootstraps(): List<SuitModuleBootstrap> = SuitModuleRegistry().registerAll(
         listOf(
             PlanetsModuleBootstrap(),
             GuildShipsModuleBootstrap(),
@@ -153,7 +153,7 @@ class ModularJarArchitectureIntegrationTest {
         )
     )
 
-    private fun full14MigrationSpecs() = full14ModuleBootstraps().mapNotNull { it.migrationSpec }
+    private fun full15MigrationSpecs() = full15ModuleBootstraps().mapNotNull { it.migrationSpec }
 
     @Test
     fun `INV-MOD-001 optional subset boot isolates missing feature modules and full 15-module stack wires all SPI hooks`() {
@@ -187,7 +187,7 @@ class ModularJarArchitectureIntegrationTest {
 
         // 3. Full 15-module stack sorts cleanly and wires all core/service/feature SPI capabilities (AUD-45, ADR-024).
         val (_, fullCtx) = createIsolatedContext()
-        val sortedFull = full14ModuleBootstraps()
+        val sortedFull = full15ModuleBootstraps()
         assertEquals(15, sortedFull.size)
         assertEquals(15, sortedFull.mapNotNull { it.migrationSpec }.size)
         SocialModuleBootstrap().onInitialize(fullCtx)
@@ -262,7 +262,7 @@ class ModularJarArchitectureIntegrationTest {
         }
 
         // Phase C: Drop in the remaining 9 modules on the SAME existing schema -> all 14 history tables exist!
-        val all14Specs = full14MigrationSpecs()
+        val all14Specs = full15MigrationSpecs()
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all14Specs).use { _ ->
             for (spec in all14Specs) {
                 assertTrue(
@@ -309,7 +309,7 @@ class ModularJarArchitectureIntegrationTest {
             }
         }
         val badCfg = base.copy(schema = incompleteSchema)
-        val allSpecs = full14MigrationSpecs()
+        val allSpecs = full15MigrationSpecs()
         val ex = assertThrows(IllegalStateException::class.java) {
             DatabaseHandle.connect(badCfg, runMigrations = true, migrationSpecs = allSpecs).close()
         }
@@ -502,7 +502,7 @@ class ModularJarArchitectureIntegrationTest {
                 val coreDebitJobs = (1..5).map {
                     async<Long> {
                         handle.dbQuery {
-                            val jdbc = connection.connection as Connection
+                            val jdbc = connection
                             val remaining = SuitEconomyApi.tryDebitLocked(jdbc, player, 5_000L)
                             check(remaining != null) { "Expected sufficient funds for core debit" }
                         }
@@ -630,7 +630,7 @@ class ModularJarArchitectureIntegrationTest {
         val schema = newIsolatedSchema("suit_mod_rb")
         val cfg = base!!.copy(schema = schema)
 
-        val sortedModules = full14ModuleBootstraps()
+        val sortedModules = full15ModuleBootstraps()
         val all15Specs = sortedModules.mapNotNull { it.migrationSpec }
         assertEquals(15, all15Specs.size)
 

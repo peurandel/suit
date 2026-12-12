@@ -30,7 +30,8 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-021 | `:suit-core` 운영/거버넌스 Zanzibar SSOT + `ExternalRelationResolver` 위임(LuckPerms 대체) · `:suit-ops` 2트랙 운영/3계층 이벤트 스케줄러 · 캠페인 퀘스트/모선 국고 · 무의존 `:suit-discord` Outbox (`M5-3`) | Accepted & Implemented (`14 JARs`, `318/318`, `58/58 INV`) | 본 문서 하단 |
 | ADR-022 | GUI v2 & 무기고 로드아웃 재설계 — `:suit-core` `SuitInputGui`(표지판), 하이픽셀형 `BazaarMarketGui` v2, 통합 핫바 1~8(무장 0개 허용·동일 `MUZZLE` 중복 장착/쿨다운 공유), 27칸 소프트웨어 베이, `exosuit V5` 개인 청사진 18칸·종이·ID(`UUID`)·`SLB1:` | Accepted & Implemented (`14 JARs`, `335/335`, `30 migrations`) | 본 문서 하단 |
 | ADR-023 | 차기 4대 통합 스펙 — SF 총기 물리 v2(3상태 각도 관통·도탄·HE 신관·링크탄), 바닐라+ 생활형 SF 디자인 언어 & MC `26.3` `/posteffect` & 프로토스 대형 모선, 3계층 명령어(`/ops`/`/suitdev`), 모선 우선 공장 로직 & `Cargo`(DB) vs `Storage`(NBT 셜커 회수) · `Armory` 영구 워크스페이스 | Accepted & Partially Implemented (PR #28/#29/#30 머지 완료 — 디자인/공장/오리진은 후속) | 본 문서 하단 |
-| ADR-024 | 모선 궤도 보안 등급(`1.0~0.0`/무법지대 3~4권역 압축) · 개인 보안 등급(`-20.0~+5.0`) · 자생적 밀수 경제 · 속죄 4트랙 · 시즌 말 대격변 사전 공작 (`Phase 4` 절충형 2단계 정합 기준선) | Accepted (Design Baseline — `Phase 4` `[향후 계획]`) | 본 문서 하단 |
+| ADR-024 | 모선 궤도 보안 등급(`1.0~0.0`/무법지대 3~4권역 압축) · 개인 보안 등급(`-20.0~+5.0`) · 자생적 밀수 경제 · 속죄 4트랙 · 시즌 말 대격변 사전 공작 (`Phase 4` 절충형 2단계 정합 기준선) | Accepted & Implemented (기본 틀 — `planets.orbital_security_enabled=false` 기본 격리) | 본 문서 하단 |
+| ADR-025 | Exposed ORM 제거 → `:suit-core` 순수 JDBC `SuitTransaction` (`READ COMMITTED`, `SQLException` 최대 3회 재시도) | Accepted & Implemented | 본 문서 하단 |
 
 ---
 
@@ -266,3 +267,15 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
   5. **시즌 말 대격변 사전 공작 & 2단계 도입 타임라인 (`ADR-020` 준수)**:
      - 모선 보급 거점 무력화 작전은 **시즌 말 대격변 준비 페이즈 한정 개방**(평시 보급 거점 무적·치안 불변)하며, `공격 루트 설정 → 모선 보급 거점 무력화(AI 슈트·궤도 무기 억제, 공격/연좌자 -10.0 미만 추락) → 대모선 특수 장비 확보 → 대격변 본전` 3단계와 방어측(`모선 시민·모선의 전사·의회`) 사수/복구전 및 유산 계승(`ADR-012`)을 결합한다.
      - **도입 시점**: 전역 전 `MC 26.3` 동결 및 완료 14모듈 백엔드 코드 무변경. **CBT ~ 시즌 1(행성 1종)**은 기존 단순 규칙(모선 안전구역 + 야생 약탈 + 길드 거점 프로토스 실드)으로 코어 검증하고, **시즌 2 / Phase 4(`:suit-planets`·`:suit-robotics` 합류)**에서 신규 JAR 증설 없이 기존 18모듈 카탈로그 내에서 정식 구현한다.
+
+---
+
+## ADR-025: Exposed ORM 제거 → `:suit-core` 순수 JDBC `SuitTransaction`
+
+- **상태**: 채택 및 구현 (Accepted & Implemented, `2026-12-11`, `fix/structure-audit-followups`)
+- **배경**: 구조 전수 감사 결과 Exposed DSL 테이블 정의는 `UsersTable` 1개뿐이었고, 모든 도메인 SQL은 이미 `jdbcConnection()` 위 `PreparedStatement`로 작성되어 있었다. Exposed는 `transaction {}` 경계 제공만을 위해 `:suit-core` JiJ 3개 JAR와 버전 결합 비용을 부담하고 있었다.
+- **결정**:
+  - `DatabaseManager.dbQuery { }`는 `SuitTransaction`(풀 커넥션 래퍼, `rollback()` 제공) 수신자로 블록을 실행하고, 성공 시 커밋·예외 시 롤백하며, `SQLException`에 한해 최대 `MAX_TX_ATTEMPTS = 3`회 재시도한다(기존 Exposed `transaction {}` 기본값과 동일 계약). Hikari 기본 격리 수준은 `TRANSACTION_READ_COMMITTED`로 명시한다.
+  - 블록 중간 `rollback()`은 즉시 롤백하고 종료 시 커밋은 빈 TX가 되어, 기존 실패 분기(`rollback(); return fail`) 의미를 보존한다.
+  - `SuitTransaction.jdbcConnection()` 확장으로 기존 호출부 시그니처를 유지하고, `exposed_version`·Exposed JiJ를 제거한다(JiJ `13 → 10`). `coreJarInJarLibs` 단일 목록이 `api`/`include`/`verifyCoreJarInJar`를 함께 구동한다.
+- **결과**: 동작 변화 없이 런타임 의존성 3개 축소. 신규 SQL은 계속 `PreparedStatement` + 명시적 `FOR UPDATE`/`FOR NO KEY UPDATE`로 작성한다(`INV-CNC-*`, `INV-MOD-002`).

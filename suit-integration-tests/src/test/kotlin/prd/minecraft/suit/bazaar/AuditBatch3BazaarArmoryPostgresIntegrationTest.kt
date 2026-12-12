@@ -191,7 +191,7 @@ class AuditBatch3BazaarArmoryPostgresIntegrationTest {
         val rollbackV5 = readClasspathResource("db/rollback/exosuit/V2__rollback_suit_cores_and_armory.sql")
 
         db.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.createStatement().use { stmt ->
                 stmt.execute(rollbackEconV2)
                 stmt.execute(rollbackZoneV2)

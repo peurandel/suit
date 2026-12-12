@@ -645,7 +645,7 @@ object DynamicParameterRegistry {
         }
     }
 
-    private fun org.jetbrains.exposed.v1.jdbc.JdbcTransaction.jdbc(): Connection = jdbcConnection()
+    private fun prd.minecraft.suit.database.SuitTransaction.jdbc(): Connection = jdbcConnection()
 
     private fun ensureUserRow(conn: Connection, userUuid: UUID) = SuitEconomyApi.ensureUserRow(conn, userUuid)
 

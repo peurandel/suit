@@ -1,6 +1,5 @@
 package prd.minecraft.suit.database
 
-import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import java.sql.Connection
 import java.sql.SQLException
 import java.time.Instant
@@ -8,7 +7,7 @@ import java.time.Instant
 /**
  * Lightweight shared JDBC helpers used across Service and Feature modules (`ADR-017`, `ADR-020` M1).
  */
-fun JdbcTransaction.jdbcConnection(): Connection = connection.connection as Connection
+fun SuitTransaction.jdbcConnection(): Connection = connection
 
 /**
  * Fetches PostgreSQL transaction/statement timestamp (`NOW()`) for deterministic DB-clock comparisons.

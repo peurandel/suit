@@ -1,7 +1,7 @@
 # Suit
 
 우주 SF 컨셉의 **Minecraft 26.3 Fabric 서버 사이드 모듈형 플랫폼**입니다.
-PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JAR 아키텍처(1 Core + 11 Service + 2 Feature = 14개 프로덕션 JAR)** 위에서 **Zanzibar ReBAC 권한 & 3계층 명령어**, **바자(Bazaar) 거래소**, **2계층 DB Cargo & 설치형 NBT Storage**, **EULA 준수 SF 탄도 전투 v2(Combat)**, **다목적 외골격 슈트(Exosuit)·영구 무기고·암호화 키**, **통합 사회 관계 및 IFF**, **계층형 3D 보호구역 및 프로토스 플라즈마 방어막**, **함선·모선 의회/국고·길드 결투·연구·퀘스트**, **라이브 운영 제어면(Ops) & 무의존 Discord 브릿지**를 제공합니다.
+PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JAR 아키텍처(1 Core + 11 Service + 3 Feature = 15개 프로덕션 JAR)** 위에서 **Zanzibar ReBAC 권한 & 3계층 명령어**, **바자(Bazaar) 거래소**, **2계층 DB Cargo & 설치형 NBT Storage**, **EULA 준수 SF 탄도 전투 v2(Combat)**, **다목적 외골격 슈트(Exosuit)·영구 무기고·암호화 키**, **통합 사회 관계 및 IFF**, **계층형 3D 보호구역 및 프로토스 플라즈마 방어막**, **함선·모선 의회/국고·길드 결투·연구·퀘스트**, **라이브 운영 제어면(Ops) & 무의존 Discord 브릿지**를 제공합니다.
 
 ---
 
@@ -11,7 +11,7 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JA
 - **3계층 독립 JAR 부트스트랩 (`ADR-017`, `INV-MOD-001 ~ 003`)**: Fabric `suit:module` Entrypoint + `ServiceLoader` Kahn 위상 정렬(`SuitModuleRegistry`), 선택적 모듈 연동용 `CapabilityRegistry` & `SuitEventBus`, `SuitContentRegistry`, `SuitEconomyApi`(`users FOR NO KEY UPDATE`), `SuitGuiApi`(`SingleBlockEditorLock`·`SuitInputGui` 표지판 입력), `CoreCombatTagMixin`(**1종**)을 제공하며 `PROD` 환경에서 핵심 **7모듈**(`core`·`social`·`zone`·`combat`·`research`·`ops`·`guild-ships`)이 fail-closed로 기동합니다.
 - **Zanzibar ReBAC 권한 엔진 (`core V2`, `ADR-021`, `INV-AUTHZ-001 ~ 002`)**: 관계 튜플(`authz_relation_tuples`)과 `Zookie` 인과 일관성, `guild`/`zone` 무잠금 읽기 위임(`ExternalRelationResolver`), `fabric-permissions-api` 브릿지를 제공합니다.
 - **3계층 Command System v2 (`PR #30`, `ADR-023`)**: 유저(`/menu`·`/settings`·`/help`·`/balance` 등), 단일 운영(`/ops`[`/admin`], 15초 2단계 `OpsConfirmRegistry` 확인 토큰), 개발(`/suitdev`, `PROD` 기본 비활성) 3계층으로 14모듈을 통합했습니다(레거시 `/suitcore`·`/bazaar admin`·`/suit admin` 제거).
-- **모듈별 독립 Flyway & 동적 파라미터 (`core V1`)**: 14개 DB 도메인이 전용 `flyway_history_<domain>`과 `db/migration/<domain>/`(+`db/rollback/<domain>/`)을 독립 운영하며(`LegacyFlywayMigrationBridge`로 구 `V8.4` 무손실 전환), `system_parameters`를 `/ops config`로 무중단 변경합니다.
+- **모듈별 독립 Flyway & 동적 파라미터 (`core V1`)**: 15개 DB 도메인이 전용 `flyway_history_<domain>`과 `db/migration/<domain>/`(+`db/rollback/<domain>/`)을 독립 운영하며(`LegacyFlywayMigrationBridge`로 구 `V8.4` 무손실 전환), `system_parameters`를 `/ops config`로 무중단 변경합니다.
 
 ### 2. 경제·바자 & 2계층 저장소 (`:suit-economy` `/bazaar`, `:suit-storage` `/cargo`)
 - **바자 거래소 (`economy V1~V2`, `INV-CONS-001 ~ 006`, `INV-CNC-001 ~ 005`)**: `SELECT ... FOR UPDATE` 행 잠금, `bazaar_escrow_ledger`, 멱등키(`bazaar_idempotency_keys`), 36칸 사전 수용량 검사 즉시 거래, 3단계 정산함(`AVAILABLE -> DELIVERING -> DELIVERED`), 체결 시점 동적 거래세(`BigDecimal`/`CEILING`)·지연 보관료, `ColdStartMarketMaker`(`INV-MM-001`), 하이픽셀형 `BazaarMarketGui` v2(`ADR-022`), `/ops bazaar` · `/ops stale` 수동 복구를 제공합니다.
@@ -38,13 +38,13 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JA
 |---|---|
 | **Platform** | Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar`), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Fabric Loom `1.19.4` |
 | **Language / Runtime** | Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`), Java `25`, Gradle `9.8.2` |
-| **Database** | PostgreSQL `16`, Exposed ORM `1.6.1`, Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` **14도메인 · 31 마이그레이션 + 31 롤백 SQL** + 레거시 `V8.4` 브릿지), HikariCP `6.2.1` (`:suit-core` JiJ **13개** 공유 런타임 JAR 번들 — `fabric-permissions-api` `0.7.2` 포함 & `verifyCoreJarInJar` 검증) |
+| **Database** | PostgreSQL `16`, 순수 JDBC `SuitTransaction`(`ADR-025`), Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` **15도메인 · 34 마이그레이션 + 34 롤백 SQL** + 레거시 `V8.4` 브릿지), HikariCP `6.2.1` (`:suit-core` JiJ **10개** 공유 런타임 JAR 번들 — `fabric-permissions-api` `0.7.2` 포함 & `verifyCoreJarInJar` 검증) |
 | **Server UI & Items** | `polymer-core` `0.18.7+26.3`, `sgui` `2.2.1+26.3` |
-| **Testing & Packaging** | JUnit `6.1.3` (**15개 모듈 79개 스위트 `359/359` 통과 · `0 skipped`**, 정적 `@Test` `359`건 / 81개 파일, `359/359 ()V` · **60/60 `INV-*` VERIFIED**) · Headless Server GameTest (**`16/16` 통과**, 정적 `@GameTest` `15`건 + 바닐라 기본 `1`건, **29종 Mixin** 전수 감사) · `assembleModules` & `verifyModuleJars` (**14개 독립 JAR**, `1,280` 클래스, `39` 고유 패키지, `0` split packages) · Suit Studio Python **`13/13` 통과** |
+| **Testing & Packaging** | JUnit `6.1.3` (**16개 모듈 81개 스위트 `367/367` 통과 · `0 skipped`**, 정적 `@Test` `367`건 / 81개 파일 · **65/65 `INV-*` VERIFIED**) · Headless Server GameTest (**`16/16` 통과**, 정적 `@GameTest` `15`건 + 바닐라 기본 `1`건, **29종 Mixin** 전수 감사) · `assembleModules` & `verifyModuleJars` (**15개 독립 JAR**, `1,438` 클래스, `40` 고유 패키지, `0` split packages) · Suit Studio Python **`13/13` 통과** |
 
 ---
 
-## 프로젝트 구조 (3계층 독립 Fabric JAR 14모듈 + 통합 테스트 — `ADR-017 ~ ADR-023`)
+## 프로젝트 구조 (3계층 독립 Fabric JAR 15모듈 + 통합 테스트 — `ADR-017 ~ ADR-023`)
 
 ```text
                        ┌─► :suit-economy
@@ -78,7 +78,7 @@ suit/
 ├── ops/                    # 프로덕션 Docker Compose · 이중 저장소 WAL/PITR 백업 스크립트 · DR 런북
 ├── scripts/                # code_map.py (심볼/아웃라인/불변조건 탐색), setup-cloud-env.sh, dev-headless-server.sh
 ├── tools/suit-studio/      # GUI 프리뷰어 · 리소스팩 에디터 · Headless 터미널
-├── STRUCTURE.md            # 14모듈 독립 JAR DAG·핵심 파일·명령어 1장 구조 지도
+├── STRUCTURE.md            # 15모듈 독립 JAR DAG·핵심 파일·명령어 1장 구조 지도
 └── AGENTS.md               # AI 에이전트 규칙 단일 진실 원천 (SSOT)
 ```
 
@@ -108,10 +108,10 @@ export SUIT_TEST_DB_PASSWORD=<password>
 ### 실행 명령어
 
 ```bash
-# 전체 단위·통합 테스트, 14개 독립 JAR 조립(build/distributions/modules/) 및 무결성 검증
+# 전체 단위·통합 테스트, 15개 독립 JAR 조립(build/distributions/modules/) 및 무결성 검증
 ./gradlew test build assembleModules verifyModuleJars --no-daemon
 
-# 코드 탐색 도우미 (14+1모듈 요약)
+# 코드 탐색 도우미 (15+1모듈 요약)
 python3 scripts/code_map.py summary
 
 # diff 공백 및 충돌 마커 점검
@@ -135,12 +135,12 @@ git diff --check
 ## 개발 규칙 및 문서
 
 프로젝트의 구조, 아키텍처, 불변조건(`INV-*`), 로드맵, Git Flow 브랜치 전략은 아래 문서를 기준으로 관리됩니다. (규칙 원본은 `AGENTS.md` SSOT 단일 관리이며, `.agent/`는 설계·불변조건·로드맵 문서를, `.agents/`는 클라우드 환경 부트스트랩 및 에이전트 스킬만 보관합니다.)
-- [STRUCTURE.md](STRUCTURE.md): 14모듈 독립 JAR DAG·핵심 파일·탐색/빌드 명령어 1장 요약
+- [STRUCTURE.md](STRUCTURE.md): 15모듈 독립 JAR DAG·핵심 파일·탐색/빌드 명령어 1장 요약
 - [AGENTS.md](AGENTS.md): 프로젝트 규칙 단일 진실 원천 (SSOT)
 - [.agent/memory/context.md](.agent/memory/context.md): 현재 구현·검증 활성 상태
 - [.agent/plans/roadmap.md](.agent/plans/roadmap.md): 단계별 로드맵 및 남은 태스크
 - [.agent/architecture.md](.agent/architecture.md): 스레드·트랜잭션·DB·모듈 경계
-- [.agent/invariants.md](.agent/invariants.md): 60개 도메인 불변조건 및 추적표
+- [.agent/invariants.md](.agent/invariants.md): 65개 도메인 불변조건 및 추적표
 - [.agent/git/workflow.md](.agent/git/workflow.md): Git Flow 및 커밋/PR 규칙
 
 ---

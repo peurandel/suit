@@ -2,7 +2,7 @@
 
 경제·인벤토리·주문·정산 변경은 아래 불변조건을 의무적으로 보존한다. ID는 안정적인 추적 키이며 의미를 다른 규칙으로 재사용하지 않는다. 변경 작업은 관련 ID를 스펙, 구현 주석 또는 테스트 이름, 추적표에 기록한다.
 
-상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-12-07` `fix/book-audit-sync`, 기반 `origin/develop` @ `c206d3d` / PR #32: **60/60 VERIFIED**, **JUnit `359/359` 통과(`15`모듈 `79`스위트, `0 skipped`, 정적 `@Test` `359`개/`81`파일) + Headless GameTest `16/16` 통과(정적 `@GameTest` `15`개/`1`파일 + 바닐라 기본 `1`개)**, **31-마이그레이션 + 31-롤백**, **29종 Mixin**)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`와 `.agent/audit/2026-12-03-full-codebase-audit.md`는 각 감사 기준선과 해결 이력을 보존한다.
+상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-12-11` `fix/structure-audit-followups`, 기반 `develop` @ `d764b96`: **65/65 VERIFIED**, **JUnit `367/367` 통과(`16`모듈 `81`스위트, `0 skipped`, 정적 `@Test` `367`개/`81`파일) + Headless GameTest `16/16` 통과(정적 `@GameTest` `15`개/`1`파일 + 바닐라 기본 `1`개, `suit-planets` 포함 15모듈 로드 검증)**, **34-마이그레이션 + 34-롤백**, **29종 Mixin**)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`와 `.agent/audit/2026-12-03-full-codebase-audit.md`는 각 감사 기준선과 해결 이력을 보존한다.
 
 ## Identity and availability
 
@@ -94,9 +94,16 @@
 - **INV-EVT-001 — 3-tier event funding conservation & 3-archetype campaign settlement**: `KEY_FIGURE`(100% 개인 선에스크로), `COUNCIL`(`mothership_treasury` 선에스크로), `SYSTEM_ADMIN`(일일/건별 Faucet 캡) 가드레일을 강제하며, 시작 전 취소 100% 환불 및 `GLOBAL_COOP`·`COMPETITIVE_RANKED`(납품·연구기여 한정)·`PHASED_CAMPAIGN` 정산 시 `sum(paid) + refunded == escrowed`를 정확히 보존한다.
 - **INV-DSC-001 — Crash-safe Outbox, 1:1 OTP binding & dual-auth ops dispatch**: `:suit-discord`의 모든 발신은 `discord_outbox FOR UPDATE SKIP LOCKED`로 중복 전송을 차단하고 `429 Retry-After`/`DEAD_LETTER`를 처리하며, `discord_account_links` 양방향 1:1 UNIQUE와 `MC UUID + Zookie` 이중 검증 없는 운영 Slash 명령 실행을 원천 차단한다.
 
+## Orbital security & council decrees (Phase 3P Stage 3 — ADR-024)
+- **INV-MSH-002 — Single-shot council decree enactment & ops-gated law amendments**: 의회 `AUTO_ENACT` 안건(`MOVE_MOTHERSHIP`/`SET_PLANET_SECURITY`/`AMNESTY_DEAL`/`APPOINT_ROLE`/`TREASURY_EVENT`)은 동시 집행 경쟁에서도 정확히 1회만 `PASSED -> ENACTED`로 전이하며, 집행 대상 사용자(`target_user_uuid` 또는 `AMNESTY_DEAL` payload 대상)는 전역 락 DAG의 `users` 단계에서 선잠금하고, 비지연 집행 실패 시 TX 전체를 롤백해 부분 효과(예: 보안 등급 행) 없이 `PASSED`로 남긴다. `AMEND_SECURITY_LAW`는 `AWAITING_OPS_REVIEW`에서 `staff_admin` 수동 승인 전까지 대기하며 `planets.law.*`는 `DEV_DEBUG`로 우회할 수 없다.
+- **INV-SEC-001 — Lock-free O(1) planetary security evaluation**: 서버 스레드의 행성 보안 등급 평가는 DB I/O 0건의 무잠금 스냅샷(`PlanetSecuritySnapshotCache`)으로만 수행하며, 모선 내부·정박 행성은 상시 `1.0`, 궤도 고도/차원은 분리 평가하고, 기본 안전핀과 저보안 `WAR`/`DUEL`/`GUILD_OUTPOST` 예외를 결정론적으로 적용한다.
+- **INV-SEC-002 — Bounded personal security standing**: 개인 보안 등급은 `[-20000, +5000]` 범위의 PostgreSQL SSOT로 관리하고, 일반 대인 범죄는 `-10.0` 하한에서 클램프하며, `-10.0` 미만 상태의 시스템 금전 복구는 DB에서 차단하고, 금지 구역은 `-0.5`당 `0.1` 공식으로 산정한다.
+- **INV-SEC-003 — Conserving standing recovery, desertion & guild liability**: 금전 복구는 전역 락 DAG(`users -> mothership_treasury -> guilds -> standings`) 하에서 코인을 보존하며 체증·쿨다운·일일상한을 강제하고, 수배자 킬 어뷰징을 차단하며, 탈영자는 영구 재입대가 박탈되고, 길드 연좌는 조직적 범죄에만 적용(1인 스파이 미연좌, 동시 `leaveGuild` 탈퇴 이력 포착)하며 의회 외교 사면/법정 속죄 경로를 제공한다.
+- **INV-SEC-004 — Operator-declared cataclysm & bounded retaliation**: 대격변은 비스케줄 조건(`ResearchGate` + 반군 에스크로) 달성 시 `ELIGIBLE`이 되고 운영자의 명시 선언(`declareCataclysmPrep`)으로만 단일 전이하며, 평시 보급 거점은 무적이고, 2단계 응징(`AI 슈트 -> 궤도 무기`)은 동시 활성 상한으로 20 TPS를 보호한다.
+
 ## Implementation and test traceability
 
-> `2026-12-07` `fix/book-audit-sync` (기반: `origin/develop` @ `c206d3d` / PR #32 문서 동기화 및 PR #28~#30 머지 완료) 격리 PG16(`SUIT_TEST_DB_*`) 통합 검증 완료 (**60/60 `VERIFIED`**, `14개 독립 JAR` / `1,280` 클래스 / `39` 고유 패키지 / `0` split packages, `13개 JiJ JAR`, `14모듈 31-마이그레이션 + 31-롤백 UP → DOWN → RE-UP` 통과, `29종 Mixin`, **JUnit `15`모듈 `79`스위트 `359/359` 통과 (`0 failed, 0 errors, 0 skipped`)** · 정적 `@Test` `359`개(`81`파일, `359/359 ()V`, `RS-001` 복구 `3`건 + 신규 `8`건 포함) · **Headless Server GameTest `16/16` 통과 (`7.080s`, 정적 `@GameTest` `15`개 + 바닐라 기본 `1`개)** · Suit Studio Python **`13/13` 통과**).
+> `2026-12-11` `fix/structure-audit-followups` (기반: `develop` @ `d764b96`) 격리 PG16(`SUIT_TEST_DB_*`) 통합 검증 완료 (**65/65 `VERIFIED`**, `15개 독립 JAR` / `1,438` 클래스 / `40` 고유 패키지 / `0` split packages, `10개 JiJ JAR`(Exposed 제거, `ADR-025`), `15모듈 34-마이그레이션 + 34-롤백 UP → DOWN → RE-UP` 통과, `29종 Mixin`, **JUnit `16`모듈 `81`스위트 `367/367` 통과 (`0 failed, 0 errors, 0 skipped`)** · 정적 `@Test` `367`개(`81`파일, `INV-MSH-002` `AMNESTY_DEAL` 동시 집행·롤백 테스트 `1`건 신규) · **Headless Server GameTest `16/16` 통과 (`suit-planets` 포함 15모듈)**). *Suit Studio Python 테스트는 이번 작업에서 재실행하지 않음.*
 
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|

@@ -55,7 +55,7 @@ class ZanzibarPostgresIntegrationTest {
             val outsider = UUID.randomUUID()
 
             handle.dbQuery {
-                val conn = connection.connection as java.sql.Connection
+                val conn = connection
                 for ((u, name) in listOf(leader to "Leader", officer to "Officer", outsider to "Outsider")) {
                     conn.prepareStatement("INSERT INTO users (uuid, username, balance) VALUES (?, ?, 10000)").use { st ->
                         st.setObject(1, u)

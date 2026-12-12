@@ -108,7 +108,7 @@ class AuditBatch3ZoneSocialPostgresIntegrationTest {
 
         // Credit large balance to leaderA for repeated shield recharges
         handle.dbQuery {
-            val jdbc = connection.connection as Connection
+            val jdbc = connection
             jdbc.prepareStatement("UPDATE users SET balance = 10000000 WHERE uuid = ?").use { stmt ->
                 stmt.setObject(1, leaderA)
                 stmt.executeUpdate()

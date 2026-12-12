@@ -245,7 +245,7 @@ class AuditCriticalC04BazaarPostgresIntegrationTest {
             .bufferedReader().use { it.readText() }
 
         db.dbQuery {
-            val jdbc = connection.connection as java.sql.Connection
+            val jdbc = connection
             jdbc.createStatement().use { stmt ->
                 stmt.execute(rollbackSql)
                 stmt.execute(forwardSql)

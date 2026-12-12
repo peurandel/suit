@@ -18,51 +18,32 @@ loom {
     }
 }
 
+// Single source for every shared runtime library: exposed as `api` to all Service/Feature modules and bundled
+// via Fabric Jar-in-Jar inside suit-core so module JARs stay lean (ADR-017, C-03). verifyCoreJarInJar checks the same list.
+val coreJarInJarLibs: List<Pair<String, String>> = listOf(
+    "org.postgresql:postgresql" to "postgresql_version",
+    "org.flywaydb:flyway-core" to "flyway_version",
+    "org.flywaydb:flyway-database-postgresql" to "flyway_version",
+    "com.fasterxml.jackson.core:jackson-databind" to "jackson_version",
+    "com.fasterxml.jackson.core:jackson-core" to "jackson_version",
+    "com.fasterxml.jackson.core:jackson-annotations" to "jackson_version",
+    "com.zaxxer:HikariCP" to "hikari_version",
+    "eu.pb4:polymer-core" to "polymer_version",
+    "eu.pb4:sgui" to "sgui_version",
+    "me.lucko:fabric-permissions-api" to "fabric_permissions_api_version"
+)
+
 dependencies {
-    val exposedVersion = providers.gradleProperty("exposed_version").get()
-    val postgresqlVersion = providers.gradleProperty("postgresql_version").get()
-    val flywayVersion = providers.gradleProperty("flyway_version").get()
-    val jacksonVersion = providers.gradleProperty("jackson_version").get()
-    val hikariVersion = providers.gradleProperty("hikari_version").get()
-    val polymerVersion = providers.gradleProperty("polymer_version").get()
-    val sguiVersion = providers.gradleProperty("sgui_version").get()
-    val fabricPermissionsApiVersion = providers.gradleProperty("fabric_permissions_api_version").get()
-
-    // Core shared libraries exposed to all Service and Feature modules (ADR-017)
-    api("org.jetbrains.exposed:exposed-core:$exposedVersion")
-    api("org.jetbrains.exposed:exposed-jdbc:$exposedVersion")
-    api("org.jetbrains.exposed:exposed-java-time:$exposedVersion")
-    api("org.postgresql:postgresql:$postgresqlVersion")
-    api("org.flywaydb:flyway-core:$flywayVersion")
-    api("org.flywaydb:flyway-database-postgresql:$flywayVersion")
-    api("com.fasterxml.jackson.core:jackson-databind:$jacksonVersion")
-    api("com.fasterxml.jackson.core:jackson-core:$jacksonVersion")
-    api("com.fasterxml.jackson.core:jackson-annotations:$jacksonVersion")
-    api("com.zaxxer:HikariCP:$hikariVersion")
-    api("eu.pb4:polymer-core:$polymerVersion")
-    api("eu.pb4:sgui:$sguiVersion")
-    api("me.lucko:fabric-permissions-api:$fabricPermissionsApiVersion")
-
-    // Bundle shared runtime dependencies via Fabric Jar-in-Jar inside suit-core so all
-    // Service and Feature module JARs stay lean and independently deployable (ADR-017, C-03).
-    include("org.jetbrains.exposed:exposed-core:$exposedVersion")
-    include("org.jetbrains.exposed:exposed-jdbc:$exposedVersion")
-    include("org.jetbrains.exposed:exposed-java-time:$exposedVersion")
-    include("org.postgresql:postgresql:$postgresqlVersion")
-    include("org.flywaydb:flyway-core:$flywayVersion")
-    include("org.flywaydb:flyway-database-postgresql:$flywayVersion")
-    include("com.fasterxml.jackson.core:jackson-databind:$jacksonVersion")
-    include("com.fasterxml.jackson.core:jackson-core:$jacksonVersion")
-    include("com.fasterxml.jackson.core:jackson-annotations:$jacksonVersion")
-    include("com.zaxxer:HikariCP:$hikariVersion")
-    include("eu.pb4:polymer-core:$polymerVersion")
-    include("eu.pb4:sgui:$sguiVersion")
-    include("me.lucko:fabric-permissions-api:$fabricPermissionsApiVersion")
+    for ((coordinate, versionProperty) in coreJarInJarLibs) {
+        val notation = "$coordinate:${providers.gradleProperty(versionProperty).get()}"
+        api(notation)
+        include(notation)
+    }
 }
 
 val verifyCoreJarInJar = tasks.register("verifyCoreJarInJar") {
     group = "verification"
-    description = "Verifies that suit-core JAR bundles all required PostgreSQL/Exposed/Flyway/HikariCP/Jackson/Polymer/sgui/fabric-permissions-api JiJ dependencies (ADR-017, C-03)."
+    description = "Verifies that suit-core JAR bundles all required PostgreSQL/Flyway/HikariCP/Jackson/Polymer/sgui/fabric-permissions-api JiJ dependencies (ADR-017, C-03)."
     dependsOn(tasks.named("jar"))
     doLast {
         val jarFile = tasks.named<org.gradle.jvm.tasks.Jar>("jar").get().archiveFile.get().asFile
@@ -73,21 +54,7 @@ val verifyCoreJarInJar = tasks.register("verifyCoreJarInJar") {
                 .filter { it.startsWith("META-INF/jars/") && it.endsWith(".jar") }
                 .toList()
         }
-        val requiredPrefixes = listOf(
-            "META-INF/jars/exposed-core-",
-            "META-INF/jars/exposed-jdbc-",
-            "META-INF/jars/exposed-java-time-",
-            "META-INF/jars/postgresql-",
-            "META-INF/jars/flyway-core-",
-            "META-INF/jars/flyway-database-postgresql-",
-            "META-INF/jars/jackson-databind-",
-            "META-INF/jars/jackson-core-",
-            "META-INF/jars/jackson-annotations-",
-            "META-INF/jars/HikariCP-",
-            "META-INF/jars/polymer-core-",
-            "META-INF/jars/sgui-",
-            "META-INF/jars/fabric-permissions-api-"
-        )
+        val requiredPrefixes = coreJarInJarLibs.map { (coordinate, _) -> "META-INF/jars/${coordinate.substringAfter(':')}-" }
         val missing = requiredPrefixes.filter { prefix -> nestedJars.none { it.startsWith(prefix) } }
         if (missing.isNotEmpty()) {
             throw GradleException(
