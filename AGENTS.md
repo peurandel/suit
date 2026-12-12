@@ -12,9 +12,9 @@
 
 - **대상 플랫폼**: Minecraft 26.3 (Unobfuscated, Fabric Loader `0.20.1`, Fabric Loom `1.19.4`, Gradle `9.8.2`, Java `25`)
 - **언어 / 런타임**: Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`) + Coroutines (`SupervisorJob + Dispatchers.IO`)
-- **데이터베이스**: PostgreSQL 16 + Exposed ORM `1.6.1` + Flyway `11.20.3` + HikariCP `6.2.1` (`SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD`)
+- **데이터베이스**: PostgreSQL 16 + 순수 JDBC(`SuitTransaction`, `ADR-025`) + Flyway `11.20.3` + HikariCP `6.2.1` (`SUIT_DB_URL`, `SUIT_DB_USER`, `SUIT_DB_PASSWORD`)
 - **서버 UI**: Polymer & sgui
-- **멀티모듈 DAG & 패키지 루트**: 3계층 독립 Fabric JAR 14모듈(Core 1 + Service 11 + Feature 2: `:suit-core` ← `:suit-social` / `:suit-zone` / `:suit-combat` / `:suit-economy` / `:suit-storage` / `:suit-vessel-core` / `:suit-mothership` / `:suit-research` / `:suit-news-quest` / `:suit-ops` / `:suit-discord` ← `:suit-exosuit` / `:suit-guild-ships` + 테스트 전용 `:suit-integration-tests`, 루트 패키지 `prd.minecraft.suit` — 상세 모듈 지도는 [STRUCTURE.md](STRUCTURE.md) 참조)
+- **멀티모듈 DAG & 패키지 루트**: 3계층 독립 Fabric JAR 15모듈(Core 1 + Service 11 + Feature 3: `:suit-core` ← `:suit-social` / `:suit-zone` / `:suit-combat` / `:suit-economy` / `:suit-storage` / `:suit-vessel-core` / `:suit-mothership` / `:suit-research` / `:suit-news-quest` / `:suit-ops` / `:suit-discord` ← `:suit-exosuit` / `:suit-guild-ships` / `:suit-planets` + 테스트 전용 `:suit-integration-tests`, 루트 패키지 `prd.minecraft.suit` — 상세 모듈 지도는 [STRUCTURE.md](STRUCTURE.md) 참조)
 
 ---
 
@@ -23,12 +23,12 @@
 코드를 수정하거나 설계를 제안하기 전에 아래 순서대로 문서를 읽고 현재 상태를 파악합니다.
 
 1. **모든 작업 공통**:
-   - `STRUCTURE.md` (14모듈 독립 JAR DAG·핵심 파일·빌드/테스트 명령 1장 요약)
+   - `STRUCTURE.md` (15모듈 독립 JAR DAG·핵심 파일·빌드/테스트 명령 1장 요약)
    - `.agent/memory/context.md` (현재 구현 및 검증 상태)
    - `.agent/plans/roadmap.md` (단계별 로드맵 및 남은 태스크)
    - `.agent/architecture.md` (인증·스레드·트랜잭션·스키마·모듈 경계)
 2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 / 보호구역 / 전투 / 모듈 작업**:
-   - `.agent/invariants.md` (60개 `INV-*` 불변조건 및 추적표)
+   - `.agent/invariants.md` (65개 `INV-*` 불변조건 및 추적표)
    - `.agent/testing.md` (DoD 및 필수 동시성 테스트 트리거)
    - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 감사 기준선 및 전 항목 해결 이력)
    - `.agent/audit/2026-12-03-full-codebase-audit.md` (5모듈 전수 감사 57건 — 5인 검증 게이트 + Victory Audit 기준선 및 전 항목 57/57 해결 이력)
@@ -72,7 +72,7 @@
 ## 4. 검증 및 완료 기준 (Definition of Done)
 
 - **요구사항-구현-테스트 추적성**: 모든 스펙과 계획은 `Requirement / INV ID → 구현 함수·SQL 경계 → 테스트` 추적표를 포함합니다.
-- **필수 동시성 테스트 트리거**: 아래 동시성 민감 테이블·상태 전이 중 하나라도 변경하면 변경 크기와 무관하게 실제 경쟁 요청 기반 동시성 테스트를 작성·실행합니다(상세 체크리스트: `.agent/testing.md`): `users.balance`(`Users.balance`), `authz_relation_tuples`/`authz_changelog`(`Zookie`), `guilds`/`guild_diplomacy`/`guild_invitations`/`guild_mercenary_contracts`, `zone_shield_schedules.shield_epoch`/`zone_leases`, `bazaar_orders`(`BazaarOrders`)·`bazaar_settlements`(`BazaarSettlements`)·BUY/SELL Escrow(`bazaar_escrow_ledger`)·`bazaar_idempotency_keys`, `storage_entries`·`storage_deliveries`·`storage_deposit_idempotency`, `vessels`·`vessel_warp_waves`, `mothership_treasury`·`mothership_shipyard_orders`·`mothership_council_proposals`/`mothership_council_votes`, `research_nodes`·`research_contributions`, `quest_contracts`·`quest_claims`·`quest_campaign_contributions`, `ops_sanctions`·`ops_circuit_breakers`·`ops_scheduled_events`·`ops_system_faucet_ledger`, `discord_outbox`·`discord_account_links`/`discord_link_challenges`, `suits`(`Suits`)·`suit_cores`·`armory_deliveries`·`suit_docked_stands`, `guild_ship_registry`·`guild_ship_duel_contracts`.
+- **필수 동시성 테스트 트리거**: 아래 동시성 민감 테이블·상태 전이 중 하나라도 변경하면 변경 크기와 무관하게 실제 경쟁 요청 기반 동시성 테스트를 작성·실행합니다(상세 체크리스트: `.agent/testing.md`): `users.balance`, `authz_relation_tuples`/`authz_changelog`(`Zookie`), `guilds`/`guild_membership_history`/`guild_diplomacy`/`guild_invitations`/`guild_mercenary_contracts`, `zone_shield_schedules.shield_epoch`/`zone_leases`, `bazaar_orders`·`bazaar_settlements`·BUY/SELL Escrow(`bazaar_escrow_ledger`)·`bazaar_idempotency_keys`, `storage_entries`·`storage_deliveries`·`storage_deposit_idempotency`, `vessels`·`vessel_warp_waves`, `mothership_state`·`mothership_treasury`·`mothership_shipyard_orders`·`mothership_council_proposals`/`mothership_council_votes`, `research_nodes`·`research_contributions`, `quest_contracts`·`quest_claims`·`quest_campaign_contributions`, `ops_sanctions`·`ops_circuit_breakers`·`ops_scheduled_events`·`ops_system_faucet_ledger`, `discord_outbox`·`discord_account_links`/`discord_link_challenges`, `suits`·`suit_cores`·`armory_deliveries`·`suit_docked_stands`, `guild_ship_registry`·`guild_ship_duel_contracts`, `planet_registry`·`player_security_standings`·`security_enlistments`·`security_amnesty_deals`·`cataclysm_campaigns`·`cataclysm_sabotage_nodes`.
 - **Skip = 미검증**: 전용 테스트 DB(`SUIT_TEST_DB_*`) 부재로 skip된 통합 테스트는 통과로 간주하지 않으며 반드시 미검증 상태로 보고하고 후속 태스크를 남깁니다.
 - **테스트 DB 격리**: 통합 테스트는 `SUIT_TEST_DB_*`만 사용하며, 개발/운영 DB 기본값(`SUIT_DB_*`)을 절대 사용하지 않습니다.
 - **빌드 및 diff 검사**: 작업 완료 전 `./gradlew test`, `./gradlew build`, `git diff --check`를 확인합니다.

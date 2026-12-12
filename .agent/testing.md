@@ -19,14 +19,15 @@
 
 다음 중 하나라도 생성·수정·삭제하는 작업은 **실제 경쟁 요청을 사용하는 동시성 테스트가 의무**다.
 
-- **코어 잔고·권한 (`:suit-core`)**: `users.balance`(`Users.balance`) 모든 증감 경로, `authz_relation_tuples`·`authz_changelog`(`Zookie`) 원자 갱신·일관성 검증 경로
-- **소셜·보호구역 (`:suit-social`, `:suit-zone`)**: `guilds` 해산·`guild_members`·`guild_diplomacy`·`guild_invitations`·`guild_mercenary_contracts`, `zone_shield_schedules.shield_epoch` CAS·방어막 상태 전이, `zone_leases` 만료·접근 경계
-- **바자 경제 (`:suit-economy`)**: `bazaar_orders`(`BazaarOrders`) 수량·상태 전이, `bazaar_settlements`(`BazaarSettlements`) 생성·예약·완료·복구, BUY 코인·SELL 아이템 Escrow(`bazaar_escrow_ledger`) 예약·소비·환불, `bazaar_idempotency_keys`
+- **코어 잔고·권한 (`:suit-core`)**: `users.balance` 모든 증감 경로, `authz_relation_tuples`·`authz_changelog`(`Zookie`) 원자 갱신·일관성 검증 경로
+- **소셜·보호구역 (`:suit-social`, `:suit-zone`)**: `guilds` 해산·`guild_members`·`guild_membership_history`·`guild_diplomacy`·`guild_invitations`·`guild_mercenary_contracts`, `zone_shield_schedules.shield_epoch` CAS·방어막 상태 전이, `zone_leases` 만료·접근 경계
+- **바자 경제 (`:suit-economy`)**: `bazaar_orders` 수량·상태 전이, `bazaar_settlements` 생성·예약·완료·복구, BUY 코인·SELL 아이템 Escrow(`bazaar_escrow_ledger`) 예약·소비·환불, `bazaar_idempotency_keys`
 - **저장소 (`:suit-storage`)**: DB Cargo `storage_entries` 입출고, `storage_deliveries` 3단계 인출(`AVAILABLE`/`DELIVERING`/`DELIVERED`), `storage_deposit_idempotency` 행위자별 멱등키
-- **함선·모선·길드 결투 (`:suit-vessel-core`, `:suit-mothership`, `:suit-guild-ships`)**: `vessels` 연료·워프·쿨다운 및 `vessel_warp_waves`, `mothership_treasury`/`mothership_treasury_ledger` 국고 입출금·`mothership_shipyard_orders` 건조(구매자별 멱등키)·`mothership_council_proposals`/`mothership_council_votes` 의회 투표·임명, `guild_ship_registry`·`guild_ship_duel_contracts` 결투·해산 가드
+- **함선·모선·길드 결투 (`:suit-vessel-core`, `:suit-mothership`, `:suit-guild-ships`)**: `vessels` 연료·워프·쿨다운 및 `vessel_warp_waves`, `mothership_state` 이동·`mothership_treasury`/`mothership_treasury_ledger` 국고 입출금·`mothership_shipyard_orders` 건조(구매자별 멱등키)·`mothership_council_proposals`/`mothership_council_votes` 의회 투표·임명, `guild_ship_registry`·`guild_ship_duel_contracts` 결투·해산 가드
 - **연구·퀘스트 (`:suit-research`, `:suit-news-quest`)**: `research_nodes`·`research_contributions` 기여·해금·Pacing Cap(영수증 멱등키), `quest_contracts`·`quest_claims`·`quest_campaign_contributions` 선에스크로·정산·취소/만료 환불
 - **운영·Discord (`:suit-ops`, `:suit-discord`)**: `ops_sanctions` 제재(+Zanzibar 연동)·`ops_circuit_breakers` 게이트·`ops_scheduled_events` 3계층 이벤트 에스크로/정산·`ops_system_faucet_ledger` 일일/건별 Faucet 캡, `discord_outbox`(`FOR UPDATE SKIP LOCKED`)·`discord_account_links`/`discord_link_challenges` 1:1 OTP 연동
-- **외골격 슈트·무기고 (`:suit-exosuit`)**: `suits`(`Suits`) 구매·3단계 지급 예약·확정·복귀(`AVAILABLE`/`DELIVERING`/`DELIVERED`)·착용 사망 영구 파괴(`DESTROYED`), `suit_cores`, `armory_deliveries` 3단계 지급, `suit_docked_stands` 도킹
+- **외골격 슈트·무기고 (`:suit-exosuit`)**: `suits` 구매·3단계 지급 예약·확정·복귀(`AVAILABLE`/`DELIVERING`/`DELIVERED`)·착용 사망 영구 파괴(`DESTROYED`), `suit_cores`, `armory_deliveries` 3단계 지급, `suit_docked_stands` 도킹
+- **행성 궤도 보안 (`:suit-planets`)**: `planet_registry` 보안 등급·`player_security_standings` 개인 보안 등급 증감·금전 복구, `security_enlistments` 입대/탈영, `security_amnesty_deals` 사면 계약, `cataclysm_campaigns`·`cataclysm_sabotage_nodes` 대격변 전이·기여
 
 변경량이 작음, 단일 함수임, 로컬 Mutex가 있음, 기존 테스트가 비슷함을 이유로 생략할 수 없다. 해당 작업은 최소한 성공 건수, 최종 상태, 보존 총량을 동시에 검증해야 한다. 테스트를 실행할 격리 DB가 없으면 작업을 완료로 표시하지 않고 명시적 후속 태스크를 남긴다.
 

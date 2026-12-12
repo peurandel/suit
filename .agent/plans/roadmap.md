@@ -78,6 +78,9 @@
 - [x] **기술서(`Minecraft_SF_Project_v1.0_Print.pdf`) 감사 & 브랜치 동기화 (`2026-12-07`, `fix/book-audit-sync`, 기반 `origin/develop @ c206d3d` / PR #32)**: 누락 `@Test` 3건 복구 + CI 회귀 가드(`RS-001`), `:suit-ops` 이벤트 에스크로 fail-closed(`BK-001`·`NEW-004`·`NEW-009`), `:suit-news-quest` 캠페인 격리·V3 enum·락/오버플로(`NEW-001~003`·`BK-010`·`NEW-008`), 코어/구역/경제/슈트/디스코드/함선 퀵픽스(`BK-002/003/006/007/008/011/012/018/023/024/031/036/037/044/048`, `NEW-006/007/010`; `BK-066`은 Kotlin `2.4.21` K2 `while (true)` 타이핑 요구로 원복 유지), `code_map.py` 14+1 동기화 및 활성 문서·KDoc 정비 — **JUnit `359/359` (`79` 스위트, `0 skipped`), GameTest `16/16` (`29 Mixin`), `14 JAR / 1,280 classes / 0 split`, `31+31 SQL UP→DOWN→RE-UP`, Suit Studio `13/13` 통과**
   - [ ] *(이관 후속)* 차기 Flyway 마이그레이션(`BK-009`·`013`·`014`·`026`), 권한 계층·차단 제외(`NEW-005`·`BK-004`), `HOSTILE` IFF 정책(`BK-005`), DR `sleep 2` 정지 창(`BK-140`), 14모듈 크로스모듈 데드락 테스트 확장(`BK-139`/`RS-004`)
 - [x] **`ADR-024` 모선 의회 입법·집행 엔진 & `:suit-planets` 15번째 독립 JAR 기본 구현 틀 완결 (`2026-12-11`, `feature/adr-024-council-planets-security`, [adr024_council_planets_security_plan.md](adr024_council_planets_security_plan.md))**: `:suit-core` 7대 SPI·비동기 이벤트 3종·배치 파라미터 갱신, `:suit-social V4` (`guild_membership_history`), `:suit-mothership V4` (`mothership_state`, `AUTO_ENACT` vs `AMEND_SECURITY_LAW` `AWAITING_OPS_REVIEW` 운영자 수동 검토 큐, `MOVE_MOTHERSHIP` 워프), 신규 `:suit-planets` (`planets V1` 10테이블 + `DEV_DEBUG` 보안 법률 시드, 기본 `planets.orbital_security_enabled=false` CBT/시즌1 격리, 4대 속죄 + 조직적 길드 연좌 + 비스케줄 운영자 선언형 대격변 + 20 TPS 상한 2단계 응징), `:suit-zone`/`ops`/`discord` SPI 연결 — **JUnit `366/366` (`0 skipped`), GameTest `16/16`, `15 JAR / 1,438 classes / 0 split`, `34+34 SQL UP→DOWN→RE-UP`, `65/65 INV-* VERIFIED`**
+- [x] **구조 감사 후속 정비 (`2026-12-11`, `fix/structure-audit-followups`, `ADR-025`)**: GameTest `suit-planets` 로드 검증, Planets 비활성 시 상태 변경 명령 거부·`/cataclysm route` 관리자 전용, 의회 집행 실패 롤백·`AMNESTY_DEAL` 대상 선잠금(`INV-MSH-002`), Exposed ORM 제거(JiJ `13 → 10`), 불변조건 정의문·문서 수치 동기화 — **JUnit `367/367` (`0 skipped`), GameTest `16/16`, `15 JAR / 1,438 classes / 0 split`, `65/65 INV-* VERIFIED`**
+  - [ ] *(후속 — 운영 결정)* `:suit-planets` CBT 배포 방식: `orbital_security_enabled=false`여도 PROD 프리로드 fail-closed(`failClosedInProdOnPreloadFailure=true`)로 기동을 막을 수 있으므로, CBT 배포본에서 JAR 제외 또는 fail-open 전환 여부 결정
+  - [ ] *(후속 — P2)* Planets/Mothership/Discord 상태 변경 명령 스로틀, `payFineRecovery`/`payAmnestyIndemnity`의 `mothership_treasury` ↔ standings 잠금 순서 재검토, `checkFresh` 핸들 인자 정리, 원시 UUID 인자 명령(`ADR-023`) 정비
 - [ ] **`M5-4` Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 `:suit-zone` 20종 Mixin 중 Fabric API 이벤트로 대체 가능한 지점을 선별 치환해 포팅 표면적을 줄이고 단일 일괄 업그레이드 수행, M2의 Headless GameTest 29종+ Mixin 회귀 스위트로 주입 지점 전수 검증
 
 ---
@@ -89,7 +92,7 @@
 1. **Minecraft `26.4` / `27.1+` 분기별 Game Drop 포팅 추격**: 전역 직전 M5에서 1회 일괄 포팅.
 2. **Stage 4 3D 리소스팩 아트 · 폰트 HUD · 모선/함선/행성 3D 맵 건축**: 전역 전에는 `projectionItemId`/모델 키 데이터 계약만 확정(Polymer 무클라이언트 구조상 Java 전용이며 Bedrock 크로스플레이는 비호환).
 3. **바닐라 원거리 무장 ADS·패킷 반동·150ms 핑 보정 미세 손맛 튜닝**: M3 순수 엔진과 얇은 어댑터 분리 후 전역 후 실클라이언트 CBT에서 튜닝.
-4. **Phase 4 고위험·실측 의존 모듈**: `:suit-robotics`(Cymaera IK 스파이더·하우스 파티 프로토콜), `:suit-planets`(등급별 외부 행성·대격변 시즌), `:suit-construction`(청사진 자동 시공·이설), Hermes LLM Factory AI.
+4. **Phase 4 고위험·실측 의존 모듈**: `:suit-robotics`(Cymaera IK 스파이더·하우스 파티 프로토콜), `:suit-planets`(등급별 외부 행성·대격변 시즌 **실가동** — 백엔드 기본 틀은 `ADR-024`로 선구현되었으나 `planets.orbital_security_enabled=false`로 동결 유지), `:suit-construction`(청사진 자동 시공·이설), Hermes LLM Factory AI.
 
 ---
 

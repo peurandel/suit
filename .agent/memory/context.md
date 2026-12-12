@@ -3,7 +3,7 @@
 > 완료된 Phase별 구현 상세와 과거 테스트 스위트 내역은 [phases.md](../history/phases.md)에 보관합니다. 이 문서는 **현재 활성 상태**만 간결하게 유지합니다.
 
 ## 현재 단계 (Phase)
-- **현재 위치**: **`develop` @ `3400638` (`M1 ~ M4` + `M5-1 ~ M5-3` + `2026-12-05`/`2026-12-06` 전수 감사 + `ADR-022` PR #26 + `ADR-023` PR #27~#30 머지 완료)**:
+- **현재 위치**: **`develop` @ `d764b96` (`M1 ~ M4` + `M5-1 ~ M5-3` + `2026-12-05`/`2026-12-06` 전수 감사 + `ADR-022` PR #26 + `ADR-023` PR #27~#30 + `ADR-024` 기본 틀 머지 완료)**:
   - `M1 ~ M3`: 3계층 독립 JAR 아키텍처, Headless Server GameTest, `:suit-storage` · `:suit-research` · `:suit-combat` 백엔드 완결
   - `M4`: `Phase 3A-2` 나노입자/4대 전개·도킹/V4 유틸 4종 실시간 배선, `:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` (`ZoneDuelVerifier`), `:suit-news-quest` 계약 퀘스트 원장
   - `M5-1` · `M5-2`: 프로덕션 Docker/WAL·PITR 이중 저장소 DR 키트, DB 기반 일일 예산·`Mutex`·주문 통합 `ColdStartMarketMaker`
@@ -25,7 +25,8 @@
     - `:suit-mothership V4` (`mothership_council_proposals` 확장 + `mothership_state` · `AUTO_ENACT` vs `AMEND_SECURITY_LAW` `AWAITING_OPS_REVIEW` 운영자 수동 검토 큐 · `MOVE_MOTHERSHIP` 워프 연동 · `/hub council`)
     - **신규 15번째 독립 Feature JAR `:suit-planets`** (`planets V1` 10테이블 + `planets.*` `DEV_DEBUG` 시드, 기본 `planets.orbital_security_enabled = false` CBT/시즌1 격리 · `PlanetSecuritySnapshotCache` · `PlanetarySecurityEvaluator` · `PlanetRegistryService` · `SecurityStandingService` 4대 속죄 + 조직적 길드 연좌 · `CataclysmService` 비스케줄 운영자 선언형 · `OrbitalEnforcementRuntime` 20 TPS 상한 2단계 응징 · `/planet` · `/security` · `/cataclysm`)
     - `:suit-zone` PvP 안전핀/범죄/응징 무잠금 연결 · `:suit-ops` `/ops council|security|cataclysm` & 인게임 관리자 알림 · `:suit-discord` Staff Alert Outbox 연결
-- **작업 브랜치**: `feature/adr-024-council-planets-security` (기반: `docs/adr-024-orbital-security-spec` @ `cd7b51d`)
+  - **구조 감사 후속 정비 (`2026-12-11`, `fix/structure-audit-followups`)**: GameTest `expectedMods`에 `suit-planets` 추가(15모듈 로드 검증) · `planets.orbital_security_enabled=false` 시 `/planet`·`/security`·`/cataclysm` 상태 변경 명령 거부 + `/cataclysm route` 관리자 전용 · `MothershipService.enactPassedProposal` 비지연 집행 실패 시 `rollback()` + `AMNESTY_DEAL` payload 대상 `users` 선잠금(`INV-MSH-002`, 동시성 테스트 추가) · Exposed ORM 제거 → 순수 JDBC `SuitTransaction`(`ADR-025`, JiJ `13 → 10`) · `INV-MSH-002`/`INV-SEC-001~004` 정의문 추가 · ops/discord `suggests`에 `suit-planets` · 활성 문서 수치 동기화
+- **작업 브랜치**: `fix/structure-audit-followups` (기반: `develop` @ `d764b96`)
 - **다음 구현 대상**:
   - **`ADR-024` 후속 심화**: `:suit-economy`/`storage` 거래·Cargo 제재 훅, 공범 수리/버프·고보안 전리품 절도 실시간 게임 이벤트 리스너, `:suit-robotics` AI 슈트 실체화(`OrbitalEnforcementPort` 교체)
   - **`ADR-023` 후속 항목**: 디자인 언어 백엔드(`SuitTelemetryApi` 중재기·`SuitPostEffectAdapter`), `:suit-industry`(모선 단독 소유 우선), 신규 유저 오리진(비대칭 출발선) 상세 설계
@@ -33,7 +34,7 @@
 
 ## 런타임 스택 & 현재 코드베이스 요약
 - **플랫폼**: Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar()`, **전역 전 버전 동결 — `ADR-020`**), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Loom `1.19.4`, Gradle `9.8.2`, Java `25`, Kotlin `2.4.21`
-- **데이터·UI**: PostgreSQL 16 + Exposed `1.6.1` + Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` **15종** · **34개 마이그레이션 + 34개 롤백 SQL** + `LegacyFlywayMigrationBridge`) + HikariCP `6.2.1` + Polymer `0.18.7+26.3` + sgui `2.2.1+26.3` + `fabric-permissions-api` `0.7.2` (`:suit-core` JiJ **13개** 공유 런타임 JAR 번들 & `verifyCoreJarInJar` 검증)
+- **데이터·UI**: PostgreSQL 16 + 순수 JDBC `SuitTransaction`(`ADR-025`) + Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` **15종** · **34개 마이그레이션 + 34개 롤백 SQL** + `LegacyFlywayMigrationBridge`) + HikariCP `6.2.1` + Polymer `0.18.7+26.3` + sgui `2.2.1+26.3` + `fabric-permissions-api` `0.7.2` (`:suit-core` JiJ **10개** 공유 런타임 JAR 번들 & `verifyCoreJarInJar` 검증)
 - **로컬 테스트 & CI 환경**: 격리 PostgreSQL 16 (`SUIT_TEST_DB_*` 전용, 클라우드 자동 구성 `scripts/setup-cloud-env.sh`) + GitHub Actions CI (`.github/workflows/ci.yml`: Java 25 + PostgreSQL 16 + `skipped == 0` 강제 + Headless Server GameTest `runGameTest`)
 - **멀티모듈 구성 (15개 독립 Fabric JAR + 테스트 전용 1모듈 — `ADR-017 ~ ADR-024`, 0 Split Packages, 29 Mixins, 8 fail-closed PROD 모듈)**:
   - **`:suit-core`** (Core JAR, fail-closed): `SuitCoreRuntime`, 7대 API + `OrbitalSecuritySpi` 7포트 + `SuitAuthzApi`/`SuitAuthzEngine`(Zanzibar ReBAC) + `SuitCommandRegistry`/`SuitCommandAuthz`/`OpsConfirmRegistry` + `ResearchGate` + `SuitMetricsRegistry`, `DynamicParameterRegistry`(배치 TX 갱신 포함), `CoreCombatTagMixin` (**1 Mixin**), `core V1~V2`
@@ -52,14 +53,14 @@
   - **`:suit-planets`** (Feature JAR, fail-closed, **신규 15번째 JAR**): `PlanetsModuleBootstrap`(`planets V1`, 10테이블 + `planets.*` `DEV_DEBUG` 시드), `PlanetSecuritySnapshotCache`, `PlanetarySecurityEvaluator`, `PlanetRegistryService`, `SecurityStandingService`(4대 속죄 + 조직적 길드 연좌), `CataclysmService`(비스케줄 조건 달성 + 운영자 선언형), `OrbitalEnforcementRuntime`(20 TPS 상한 2단계 응징), `PlanetsCouncilDecreeAdapter`, `PlanetsCommand`(`/planet` · `/security` · `/cataclysm`)
   - **`:suit-integration-tests`** (Test-Only): `IsolatedPostgresSchema` + 15모듈 크로스모듈 통합·동시성(`OrbitalSecurityAndCouncilPostgresIntegrationTest` 포함) + `ModularJarArchitectureIntegrationTest`(34 마이그레이션/롤백 UP→DOWN→RE-UP) + `EngineMicroBenchmarkTest` + Headless Server GameTest(`SuitMixinRegressionGameTest`, **29종 Mixin 전수 감사**, 정적 **15 `@GameTest`**)
 
-## 최근 검증 상태 (`2026-12-11` `feature/adr-024-council-planets-security`)
+## 최근 검증 상태 (`2026-12-11` `fix/structure-audit-followups`)
 - **코드베이스 규모 (`code_map.py summary`, `15+1` 모듈)**:
   - 프로덕션 **15 JAR** (`227` main 파일, **`70,237` main LOC**) + `:suit-integration-tests` · 테스트 **`84`개 파일** · **`68` SQL**(`15`도메인 **`34` 마이그레이션 + `34` 롤백**)
-  - **Mixin · JiJ · fail-closed**: **29종 Mixin** · `:suit-core` **13개 JiJ JAR** · **8개 PROD fail-closed 모듈**
-- **전체 통합 검증 통과 (`./gradlew test build assembleModules verifyModuleJars`, 격리 PG16 `SUIT_TEST_DB_*` 전용)**:
-  - **JUnit**: **16개 모듈 `366/366` 통과 (`0 failed, 0 errors, 0 skipped`)** (`PlanetarySecurityPolicyUnitTest` `3`건 + `OrbitalSecurityAndCouncilPostgresIntegrationTest` `4`건 추가)
-  - **Headless Server GameTest (`runGameTest`)**: **`16/16` 통과 (`9.473s`)** — 15모듈·29 Mixin 정상 로드 및 종료 드레인 확인
-  - **패키징·스키마**: `verifyCoreJarInJar` **13개 중첩 JiJ JAR** · `verifyModuleJars` **15개 독립 JAR (`1,438` 클래스, `40` 고유 패키지, `0` split packages)** · `34 마이그레이션 + 34 롤백 UP → DOWN → RE-UP` 통과 · `:suit-planets` Kotlin 경고 **0건**
+  - **Mixin · JiJ · fail-closed**: **29종 Mixin** · `:suit-core` **10개 JiJ JAR** · **8개 PROD fail-closed 모듈**
+- **전체 통합 검증 통과 (`./gradlew build` — `test`·`runGameTest`·`verifyCoreJarInJar`·`verifyModuleJars` 포함, 격리 PG16 `SUIT_TEST_DB_*` 전용)**:
+  - **JUnit**: **16개 모듈 `81`스위트 `367/367` 통과 (`0 failed, 0 errors, 0 skipped`)** (`OrbitalSecurityAndCouncilPostgresIntegrationTest` `AMNESTY_DEAL` 동시 집행·롤백 `1`건 추가, Exposed 제거 후 전 DB 테스트 재통과)
+  - **Headless Server GameTest (`runGameTest`)**: **`16/16` 통과** — `expectedMods`에 `suit-planets` 포함 15모듈·29 Mixin 로드 검증 (이전 기록의 "15모듈 로드 확인"은 `suit-planets` 누락 상태였음)
+  - **패키징·스키마**: `verifyCoreJarInJar` **10개 중첩 JiJ JAR** · `verifyModuleJars` **15개 독립 JAR (`1,438` 클래스, `40` 고유 패키지, `0` split packages)** · `34 마이그레이션 + 34 롤백 UP → DOWN → RE-UP` 통과 · `:suit-planets` Kotlin 경고 **0건**
 - **불변조건**: [invariants.md](../invariants.md) 기준 **65/65 `VERIFIED`** (`INV-MSH-002`, `INV-SEC-001 ~ 004` 편입 검증 완료) · 감사 기록 [2026-12-06-full-codebase-audit.md](../audit/2026-12-06-full-codebase-audit.md) (`#1~#20` RESOLVED) · [2026-12-05-full-codebase-audit.md](../audit/2026-12-05-full-codebase-audit.md) (69/69)
 
 ## 활성 계획·스펙 인덱스

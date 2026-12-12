@@ -73,16 +73,16 @@
 
 ### 코드 탐색 (`scripts/code_map.py`)
 ```bash
-python3 scripts/code_map.py summary                  # 14+1 모듈 요약
+python3 scripts/code_map.py summary                  # 15+1 모듈 요약
 python3 scripts/code_map.py outline <파일경로>        # 단일 파일의 class/object/fun 아웃라인
 python3 scripts/code_map.py symbol <심볼명>           # 선언 위치 검색 (부분 일치 지원)
 python3 scripts/code_map.py usages <심볼명>           # 모듈 전체 참조 위치 검색
 python3 scripts/code_map.py invariants [필터]         # .agent/invariants.md 추적표 조회
 ```
 
-### 빌드 · 테스트 · 14모듈 독립 JAR 검증
+### 빌드 · 테스트 · 15모듈 독립 JAR 검증
 ```bash
-# 단위 테스트 + 전체 빌드 + 14개 독립 JAR 조립/검증 + Headless GameTest
+# 단위 테스트 + 전체 빌드 + 15개 독립 JAR 조립/검증 + Headless GameTest
 ./gradlew test build assembleModules verifyModuleJars --no-daemon
 
 # 격리 테스트 DB 포함 전체 DoD 검증 (개발/운영 SUIT_DB_* 사용 금지)
@@ -105,7 +105,7 @@ bash scripts/dev-headless-server.sh {status|gametest|verify|server}
 ## 4. `.agent/` 핵심 문서 인덱스
 
 - **항상 먼저 읽기**: `.agent/memory/context.md` · `.agent/plans/roadmap.md` · `.agent/architecture.md`
-- **불변조건·검증**: `.agent/invariants.md` (60개 `INV-*` 추적표) · `.agent/testing.md`
+- **불변조건·검증**: `.agent/invariants.md` (65개 `INV-*` 추적표) · `.agent/testing.md`
 - **전수 감사 기준선**: `.agent/audit/2026-12-06-full-codebase-audit.md` (`#1~#20` 전건 해결) · `.agent/audit/2026-12-05-full-codebase-audit.md` (12모듈 69/69 해결) · `.agent/audit/2026-12-03-full-codebase-audit.md` (57/57 해결) · `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 기준선)
 - **활성 계획서**: `.agent/plans/zanzibar_ops_events_discord_plan.md` · `.agent/plans/platform_foundation_plan.md` · `.agent/plans/phase3a_redesign_plan.md` · `.agent/plans/gui_redesign_plan.md`
 - **아키텍처·확장 기능 스펙 (`ADR-017 ~ ADR-024`)**: `.agent/specs/orbital_security_and_cataclysm_spec.md` · `.agent/specs/gun_physics_v2_spec.md` · `.agent/specs/design_language_spec.md` · `.agent/specs/command_system_v2_spec.md` · `.agent/specs/factory_logic_spec.md` · `.agent/specs/zanzibar_ops_events_discord_spec.md` · `.agent/specs/modular_jar_architecture_spec.md` · `.agent/specs/expansion_systems_spec.md` · `.agent/memory/decisions.md`

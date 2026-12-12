@@ -193,3 +193,13 @@
   - **레거시 5모듈 은퇴 & 도구/문서 동기화**: `core-design`/`social`/`zone-protection`/`combat-ballistics`/`suit-game` 제거, `scripts/code_map.py`, `AGENTS.md`, `STRUCTURE.md`, `README.md`, `.agent/{architecture,invariants,memory/context,memory/decisions,plans/roadmap}.md` 전수 갱신.
 - **최종 검증 (`2026-12-04`, OpenJDK `25.0.5.1` + 격리 PostgreSQL 16 `SUIT_TEST_DB_*`)**:
   - `./gradlew test build assembleModules verifyModuleJars --no-daemon --rerun-tasks --warning-mode=summary` 및 `git diff --check` 통과: **47개 스위트 총 198/198 통과, 0 skipped, Kotlin 경고 0건, `verifyCoreJarInJar` 12개 중첩 JAR 통과, `verifyModuleJars` 8개 독립 JAR(645클래스/30패키지/0 split packages) 통과, `39/39 INV VERIFIED`**.
+
+## 구조 감사 후속 정비 (`ADR-025`, `2026-12-11`, `fix/structure-audit-followups`)
+- **배경**: 프로젝트 구조 개편 비평 → `/ponytail` 전수 검증으로 실제 결함만 선별(P0-3 오탐, P0-1 도달 불가, P0-2→P2, P1-5→P3로 하향).
+- **변경**:
+  - `:suit-integration-tests`: `SuitMixinRegressionGameTest` `expectedMods`에 `suit-planets` 추가(`auditAll29MixinsAnd15Modules`), `ModularJarArchitectureIntegrationTest` `full15*` 명명.
+  - `:suit-planets`: `requireOrbitalSecurityEnabled` 가드로 비활성 시 상태 변경 명령 9종 거부, `/cataclysm route` `SuitCommandAuthz.isAdmin` 전용.
+  - `:suit-mothership`: `enactPassedProposal` 비지연 실패 시 `rollback()`, `lockTargetOf`로 `AMNESTY_DEAL` payload 대상 `users` 선잠금 (`INV-MSH-002`, `INV-CNC-002`).
+  - `:suit-core`: Exposed 제거 → `SuitTransaction`(READ COMMITTED, `SQLException` 3회 재시도), `coreJarInJarLibs` 단일 목록, `UsersTable` 삭제.
+  - 문서: `INV-MSH-002`/`INV-SEC-001~004` 정의문, 동시성 트리거 목록 SQL 테이블명 통일 + planets 테이블 추가, 14→15 JAR·31→34 SQL·13→10 JiJ·7→8 fail-closed 동기화, `.agents/teamwork/` 제거.
+- **검증**: `./gradlew build` (격리 PG16 `SUIT_TEST_DB_*`) — JUnit `16`모듈 `81`스위트 `367/367` (`0 skipped`), GameTest `16/16`, `verifyCoreJarInJar` 10 JAR, `verifyModuleJars` 15 JAR(`1,438` 클래스, `0` split). 신규 동시성 테스트는 `MothershipService` 수정 전 코드에서 실패(보안 등급 행 누수)함을 확인.

@@ -18,7 +18,7 @@ Follow this procedure for any non-trivial feature or bug fix in the Suit reposit
 2. **Draft spec & plan before coding**:
    - For new features, create a spec under `.agent/specs/` using `.agent/templates/spec.md`.
    - Create or update an implementation plan using `.agent/templates/plan.md`.
-   - Verify whether the change touches `Users.balance`, `BazaarOrders`, `BazaarSettlements`, or BUY/SELL Escrow; if yes, activate the `suit-bazaar-audit` skill as well.
+   - Verify whether the change touches `users.balance`, `bazaar_orders`, `bazaar_settlements`, or BUY/SELL Escrow; if yes, activate the `suit-bazaar-audit` skill as well.
 3. **Implement within architecture boundaries**:
    - Keep all PostgreSQL / blocking I/O on `SuitCoreRuntime.ioScope` (`Dispatchers.IO`).
    - Keep all Minecraft inventory, player, world, and sgui mutations on the server thread (`server.execute`).

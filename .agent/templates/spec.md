@@ -21,7 +21,7 @@
 
 > 경제·인벤토리·주문·정산과 관련된 경우 `.agent/invariants.md`의 `INV-*` ID를 반드시 기재합니다.
 
-| Requirement / INV ID | 구현 함수 / 컴포넌트 | Exposed / SQL 경계 | 검증 테스트 |
+| Requirement / INV ID | 구현 함수 / 컴포넌트 | JDBC / SQL 경계 | 검증 테스트 |
 |---|---|---|---|
 | REQ-001 / INV-... | `Class.method` | `Table FOR UPDATE` | `` `INV-... scenario` `` |
 

@@ -109,7 +109,7 @@ val modulesDistributionDir = layout.buildDirectory.dir("distributions/modules")
 
 val assembleModules = tasks.register<Sync>("assembleModules") {
     group = "distribution"
-    description = "Collects all 14 standalone ADR-017 Fabric Mod JARs into build/distributions/modules/."
+    description = "Collects all 15 standalone ADR-017 Fabric Mod JARs into build/distributions/modules/."
     into(modulesDistributionDir)
     productionModuleNames.forEach { modName ->
         from(project(":$modName").tasks.named<Jar>("jar"))
@@ -118,7 +118,7 @@ val assembleModules = tasks.register<Sync>("assembleModules") {
 
 val verifyModuleJars = tasks.register("verifyModuleJars") {
     group = "verification"
-    description = "Verifies all 14 standalone Fabric Mod JARs: fabric.mod.json, ServiceLoader, Mixins, zero split packages, and core JiJ."
+    description = "Verifies all 15 standalone Fabric Mod JARs: fabric.mod.json, ServiceLoader, Mixins, zero split packages, and core JiJ."
     dependsOn(assembleModules, project(":suit-core").tasks.named("verifyCoreJarInJar"))
 
     val distDirProvider = modulesDistributionDir
@@ -213,7 +213,7 @@ val verifyModuleJars = tasks.register("verifyModuleJars") {
                     }
                 }
 
-                // 5. Enforce 3-tier DAG module dependency rules across all 14 standalone modules in fabric.mod.json
+                // 5. Enforce 3-tier DAG module dependency rules across all 15 standalone modules in fabric.mod.json
                 val allowedInternalDeps: Map<String, Set<String>> = mapOf(
                     "suit-core" to emptySet(),
                     "suit-social" to setOf("suit-core"),
