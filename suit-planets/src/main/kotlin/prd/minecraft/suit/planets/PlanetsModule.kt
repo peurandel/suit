@@ -492,9 +492,6 @@ class PlanetsModuleBootstrap : SuitModuleBootstrap {
         context.events.subscribeAsync<MothershipOrbitedPlanetChangedEvent> { _ ->
             DatabaseManager.handleOrNull()?.let { PlanetsRuntime.snapshotCache.refreshBestEffort(it) }
         }
-        context.events.subscribeSync<PlayerDisconnectedEvent> { ev ->
-            PlanetsRuntime.enforcement.clearTarget(ev.playerUuid)
-        }
 
         var tick = 0
         ServerTickEvents.END_SERVER_TICK.register { server ->

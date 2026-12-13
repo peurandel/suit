@@ -186,7 +186,8 @@ class WorkbenchInventory(
                 fromExistingSuit = true,
                 originalPartDef = def,
                 partDef = def,
-                deliveryEntry = ArmoryDeliveryItemEntry.PhysicalPart(def, 1)
+                deliveryEntry = ArmoryDeliveryItemEntry.PhysicalPart(def, 1),
+                originalSlotIndex = slotIdx
             )
         }
         loadout.softwarePartIds.forEachIndexed { idx, id ->
@@ -197,7 +198,8 @@ class WorkbenchInventory(
                 fromExistingSuit = true,
                 originalPartDef = def,
                 partDef = def,
-                deliveryEntry = ArmoryDeliveryItemEntry.PhysicalPart(def, 1)
+                deliveryEntry = ArmoryDeliveryItemEntry.PhysicalPart(def, 1),
+                originalSlotIndex = idx
             )
         }
         carrier.armorSnapshot?.let { snap ->

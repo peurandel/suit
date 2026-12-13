@@ -5,6 +5,7 @@ import me.lucko.fabric.api.permissions.v0.PermissionCheckEvent
 import net.fabricmc.fabric.api.util.TriState
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.server.level.ServerPlayer
+import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -15,6 +16,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 object FabricPermissionsBridge {
     private val registered = AtomicBoolean(false)
 
+    internal fun checkPermission(uuid: UUID, permission: String): Boolean {
+        return if (permission.equals("suit.owner", ignoreCase = true) ||
+            permission.startsWith("suit.owner.", ignoreCase = true)
+        ) {
+            SuitAuthzEngine.check(AuthzSubject.user(uuid), "server", "global", "staff_owner")
+        } else {
+            SuitAuthzEngine.checkCommand(uuid, permission)
+        }
+    }
+
     fun register() {
         if (!registered.compareAndSet(false, true)) return
 
@@ -23,8 +34,7 @@ object FabricPermissionsBridge {
         }
 
         OfflinePermissionCheckEvent.EVENT.register { uuid, permission ->
-            val allowed = SuitAuthzEngine.checkCommand(uuid, permission)
-            CompletableFuture.completedFuture(if (allowed) TriState.TRUE else TriState.DEFAULT)
+            CompletableFuture.completedFuture(if (checkPermission(uuid, permission)) TriState.TRUE else TriState.DEFAULT)
         }
     }
 
@@ -34,7 +44,7 @@ object FabricPermissionsBridge {
             is CommandSourceStack -> source.player
             else -> null
         } ?: return TriState.DEFAULT
-        return if (SuitAuthzEngine.checkCommand(player.uuid, permission)) {
+        return if (checkPermission(player.uuid, permission)) {
             TriState.TRUE
         } else {
             TriState.DEFAULT

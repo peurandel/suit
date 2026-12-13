@@ -121,6 +121,9 @@ class OrbitalEnforcementRuntime(
         return transitions
     }
 
+    internal fun isPlayerInTargetDimension(sessionDim: String, playerDim: String): Boolean =
+        sessionDim == playerDim
+
     /**
      * Server-thread 1Hz pulse executing active interception stages against online targets (`INV-THR-002`).
      */
@@ -133,6 +136,9 @@ class OrbitalEnforcementRuntime(
             val player = server.playerList.getPlayer(s.targetUuid) ?: continue
             if (!player.isAlive || player.isSpectator) {
                 sessions.remove(s.targetUuid)
+                continue
+            }
+            if (!isPlayerInTargetDimension(s.dimensionId, player.level().dimension().identifier().toString())) {
                 continue
             }
             when (s.stage) {
@@ -162,6 +168,9 @@ class OrbitalEnforcementRuntime(
             val player = server.playerList.getPlayer(uuid) ?: continue
             if (!player.isAlive || player.isSpectator) {
                 sessions.remove(uuid)
+                continue
+            }
+            if (!isPlayerInTargetDimension(s.dimensionId, player.level().dimension().identifier().toString())) {
                 continue
             }
             applyInterceptionDamage(player, STAGE1_PULSE_DAMAGE)

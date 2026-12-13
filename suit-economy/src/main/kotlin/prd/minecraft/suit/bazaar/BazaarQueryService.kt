@@ -248,14 +248,22 @@ suspend fun BazaarService.getSettlementById(ownerUuid: UUID, settlementId: Long)
 
 suspend fun BazaarService.listAvailableSettlementsForOwner(
     ownerUuid: UUID,
-    limit: Int = 200
+    limit: Int = 200,
+    kindFilter: SettlementKind? = null
 ): List<BazaarSettlementRecord> = db.readOnlyJdbc { conn ->
     val safeLimit = limit.coerceIn(1, 1_000)
-    conn.prepareStatement(
+    val sql = if (kindFilter == null) {
         "SELECT * FROM bazaar_settlements WHERE owner_uuid = ? AND status = 'AVAILABLE' ORDER BY created_at ASC, id ASC LIMIT ?"
-    ).use { stmt ->
-        stmt.setObject(1, ownerUuid)
-        stmt.setInt(2, safeLimit)
+    } else {
+        "SELECT * FROM bazaar_settlements WHERE owner_uuid = ? AND status = 'AVAILABLE' AND kind = ? ORDER BY created_at ASC, id ASC LIMIT ?"
+    }
+    conn.prepareStatement(sql).use { stmt ->
+        var idx = 1
+        stmt.setObject(idx++, ownerUuid)
+        if (kindFilter != null) {
+            stmt.setString(idx++, kindFilter.name)
+        }
+        stmt.setInt(idx, safeLimit)
         stmt.executeQuery().use { rs ->
             buildList {
                 while (rs.next()) add(rs.toSettlementRecord())

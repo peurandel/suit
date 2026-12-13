@@ -19,6 +19,7 @@ import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.Level
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.gui.SuitGuiApi
 import prd.minecraft.suit.core.gui.SuitInputGui
 import prd.minecraft.suit.core.inventory.InventoryDelivery
 import prd.minecraft.suit.database.DatabaseManager
@@ -459,6 +460,23 @@ class ArmoryBlueprintGui internal constructor(
 
     private fun reopenBlueprintGui() {
         if (!session.escrow.isEditable) return
+        val pos = stationPos
+        if (pos != null) {
+            SuitGuiApi.reattachBlockContainer(viewer, pos)
+            if (SuitGuiApi.reevaluateContainerAccess(viewer) == SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED) {
+                viewer.sendSystemMessage(
+                    Component.literal("[Suit Armory] 보안 구역 권한 변경으로 무기고 세션을 종료합니다.")
+                        .withStyle(ChatFormatting.RED)
+                )
+                settleEscrowOnClose(
+                    isDeathHook = false,
+                    isDisconnectHook = false,
+                    synchronousDbFlush = false,
+                    forceSettle = true
+                )
+                return
+            }
+        }
         if (!SuitArmoryGui.isStationContextValid(viewer, stationPos, stationLevelKey)) {
             viewer.sendSystemMessage(
                 Component.literal("[Suit Armory] 무기고 설비에서 멀어지거나 설비가 제거되어 세션을 종료합니다.")

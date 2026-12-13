@@ -727,6 +727,32 @@ class SuitMixinRegressionGameTest {
             helper.fail(Component.literal("Reopen by Player 2 failed to restore workspace"))
         }
 
+        val allowZone = registerProtectedBox(helper, relPos, relPos, mapOf(ZoneFlag.CONTAINER_ACCESS to FlagValue.ALLOW))
+        prd.minecraft.suit.core.gui.SuitGuiApi.reattachBlockContainer(p2, absPos)
+        if (prd.minecraft.suit.core.gui.SuitGuiApi.reevaluateContainerAccess(p2) !=
+            prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL
+        ) {
+            unregisterZone(allowZone)
+            helper.fail(Component.literal("reattachBlockContainer expected ALLOW_FULL under CONTAINER_ACCESS=ALLOW zone"))
+        }
+        unregisterZone(allowZone)
+
+        val denyZone = registerProtectedBox(helper, relPos, relPos, mapOf(ZoneFlag.CONTAINER_ACCESS to FlagValue.DENY))
+        prd.minecraft.suit.core.gui.SuitGuiApi.reattachBlockContainer(p2, absPos)
+        if (prd.minecraft.suit.core.gui.SuitGuiApi.reevaluateContainerAccess(p2) !=
+            prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED
+        ) {
+            unregisterZone(denyZone)
+            helper.fail(Component.literal("reattachBlockContainer expected DENY_CLOSED under CONTAINER_ACCESS=DENY zone"))
+        }
+        unregisterZone(denyZone)
+
+        // Reopen p2 so destroyBlock still tests breaking while GUI is actively held open
+        prd.minecraft.suit.exosuit.gui.SuitArmoryGui.open(p2, stationPos = absPos, stationLevelKey = helper.level.dimension())
+        if (!be.isEmpty() || be.editorLock.activeEditorUuid != p2.uuid) {
+            helper.fail(Component.literal("Expected Player 2 reopen after zone restore to hold items & lock"))
+        }
+
         // Break station while Player 2 has GUI open -> drops stored parts ONCE on ground (no dupe!)
         helper.level.destroyBlock(absPos, false, p1)
         val drops = helper.level.getEntitiesOfClass(

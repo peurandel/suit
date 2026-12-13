@@ -378,6 +378,45 @@ object ZoneEnforcementController {
                     }
                     return prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL
                 }
+
+                override fun reattachBlockContainer(player: ServerPlayer, pos: BlockPos) {
+                    val now = Instant.now()
+                    val dimId = ZoneBoundaryGuard.dimId(player.level())
+                    val checkPositions = listOf(pos)
+                    when (val decision = ZoneRuntime.policyEvaluator.evaluateContainerAccess(
+                        actorUuid = player.uuid,
+                        dimensionId = dimId,
+                        bx = pos.x,
+                        by = pos.y,
+                        bz = pos.z,
+                        isAdminBypass = false,
+                        now = now
+                    )) {
+                        is ContainerAccessDecision.AllowFull -> {
+                            clearWithdrawOnlySession(player.uuid)
+                            trackOpenContainerSession(player.uuid, dimId, checkPositions)
+                        }
+                        is ContainerAccessDecision.AllowWithdrawOnly -> {
+                            trackOpenContainerSession(player.uuid, dimId, checkPositions)
+                            if (isZoneAdmin(player)) {
+                                clearWithdrawOnlySession(player.uuid)
+                            } else {
+                                activateWithdrawOnlySession(
+                                    player.uuid,
+                                    WithdrawOnlySession(
+                                        zoneId = decision.zone.zoneId,
+                                        leaseId = decision.leaseId,
+                                        graceEndsAt = decision.graceEndsAt
+                                    )
+                                )
+                            }
+                        }
+                        is ContainerAccessDecision.Deny -> {
+                            clearWithdrawOnlySession(player.uuid)
+                            trackOpenContainerSession(player.uuid, dimId, checkPositions)
+                        }
+                    }
+                }
             }
 
         // 1. Block break protection (hull preservation, EVICTION_GRACE, RBAC/ACL, Protoss Shield absorption)

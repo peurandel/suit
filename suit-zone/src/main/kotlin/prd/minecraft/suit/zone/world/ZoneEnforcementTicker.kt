@@ -159,6 +159,7 @@ internal object ZoneEnforcementTicker {
                     val vel = player.deltaMovement
                     player.setDeltaMovement(vel.x * 0.7, vel.y.coerceAtMost(0.05), vel.z * 0.7)
                     player.needsSync = true
+                    player.syncVelocity = true
                     ZoneEnforcementController.flightDisarmFallGraceUntilMs[uuid] = monoNowMs + FLIGHT_DISARM_FALL_GRACE_MS
                     ZoneEnforcementController.warnPlayer(player, "[${suitPolicy.primaryZone?.displayName ?: "Zone"}] 비행 제한 구역: 추진 감속 및 안전 착륙 유도 중.")
                 }
@@ -263,6 +264,7 @@ internal object ZoneEnforcementTicker {
                 if (player.isPassenger) player.stopRiding()
                 player.setDeltaMovement((dx / norm) * 0.8, 0.2, (dz / norm) * 0.8)
                 player.needsSync = true
+                player.syncVelocity = true
             }
         }
         ZoneEnforcementController.warnPlayer(player, reason)

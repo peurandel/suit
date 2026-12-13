@@ -734,6 +734,77 @@ class OpsPostgresIntegrationTest {
                 sanctionSvc.listActiveSanctions(playerUuid).any { it.type == SanctionType.SYSTEM_BAN },
                 "Anomaly monitor must NEVER auto-ban"
             )
+
+            // 4. Issuing a shorter temporary sanction never downgrades a permanent or longer active Zanzibar tuple TTL
+            val ttlVictim = UUID.randomUUID()
+            prd.minecraft.suit.database.UserRepository(handle).upsertOnJoin(ttlVictim, "TtlVictim")
+            assertTrue(sanctionSvc.issueSanction(adminUuid, ttlVictim, SanctionType.SYSTEM_BAN, null, "perm ban").success)
+            assertTrue(sanctionSvc.issueSanction(adminUuid, ttlVictim, SanctionType.SYSTEM_BAN, Duration.ofMinutes(10), "short ban").success)
+            val banExp = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement(
+                    "SELECT expires_at FROM authz_relation_tuples WHERE namespace = 'server' AND object_id = 'global' AND relation = 'banned' AND subject_id = ?"
+                ).use { st ->
+                    st.setString(1, ttlVictim.toString())
+                    st.executeQuery().use { rs -> assertTrue(rs.next()); rs.getTimestamp(1) }
+                }
+            }
+            assertEquals(null, banExp, "Permanent sanction must remain permanent after shorter sanction")
+
+            assertTrue(sanctionSvc.issueSanction(adminUuid, ttlVictim, SanctionType.CHAT_MUTE, Duration.ofMinutes(60), "long mute").success)
+            val muteExpBefore = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement(
+                    "SELECT expires_at FROM authz_relation_tuples WHERE namespace = 'server' AND object_id = 'global' AND relation = 'muted' AND subject_id = ?"
+                ).use { st ->
+                    st.setString(1, ttlVictim.toString())
+                    st.executeQuery().use { rs -> assertTrue(rs.next()); rs.getTimestamp(1).toInstant() }
+                }
+            }
+            assertTrue(sanctionSvc.issueSanction(adminUuid, ttlVictim, SanctionType.CHAT_MUTE, Duration.ofMinutes(5), "short mute").success)
+            val muteExpAfter = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement(
+                    "SELECT expires_at FROM authz_relation_tuples WHERE namespace = 'server' AND object_id = 'global' AND relation = 'muted' AND subject_id = ?"
+                ).use { st ->
+                    st.setString(1, ttlVictim.toString())
+                    st.executeQuery().use { rs -> assertTrue(rs.next()); rs.getTimestamp(1).toInstant() }
+                }
+            }
+            assertFalse(muteExpAfter.isBefore(muteExpBefore), "Longer TTL ($muteExpBefore) must not be shortened to $muteExpAfter")
+
+            // 5. Failing all anomaly sinks must NOT consume deduplication cooldown
+            val failCaps = CapabilityRegistry()
+            failCaps.registerCapability<prd.minecraft.suit.core.persistence.OpsAnomalyDetectorPort>(
+                object : prd.minecraft.suit.core.persistence.OpsAnomalyDetectorPort {
+                    override val detectorId: String = "retry-detector"
+                    override suspend fun detectAnomalies(handle: DatabaseHandle, now: Instant) = listOf(
+                        prd.minecraft.suit.core.persistence.EconomyAnomalyAlert(
+                            alertKey = "FAIL_TEST_KEY:$ttlVictim",
+                            ruleId = "FAIL_TEST",
+                            severity = "WARN",
+                            summary = "retry test",
+                            details = "d"
+                        )
+                    )
+                }
+            )
+            var sinkShouldFail = true
+            var sinkDeliveredCount = 0
+            failCaps.registerCapability<prd.minecraft.suit.core.persistence.OpsEconomyAnomalySink>(
+                object : prd.minecraft.suit.core.persistence.OpsEconomyAnomalySink {
+                    override suspend fun onAnomaliesDetected(alerts: List<prd.minecraft.suit.core.persistence.EconomyAnomalyAlert>) {
+                        if (sinkShouldFail) error("simulated discord outbox failure")
+                        sinkDeliveredCount += alerts.size
+                    }
+                }
+            )
+            val retryMonitor = OpsEconomyAnomalyMonitor(capabilities = failCaps, clockNow = { baseNow })
+            retryMonitor.runCheckOnce(handle)
+            assertEquals(0, sinkDeliveredCount)
+            sinkShouldFail = false
+            retryMonitor.runCheckOnce(handle)
+            assertTrue(sinkDeliveredCount > 0, "Alert must fire immediately once sink recovers instead of being suppressed by failed attempt")
+            val deliveredBeforeDedup = sinkDeliveredCount
+            retryMonitor.runCheckOnce(handle)
+            assertEquals(deliveredBeforeDedup, sinkDeliveredCount, "Successful delivery must arm cooldown")
         }
     }
 

@@ -1,5 +1,6 @@
 package prd.minecraft.suit.ops
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
@@ -75,7 +76,7 @@ class OpsEventSchedulerService(
                 """
                 SELECT 1
                 FROM ops_scheduled_events
-                WHERE event_id = ? AND status NOT IN ('CONCLUDED', 'CANCELLED')
+                WHERE event_id = ? AND status NOT IN ('CONCLUDED', 'CANCELLED', 'SETTLING')
                 FOR SHARE
                 """.trimIndent()
             ).use { st ->
@@ -261,12 +262,17 @@ class OpsEventSchedulerService(
         data class RefundOrder(val funding: EventFundingSource, val amount: Long)
         val outcome = db.dbQuery {
             val jdbc = jdbcConnection()
-            // Read host first to lock user before ops_scheduled_events (global lock DAG)
-            val preHost = jdbc.prepareStatement(
-                "SELECT host_uuid FROM ops_scheduled_events WHERE event_id = ?"
+            // Read host & funding source first so locks follow global DAG: users -> mothership_treasury -> ops_scheduled_events
+            val (preHost, preFunding) = jdbc.prepareStatement(
+                "SELECT host_uuid, funding_source FROM ops_scheduled_events WHERE event_id = ?"
             ).use { st ->
                 st.setObject(1, eventId)
-                st.executeQuery().use { rs -> if (rs.next()) rs.getObject("host_uuid", UUID::class.java) else null }
+                st.executeQuery().use { rs ->
+                    if (!rs.next()) null else {
+                        rs.getObject("host_uuid", UUID::class.java) to
+                            EventFundingSource.valueOf(rs.getString("funding_source"))
+                    }
+                }
             } ?: return@dbQuery OpsActionResult.fail<RefundOrder>("이벤트를 찾을 수 없습니다.")
 
             val isAdmin = SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin")
@@ -275,6 +281,9 @@ class OpsEventSchedulerService(
             }
 
             SuitEconomyApi.lockUserForNoKeyUpdate(jdbc, preHost)
+            if (preFunding == EventFundingSource.TREASURY_ESCROW) {
+                treasuryPort?.lockMainTreasuryInConnection(jdbc)
+            }
 
             val locked = jdbc.prepareStatement(
                 "SELECT status, funding_source, escrowed_coins, refunded_coins FROM ops_scheduled_events WHERE event_id = ? FOR UPDATE"
@@ -358,7 +367,13 @@ class OpsEventSchedulerService(
             }
         }
         for (eid in toActivate) {
-            campaignPort?.activateEventCampaigns(eid)
+            try {
+                campaignPort?.activateEventCampaigns(eid)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to activate campaigns for scheduled event {}", eid, ex)
+            }
         }
 
         data class EndingEvent(
@@ -428,74 +443,82 @@ class OpsEventSchedulerService(
 
         var concludedCount = 0
         for (ev in toSettle) {
-            val summary = if (campaignPort != null) {
-                campaignPort.settleEventCampaigns(ev.eventId)
-            } else if (ev.campaignMode != null || ev.escrowed > 0L) {
-                logger.warn(
-                    "Deferring settlement of event {} (campaignMode={}, escrowed={}): EventQuestCampaignPort is unavailable",
-                    ev.eventId,
-                    ev.campaignMode,
-                    ev.escrowed
-                )
-                continue
-            } else {
-                null
-            }
-            val cumulativePaid = summary?.cumulativeEventPaidCoins ?: 0L
-            val expectedTotalRefund = (ev.escrowed - cumulativePaid).coerceIn(0L, ev.escrowed)
-
-            val concluded = db.dbQuery {
-                val jdbc = jdbcConnection()
-                if (ev.funding == EventFundingSource.PERSONAL_ESCROW) {
-                    SuitEconomyApi.lockUserForNoKeyUpdate(jdbc, ev.hostUuid)
-                }
-                val current = jdbc.prepareStatement(
-                    "SELECT status, refunded_coins FROM ops_scheduled_events WHERE event_id = ? FOR UPDATE"
-                ).use { st ->
-                    st.setObject(1, ev.eventId)
-                    st.executeQuery().use { rs ->
-                        if (!rs.next()) null else rs.getString("status") to rs.getLong("refunded_coins")
-                    }
-                } ?: return@dbQuery false
-
-                if (current.first != "SETTLING") return@dbQuery false
-                val deltaRefund = (expectedTotalRefund - current.second).coerceAtLeast(0L)
-                if (deltaRefund > 0L) {
-                    when (ev.funding) {
-                        EventFundingSource.PERSONAL_ESCROW -> {
-                            SuitEconomyApi.creditLocked(jdbc, ev.hostUuid, deltaRefund)
-                        }
-                        EventFundingSource.TREASURY_ESCROW -> {
-                            val port = treasuryPort ?: run {
-                                logger.warn(
-                                    "Deferring settlement of TREASURY_ESCROW event {} (deltaRefund={}): MothershipTreasuryPort is unavailable",
-                                    ev.eventId,
-                                    deltaRefund
-                                )
-                                return@dbQuery false
-                            }
-                            port.refundFromEventInConnection(
-                                jdbc, deltaRefund, ev.eventId, "campaign settlement remainder"
-                            )
-                        }
-                        EventFundingSource.SYSTEM_FAUCET -> Unit
-                    }
-                }
-                val finalRefunded = if (ev.funding == EventFundingSource.SYSTEM_FAUCET) {
-                    current.second
+            try {
+                val summary = if (campaignPort != null) {
+                    campaignPort.settleEventCampaigns(ev.eventId)
+                } else if (ev.campaignMode != null || ev.escrowed > 0L) {
+                    logger.warn(
+                        "Deferring settlement of event {} (campaignMode={}, escrowed={}): EventQuestCampaignPort is unavailable",
+                        ev.eventId,
+                        ev.campaignMode,
+                        ev.escrowed
+                    )
+                    continue
                 } else {
-                    (current.second + deltaRefund).coerceAtMost(ev.escrowed)
+                    null
                 }
-                jdbc.prepareStatement(
-                    "UPDATE ops_scheduled_events SET status = 'CONCLUDED', refunded_coins = ?, updated_at = NOW() WHERE event_id = ?"
-                ).use { st ->
-                    st.setLong(1, finalRefunded)
-                    st.setObject(2, ev.eventId)
-                    st.executeUpdate()
+                val cumulativePaid = summary?.cumulativeEventPaidCoins ?: 0L
+                val expectedTotalRefund = (ev.escrowed - cumulativePaid).coerceIn(0L, ev.escrowed)
+
+                val concluded = db.dbQuery {
+                    val jdbc = jdbcConnection()
+                    if (ev.funding == EventFundingSource.PERSONAL_ESCROW) {
+                        SuitEconomyApi.lockUserForNoKeyUpdate(jdbc, ev.hostUuid)
+                    } else if (ev.funding == EventFundingSource.TREASURY_ESCROW) {
+                        treasuryPort?.lockMainTreasuryInConnection(jdbc)
+                    }
+                    val current = jdbc.prepareStatement(
+                        "SELECT status, refunded_coins FROM ops_scheduled_events WHERE event_id = ? FOR UPDATE"
+                    ).use { st ->
+                        st.setObject(1, ev.eventId)
+                        st.executeQuery().use { rs ->
+                            if (!rs.next()) null else rs.getString("status") to rs.getLong("refunded_coins")
+                        }
+                    } ?: return@dbQuery false
+
+                    if (current.first != "SETTLING") return@dbQuery false
+                    val deltaRefund = (expectedTotalRefund - current.second).coerceAtLeast(0L)
+                    if (deltaRefund > 0L) {
+                        when (ev.funding) {
+                            EventFundingSource.PERSONAL_ESCROW -> {
+                                SuitEconomyApi.creditLocked(jdbc, ev.hostUuid, deltaRefund)
+                            }
+                            EventFundingSource.TREASURY_ESCROW -> {
+                                val port = treasuryPort ?: run {
+                                    logger.warn(
+                                        "Deferring settlement of TREASURY_ESCROW event {} (deltaRefund={}): MothershipTreasuryPort is unavailable",
+                                        ev.eventId,
+                                        deltaRefund
+                                    )
+                                    return@dbQuery false
+                                }
+                                port.refundFromEventInConnection(
+                                    jdbc, deltaRefund, ev.eventId, "campaign settlement remainder"
+                                )
+                            }
+                            EventFundingSource.SYSTEM_FAUCET -> Unit
+                        }
+                    }
+                    val finalRefunded = if (ev.funding == EventFundingSource.SYSTEM_FAUCET) {
+                        current.second
+                    } else {
+                        (current.second + deltaRefund).coerceAtMost(ev.escrowed)
+                    }
+                    jdbc.prepareStatement(
+                        "UPDATE ops_scheduled_events SET status = 'CONCLUDED', refunded_coins = ?, updated_at = NOW() WHERE event_id = ?"
+                    ).use { st ->
+                        st.setLong(1, finalRefunded)
+                        st.setObject(2, ev.eventId)
+                        st.executeUpdate()
+                    }
+                    true
                 }
-                true
+                if (concluded) concludedCount++
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to settle scheduled event {}", ev.eventId, ex)
             }
-            if (concluded) concludedCount++
         }
         toActivate.size to concludedCount
     }

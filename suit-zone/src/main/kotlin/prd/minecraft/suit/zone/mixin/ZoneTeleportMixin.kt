@@ -19,7 +19,9 @@ abstract class ZoneTeleportMixin {
         val self = this as Any as ThrownEnderpearl
         val owner = self.owner as? ServerPlayer ?: return
         val pearlDimId = self.level().dimension().identifier().toString()
-        if (!ZoneBoundaryGuard.allowEnderPearlTeleport(owner, result.location, pearlDimId)) {
+        if (!ZoneBoundaryGuard.allowEnderPearlTeleport(owner, self.oldPosition(), pearlDimId) ||
+            !ZoneBoundaryGuard.allowEnderPearlTeleport(owner, result.location, pearlDimId)
+        ) {
             self.discard()
             ci.cancel()
         }

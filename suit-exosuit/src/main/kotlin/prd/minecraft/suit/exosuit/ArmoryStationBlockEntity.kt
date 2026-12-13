@@ -38,14 +38,16 @@ data class PersistedArmoryWorkspace(
     val clearedVirtualArmor: Set<EquipmentSlot> = emptySet(),
     val clearedVirtualCoreParts: Set<SuitPartSlot> = emptySet(),
     val clearedVirtualActiveIndices: Set<Int> = emptySet(),
-    val clearedVirtualSoftwareIndices: Set<Int> = emptySet()
+    val clearedVirtualSoftwareIndices: Set<Int> = emptySet(),
+    val movedVirtualActiveIndices: Map<Int, Int> = emptyMap()
 ) {
     fun isEmpty(): Boolean =
         primary.isEmpty &&
             armorBySlot.values.all { it.isEmpty } &&
             coreParts.all { it.isEmpty } &&
             activeByIndex.values.all { it.isEmpty } &&
-            softwareParts.all { it.isEmpty }
+            softwareParts.all { it.isEmpty } &&
+            movedVirtualActiveIndices.isEmpty()
 
     fun allPhysicalStacks(): List<ItemStack> = buildList {
         if (!primary.isEmpty) add(primary.copy())
@@ -86,6 +88,12 @@ data class PersistedArmoryWorkspace(
         }
         if (clearedVirtualSoftwareIndices.isNotEmpty()) {
             root.putString("cleared_software", clearedVirtualSoftwareIndices.sorted().joinToString(","))
+        }
+        if (movedVirtualActiveIndices.isNotEmpty()) {
+            root.putString(
+                "moved_active",
+                movedVirtualActiveIndices.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }
+            )
         }
         return root
     }
@@ -133,12 +141,20 @@ data class PersistedArmoryWorkspace(
                 .mapNotNull { it.toIntOrNull() }.toSet()
             val cSoftware = parseCsvSet(root.getString("cleared_software").orElse(""))
                 .mapNotNull { it.toIntOrNull() }.toSet()
-            return PersistedArmoryWorkspace(primary, armor, coreParts, active, software, cArmor, cCore, cActive, cSoftware)
+            val mActive = parseCsvSet(root.getString("moved_active").orElse(""))
+                .mapNotNull { token ->
+                    val parts = token.split(':')
+                    if (parts.size != 2) return@mapNotNull null
+                    val target = parts[0].toIntOrNull() ?: return@mapNotNull null
+                    val orig = parts[1].toIntOrNull() ?: return@mapNotNull null
+                    target to orig
+                }.toMap()
+            return PersistedArmoryWorkspace(primary, armor, coreParts, active, software, cArmor, cCore, cActive, cSoftware, mActive)
         }
 
         /**
          * Captures ONLY player-owned physical items (`!fromExistingSuit` when editing an existing carrier)
-         * plus removed virtual slot markers directly from [escrow] without modifying slot contents.
+         * plus removed/moved virtual slot markers directly from [escrow] without modifying slot contents.
          */
         fun captureFromEscrow(escrow: WorkbenchEscrow): PersistedArmoryWorkspace {
             val isExisting = escrow.isEditingExistingSuit()
@@ -179,17 +195,38 @@ data class PersistedArmoryWorkspace(
             } else {
                 emptySet()
             }
-            val clearedActive = if (isExisting) {
-                escrow.existingCarrierData?.loadout?.installedActiveSlotParts().orEmpty()
-                    .map { it.first }
-                    .filter { idx -> escrow.activeSlots[idx]?.fromExistingSuit != true }
+            val survivingOrigActive = if (isExisting) {
+                escrow.activeSlots.values
+                    .filter { it.fromExistingSuit }
+                    .mapNotNull { it.originalSlotIndex }
                     .toSet()
             } else {
                 emptySet()
             }
+            val clearedActive = if (isExisting) {
+                escrow.existingCarrierData?.loadout?.installedActiveSlotParts().orEmpty()
+                    .map { it.first }
+                    .filter { idx -> idx !in survivingOrigActive }
+                    .toSet()
+            } else {
+                emptySet()
+            }
+            val movedActive = linkedMapOf<Int, Int>()
+            if (isExisting) {
+                for ((idx, entry) in escrow.activeSlots) {
+                    val origIdx = entry.originalSlotIndex
+                    if (entry.fromExistingSuit && origIdx != null && origIdx != idx) {
+                        movedActive[idx] = origIdx
+                    }
+                }
+            }
             val clearedSoftware = if (isExisting) {
                 val origSwCount = escrow.existingCarrierData?.loadout?.softwarePartIds?.size ?: 0
-                (0 until origSwCount).filter { idx -> escrow.softwareSlots[idx]?.fromExistingSuit != true }.toSet()
+                val survivingOrigSw = escrow.softwareSlots.values
+                    .filter { it.fromExistingSuit }
+                    .mapNotNull { it.originalSlotIndex }
+                    .toSet()
+                (0 until origSwCount).filter { idx -> idx !in survivingOrigSw }.toSet()
             } else {
                 emptySet()
             }
@@ -202,7 +239,8 @@ data class PersistedArmoryWorkspace(
                 clearedVirtualArmor = clearedArmor,
                 clearedVirtualCoreParts = clearedCore,
                 clearedVirtualActiveIndices = clearedActive,
-                clearedVirtualSoftwareIndices = clearedSoftware
+                clearedVirtualSoftwareIndices = clearedSoftware,
+                movedVirtualActiveIndices = movedActive
             )
         }
 
@@ -232,8 +270,14 @@ data class PersistedArmoryWorkspace(
                 for (slot in workspace.clearedVirtualCoreParts + replacedCoreSlots) {
                     if (escrow.corePartSlots[slot]?.fromExistingSuit == true) escrow.corePartSlots.remove(slot)
                 }
-                for (idx in workspace.clearedVirtualActiveIndices + workspace.activeByIndex.keys) {
+                val originalVirtualByIdx = escrow.activeSlots.filterValues { it.fromExistingSuit }.toMap()
+                for (idx in workspace.clearedVirtualActiveIndices + workspace.movedVirtualActiveIndices.values + workspace.activeByIndex.keys) {
                     if (escrow.activeSlots[idx]?.fromExistingSuit == true) escrow.activeSlots.remove(idx)
+                }
+                for ((targetIdx, origIdx) in workspace.movedVirtualActiveIndices) {
+                    if (targetIdx !in workspace.activeByIndex) {
+                        originalVirtualByIdx[origIdx]?.let { escrow.activeSlots[targetIdx] = it }
+                    }
                 }
                 val replacedSoftwareIds = workspace.softwareParts.mapNotNull { SuitPartItem.readPartId(it) }.toSet()
                 for (idx in workspace.clearedVirtualSoftwareIndices) {
@@ -242,6 +286,7 @@ data class PersistedArmoryWorkspace(
                 escrow.softwareSlots.entries.removeIf { (_, e) ->
                     e.fromExistingSuit && (e.partDef?.partId ?: SuitPartItem.readPartId(e.stack)) in replacedSoftwareIds
                 }
+                escrow.compactSoftwareSlots()
             }
             for ((slot, stack) in workspace.armorBySlot) {
                 val res = session.insertArmorPiece(slot, stack.copy())

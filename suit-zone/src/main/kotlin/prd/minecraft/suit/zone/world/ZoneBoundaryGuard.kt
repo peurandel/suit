@@ -37,6 +37,8 @@ import net.minecraft.world.phys.Vec3
 import prd.minecraft.suit.core.combat.CombatTagTracker
 import prd.minecraft.suit.zone.BoundaryActionKind
 import prd.minecraft.suit.zone.ContainerAccessDecision
+import prd.minecraft.suit.zone.ZoneBounds
+import prd.minecraft.suit.zone.ZoneRecord
 import prd.minecraft.suit.zone.ZoneRuntime
 import prd.minecraft.suit.zone.ZoneShieldDamageKind
 import java.time.Instant
@@ -368,6 +370,34 @@ object ZoneBoundaryGuard {
         ).allowed
     }
 
+    internal fun findSpongeCandidateZones(
+        snapshot: prd.minecraft.suit.zone.ZoneSnapshot,
+        dimId: String,
+        minBx: Int,
+        maxBx: Int,
+        minBz: Int,
+        maxBz: Int
+    ): Collection<ZoneRecord> {
+        val candidates = LinkedHashMap<UUID, ZoneRecord>()
+        snapshot.dimensionZonesByDim[dimId]?.forEach { candidates[it.zoneId] = it }
+        val chunkIndex = snapshot.chunkIndexByDim[dimId]
+        if (chunkIndex != null) {
+            val minCx = ZoneBounds.chunkCoord(minBx.toDouble())
+            val maxCx = ZoneBounds.chunkCoord(maxBx.toDouble())
+            val minCz = ZoneBounds.chunkCoord(minBz.toDouble())
+            val maxCz = ZoneBounds.chunkCoord(maxBz.toDouble())
+            for (cx in minCx..maxCx) {
+                for (cz in minCz..maxCz) {
+                    val arr = chunkIndex.get(ZoneBounds.packChunkKey(cx, cz)) ?: continue
+                    for (zone in arr) {
+                        candidates[zone.zoneId] = zone
+                    }
+                }
+            }
+        }
+        return candidates.values
+    }
+
     fun allowSpongeAbsorb(level: Level, spongePos: BlockPos): Boolean {
         if (level.isClientSide) return true
         val dimId = dimId(level)
@@ -382,8 +412,7 @@ object ZoneBoundaryGuard {
         val minBz = spongePos.z - r
         val maxBz = spongePos.z + r
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
-        val dimZones = snapshot.dimensionZonesByDim[dimId].orEmpty()
-        for (zone in dimZones) {
+        for (zone in findSpongeCandidateZones(snapshot, dimId, minBx, maxBx, minBz, maxBz)) {
             val b = zone.bounds
             if (b.maxBlockX < minBx || b.minBlockX > maxBx ||
                 b.maxBlockY < minBy || b.minBlockY > maxBy ||
