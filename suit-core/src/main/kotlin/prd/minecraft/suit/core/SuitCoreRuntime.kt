@@ -111,6 +111,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
     ) {
         BalanceCommand.register(dispatcher)
         SuitConfigCommand.register(dispatcher)
+        prd.minecraft.suit.core.command.SuitClaimCommand.register(dispatcher)
     }
 
     override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {

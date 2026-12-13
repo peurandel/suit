@@ -79,6 +79,7 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
     }
 
     override fun onInitialize(context: SuitModuleContext) {
+        registerExosuitCrossModuleBridges(context.capabilities)
         // Capability hook into suit-zone for graceful disarm on SUIT_COMBAT_MODE=DENY / SUIT_FLIGHT=DENY
         context.capabilities.registerCapability<ZoneSuitEnforcementHook>(object : ZoneSuitEnforcementHook {
             override fun isInCombatMode(playerUuid: UUID): Boolean =

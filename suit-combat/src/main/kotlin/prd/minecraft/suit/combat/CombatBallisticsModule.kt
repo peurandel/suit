@@ -6,6 +6,8 @@ import prd.minecraft.suit.core.module.ModuleMigrationSpec
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
+import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.AuctionItemInspectorPort
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.social.SocialModule
 import prd.minecraft.suit.zone.ZoneProtectionModule
@@ -64,6 +66,7 @@ class CombatModuleBootstrap : SuitModuleBootstrap {
         CombatRuntime.playerPreferencePort = CombatPlayerPreferencePort { uuid ->
             prd.minecraft.suit.core.command.PlayerSettingsStore.isRecoilKickEnabled(uuid)
         }
+        context.capabilities.registerCapability<AuctionItemInspectorPort>(CombatWeaponAuctionInspector())
         CombatWorldRuntime.register()
     }
 

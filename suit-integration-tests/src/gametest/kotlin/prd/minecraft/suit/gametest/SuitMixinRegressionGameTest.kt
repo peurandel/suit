@@ -1012,4 +1012,153 @@ class SuitMixinRegressionGameTest {
         player.setPos(absPos.x + 0.5, absPos.y.toDouble(), absPos.z + 0.5)
         return player
     }
+
+    @GameTest(maxTicks = 20)
+    fun auctionItemCodecAndEligibilityLiveStackRoundTrip(helper: GameTestHelper) {
+        val lookup = helper.level.registryAccess()
+        val enchRegistry = lookup.lookupOrThrow(net.minecraft.core.registries.Registries.ENCHANTMENT)
+
+        // 1. Enchanted diamond pickaxe passes eligibility even if active on Bazaar, and round-trips bit-for-bit via Codec
+        val pick = ItemStack(Items.DIAMOND_PICKAXE).apply {
+            enchant(enchRegistry.getOrThrow(net.minecraft.world.item.enchantment.Enchantments.EFFICIENCY), 5)
+        }
+        val (pickVerdict, pickBytes) = prd.minecraft.suit.auction.AuctionEligibilityGuard.evaluateItemStack(
+            stack = pick,
+            lookup = lookup,
+            isActiveBazaarItem = true
+        )
+        if (!pickVerdict.allowed || pickVerdict.category != prd.minecraft.suit.auction.AuctionCategory.TOOL_ARMOR || pickBytes == null) {
+            helper.fail(Component.literal("Expected enchanted pickaxe to pass AuctionEligibilityGuard, got ${pickVerdict.rejectReason}"))
+            return
+        }
+        val decodedPick = prd.minecraft.suit.auction.AuctionItemCodec.decodeStack(pickBytes, lookup)
+        if (decodedPick.isEmpty || !ItemStack.isSameItemSameComponents(pick, decodedPick)) {
+            helper.fail(Component.literal("AuctionItemCodec live ItemStack round-trip mismatch"))
+        }
+
+        // 2. Reject plain junk, non-empty shulker, vanishing curse, and encrypted suit carrier
+        val (cobbleVerdict, cobbleBytes) = prd.minecraft.suit.auction.AuctionEligibilityGuard.evaluateItemStack(
+            stack = ItemStack(Items.COBBLESTONE, 1),
+            lookup = lookup,
+            isActiveBazaarItem = true
+        )
+        if (cobbleVerdict.allowed || cobbleBytes != null) {
+            helper.fail(Component.literal("INV-AUC-003 violation: plain cobblestone should be rejected"))
+        }
+
+        val shulkerWithItem = ItemStack(Items.SHULKER_BOX).apply {
+            set(DataComponents.CONTAINER, ItemContainerContents.fromItems(listOf(ItemStack(Items.DIAMOND))))
+        }
+        val (shulkerVerdict, _) = prd.minecraft.suit.auction.AuctionEligibilityGuard.evaluateItemStack(
+            stack = shulkerWithItem,
+            lookup = lookup,
+            isActiveBazaarItem = false
+        )
+        if (shulkerVerdict.allowed) {
+            helper.fail(Component.literal("INV-AUC-003 violation: non-empty shulker box should be rejected"))
+        }
+
+        val cursedSword = ItemStack(Items.NETHERITE_SWORD).apply {
+            enchant(enchRegistry.getOrThrow(net.minecraft.world.item.enchantment.Enchantments.VANISHING_CURSE), 1)
+        }
+        val (cursedVerdict, _) = prd.minecraft.suit.auction.AuctionEligibilityGuard.evaluateItemStack(
+            stack = cursedSword,
+            lookup = lookup,
+            isActiveBazaarItem = false
+        )
+        if (cursedVerdict.allowed) {
+            helper.fail(Component.literal("INV-AUC-003 violation: vanishing curse gear should be rejected"))
+        }
+
+        val cleanCarrier = ExosuitCarrierItem.createCarrierStack(
+            suitUuid = UUID.randomUUID(),
+            blueprint = SuitBlueprint.STANDARD_MK1,
+            cipher = SuitCipherSlot()
+        )
+        val (cleanSuitVerdict, _) = prd.minecraft.suit.auction.AuctionEligibilityGuard.evaluateItemStack(
+            stack = cleanCarrier,
+            lookup = lookup,
+            isActiveBazaarItem = false
+        )
+        if (!cleanSuitVerdict.allowed || cleanSuitVerdict.category != prd.minecraft.suit.auction.AuctionCategory.SUIT) {
+            helper.fail(Component.literal("Expected unencrypted suit carrier to pass eligibility, got ${cleanSuitVerdict.rejectReason}"))
+        }
+
+        val encryptedCarrier = ExosuitCarrierItem.createCarrierStack(
+            suitUuid = UUID.randomUUID(),
+            blueprint = SuitBlueprint.STANDARD_MK1,
+            cipher = SuitCipherSlot(encryptionUuid = UUID.randomUUID(), encryptionStrength = 100)
+        )
+        val (encSuitVerdict, _) = prd.minecraft.suit.auction.AuctionEligibilityGuard.evaluateItemStack(
+            stack = encryptedCarrier,
+            lookup = lookup,
+            isActiveBazaarItem = false
+        )
+        if (encSuitVerdict.allowed) {
+            helper.fail(Component.literal("INV-AUC-003 violation: encrypted suit carrier should be rejected"))
+        }
+        helper.succeed()
+    }
+
+    @GameTest(maxTicks = 20)
+    fun showroomBoothVisualOnlyZeroDropAndCallbackIntercept(helper: GameTestHelper) {
+        val level = helper.level
+        val standPos = Vec3.atBottomCenterOf(helper.absolutePos(BlockPos(2, 2, 2)))
+        val stand = prd.minecraft.suit.mothership.MothershipSuitShowroomRuntime.spawnVisualOnlyBoothForTest(
+            level = level,
+            pos = standPos,
+            title = "전시장 아크 Mk.VII",
+            cosmeticHintJson = """{"tintRgb":16733440}"""
+        )
+        var player: ServerPlayer? = null
+        try {
+            if (!stand.isInvulnerable || !stand.isNoGravity || !stand.isSilent) {
+                helper.fail(Component.literal("INV-SHW-001 violation: Showroom booth missing invulnerable/noGravity/silent flags"))
+            }
+            if (!stand.entityTags().contains(prd.minecraft.suit.mothership.MothershipSuitShowroomRuntime.SHOWROOM_ENTITY_TAG)) {
+                helper.fail(Component.literal("Showroom booth missing showroom tag"))
+            }
+            val chest = stand.getItemBySlot(EquipmentSlot.CHEST)
+            val isCarrier = chest.item is ExosuitCarrierItem ||
+                prd.minecraft.suit.exosuit.SuitCarrierCodec.readFromStack(chest) != null
+            if (chest.isEmpty || isCarrier) {
+                helper.fail(Component.literal("INV-SHW-001 violation: Showroom booth must hold purely cosmetic vanilla armor, never exosuit_carrier"))
+            }
+
+            val mockPlayer = mockSurvivalServerPlayer(helper, BlockPos(2, 2, 2))
+            player = mockPlayer
+            val hit = net.minecraft.world.phys.EntityHitResult(stand)
+            val mainUse = net.fabricmc.fabric.api.event.player.UseEntityCallback.EVENT.invoker()
+                .interact(mockPlayer, level, InteractionHand.MAIN_HAND, stand, hit)
+            val offUse = net.fabricmc.fabric.api.event.player.UseEntityCallback.EVENT.invoker()
+                .interact(mockPlayer, level, InteractionHand.OFF_HAND, stand, hit)
+            val atkRes = net.fabricmc.fabric.api.event.player.AttackEntityCallback.EVENT.invoker()
+                .interact(mockPlayer, level, InteractionHand.MAIN_HAND, stand, hit)
+
+            if (mainUse != InteractionResult.CONSUME || offUse != InteractionResult.CONSUME) {
+                helper.fail(Component.literal("INV-SHW-001 violation: UseEntityCallback must return CONSUME (got main=$mainUse, off=$offUse)"))
+            }
+            if (atkRes != InteractionResult.FAIL) {
+                helper.fail(Component.literal("INV-SHW-001 violation: AttackEntityCallback must return FAIL (got $atkRes)"))
+            }
+            if (stand.getItemBySlot(EquipmentSlot.CHEST).isEmpty) {
+                helper.fail(Component.literal("INV-SHW-001 violation: Booth equipment was removed on interaction"))
+            }
+
+            prd.minecraft.suit.mothership.MothershipSuitShowroomRuntime.despawnBoothSafely(stand)
+            val drops = level.getEntitiesOfClass(ItemEntity::class.java, stand.boundingBox.inflate(4.0))
+            if (drops.isNotEmpty() || stand.isAlive) {
+                helper.fail(Component.literal("INV-SHW-001 violation: Showroom despawn dropped ${drops.size} item(s) or left entity alive"))
+            }
+            helper.succeed()
+        } finally {
+            player?.let {
+                CombatTagTracker.clearPlayer(it.uuid)
+                level.server.playerList.remove(it)
+            }
+            if (stand.isAlive) {
+                prd.minecraft.suit.mothership.MothershipSuitShowroomRuntime.despawnBoothSafely(stand)
+            }
+        }
+    }
 }

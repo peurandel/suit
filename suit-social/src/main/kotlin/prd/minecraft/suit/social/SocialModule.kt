@@ -88,6 +88,7 @@ class SocialModuleBootstrap : SuitModuleBootstrap {
     private val snapshotReconcileInFlight = AtomicBoolean(false)
 
     override fun onInitialize(context: SuitModuleContext) {
+        registerSocialAuditBridge(context.capabilities)
         SocialModule.registerZanzibarNamespaces()
         context.capabilities.registerCapability<SuitPermissionApi>(object : SuitPermissionApi {
             override fun areCombatAllies(actorUuid: UUID, targetUuid: UUID): Boolean =

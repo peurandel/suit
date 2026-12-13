@@ -603,6 +603,140 @@ class OpsPostgresIntegrationTest {
         }
     }
 
+    @Test
+    fun `ADR-027 W2 7th breaker GATE_AUCTION_TRADING, OpsAuditService, and alert-only OpsEconomyAnomalyMonitor`() = runBlocking {
+        SuitAuthzEngine.registerCoreNamespaces()
+        OpsModule.registerZanzibarNamespaces()
+        SuitAuthzEngine.validateSchemasFailClosed()
+
+        openOpsDb("suit_ops_adr027").use { handle ->
+            val adminUuid = UUID.randomUUID()
+            val playerUuid = UUID.randomUUID()
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(adminUuid))
+                    ),
+                    null,
+                    "adr027 ops setup"
+                )
+            }
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+            prd.minecraft.suit.database.UserRepository(handle).upsertOnJoin(playerUuid, "AuditTarget")
+
+            // 1. 7th circuit breaker GATE_AUCTION_TRADING persists across reload
+            val cb = OpsCircuitBreakerRegistry()
+            cb.preloadFromDatabase(handle)
+            assertFalse(cb.isTripped(OpsCircuitBreakerGate.GATE_AUCTION_TRADING))
+            val tripRes = cb.setGate(handle, adminUuid, OpsCircuitBreakerGate.GATE_AUCTION_TRADING, true, "auction test freeze")
+            assertTrue(tripRes.success, tripRes.message)
+            val cbReloaded = OpsCircuitBreakerRegistry()
+            cbReloaded.preloadFromDatabase(handle)
+            assertTrue(cbReloaded.isTripped(OpsCircuitBreakerGate.GATE_AUCTION_TRADING))
+            assertTrue(cb.setGate(handle, adminUuid, OpsCircuitBreakerGate.GATE_AUCTION_TRADING, false, "unfreeze").success)
+
+            // 2. OpsAuditService aggregates users + ops_sanctions + OpsAuditContributorPort
+            val sanctionSvc = OpsSanctionService(handle)
+            val sanc = sanctionSvc.issueSanction(adminUuid, playerUuid, SanctionType.TRADE_FREEZE, Duration.ofHours(2), "audit check")
+            assertTrue(sanc.success, sanc.message)
+
+            val caps = CapabilityRegistry()
+            caps.registerCapability<prd.minecraft.suit.core.persistence.OpsAuditContributorPort>(
+                object : prd.minecraft.suit.core.persistence.OpsAuditContributorPort {
+                    override val domainId: String = "mock-econ"
+                    override val order: Int = 10
+                    override suspend fun collectPlayerAudit(
+                        handle: DatabaseHandle,
+                        targetUuid: UUID,
+                        since: Instant
+                    ): prd.minecraft.suit.core.persistence.OpsAuditSection =
+                        prd.minecraft.suit.core.persistence.OpsAuditSection(
+                            domainId = domainId,
+                            title = "가상 경제 요약",
+                            lines = listOf("체결 3건 / 경매 1건")
+                        )
+                }
+            )
+            val auditSvc = OpsAuditService(handle, caps)
+            assertEquals(playerUuid, auditSvc.resolveTargetUuidByNameOrUuid("audittarget"))
+            val report = auditSvc.buildAuditReport(playerUuid, 7)
+            val formatted = report.formatLines().joinToString("\n")
+            assertTrue(formatted.contains("AuditTarget"))
+            assertTrue(formatted.contains("TRADE_FREEZE"))
+            assertTrue(formatted.contains("가상 경제 요약"))
+            assertTrue(formatted.contains("체결 3건 / 경매 1건"))
+
+            val baseNow = Instant.parse("2026-12-13T12:00:00Z")
+            // 3. OpsEconomyAnomalyMonitor alerts, deduplicates for 60m, re-alerts after 61m, and NEVER bans or trips gates
+            handle.dbQuery {
+                val conn = jdbcConnection()
+                SuitEconomyApi.ensureUserRow(conn, adminUuid)
+                conn.prepareStatement(
+                    """
+                    INSERT INTO ops_system_faucet_ledger (event_id, actor_uuid, amount, reason, created_at)
+                    VALUES (NULL, ?, 750000, 'test faucet burst', ?)
+                    """.trimIndent()
+                ).use { st ->
+                    st.setObject(1, adminUuid)
+                    st.setTimestamp(2, java.sql.Timestamp.from(baseNow.minusSeconds(120)))
+                    st.executeUpdate()
+                }
+            }
+            val nowRef = java.util.concurrent.atomic.AtomicReference(baseNow)
+            val receivedAlerts = mutableListOf<prd.minecraft.suit.core.persistence.EconomyAnomalyAlert>()
+            caps.registerCapability<prd.minecraft.suit.core.persistence.OpsAnomalyDetectorPort>(
+                object : prd.minecraft.suit.core.persistence.OpsAnomalyDetectorPort {
+                    override val detectorId: String = "mock-detector"
+                    override suspend fun detectAnomalies(handle: DatabaseHandle, now: Instant) = listOf(
+                        prd.minecraft.suit.core.persistence.EconomyAnomalyAlert(
+                            alertKey = "MOCK_SPIKE:$playerUuid",
+                            ruleId = "MOCK_SPIKE",
+                            severity = "WARN",
+                            summary = "테스트 이상 급증",
+                            details = "detail"
+                        )
+                    )
+                }
+            )
+            caps.registerCapability<prd.minecraft.suit.core.persistence.OpsEconomyAnomalySink>(
+                object : prd.minecraft.suit.core.persistence.OpsEconomyAnomalySink {
+                    override suspend fun onAnomaliesDetected(alerts: List<prd.minecraft.suit.core.persistence.EconomyAnomalyAlert>) {
+                        receivedAlerts.addAll(alerts)
+                    }
+                }
+            )
+
+            val monitor = OpsEconomyAnomalyMonitor(
+                capabilities = caps,
+                clockNow = { nowRef.get() }
+            )
+            val firstPass = monitor.runCheckOnce(handle)
+            assertEquals(2, firstPass.size)
+            assertEquals(2, receivedAlerts.size)
+
+            // Within 60m cooldown -> deduplicated (0 sent)
+            nowRef.set(nowRef.get().plusSeconds(30L * 60L))
+            val secondPass = monitor.runCheckOnce(handle)
+            assertEquals(0, secondPass.size)
+            assertEquals(2, receivedAlerts.size)
+
+            // Past 60m cooldown -> alerts fire again
+            nowRef.set(nowRef.get().plusSeconds(61L * 60L))
+            val thirdPass = monitor.runCheckOnce(handle)
+            assertTrue(thirdPass.isNotEmpty())
+            assertTrue(receivedAlerts.size >= 3)
+
+            // Strictly alert-only: zero circuit breakers tripped and no automatic ban on playerUuid
+            cb.preloadFromDatabase(handle)
+            assertTrue(cb.snapshot().values.none { it.isTripped }, "Anomaly monitor must NEVER trip circuit breakers")
+            assertFalse(
+                sanctionSvc.listActiveSanctions(playerUuid).any { it.type == SanctionType.SYSTEM_BAN },
+                "Anomaly monitor must NEVER auto-ban"
+            )
+        }
+    }
+
     private suspend fun readEventState(handle: DatabaseHandle, eventId: UUID): Pair<String, Long> =
         handle.readOnlyJdbc { conn ->
             conn.prepareStatement("SELECT status, refunded_coins FROM ops_scheduled_events WHERE event_id = ?").use { st ->

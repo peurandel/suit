@@ -71,6 +71,7 @@ object OpsRuntime {
     val circuitBreakers: OpsCircuitBreakerRegistry = OpsCircuitBreakerRegistry()
     val staleRecovery: OpsStaleRecoveryService = OpsStaleRecoveryService()
     val prometheusExporter: PrometheusMetricsExporter = PrometheusMetricsExporter(circuitBreakers)
+    val anomalyMonitor: OpsEconomyAnomalyMonitor = OpsEconomyAnomalyMonitor()
 
     fun sanctionServiceOrNull(): OpsSanctionService? =
         DatabaseManager.handleOrNull()?.let { OpsSanctionService(it) }
@@ -183,6 +184,8 @@ object OpsRuntime {
 
     fun resetForShutdown() {
         stopEventSchedulerPoller()
+        anomalyMonitor.stop()
+        anomalyMonitor.clearDedupCache()
         prometheusExporter.stop()
         OpsStaffTools.clearAll()
         circuitBreakers.reset()
@@ -296,12 +299,14 @@ class OpsModuleBootstrap : SuitModuleBootstrap {
         OpsRuntime.activeServer = server
         OpsRuntime.prometheusExporter.startIfConfigured()
         OpsRuntime.startEventSchedulerPoller()
+        OpsRuntime.anomalyMonitor.start()
     }
 
     override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {
         activeServerRef.set(null)
         OpsRuntime.activeServer = null
         OpsRuntime.stopEventSchedulerPoller()
+        OpsRuntime.anomalyMonitor.stop()
         OpsRuntime.prometheusExporter.stop()
     }
 

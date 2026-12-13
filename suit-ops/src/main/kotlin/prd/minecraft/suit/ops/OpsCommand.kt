@@ -437,6 +437,26 @@ object OpsCommand {
                         )
                 )
         }
+        SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("audit")
+                .requires(::hasAnyOpsPermission)
+                .then(
+                    Commands.argument("player", StringArgumentType.word())
+                        .executes { ctx ->
+                            auditPlayerLedger(ctx.source, StringArgumentType.getString(ctx, "player"), OpsAuditService.DEFAULT_DAYS)
+                        }
+                        .then(
+                            Commands.argument("days", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, OpsAuditService.MAX_DAYS))
+                                .executes { ctx ->
+                                    auditPlayerLedger(
+                                        ctx.source,
+                                        StringArgumentType.getString(ctx, "player"),
+                                        com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "days")
+                                    )
+                                }
+                        )
+                )
+        }
     }
 
     private fun openOpsDashboard(player: ServerPlayer) {
@@ -922,6 +942,35 @@ object OpsCommand {
                 throw ce
             } catch (ex: Exception) {
                 deliverOpsResult(source, caller, "[Ops Cataclysm] 처리 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun auditPlayerLedger(source: CommandSourceStack, rawTarget: String, days: Int): Int {
+        val handle = DatabaseManager.handleOrNull() ?: run {
+            source.sendFailure(Component.literal("[Ops Audit] DB가 초기화되지 않았습니다."))
+            return 0
+        }
+        val onlineResolved = SuitCommandAuthz.resolvePlayerUuid(source, rawTarget)
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val auditSvc = OpsAuditService(handle)
+                val targetUuid = onlineResolved ?: auditSvc.resolveTargetUuidByNameOrUuid(rawTarget)
+                if (targetUuid == null) {
+                    deliverOpsResult(source, caller, "[Ops Audit] 대상 플레이어를 찾을 수 없습니다: $rawTarget", ChatFormatting.RED)
+                    return@launch
+                }
+                val report = auditSvc.buildAuditReport(targetUuid, days)
+                val lines = report.formatLines()
+                val text = lines.joinToString("\n")
+                deliverOpsResult(source, caller, text, ChatFormatting.AQUA)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error("Failed to run /ops audit for {}", rawTarget, ex)
+                deliverOpsResult(source, caller, "[Ops Audit] 원장 감사 조회 중 오류가 발생했습니다.", ChatFormatting.RED)
             }
         }
         return 1

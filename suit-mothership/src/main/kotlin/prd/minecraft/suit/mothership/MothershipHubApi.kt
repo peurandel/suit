@@ -10,7 +10,8 @@ enum class MothershipHubServiceKind {
     CARGO_HUB,
     RESEARCH_LAB,
     QUEST_BOARD,
-    SECURITY_OFFICE
+    SECURITY_OFFICE,
+    SHOWROOM
 }
 
 data class MothershipHubMount(

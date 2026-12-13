@@ -863,6 +863,9 @@ object ZoneEnforcementController {
             if (level.isClientSide || player !is ServerPlayer) return@register InteractionResult.PASS
             val dimId = ZoneBoundaryGuard.dimId(level)
             if (entity is ArmorStand || entity is ItemFrame) {
+                if (entity is ArmorStand && entity.isInvulnerable && entity.entityTags().contains("suit:showroom_booth")) {
+                    return@register InteractionResult.PASS
+                }
                 // ArmorStand & ItemFrame allow removing/rotating equipped items — require BUILD, NOT INTERACT!
                 val decision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
                     actorUuid = player.uuid,
