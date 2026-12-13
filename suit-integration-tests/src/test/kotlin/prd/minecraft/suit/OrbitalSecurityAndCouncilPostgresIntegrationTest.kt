@@ -61,6 +61,10 @@ import java.sql.DriverManager
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import prd.minecraft.suit.social.acceptGuildInvite
+import prd.minecraft.suit.social.createGuild
+import prd.minecraft.suit.social.inviteToGuild
+import prd.minecraft.suit.social.leaveGuild
 
 /**
  * Mandatory PostgreSQL concurrency & invariant verification for `ADR-024` (`INV-MSH-002`, `INV-SEC-001 ~ 004`).

@@ -25,6 +25,8 @@ import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import prd.minecraft.suit.social.createGuild
+import prd.minecraft.suit.social.setDiplomacy
 
 class ZonePostgresConcurrencyIntegrationTest {
     private var db: DatabaseHandle? = null

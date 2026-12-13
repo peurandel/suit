@@ -21,6 +21,12 @@ import java.sql.DriverManager
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import prd.minecraft.suit.social.acceptDiplomacyProposal
+import prd.minecraft.suit.social.acceptGuildInvite
+import prd.minecraft.suit.social.createGuild
+import prd.minecraft.suit.social.inviteToGuild
+import prd.minecraft.suit.social.proposeDiplomacy
+import prd.minecraft.suit.social.setDiplomacy
 
 class AuditCriticalBatch2ZonePostgresIntegrationTest {
     companion object {

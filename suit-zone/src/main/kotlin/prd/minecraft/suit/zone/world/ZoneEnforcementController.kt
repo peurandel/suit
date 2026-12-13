@@ -85,6 +85,7 @@ import prd.minecraft.suit.zone.ZoneShieldDamageKind
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import prd.minecraft.suit.zone.collapseShieldToBreached
 
 /**
  * Server-thread runtime enforcement controller for `:suit-zone` (`ADR-016`, `C-2`, `H-10`).
@@ -192,8 +193,9 @@ object ZoneEnforcementController {
         tracked: OpenContainerSession,
         now: Instant = Instant.now()
     ): OpenContainerVerdict {
-        val isAdmin = isZoneAdmin(player)
         var strictestWithdrawOnly: ContainerAccessDecision.AllowWithdrawOnly? = null
+        var cachedAdmin: Boolean? = null
+        fun isAdmin(): Boolean = cachedAdmin ?: isZoneAdmin(player).also { cachedAdmin = it }
         for (cPos in tracked.positions) {
             when (val decision = ZoneRuntime.policyEvaluator.evaluateContainerAccess(
                 actorUuid = player.uuid,
@@ -201,10 +203,14 @@ object ZoneEnforcementController {
                 bx = cPos.x,
                 by = cPos.y,
                 bz = cPos.z,
-                isAdminBypass = isAdmin,
+                isAdminBypass = false,
                 now = now
             )) {
                 is ContainerAccessDecision.Deny -> {
+                    if (isAdmin()) {
+                        withdrawOnlySessions.remove(player.uuid)
+                        return OpenContainerVerdict.ALLOW_FULL
+                    }
                     clearOpenContainerSessions(player.uuid)
                     player.closeContainer()
                     player.sendOverlayMessage(
@@ -214,6 +220,10 @@ object ZoneEnforcementController {
                     return OpenContainerVerdict.DENY_CLOSED
                 }
                 is ContainerAccessDecision.AllowWithdrawOnly -> {
+                    if (isAdmin()) {
+                        withdrawOnlySessions.remove(player.uuid)
+                        return OpenContainerVerdict.ALLOW_FULL
+                    }
                     if (strictestWithdrawOnly == null || decision.graceEndsAt.isBefore(strictestWithdrawOnly.graceEndsAt)) {
                         strictestWithdrawOnly = decision
                     }
@@ -351,7 +361,7 @@ object ZoneEnforcementController {
         // 1. Block break protection (hull preservation, EVICTION_GRACE, RBAC/ACL, Protoss Shield absorption)
         PlayerBlockBreakEvents.BEFORE.register { level, player, pos, state, _ ->
             if (player !is ServerPlayer) return@register true
-            val dimId = level.dimension().identifier().toString()
+            val dimId = ZoneBoundaryGuard.dimId(level)
             val decision = ZoneRuntime.policyEvaluator.evaluateBlockBreak(
                 actorUuid = player.uuid,
                 dimensionId = dimId,
@@ -359,12 +369,13 @@ object ZoneEnforcementController {
                 by = pos.y,
                 bz = pos.z,
                 isBreachableBlock = isBreachableBlock(state),
-                isAdminBypass = isZoneAdmin(player),
+                isAdminBypass = false,
                 actorX = player.x,
                 actorY = player.y,
                 actorZ = player.z
             )
             if (!decision.allowed) {
+                if (isZoneAdmin(player)) return@register true
                 if (decision.reason == "shield_absorbed" && decision.zone != null && level is ServerLevel) {
                     handleShieldImpact(
                         level = level,
@@ -386,8 +397,9 @@ object ZoneEnforcementController {
         UseBlockCallback.EVENT.register { player, level, hand, hitResult ->
             if (level.isClientSide || player !is ServerPlayer) return@register InteractionResult.PASS
             val pos = hitResult.blockPos
-            val dimId = level.dimension().identifier().toString()
-            val isAdmin = isZoneAdmin(player)
+            val dimId = ZoneBoundaryGuard.dimId(level)
+            var cachedAdmin: Boolean? = null
+            fun isAdmin(): Boolean = cachedAdmin ?: isZoneAdmin(player).also { cachedAdmin = it }
             val blockEntity = level.getBlockEntity(pos)
             val state = level.getBlockState(pos)
 
@@ -412,13 +424,21 @@ object ZoneEnforcementController {
                         bx = cPos.x,
                         by = cPos.y,
                         bz = cPos.z,
-                        isAdminBypass = isAdmin
+                        isAdminBypass = false
                     )) {
                         is ContainerAccessDecision.Deny -> {
+                            if (isAdmin()) {
+                                strictestWithdrawOnly = null
+                                break
+                            }
                             warnPlayer(player, decision.reason)
                             return@register InteractionResult.FAIL
                         }
                         is ContainerAccessDecision.AllowWithdrawOnly -> {
+                            if (isAdmin()) {
+                                strictestWithdrawOnly = null
+                                break
+                            }
                             if (strictestWithdrawOnly == null || decision.graceEndsAt.isBefore(strictestWithdrawOnly.graceEndsAt)) {
                                 strictestWithdrawOnly = decision
                             }
@@ -442,9 +462,9 @@ object ZoneEnforcementController {
                         bx = pos.x,
                         by = pos.y,
                         bz = pos.z,
-                        isAdminBypass = isAdmin
+                        isAdminBypass = false
                     )
-                    if (!targetDecision.allowed) {
+                    if (!targetDecision.allowed && !isAdmin()) {
                         warnPlayer(player, targetDecision.reason)
                         return@register InteractionResult.FAIL
                     }
@@ -454,9 +474,9 @@ object ZoneEnforcementController {
                         bx = placePos.x,
                         by = placePos.y,
                         bz = placePos.z,
-                        isAdminBypass = isAdmin
+                        isAdminBypass = false
                     )
-                    if (!placeDecision.allowed) {
+                    if (!placeDecision.allowed && !isAdmin()) {
                         warnPlayer(player, placeDecision.reason)
                         return@register InteractionResult.FAIL
                     }
@@ -498,9 +518,10 @@ object ZoneEnforcementController {
                     bx = pos.x,
                     by = pos.y,
                     bz = pos.z,
-                    isAdminBypass = isAdmin
+                    isAdminBypass = false
                 )
                 if (!targetDecision.allowed) {
+                    if (isAdmin()) return@register InteractionResult.PASS
                     warnPlayer(player, targetDecision.reason)
                     return@register InteractionResult.FAIL
                 }
@@ -510,9 +531,10 @@ object ZoneEnforcementController {
                     bx = placePos.x,
                     by = placePos.y,
                     bz = placePos.z,
-                    isAdminBypass = isAdmin
+                    isAdminBypass = false
                 )
                 if (!placeDecision.allowed) {
+                    if (isAdmin()) return@register InteractionResult.PASS
                     warnPlayer(player, placeDecision.reason)
                     return@register InteractionResult.FAIL
                 }
@@ -525,9 +547,9 @@ object ZoneEnforcementController {
                 bx = pos.x,
                 by = pos.y,
                 bz = pos.z,
-                isAdminBypass = isAdmin
+                isAdminBypass = false
             )
-            if (!interactDecision.allowed) {
+            if (!interactDecision.allowed && !isAdmin()) {
                 warnPlayer(player, interactDecision.reason)
                 return@register InteractionResult.FAIL
             }
@@ -549,15 +571,13 @@ object ZoneEnforcementController {
             ) {
                 return@register InteractionResult.PASS
             }
-            val isAdmin = isZoneAdmin(player)
-            if (isAdmin) return@register InteractionResult.PASS
 
             val reach = player.blockInteractionRange().coerceAtLeast(5.0)
             val eye = player.eyePosition
             val end = eye.add(player.lookAngle.scale(reach))
             val hit = level.clip(ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player))
             if (hit.type == HitResult.Type.BLOCK) {
-                val dimId = level.dimension().identifier().toString()
+                val dimId = ZoneBoundaryGuard.dimId(level)
                 val hitPos = hit.blockPos
                 val adjPos = hitPos.relative(hit.direction)
                 val hitDecision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
@@ -569,6 +589,7 @@ object ZoneEnforcementController {
                     isAdminBypass = false
                 )
                 if (!hitDecision.allowed) {
+                    if (isZoneAdmin(player)) return@register InteractionResult.PASS
                     warnPlayer(player, hitDecision.reason)
                     return@register InteractionResult.FAIL
                 }
@@ -581,6 +602,7 @@ object ZoneEnforcementController {
                     isAdminBypass = false
                 )
                 if (!adjDecision.allowed) {
+                    if (isZoneAdmin(player)) return@register InteractionResult.PASS
                     warnPlayer(player, adjDecision.reason)
                     return@register InteractionResult.FAIL
                 }
@@ -604,7 +626,7 @@ object ZoneEnforcementController {
             }
 
             val level = entity.level()
-            val dimId = level.dimension().identifier().toString()
+            val dimId = ZoneBoundaryGuard.dimId(level)
             val rawAttacker = damageSource.entity
             val attacker = (rawAttacker as? ServerPlayer)
                 ?: ((rawAttacker as? OwnableEntity)?.owner as? ServerPlayer)
@@ -650,10 +672,14 @@ object ZoneEnforcementController {
                 }
             }
 
+            var cachedAttackerAdmin: Boolean? = null
+            fun isAttackerAdmin(): Boolean =
+                cachedAttackerAdmin ?: (attacker != null && isZoneAdmin(attacker)).also { cachedAttackerAdmin = it }
+
             val decision = ZoneRuntime.policyEvaluator.evaluateEntityDamage(
                 attackerUuid = attacker?.uuid,
                 victimUuid = (entity as? ServerPlayer)?.uuid,
-                attackerDim = attacker?.level()?.dimension()?.identifier()?.toString(),
+                attackerDim = attacker?.let { ZoneBoundaryGuard.dimId(it.level()) },
                 attackerX = attacker?.x,
                 attackerY = attacker?.y,
                 attackerZ = attacker?.z,
@@ -664,9 +690,10 @@ object ZoneEnforcementController {
                 isVictimPlayer = entity is ServerPlayer,
                 isVictimNonHostile = isNonHostileProtectedEntity(entity),
                 victimTrespassZoneId = (entity as? ServerPlayer)?.let { trespassZoneIdOf(it.uuid) },
-                isAdminBypass = attacker != null && isZoneAdmin(attacker)
+                isAdminBypass = false
             )
             if (!decision.allowed) {
+                if (isAttackerAdmin()) return@register true
                 if (decision.reason == "shield_absorbed" && decision.zone != null && level is ServerLevel) {
                     handleShieldImpact(
                         level = level,
@@ -683,11 +710,11 @@ object ZoneEnforcementController {
             }
 
             // ADR-024 (`INV-SEC-001 ~ 002`): Lock-free orbital security PvP check (Safety Pin, Low-Sec WAR exception, High-Sec retaliation)
-            if (entity is ServerPlayer && attacker != null && attacker.uuid != entity.uuid && !isZoneAdmin(attacker)) {
+            if (entity is ServerPlayer && attacker != null && attacker.uuid != entity.uuid) {
                 val secPort = SuitCoreRuntime.capabilities.getOrNull(
                     prd.minecraft.suit.core.persistence.PlanetarySecurityPolicyPort::class.java
                 )
-                if (secPort != null && secPort.isOrbitalSecurityActive()) {
+                if (secPort != null && secPort.isOrbitalSecurityActive() && !isAttackerAdmin()) {
                     val primary = ZoneRuntime.policyEvaluator.primaryZoneAt(dimId, entity.x, entity.y, entity.z)
                     val isMothership = primary?.zoneType == prd.minecraft.suit.zone.ZoneType.MOTHERSHIP
                     val iff = prd.minecraft.suit.social.SocialRuntime.iffResolver.resolve(
@@ -761,7 +788,7 @@ object ZoneEnforcementController {
         // 4. Direct AttackEntity & UseEntity protection (ItemFrames, ArmorStands, ChestBoats/Minecarts, Mules, Villagers, Pets)
         AttackEntityCallback.EVENT.register { player, level, _, entity, _ ->
             if (level.isClientSide || player !is ServerPlayer) return@register InteractionResult.PASS
-            val dimId = level.dimension().identifier().toString()
+            val dimId = ZoneBoundaryGuard.dimId(level)
             val decision = ZoneRuntime.policyEvaluator.evaluateEntityDamage(
                 attackerUuid = player.uuid,
                 victimUuid = (entity as? ServerPlayer)?.uuid,
@@ -776,9 +803,10 @@ object ZoneEnforcementController {
                 isVictimPlayer = entity is ServerPlayer,
                 isVictimNonHostile = isNonHostileProtectedEntity(entity),
                 victimTrespassZoneId = (entity as? ServerPlayer)?.let { trespassZoneIdOf(it.uuid) },
-                isAdminBypass = isZoneAdmin(player)
+                isAdminBypass = false
             )
             if (!decision.allowed) {
+                if (isZoneAdmin(player)) return@register InteractionResult.PASS
                 if (decision.reason == "shield_absorbed" && decision.zone != null && level is ServerLevel) {
                     handleShieldImpact(
                         level = level,
@@ -798,8 +826,7 @@ object ZoneEnforcementController {
 
         UseEntityCallback.EVENT.register { player, level, hand, entity, _ ->
             if (level.isClientSide || player !is ServerPlayer) return@register InteractionResult.PASS
-            val dimId = level.dimension().identifier().toString()
-            val isAdmin = isZoneAdmin(player)
+            val dimId = ZoneBoundaryGuard.dimId(level)
             if (entity is ArmorStand || entity is ItemFrame) {
                 // ArmorStand & ItemFrame allow removing/rotating equipped items — require BUILD, NOT INTERACT!
                 val decision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
@@ -808,9 +835,9 @@ object ZoneEnforcementController {
                     bx = entity.blockX,
                     by = entity.blockY,
                     bz = entity.blockZ,
-                    isAdminBypass = isAdmin
+                    isAdminBypass = false
                 )
-                if (!decision.allowed) {
+                if (!decision.allowed && !isZoneAdmin(player)) {
                     warnPlayer(player, decision.reason)
                     return@register InteractionResult.FAIL
                 }
@@ -823,7 +850,7 @@ object ZoneEnforcementController {
                     bx = pos.x,
                     by = pos.y,
                     bz = pos.z,
-                    isAdminBypass = isAdmin
+                    isAdminBypass = false
                 )) {
                     is ContainerAccessDecision.AllowFull -> {
                         withdrawOnlySessions.remove(player.uuid)
@@ -831,19 +858,28 @@ object ZoneEnforcementController {
                     }
                     is ContainerAccessDecision.AllowWithdrawOnly -> {
                         trackOpenContainerSession(player.uuid, dimId, listOf(pos))
-                        withdrawOnlySessions[player.uuid] = WithdrawOnlySession(
-                            zoneId = decision.zone.zoneId,
-                            leaseId = decision.leaseId,
-                            graceEndsAt = decision.graceEndsAt
-                        )
-                        player.sendOverlayMessage(
-                            Component.literal("[Zone] 반출 유예 모드(WITHDRAW_ONLY): 컨테이너에서 물품 회수만 가능합니다.")
-                                .withStyle(ChatFormatting.GOLD)
-                        )
+                        if (isZoneAdmin(player)) {
+                            withdrawOnlySessions.remove(player.uuid)
+                        } else {
+                            withdrawOnlySessions[player.uuid] = WithdrawOnlySession(
+                                zoneId = decision.zone.zoneId,
+                                leaseId = decision.leaseId,
+                                graceEndsAt = decision.graceEndsAt
+                            )
+                            player.sendOverlayMessage(
+                                Component.literal("[Zone] 반출 유예 모드(WITHDRAW_ONLY): 컨테이너에서 물품 회수만 가능합니다.")
+                                    .withStyle(ChatFormatting.GOLD)
+                            )
+                        }
                     }
                     is ContainerAccessDecision.Deny -> {
-                        warnPlayer(player, decision.reason)
-                        return@register InteractionResult.FAIL
+                        if (isZoneAdmin(player)) {
+                            withdrawOnlySessions.remove(player.uuid)
+                            trackOpenContainerSession(player.uuid, dimId, listOf(pos))
+                        } else {
+                            warnPlayer(player, decision.reason)
+                            return@register InteractionResult.FAIL
+                        }
                     }
                 }
             } else if (isNonHostileProtectedEntity(entity)) {
@@ -857,7 +893,7 @@ object ZoneEnforcementController {
                         bx = entity.blockX,
                         by = entity.blockY,
                         bz = entity.blockZ,
-                        isAdminBypass = isAdmin
+                        isAdminBypass = false
                     )
                 } else {
                     ZoneRuntime.policyEvaluator.evaluateInteract(
@@ -866,10 +902,10 @@ object ZoneEnforcementController {
                         bx = entity.blockX,
                         by = entity.blockY,
                         bz = entity.blockZ,
-                        isAdminBypass = isAdmin
+                        isAdminBypass = false
                     )
                 }
-                if (!decision.allowed) {
+                if (!decision.allowed && !isZoneAdmin(player)) {
                     warnPlayer(player, decision.reason)
                     return@register InteractionResult.FAIL
                 }

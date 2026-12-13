@@ -61,6 +61,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import prd.minecraft.suit.bazaar.createFallbackItemSettlement
+import prd.minecraft.suit.bazaar.creditBalance
+import prd.minecraft.suit.bazaar.finishItemDeliveriesBatch
+import prd.minecraft.suit.bazaar.listActiveItemsWithOrderBookSummaries
+import prd.minecraft.suit.bazaar.listSettlementsForOwner
+import prd.minecraft.suit.bazaar.placeBuyOrder
+import prd.minecraft.suit.bazaar.placeSellOrder
+import prd.minecraft.suit.bazaar.registerItem
+import prd.minecraft.suit.bazaar.reserveItemSettlementsBatch
 
 class Audit2026HardeningAndOptTest {
 

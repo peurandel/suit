@@ -28,6 +28,9 @@ import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import prd.minecraft.suit.zone.collapseShieldToBreached
+import prd.minecraft.suit.zone.dispatchExpiredLeaseEvictions
+import prd.minecraft.suit.zone.persistShieldHpCheckpointsBatch
 
 /**
  * Periodic server-tick enforcement helpers extracted from [ZoneEnforcementController] (`ADR-020` M1):
@@ -49,8 +52,9 @@ internal object ZoneEnforcementTicker {
         for (player in server.playerList.players) {
             if (!player.isAlive || player.isSpectator) continue
             val uuid = player.uuid
-            val dimId = player.level().dimension().identifier().toString()
-            val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
+            val dimId = ZoneBoundaryGuard.dimId(player.level())
+            var cachedAdmin: Boolean? = null
+            fun isAdmin(): Boolean = cachedAdmin ?: ZoneEnforcementController.isZoneAdmin(player).also { cachedAdmin = it }
             val pvpCombatTagged = CombatTagTracker.isPvpCombatTagged(uuid, monoNowMs)
 
             // Clean up, upgrade, or force-close open zone containers & expired WITHDRAW_ONLY sessions (INV-ZONE-002, AUD-14)
@@ -76,17 +80,27 @@ internal object ZoneEnforcementTicker {
                 }
             }
 
-            val entry = evaluator.evaluateEntry(
+            val rawEntry = evaluator.evaluateEntry(
                 playerUuid = uuid,
                 dimensionId = dimId,
                 x = player.x,
                 y = player.y,
                 z = player.z,
                 isPvpCombatTagged = pvpCombatTagged,
-                isAdminBypass = isAdmin,
+                isAdminBypass = false,
                 now = now,
                 wasAlreadyInsideZoneId = ZoneEnforcementController.lastPrimaryZoneId[uuid]
             )
+            val entry = if (rawEntry is EntryDecision.Allow || !isAdmin()) {
+                rawEntry
+            } else {
+                val deniedZone = when (rawEntry) {
+                    is EntryDecision.DenyCombatTag -> rawEntry.zone
+                    is EntryDecision.DenyBanned -> rawEntry.zone
+                    is EntryDecision.DenyUnauthorized -> rawEntry.zone
+                }
+                EntryDecision.Allow(deniedZone)
+            }
             val primaryZone = when (entry) {
                 is EntryDecision.Allow -> {
                     ZoneEnforcementController.lastSafePos[uuid] = ZoneEnforcementController.SafePos(dimId, player.x, player.y, player.z)
@@ -128,9 +142,9 @@ internal object ZoneEnforcementTicker {
 
             // Graceful Disarm Suit Policy enforcement via optional ZoneSuitEnforcementHook capability (ADR-016/017, INV-MOD-001)
             val suitHook = SuitCoreRuntime.capabilities.getCapability<ZoneSuitEnforcementHook>()
-            if (suitHook != null) {
-                val suitPolicy = evaluator.evaluateSuitPolicyForZone(uuid, primaryZone, snapshot, isAdmin, now)
-                if (!suitPolicy.combatModeAllowed && suitHook.isInCombatMode(uuid)) {
+            if (suitHook != null && primaryZone != null) {
+                val suitPolicy = evaluator.evaluateSuitPolicyForZone(uuid, primaryZone, snapshot, isAdminBypass = false, now)
+                if (!suitPolicy.combatModeAllowed && suitHook.isInCombatMode(uuid) && !isAdmin()) {
                     suitHook.exitCombatMode(player, notify = false)
                     ZoneEnforcementController.warnPlayer(player, "[${suitPolicy.primaryZone?.displayName ?: "Zone"}] 무장 해제 구역: 전투 모드가 안전하게 종료되었습니다.")
                 }
@@ -139,7 +153,8 @@ internal object ZoneEnforcementTicker {
                     !player.onGround() &&
                     !player.abilities.flying &&
                     suitHook.isWearingActiveSuit(uuid) &&
-                    (player.isFallFlying || player.deltaMovement.y > 0.45)
+                    (player.isFallFlying || player.deltaMovement.y > 0.45) &&
+                    !isAdmin()
                 ) {
                     val vel = player.deltaMovement
                     player.setDeltaMovement(vel.x * 0.7, vel.y.coerceAtMost(0.05), vel.z * 0.7)
@@ -162,7 +177,7 @@ internal object ZoneEnforcementTicker {
     ): Boolean {
         val uuid = player.uuid
         val safe = ZoneEnforcementController.lastSafePos[uuid]
-        val dimId = player.level().dimension().identifier().toString()
+        val dimId = ZoneBoundaryGuard.dimId(player.level())
 
         // If player just crossed from a known safe position outside this zone, push back immediately at the border
         if (safe != null && safe.dimId == dimId && !zone.bounds.contains(safe.x, safe.y, safe.z)) {
@@ -228,7 +243,7 @@ internal object ZoneEnforcementTicker {
 
     private fun pushBackOrEvict(server: MinecraftServer, player: ServerPlayer, zone: ZoneRecord, reason: String) {
         val safe = ZoneEnforcementController.lastSafePos[player.uuid]
-        val dimId = player.level().dimension().identifier().toString()
+        val dimId = ZoneBoundaryGuard.dimId(player.level())
         if (safe != null && safe.dimId == dimId && !zone.bounds.contains(safe.x, safe.y, safe.z)) {
             if (player.isPassenger) player.stopRiding()
             player.teleportTo(safe.x, safe.y, safe.z)
@@ -289,7 +304,7 @@ internal object ZoneEnforcementTicker {
                 continue
             }
             val level = player.level()
-            val dimId = level.dimension().identifier().toString()
+            val dimId = ZoneBoundaryGuard.dimId(level)
             val nearby = collectNearbyZones(dimId, player.x, player.z, snapshot, virtualFallback)
             var sentForViewer = 0
             for (zone in nearby.take(4)) {
@@ -395,7 +410,7 @@ internal object ZoneEnforcementTicker {
             val bounds = zone.bounds
             val desired = HashSet<UUID>()
             for (player in server.playerList.players) {
-                if (player.level().dimension().identifier().toString() != zone.dimensionId) continue
+                if (ZoneBoundaryGuard.dimId(player.level()) != zone.dimensionId) continue
                 val dx = when {
                     player.x < bounds.minBlockX.toDouble() -> bounds.minBlockX.toDouble() - player.x
                     player.x > bounds.maxBlockX + 1.0 -> player.x - (bounds.maxBlockX + 1.0)

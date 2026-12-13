@@ -12,7 +12,7 @@ import prd.minecraft.suit.core.inventory.InventoryDelivery
 import java.util.UUID
 
 /**
- * 3-step settlement claim and inventory handoff/fallback orchestration delegated by [BazaarCoordinator]
+ * 3-step settlement claim and inventory handoff/fallback orchestration
  * (`INV-CNC-003 ~ 005`, `INV-INST-004`, `BUG-05`, `OPT-04`).
  */
 internal object BazaarSettlementDelivery {
@@ -195,234 +195,6 @@ internal object BazaarSettlementDelivery {
         )
     }
 
-    fun claimSingleSettlement(
-        player: ServerPlayer,
-        settlementId: Long,
-        onComplete: () -> Unit = {}
-    ) {
-        if (!BazaarCoordinator.requireLivePlayer(player, "정산 수령")) return
-        val service = BazaarCoordinator.serviceOrNull() ?: run {
-            player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
-            return
-        }
-        if (!BazaarCoordinator.acquireInFlightOrNotify(player, "정산 수령")) return
-        val server = player.level().server
-        val playerUuid = player.uuid
-
-        SuitCoreRuntime.ioScope.launch {
-            try {
-                val target = service.getSettlementById(playerUuid, settlementId)
-                if (target == null || target.status != SettlementStatus.AVAILABLE) {
-                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                        player.sendSystemMessage(
-                            Component.literal("[Bazaar] 수령 가능한 정산 #$settlementId 을(를) 찾을 수 없습니다.")
-                        )
-                        onComplete()
-                    }
-                    return@launch
-                }
-
-                when (target.kind) {
-                    SettlementKind.COIN -> {
-                        val coins = service.claimCoinSettlement(playerUuid, settlementId)
-                        BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                            if (coins != null) {
-                                player.sendSystemMessage(
-                                    Component.literal("[Bazaar] 정산 #$settlementId 수령 완료: +$coins 코인")
-                                )
-                            } else {
-                                player.sendSystemMessage(
-                                    Component.literal("[Bazaar] 정산 #$settlementId 은(는) 이미 처리되었습니다.")
-                                )
-                            }
-                            onComplete()
-                        }
-                    }
-
-                    SettlementKind.ITEM -> {
-                        claimReservedItemSettlement(
-                            server = server,
-                            service = service,
-                            player = player,
-                            playerUuid = playerUuid,
-                            settlementId = settlementId,
-                            onComplete = onComplete
-                        )
-                    }
-                }
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: Exception) {
-                SuitCoreRuntime.logger.error("claimSingleSettlement failed for {} (settlementId={})", playerUuid, settlementId, ex)
-                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                    player.sendSystemMessage(Component.literal("[Bazaar] 정산 수령 중 오류가 발생했습니다."))
-                    onComplete()
-                }
-            } finally {
-                BazaarCoordinator.releaseInFlight(playerUuid)
-            }
-        }
-    }
-
-    /**
-     * Claims all AVAILABLE settlements for the player: all COIN settlements atomically first, then ITEM
-     * settlements via an O(1)-stack iterative batched loop (`BUG-05`, `OPT-04`).
-     */
-    fun claimAllSettlements(
-        player: ServerPlayer,
-        onComplete: () -> Unit = {}
-    ) {
-        if (!BazaarCoordinator.requireLivePlayer(player, "정산 수령")) return
-        val service = BazaarCoordinator.serviceOrNull() ?: run {
-            player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
-            return
-        }
-        if (!BazaarCoordinator.acquireInFlightOrNotify(player, "정산 일괄 수령")) return
-        val server = player.level().server
-        val playerUuid = player.uuid
-
-        SuitCoreRuntime.ioScope.launch {
-            try {
-                val (coinCount, totalCoins) = service.claimAllAvailableCoinSettlements(playerUuid)
-                val itemSettlements = service.listAvailableSettlementsForOwner(playerUuid)
-                    .filter { it.kind == SettlementKind.ITEM }
-
-                if (coinCount == 0 && itemSettlements.isEmpty()) {
-                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                        player.sendSystemMessage(Component.literal("[Bazaar] 수령 가능한 정산 내역이 없습니다."))
-                        onComplete()
-                    }
-                    return@launch
-                }
-
-                if (itemSettlements.isEmpty()) {
-                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                        player.sendSystemMessage(
-                            Component.literal("[Bazaar] 정산 일괄 수령 완료: 코인 ${coinCount}건 (+${totalCoins} 코인)")
-                        )
-                        onComplete()
-                    }
-                    return@launch
-                }
-
-                val summary = executeItemClaimBatches(
-                    playerUuid = playerUuid,
-                    itemSettlements = itemSettlements,
-                    isShuttingDown = { SuitCoreRuntime.isShuttingDown },
-                    checkZeroCapacityItems = { batchItemIds ->
-                        BazaarCoordinator.awaitOnValidatedSession(
-                            server = server,
-                            playerUuid = playerUuid,
-                            expectedPlayer = player,
-                            onValidSession = { activePlayer ->
-                                if (SuitCoreRuntime.isShuttingDown) {
-                                    batchItemIds
-                                } else {
-                                    val fullNow = HashSet<String>()
-                                    for (id in batchItemIds) {
-                                        val tmpl = BazaarItemResolver.createTemplateStack(id)
-                                        if (tmpl == null || InventoryDelivery.calculateCapacity(activePlayer.inventory, tmpl) <= 0) {
-                                            fullNow.add(id)
-                                        }
-                                    }
-                                    fullNow
-                                }
-                            },
-                            onInvalidSession = { batchItemIds }
-                        )
-                    },
-                    reserveBatch = { eligibleIds -> service.reserveItemSettlementsBatch(playerUuid, eligibleIds) },
-                    insertBatch = { reservations ->
-                        BazaarCoordinator.awaitOnValidatedSession(
-                            server = server,
-                            playerUuid = playerUuid,
-                            expectedPlayer = player,
-                            onValidSession = { activePlayer ->
-                                val counts = IntArray(reservations.size)
-                                if (!SuitCoreRuntime.isShuttingDown) {
-                                    val templateCache = HashMap<String, ItemStack?>(4)
-                                    for (i in reservations.indices) {
-                                        val res = reservations[i]
-                                        val tmpl = templateCache.getOrPut(res.itemId) {
-                                            BazaarItemResolver.createTemplateStack(res.itemId)
-                                        }
-                                        counts[i] = if (tmpl != null) {
-                                            InventoryDelivery.insertUpTo(activePlayer.inventory, tmpl, res.itemAmount).inserted
-                                        } else {
-                                            0
-                                        }
-                                    }
-                                }
-                                counts
-                            },
-                            onInvalidSession = { IntArray(reservations.size) }
-                        )
-                    },
-                    finishBatch = { completions -> service.finishItemDeliveriesBatch(completions) }
-                )
-
-                if (summary.sessionValid && !SuitCoreRuntime.isShuttingDown) {
-                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                        player.sendSystemMessage(
-                            Component.literal(formatClaimAllOutcomeMessage(coinCount, totalCoins, summary))
-                        )
-                        onComplete()
-                    }
-                }
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: Exception) {
-                SuitCoreRuntime.logger.error("claimAllSettlements failed for {}", playerUuid, ex)
-                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                    player.sendSystemMessage(Component.literal("[Bazaar] 일괄 수령 중 오류가 발생했습니다."))
-                    onComplete()
-                }
-            } finally {
-                BazaarCoordinator.releaseInFlight(playerUuid)
-            }
-        }
-    }
-
-    private suspend fun claimReservedItemSettlement(
-        server: MinecraftServer,
-        service: BazaarService,
-        player: ServerPlayer,
-        playerUuid: UUID,
-        settlementId: Long,
-        onComplete: () -> Unit
-    ) {
-        val reservation = service.reserveItemSettlement(playerUuid, settlementId)
-        if (reservation == null) {
-            BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                player.sendSystemMessage(Component.literal("[Bazaar] 정산 #$settlementId 은(는) 이미 수령 중이거나 완료되었습니다."))
-                onComplete()
-            }
-            return
-        }
-
-        deliverReservedSettlement(
-            server = server,
-            service = service,
-            player = player,
-            playerUuid = playerUuid,
-            reservation = reservation,
-            templateProvider = { BazaarItemResolver.createTemplateStack(reservation.itemId) },
-            onlyNotifyIfSameSession = false,
-            errorPrefix = "정산 확정 기록 중 오류가 발생했습니다.",
-            logLabel = "finishItemDelivery",
-            onComplete = onComplete
-        ) { insertResult, completion ->
-            when {
-                insertResult.inserted == 0 ->
-                    "[Bazaar] 인벤토리 공간이 없어 정산 #$settlementId 수령을 보류했습니다."
-                insertResult.remainder > 0 ->
-                    "[Bazaar] 정산 #$settlementId 부분 수령: ${reservation.itemId} ${insertResult.inserted}개 지급 (잔여 ${insertResult.remainder}개는 정산 #${completion?.remainderSettlementId ?: "-"}으로 보존)"
-                else ->
-                    "[Bazaar] 정산 #$settlementId 수령 완료: ${reservation.itemId} ${insertResult.inserted}개"
-            }
-        }
-    }
-
     /**
      * Delivers unfilled items from an atomic `INSTANT_SELL_RETURN` `DELIVERING` reservation (`C-04`, `C-01`, `BUG-05`).
      * Releases directly to `AVAILABLE` on `ioScope` if the server is shutting down.
@@ -466,7 +238,7 @@ internal object BazaarSettlementDelivery {
         }
     }
 
-    private suspend fun deliverReservedSettlement(
+    internal suspend fun deliverReservedSettlement(
         server: MinecraftServer,
         service: BazaarService,
         player: ServerPlayer,
@@ -538,6 +310,72 @@ internal object BazaarSettlementDelivery {
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                     player.sendSystemMessage(
                         Component.literal("[Bazaar] $errorPrefix 관리자에게 문의하세요. (#${reservation.settlementId})")
+                    )
+                    onComplete()
+                }
+            }
+        }
+    }
+
+    internal suspend fun handleSellCommitException(
+        server: MinecraftServer,
+        service: BazaarService,
+        player: ServerPlayer,
+        playerUuid: UUID,
+        itemId: String,
+        template: ItemStack,
+        quantity: Int,
+        idempotencyKey: UUID,
+        fallbackReason: SettlementReason,
+        opName: String,
+        failurePrefix: String,
+        indeterminateMessage: String,
+        ex: Exception,
+        onComplete: () -> Unit,
+        onAlreadyCommitted: suspend (CommittedSellOperation) -> Unit
+    ) {
+        when (val probe = BazaarCoordinator.probeSellErrorOutcome(service, playerUuid, idempotencyKey)) {
+            is BazaarCoordinator.SellErrorProbeOutcome.AlreadyCommitted -> onAlreadyCommitted(probe.committed)
+            BazaarCoordinator.SellErrorProbeOutcome.ConfirmedRolledBack -> {
+                SuitCoreRuntime.logger.error(
+                    "{} failed and confirmed rolled back for {} ({}, key={}); safely returning {} items",
+                    opName, playerUuid, itemId, idempotencyKey, quantity, ex
+                )
+                deliverOrFallback(
+                    server = server,
+                    service = service,
+                    player = player,
+                    playerUuid = playerUuid,
+                    itemId = itemId,
+                    template = template,
+                    quantity = quantity,
+                    fallbackReason = fallbackReason,
+                    orderId = null,
+                    tradeId = null
+                ) { _, remainder, fallbackSaved ->
+                    val suffix = when {
+                        remainder <= 0 -> ""
+                        fallbackSaved -> " (정산함에 ${remainder}개 보관)"
+                        else -> " (경고: 미반환 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
+                    }
+                    player.sendSystemMessage(
+                        Component.literal(
+                            "[Bazaar] $failurePrefix(${BazaarCoordinator.formatSafeOrderError(ex)}): 아이템을 반환했습니다.$suffix"
+                        )
+                    )
+                    onComplete()
+                }
+            }
+            is BazaarCoordinator.SellErrorProbeOutcome.IndeterminateDbUnreachable -> {
+                SuitCoreRuntime.logger.error(
+                    "CRITICAL: {} failed with indeterminate commit state (DB unreachable on probe) for {} (itemId={}, qty={}, key={}) — manual audit required; auto-refund suppressed to prevent duplication",
+                    opName, playerUuid, itemId, quantity, idempotencyKey, probe.probeError
+                )
+                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
+                    player.sendSystemMessage(
+                        Component.literal(
+                            "[Bazaar] $indeterminateMessage (추적키: ${idempotencyKey.toString().take(8)})"
+                        )
                     )
                     onComplete()
                 }
@@ -625,6 +463,234 @@ internal object BazaarSettlementDelivery {
             BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                 onValidatedServerResult(insertResult.inserted, 0, true)
             }
+        }
+    }
+}
+
+fun BazaarCoordinator.claimSingleSettlement(
+    player: ServerPlayer,
+    settlementId: Long,
+    onComplete: () -> Unit = {}
+) {
+    if (!requireLivePlayer(player, "정산 수령")) return
+    val service = serviceOrNull() ?: run {
+        player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
+        return
+    }
+    if (!acquireInFlightOrNotify(player, "정산 수령")) return
+    val server = player.level().server
+    val playerUuid = player.uuid
+
+    SuitCoreRuntime.ioScope.launch {
+        try {
+            val target = service.getSettlementById(playerUuid, settlementId)
+            if (target == null || target.status != SettlementStatus.AVAILABLE) {
+                runOnValidatedPlayer(server, playerUuid, player) {
+                    player.sendSystemMessage(
+                        Component.literal("[Bazaar] 수령 가능한 정산 #$settlementId 을(를) 찾을 수 없습니다.")
+                    )
+                    onComplete()
+                }
+                return@launch
+            }
+
+            when (target.kind) {
+                SettlementKind.COIN -> {
+                    val coins = service.claimCoinSettlement(playerUuid, settlementId)
+                    runOnValidatedPlayer(server, playerUuid, player) {
+                        if (coins != null) {
+                            player.sendSystemMessage(
+                                Component.literal("[Bazaar] 정산 #$settlementId 수령 완료: +$coins 코인")
+                            )
+                        } else {
+                            player.sendSystemMessage(
+                                Component.literal("[Bazaar] 정산 #$settlementId 은(는) 이미 처리되었습니다.")
+                            )
+                        }
+                        onComplete()
+                    }
+                }
+
+                SettlementKind.ITEM -> {
+                    claimReservedItemSettlement(
+                        server = server,
+                        service = service,
+                        player = player,
+                        playerUuid = playerUuid,
+                        settlementId = settlementId,
+                        onComplete = onComplete
+                    )
+                }
+            }
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: Exception) {
+            SuitCoreRuntime.logger.error("claimSingleSettlement failed for {} (settlementId={})", playerUuid, settlementId, ex)
+            runOnValidatedPlayer(server, playerUuid, player) {
+                player.sendSystemMessage(Component.literal("[Bazaar] 정산 수령 중 오류가 발생했습니다."))
+                onComplete()
+            }
+        } finally {
+            releaseInFlight(playerUuid)
+        }
+    }
+}
+
+/**
+ * Claims all AVAILABLE settlements for the player: all COIN settlements atomically first, then ITEM
+ * settlements via an O(1)-stack iterative batched loop (`BUG-05`, `OPT-04`).
+ */
+fun BazaarCoordinator.claimAllSettlements(
+    player: ServerPlayer,
+    onComplete: () -> Unit = {}
+) {
+    if (!requireLivePlayer(player, "정산 수령")) return
+    val service = serviceOrNull() ?: run {
+        player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
+        return
+    }
+    if (!acquireInFlightOrNotify(player, "정산 일괄 수령")) return
+    val server = player.level().server
+    val playerUuid = player.uuid
+
+    SuitCoreRuntime.ioScope.launch {
+        try {
+            val (coinCount, totalCoins) = service.claimAllAvailableCoinSettlements(playerUuid)
+            val itemSettlements = service.listAvailableSettlementsForOwner(playerUuid)
+                .filter { it.kind == SettlementKind.ITEM }
+
+            if (coinCount == 0 && itemSettlements.isEmpty()) {
+                runOnValidatedPlayer(server, playerUuid, player) {
+                    player.sendSystemMessage(Component.literal("[Bazaar] 수령 가능한 정산 내역이 없습니다."))
+                    onComplete()
+                }
+                return@launch
+            }
+
+            if (itemSettlements.isEmpty()) {
+                runOnValidatedPlayer(server, playerUuid, player) {
+                    player.sendSystemMessage(
+                        Component.literal("[Bazaar] 정산 일괄 수령 완료: 코인 ${coinCount}건 (+${totalCoins} 코인)")
+                    )
+                    onComplete()
+                }
+                return@launch
+            }
+
+            val summary = BazaarSettlementDelivery.executeItemClaimBatches(
+                playerUuid = playerUuid,
+                itemSettlements = itemSettlements,
+                isShuttingDown = { SuitCoreRuntime.isShuttingDown },
+                checkZeroCapacityItems = { batchItemIds ->
+                    awaitOnValidatedSession(
+                        server = server,
+                        playerUuid = playerUuid,
+                        expectedPlayer = player,
+                        onValidSession = { activePlayer ->
+                            if (SuitCoreRuntime.isShuttingDown) {
+                                batchItemIds
+                            } else {
+                                val fullNow = HashSet<String>()
+                                for (id in batchItemIds) {
+                                    val tmpl = BazaarItemResolver.createTemplateStack(id)
+                                    if (tmpl == null || InventoryDelivery.calculateCapacity(activePlayer.inventory, tmpl) <= 0) {
+                                        fullNow.add(id)
+                                    }
+                                }
+                                fullNow
+                            }
+                        },
+                        onInvalidSession = { batchItemIds }
+                    )
+                },
+                reserveBatch = { eligibleIds -> service.reserveItemSettlementsBatch(playerUuid, eligibleIds) },
+                insertBatch = { reservations ->
+                    awaitOnValidatedSession(
+                        server = server,
+                        playerUuid = playerUuid,
+                        expectedPlayer = player,
+                        onValidSession = { activePlayer ->
+                            val counts = IntArray(reservations.size)
+                            if (!SuitCoreRuntime.isShuttingDown) {
+                                val templateCache = HashMap<String, ItemStack?>(4)
+                                for (i in reservations.indices) {
+                                    val res = reservations[i]
+                                    val tmpl = templateCache.getOrPut(res.itemId) {
+                                        BazaarItemResolver.createTemplateStack(res.itemId)
+                                    }
+                                    counts[i] = if (tmpl != null) {
+                                        InventoryDelivery.insertUpTo(activePlayer.inventory, tmpl, res.itemAmount).inserted
+                                    } else {
+                                        0
+                                    }
+                                }
+                            }
+                            counts
+                        },
+                        onInvalidSession = { IntArray(reservations.size) }
+                    )
+                },
+                finishBatch = { completions -> service.finishItemDeliveriesBatch(completions) }
+            )
+
+            if (summary.sessionValid && !SuitCoreRuntime.isShuttingDown) {
+                runOnValidatedPlayer(server, playerUuid, player) {
+                    player.sendSystemMessage(
+                        Component.literal(BazaarSettlementDelivery.formatClaimAllOutcomeMessage(coinCount, totalCoins, summary))
+                    )
+                    onComplete()
+                }
+            }
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: Exception) {
+            SuitCoreRuntime.logger.error("claimAllSettlements failed for {}", playerUuid, ex)
+            runOnValidatedPlayer(server, playerUuid, player) {
+                player.sendSystemMessage(Component.literal("[Bazaar] 일괄 수령 중 오류가 발생했습니다."))
+                onComplete()
+            }
+        } finally {
+            releaseInFlight(playerUuid)
+        }
+    }
+}
+
+private suspend fun claimReservedItemSettlement(
+    server: MinecraftServer,
+    service: BazaarService,
+    player: ServerPlayer,
+    playerUuid: UUID,
+    settlementId: Long,
+    onComplete: () -> Unit
+) {
+    val reservation = service.reserveItemSettlement(playerUuid, settlementId)
+    if (reservation == null) {
+        BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
+            player.sendSystemMessage(Component.literal("[Bazaar] 정산 #$settlementId 은(는) 이미 수령 중이거나 완료되었습니다."))
+            onComplete()
+        }
+        return
+    }
+
+    BazaarSettlementDelivery.deliverReservedSettlement(
+        server = server,
+        service = service,
+        player = player,
+        playerUuid = playerUuid,
+        reservation = reservation,
+        templateProvider = { BazaarItemResolver.createTemplateStack(reservation.itemId) },
+        onlyNotifyIfSameSession = false,
+        errorPrefix = "정산 확정 기록 중 오류가 발생했습니다.",
+        logLabel = "finishItemDelivery",
+        onComplete = onComplete
+    ) { insertResult, completion ->
+        when {
+            insertResult.inserted == 0 ->
+                "[Bazaar] 인벤토리 공간이 없어 정산 #$settlementId 수령을 보류했습니다."
+            insertResult.remainder > 0 ->
+                "[Bazaar] 정산 #$settlementId 부분 수령: ${reservation.itemId} ${insertResult.inserted}개 지급 (잔여 ${insertResult.remainder}개는 정산 #${completion?.remainderSettlementId ?: "-"}으로 보존)"
+            else ->
+                "[Bazaar] 정산 #$settlementId 수령 완료: ${reservation.itemId} ${insertResult.inserted}개"
         }
     }
 }

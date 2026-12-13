@@ -31,6 +31,14 @@ import prd.minecraft.suit.zone.ZoneSnapshotCache
 import prd.minecraft.suit.zone.ZoneType
 import java.time.Duration
 import java.util.UUID
+import prd.minecraft.suit.social.acceptGuildInvite
+import prd.minecraft.suit.social.assignRole
+import prd.minecraft.suit.social.createGuild
+import prd.minecraft.suit.social.createRole
+import prd.minecraft.suit.social.inviteToGuild
+import prd.minecraft.suit.zone.banPlayer
+import prd.minecraft.suit.zone.createRootZone
+import prd.minecraft.suit.zone.setAcl
 
 class ZanzibarPostgresIntegrationTest {
 
