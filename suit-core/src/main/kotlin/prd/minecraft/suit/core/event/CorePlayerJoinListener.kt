@@ -4,13 +4,16 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
+import net.minecraft.network.chat.ChatType
 import net.minecraft.network.chat.Component
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
+import prd.minecraft.suit.core.chat.ChatAuditRuntime
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.database.UserRepository
 import prd.minecraft.suit.thread.ServerSessionGuard
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Core player join/disconnect listener (`INV-IDN-001`, `INV-THR-001 ~ 003`, `C-02` PROD fail-closed).
@@ -18,7 +21,12 @@ import prd.minecraft.suit.thread.ServerSessionGuard
  * independent Service/Feature modules (`suit-social`, `suit-economy`) react without cross-module coupling.
  */
 object CorePlayerJoinListener {
+    private val registered = AtomicBoolean(false)
+
     fun register() {
+        if (!registered.compareAndSet(false, true)) {
+            return
+        }
         ServerPlayConnectionEvents.JOIN.register { handler, _, server ->
             val player = handler.player
             val playerUuid = player.uuid
@@ -82,7 +90,7 @@ object CorePlayerJoinListener {
         }
 
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register { _, sender, _ ->
-            if (SuitAuthzEngine.check(AuthzSubject.user(sender.uuid), "server", "global", "muted")) {
+            if (ChatAuditRuntime.isMuted(sender.uuid)) {
                 sender.sendSystemMessage(Component.literal("[Suit] 채팅 제한(CHAT_MUTE) 상태에서는 채팅을 보낼 수 없습니다."))
                 false
             } else {
@@ -92,11 +100,24 @@ object CorePlayerJoinListener {
 
         ServerMessageEvents.ALLOW_COMMAND_MESSAGE.register { _, source, _ ->
             val sender = source.player
-            if (sender != null && SuitAuthzEngine.check(AuthzSubject.user(sender.uuid), "server", "global", "muted")) {
+            if (sender != null && ChatAuditRuntime.isMuted(sender.uuid)) {
                 sender.sendSystemMessage(Component.literal("[Suit] 채팅 제한(CHAT_MUTE) 상태에서는 채팅을 보낼 수 없습니다."))
                 false
             } else {
                 true
+            }
+        }
+
+        ServerMessageEvents.CHAT_MESSAGE.register { message, sender, boundChatType ->
+            if (boundChatType.chatType().unwrapKey().orElse(null) == ChatType.CHAT) {
+                ChatAuditRuntime.record(
+                    channelType = "mc_public",
+                    channelId = "mc:public",
+                    senderUuid = sender.uuid,
+                    senderName = sender.scoreboardName,
+                    recipientUuid = null,
+                    content = message.signedContent()
+                )
             }
         }
 
