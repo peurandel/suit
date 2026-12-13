@@ -865,4 +865,75 @@ class StoragePostgresConcurrencyIntegrationTest {
             }
         }
     }
+
+    @Test
+    fun `reserveAvailableDelivery blocks FROZEN containers and serializes safely against concurrent applyFreeze`() = runBlocking {
+        val cfg = testDbConfig()
+        assumeTrue(cfg != null, "SUIT_TEST_DB_* must be set for PostgreSQL concurrency verification")
+
+        openHandle(cfg!!).use { handle ->
+            val service = StorageService(handle)
+            val owner = UUID.randomUUID()
+            val admin = UUID.randomUUID()
+            val container = service.ensureMothershipPersonalContainer(owner)
+            val entry = service.depositEntry(
+                containerUuid = container.containerUuid,
+                actorUuid = owner,
+                slotIndex = 0,
+                resourceKind = StorageResourceKind.ITEM_STACK,
+                resourceKey = "suit:freeze_plate",
+                payloadBytes = byteArrayOf(3),
+                quantity = 6,
+                isAuthorized = true
+            ).data!!
+            val res = service.reserveWithdrawal(
+                containerUuid = container.containerUuid,
+                entryId = entry.entryId,
+                actorUuid = owner,
+                requestedQuantity = 6,
+                isAuthorized = true
+            ).data!!
+            val reopened = requireNotNull(service.finishDelivery(res.deliveryId, res.deliveryToken, deliveredQuantity = 0))
+            assertEquals(StorageDeliveryStatus.AVAILABLE, reopened.finalStatus)
+
+            // 1. Frozen container blocks reserveAvailableDelivery and leaves row AVAILABLE
+            assertTrue(service.applyFreeze(container.containerUuid, admin, Instant.now().plusSeconds(120), "sanction freeze").success)
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking { service.reserveAvailableDelivery(owner, res.deliveryId) }
+            }
+            assertEquals(StorageDeliveryStatus.AVAILABLE, requireNotNull(service.getDelivery(res.deliveryId)).status)
+
+            // 2. Unfreezing restores reserveAvailableDelivery
+            assertTrue(service.unfreezeContainer(container.containerUuid, admin, "unfreeze verified").success)
+            val reservedAfterUnfreeze = requireNotNull(service.reserveAvailableDelivery(owner, res.deliveryId))
+            assertEquals(res.deliveryId, reservedAfterUnfreeze.deliveryId)
+            assertEquals(StorageDeliveryStatus.DELIVERING, requireNotNull(service.getDelivery(res.deliveryId)).status)
+            assertEquals(
+                StorageDeliveryStatus.AVAILABLE,
+                requireNotNull(service.finishDelivery(res.deliveryId, reservedAfterUnfreeze.deliveryToken, deliveredQuantity = 0)).finalStatus
+            )
+
+            // 3. Concurrent race between applyFreeze and reserveAvailableDelivery preserves lock DAG & consistency
+            val gate = CompletableDeferred<Unit>()
+            val freezeJob = async(Dispatchers.IO) {
+                gate.await()
+                service.applyFreeze(container.containerUuid, admin, Instant.now().plusSeconds(120), "race freeze").success
+            }
+            val claimJob = async(Dispatchers.IO) {
+                gate.await()
+                runCatching { service.reserveAvailableDelivery(owner, res.deliveryId) }
+            }
+            gate.complete(Unit)
+            assertTrue(freezeJob.await())
+            val claimOutcome = claimJob.await()
+            val rowAfterRace = requireNotNull(service.getDelivery(res.deliveryId))
+            if (claimOutcome.isSuccess) {
+                assertNotNull(claimOutcome.getOrNull())
+                assertEquals(StorageDeliveryStatus.DELIVERING, rowAfterRace.status)
+            } else {
+                assertTrue(claimOutcome.exceptionOrNull() is IllegalStateException)
+                assertEquals(StorageDeliveryStatus.AVAILABLE, rowAfterRace.status)
+            }
+        }
+    }
 }

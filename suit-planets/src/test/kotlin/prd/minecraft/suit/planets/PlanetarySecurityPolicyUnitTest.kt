@@ -200,6 +200,18 @@ class PlanetarySecurityPolicyUnitTest {
             emptySet<UUID>(),
             adapter.extractLockUserUuids("AMNESTY_DEAL", """{"targetUserUuid":"not-a-uuid"}""")
         )
+        assertFalse(
+            adapter.validateProposalPayload(
+                "AMNESTY_DEAL",
+                """{"targetUserUuid":"$target","indemnityCoins":0,"probationHours":0}"""
+            ).first
+        )
+        assertTrue(
+            adapter.validateProposalPayload(
+                "AMNESTY_DEAL",
+                """{"targetUserUuid":"$target","indemnityCoins":0,"probationHours":24}"""
+            ).first
+        )
     }
 
     @Test

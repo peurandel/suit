@@ -111,6 +111,7 @@ object CombatWorldRuntime {
         var remainingTicks: Int
     )
 
+    internal const val MAX_ACTIVE_DOTS: Int = 256
     private val registered = AtomicBoolean(false)
     private val heldSessions = ConcurrentHashMap<UUID, HeldSession>()
     private val swapLockoutsByPlayer = ConcurrentHashMap<UUID, ConcurrentHashMap<String, PersistedSwapLockout>>()
@@ -157,6 +158,64 @@ object CombatWorldRuntime {
         CombatRuntime.recoilAggregator.clearAll()
         CombatRuntime.sharedCooldowns.clear()
         CombatRuntime.lagCompensationBuffer.clear()
+    }
+
+    internal fun enqueueOrRefreshCorrosiveDot(
+        shooterUuid: UUID,
+        targetUuid: UUID,
+        dimensionId: String,
+        originDimId: String,
+        originX: Double,
+        originY: Double,
+        originZ: Double,
+        damagePerTick: Double,
+        remainingTicks: Int
+    ): Boolean {
+        val incoming = ActiveDot(
+            shooterUuid = shooterUuid,
+            targetUuid = targetUuid,
+            dimensionId = dimensionId,
+            originDimId = originDimId,
+            originX = originX,
+            originY = originY,
+            originZ = originZ,
+            damagePerTick = damagePerTick,
+            remainingTicks = remainingTicks
+        )
+        for (i in activeDots.indices) {
+            val existing = activeDots[i]
+            if (existing.shooterUuid == shooterUuid && existing.targetUuid == targetUuid) {
+                activeDots[i] = incoming.copy(
+                    damagePerTick = maxOf(existing.damagePerTick, incoming.damagePerTick),
+                    remainingTicks = maxOf(existing.remainingTicks, incoming.remainingTicks)
+                )
+                return true
+            }
+        }
+        if (activeDots.size >= MAX_ACTIVE_DOTS) {
+            var minIdx = -1
+            var minTicks = Int.MAX_VALUE
+            for (i in activeDots.indices) {
+                if (activeDots[i].remainingTicks < minTicks) {
+                    minTicks = activeDots[i].remainingTicks
+                    minIdx = i
+                }
+            }
+            if (minIdx >= 0 && minTicks < incoming.remainingTicks) {
+                activeDots[minIdx] = incoming
+                return true
+            }
+            return false
+        }
+        activeDots.add(incoming)
+        return true
+    }
+
+    internal fun activeDotCount(): Int = activeDots.size
+
+    internal fun activeDotStats(shooterUuid: UUID, targetUuid: UUID): Pair<Double, Int>? {
+        val dot = activeDots.firstOrNull { it.shooterUuid == shooterUuid && it.targetUuid == targetUuid } ?: return null
+        return dot.damagePerTick to dot.remainingTicks
     }
 
     // ---- Packet Input Handlers (called from CombatWeaponInputMixin on server thread) ----
@@ -726,18 +785,16 @@ object CombatWorldRuntime {
                             }
                             DotKind.CORROSIVE -> if (outcome.dotDurationMs > 0 && outcome.dotDamagePerSec > 0.0) {
                                 val ticks = (outcome.dotDurationMs / 50).coerceAtLeast(10)
-                                activeDots.add(
-                                    ActiveDot(
-                                        shooterUuid = proj.shooterUuid,
-                                        targetUuid = victim.uuid,
-                                        dimensionId = proj.dimensionId,
-                                        originDimId = proj.dimensionId,
-                                        originX = proj.origin.x,
-                                        originY = proj.origin.y,
-                                        originZ = proj.origin.z,
-                                        damagePerTick = outcome.dotDamagePerSec / 20.0,
-                                        remainingTicks = ticks
-                                    )
+                                enqueueOrRefreshCorrosiveDot(
+                                    shooterUuid = proj.shooterUuid,
+                                    targetUuid = victim.uuid,
+                                    dimensionId = proj.dimensionId,
+                                    originDimId = proj.dimensionId,
+                                    originX = proj.origin.x,
+                                    originY = proj.origin.y,
+                                    originZ = proj.origin.z,
+                                    damagePerTick = outcome.dotDamagePerSec / 20.0,
+                                    remainingTicks = ticks
                                 )
                             }
                             DotKind.NONE -> Unit

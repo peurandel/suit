@@ -550,4 +550,130 @@ class CombatPipelineIntegrationTest {
         pipeline2.resolveStep(harborShot, emptyList(), emptyList(), nowMs = 32_000L)
         assertEquals(500L, shieldEngine2.currentHp(allowEntryShieldZone.zoneId))
     }
+
+    @Test
+    fun `friendly and SAFE_HARBOR origin shots cannot drain SHIELD_ENGAGED HP and DoT queue is capped and deduplicated`() {
+        val guildId = UUID.randomUUID()
+        val roleId = UUID.randomUUID()
+        val defender = UUID.randomUUID()
+        val harborShooter = UUID.randomUUID()
+
+        val socialCache = SocialSnapshotCache().apply {
+            publish(
+                SocialSnapshot(
+                    guildMemberByUser = mapOf(
+                        defender to GuildMemberSnapshot(defender, guildId, roleId, 0L, isLeader = false)
+                    )
+                )
+            )
+        }
+        val iff = SocialIffResolver(PartyManager(), socialCache)
+        val registry = CombatDefinitionRegistry()
+        val shieldZone = makeZone(
+            ownerGuildId = guildId,
+            state = ZoneOperationalState.SHIELD_ENGAGED,
+            minX = 20,
+            maxX = 35
+        ).copy(
+            zoneKey = "friendly-immunity-shield",
+            stateReason = prd.minecraft.suit.zone.ZoneStateReason.WAR_SHIELD_TIMER,
+            stateExpiresAt = java.time.Instant.parse("2099-01-01T00:00:00Z")
+        )
+        val safeOriginZone = makeZone(
+            state = ZoneOperationalState.SAFE_HARBOR,
+            minX = -5,
+            maxX = 5
+        ).copy(zoneKey = "permissive-proj-safe-harbor")
+        val schedule = ZoneShieldScheduleRecord(
+            zoneId = shieldZone.zoneId,
+            activeDayMask = 0b1111111,
+            activeStartMinuteUtc = 0,
+            activeDurationMinutes = 60,
+            pendingDayMask = null,
+            pendingStartMinuteUtc = null,
+            pendingDurationMinutes = null,
+            pendingEffectiveAt = null,
+            warGraceHours = 24,
+            shieldMaxHp = 500L,
+            shieldHp = 500L,
+            shieldEpoch = 1L,
+            shieldInvulnerable = false
+        )
+        val cache = ZoneSnapshotCache().apply {
+            publish(
+                ZoneSnapshot.buildFromRecords(
+                    zones = listOf(shieldZone, safeOriginZone),
+                    flagsByZone = mapOf(
+                        shieldZone.zoneId to mapOf(ZoneFlag.PROJECTILE_ENTRY to FlagValue.DENY),
+                        safeOriginZone.zoneId to mapOf(ZoneFlag.PROJECTILE_ENTRY to FlagValue.ALLOW)
+                    ),
+                    shieldSchedules = mapOf(shieldZone.zoneId to schedule)
+                )
+            )
+        }
+        val eval = ZonePolicyEvaluator(cache, iff)
+        val shieldEngine = ZoneShieldCombatEngine(cache).apply { syncFromSnapshot(cache.snapshot()) }
+        val pipeline = CombatResolutionPipeline(iff, cache, eval, shieldEngine)
+        val ammo = registry.ammo("rail_slug_piercing")!!
+        val weapon = registry.weapon("rail_lance_mk1")!!
+
+        // 1. Friendly guild member outside own SHIELD_ENGAGED shooting into own shield does not drain shield HP
+        val friendlyShot = VirtualProjectileEngine.VirtualProjectile(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = defender,
+            dimensionId = "minecraft:overworld",
+            weaponKey = weapon.weaponKey,
+            ammo = ammo,
+            falloff = weapon.falloff,
+            origin = Vec3d(10.0, 2.0, 0.0),
+            position = Vec3d(10.0, 2.0, 0.0),
+            velocity = Vec3d(20.0, 0.0, 0.0)
+        )
+        val friendlyRes = pipeline.resolveStep(friendlyShot, emptyList(), emptyList(), nowMs = 32_000L)
+        assertFalse(friendlyRes.trace.nextProjectile.active)
+        assertEquals(500L, shieldEngine.currentHp(shieldZone.zoneId))
+
+        // 2. Hostile shooter firing from SAFE_HARBOR (even when exit PROJECTILE_ENTRY=ALLOW) does not drain shield HP
+        val harborShot = friendlyShot.copy(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = harborShooter,
+            origin = Vec3d(0.0, 2.0, 0.0),
+            position = Vec3d(0.0, 2.0, 0.0),
+            velocity = Vec3d(30.0, 0.0, 0.0)
+        )
+        val harborRes = pipeline.resolveStep(harborShot, emptyList(), emptyList(), nowMs = 32_000L)
+        assertFalse(harborRes.trace.nextProjectile.active)
+        assertEquals(500L, shieldEngine.currentHp(shieldZone.zoneId))
+
+        // 3. Corrosive DoT queue deduplicates same (shooter, target) and enforces MAX_ACTIVE_DOTS cap
+        CombatWorldRuntime.clearAll()
+        try {
+            val s1 = UUID.randomUUID()
+            val t1 = UUID.randomUUID()
+            assertTrue(
+                CombatWorldRuntime.enqueueOrRefreshCorrosiveDot(
+                    s1, t1, "minecraft:overworld", "minecraft:overworld", 0.0, 0.0, 0.0,
+                    damagePerTick = 0.5, remainingTicks = 20
+                )
+            )
+            assertTrue(
+                CombatWorldRuntime.enqueueOrRefreshCorrosiveDot(
+                    s1, t1, "minecraft:overworld", "minecraft:overworld", 1.0, 0.0, 0.0,
+                    damagePerTick = 0.8, remainingTicks = 10
+                )
+            )
+            assertEquals(1, CombatWorldRuntime.activeDotCount())
+            assertEquals(0.8 to 20, CombatWorldRuntime.activeDotStats(s1, t1))
+
+            for (i in 0 until CombatWorldRuntime.MAX_ACTIVE_DOTS + 25) {
+                CombatWorldRuntime.enqueueOrRefreshCorrosiveDot(
+                    UUID.randomUUID(), UUID.randomUUID(), "minecraft:overworld", "minecraft:overworld",
+                    0.0, 0.0, 0.0, damagePerTick = 0.2, remainingTicks = 15 + i
+                )
+            }
+            assertEquals(CombatWorldRuntime.MAX_ACTIVE_DOTS, CombatWorldRuntime.activeDotCount())
+        } finally {
+            CombatWorldRuntime.clearAll()
+        }
+    }
 }

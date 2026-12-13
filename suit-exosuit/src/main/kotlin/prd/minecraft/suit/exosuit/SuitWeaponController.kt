@@ -729,7 +729,10 @@ object SuitWeaponController {
         }
         val blockBreakable = !blockState.isAir &&
             destroySpeed in 0.0f..SuitUtilityController.MINING_LASER_MAX_HARDNESS &&
-            !isContainer
+            !isContainer &&
+            level.worldBorder.isWithinBounds(blockPos) &&
+            !player.blockActionRestricted(level, blockPos, player.gameMode.gameModeForPlayer) &&
+            !isMiningLaserDeniedBlock(blockState)
         val dist = eyePos.distanceTo(blockHit.location)
         val miningResult = SuitUtilityController.executeMiningLaser(
             part = part,
@@ -758,9 +761,26 @@ object SuitWeaponController {
         SuitFlightController.notifyCarrierRuntimeUpdated(player, chest, miningResult.nextState)
         spawnBeamParticles(level, eyePos, blockHit.location, SuitUtilityController.BEHAVIOR_UTILITY_MINING_LASER)
         val virtualPickaxe = net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.NETHERITE_PICKAXE)
-        net.minecraft.world.level.block.Block.dropResources(blockState, level, blockPos, blockEntity, player, virtualPickaxe)
-        level.destroyBlock(blockPos, false, player)
+        val drops = net.minecraft.world.level.block.Block.getDrops(blockState, level, blockPos, blockEntity, player, virtualPickaxe)
+        if (level.destroyBlock(blockPos, false, player)) {
+            for (drop in drops) {
+                net.minecraft.world.level.block.Block.popResource(level, blockPos, drop)
+            }
+            blockState.spawnAfterBreak(level, blockPos, virtualPickaxe, true)
+            net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents.AFTER.invoker()
+                .afterBlockBreak(level, player, blockPos, blockState, blockEntity)
+        }
         return true
+    }
+
+    internal fun isMiningLaserDeniedBlock(state: net.minecraft.world.level.block.state.BlockState): Boolean {
+        val block = state.block
+        return block == net.minecraft.world.level.block.Blocks.DRAGON_EGG ||
+            block == net.minecraft.world.level.block.Blocks.SPAWNER ||
+            block == net.minecraft.world.level.block.Blocks.PISTON_HEAD ||
+            block is net.minecraft.world.level.block.BedBlock ||
+            block is net.minecraft.world.level.block.DoorBlock ||
+            block is net.minecraft.world.level.block.CampfireBlock
     }
 
     /**

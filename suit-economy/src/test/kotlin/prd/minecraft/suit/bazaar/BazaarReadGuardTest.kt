@@ -67,4 +67,12 @@ class BazaarReadGuardTest {
             assertEquals(lookupsAfterSpam + 1, lookups)
         }
     }
+
+    @Test
+    fun `BazaarItemResolver rejects suit sf_weapon, sf_ammo, and nbt_storage from fungible bazaar trading`() {
+        assertFalse(BazaarItemResolver.isFungibleBazaarItemId("suit:sf_weapon"))
+        assertFalse(BazaarItemResolver.isFungibleBazaarItemId("suit:sf_ammo"))
+        assertFalse(BazaarItemResolver.isFungibleBazaarItemId("suit:nbt_storage"))
+        assertTrue(BazaarItemResolver.isFungibleBazaarItemId("minecraft:iron_ingot"))
+    }
 }

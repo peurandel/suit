@@ -346,4 +346,128 @@ class EventSchedulerAndCampaignPostgresConcurrencyTest {
             assertFalse(qRes.success)
         }
     }
+
+    @Test
+    fun `cancelEvent atomically cancels linked quest campaigns and serializes against concurrent createCampaignContract`() = runBlocking {
+        SuitAuthzEngine.registerCoreNamespaces()
+        OpsModule.registerZanzibarNamespaces()
+        val specs = listOf(
+            CoreModuleBootstrap.MIGRATION_SPEC,
+            SocialModule.MIGRATION_SPEC,
+            ZoneProtectionModule.MIGRATION_SPEC,
+            VesselCoreModule.MIGRATION_SPEC,
+            MothershipModule.MIGRATION_SPEC,
+            NewsQuestModule.MIGRATION_SPEC,
+            OpsModule.MIGRATION_SPEC
+        )
+        IsolatedPostgresSchema.openOrSkip("suit_evt_cancel", specs).use { iso ->
+            val handle = iso.handle
+            val host = UUID.randomUUID()
+            handle.dbQuery {
+                val conn = connection
+                conn.prepareStatement("INSERT INTO users (uuid, username, balance) VALUES (?, 'EventHost', 5000)").use { st ->
+                    st.setObject(1, host)
+                    st.executeUpdate()
+                }
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(TupleMutation.Upsert(AuthzObject("server", "global"), "key_figure", AuthzSubject.user(host))),
+                    null,
+                    "cancel event test"
+                )
+            }
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+            val treasury = MothershipTreasuryService(handle)
+            lateinit var scheduler: OpsEventSchedulerService
+            val campaigns = QuestCampaignService(handle) { scheduler }
+            scheduler = OpsEventSchedulerService(
+                db = handle,
+                treasuryPort = treasury,
+                campaignPort = campaigns,
+                dailySystemFaucetCap = 10_000L,
+                perEventSystemFaucetCap = 5_000L
+            )
+
+            val now = Instant.now()
+            val ev1 = scheduler.scheduleEvent(
+                host, EventHostTier.KEY_FIGURE, "Cancel Sync Event", "desc",
+                escrowedCoins = 1_000L, startsAt = now.plusSeconds(120), endsAt = now.plusSeconds(360)
+            ).data!!.eventId
+            val openId = campaigns.createCampaignContract(
+                ev1, host, "Phase 1", CampaignMode.PHASED_CAMPAIGN, "DELIVERY", "minecraft:iron_ingot", 10L, 300L, phaseIndex = 1
+            )
+            val lockedId = campaigns.createCampaignContract(
+                ev1, host, "Phase 2", CampaignMode.PHASED_CAMPAIGN, "DELIVERY", "minecraft:iron_ingot", 10L, 300L, phaseIndex = 2
+            )
+
+            val cancelRes = scheduler.cancelEvent(host, ev1, "cancelled before start")
+            assertTrue(cancelRes.success, cancelRes.message)
+            assertEquals(1_000L, cancelRes.data)
+            assertEquals(5_000L, readBalance(handle, host))
+
+            // Linked OPEN and LOCKED_STAGE campaigns must both be CANCELLED with 0 remaining escrow
+            handle.readOnlyJdbc { conn ->
+                conn.prepareStatement(
+                    "SELECT status, remaining_escrow_coins FROM quest_contracts WHERE contract_id IN (?, ?)"
+                ).use { st ->
+                    st.setObject(1, openId)
+                    st.setObject(2, lockedId)
+                    st.executeQuery().use { rs ->
+                        var count = 0
+                        while (rs.next()) {
+                            count++
+                            assertEquals("CANCELLED", rs.getString("status"))
+                            assertEquals(0L, rs.getLong("remaining_escrow_coins"))
+                        }
+                        assertEquals(2, count)
+                    }
+                }
+            }
+
+            // Subsequent createCampaignContract throws and settleEventCampaigns pays 0
+            assertThrows(IllegalStateException::class.java) {
+                runBlocking {
+                    campaigns.createCampaignContract(
+                        ev1, host, "Too Late", CampaignMode.GLOBAL_COOP, "MINING", "minecraft:stone", 5L, 100L
+                    )
+                }
+            }
+            val settled = campaigns.settleEventCampaigns(ev1)
+            assertEquals(0L, settled.totalPaidCoins)
+            assertEquals(0L, settled.totalRefundCoins)
+
+            // Concurrent race between cancelEvent and createCampaignContract leaves zero non-cancelled campaigns
+            val ev2 = scheduler.scheduleEvent(
+                host, EventHostTier.KEY_FIGURE, "Cancel Race Event", "desc",
+                escrowedCoins = 1_000L, startsAt = now.plusSeconds(120), endsAt = now.plusSeconds(360)
+            ).data!!.eventId
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val cJob = async(Dispatchers.IO) {
+                gate.await()
+                scheduler.cancelEvent(host, ev2, "race cancel")
+            }
+            val createJob = async(Dispatchers.IO) {
+                gate.await()
+                runCatching {
+                    campaigns.createCampaignContract(
+                        ev2, host, "Racing Contract", CampaignMode.GLOBAL_COOP, "MINING", "minecraft:stone", 5L, 400L
+                    )
+                }
+            }
+            gate.complete(Unit)
+            assertTrue(cJob.await().success)
+            createJob.await()
+
+            val activeCount = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement(
+                    "SELECT COUNT(*) FROM quest_contracts WHERE parent_event_id = ? AND status NOT IN ('CANCELLED', 'EXPIRED')"
+                ).use { st ->
+                    st.setObject(1, ev2)
+                    st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+                }
+            }
+            assertEquals(0, activeCount)
+        }
+    }
 }

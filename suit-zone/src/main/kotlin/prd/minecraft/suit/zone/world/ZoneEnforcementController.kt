@@ -356,6 +356,28 @@ object ZoneEnforcementController {
             object : prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessPort {
                 override fun isWithdrawOnly(playerUuid: UUID): Boolean =
                     activeWithdrawOnlySession(playerUuid) != null
+
+                override fun reevaluateOpenContainer(player: ServerPlayer): prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState {
+                    val now = Instant.now()
+                    val tracked = activeOpenContainerSession(player.uuid)
+                    if (tracked != null) {
+                        return when (reevaluateOpenContainerSession(player, tracked, now)) {
+                            OpenContainerVerdict.DENY_CLOSED -> prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED
+                            OpenContainerVerdict.ALLOW_WITHDRAW_ONLY -> prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY
+                            OpenContainerVerdict.ALLOW_FULL -> prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL
+                        }
+                    }
+                    val session = activeWithdrawOnlySession(player.uuid)
+                    if (session != null) {
+                        if (ZoneWithdrawOnlyGuard.isSessionActive(session.graceEndsAt, now)) {
+                            return prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY
+                        }
+                        clearOpenContainerSessions(player.uuid)
+                        player.closeContainer()
+                        return prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED
+                    }
+                    return prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL
+                }
             }
 
         // 1. Block break protection (hull preservation, EVICTION_GRACE, RBAC/ACL, Protoss Shield absorption)
@@ -414,8 +436,15 @@ object ZoneEnforcementController {
             )
 
             if (isContainerBlock && !skipsBlockUse) {
-                // Inspect BOTH halves of a double chest so straddling a subzone boundary cannot bypass protection (H-8)
-                val checkPositions = listOfNotNull(pos, ZoneBoundaryGuard.connectedDoubleChestPartner(level, pos))
+                // Inspect BOTH halves of a double chest and connected SideChainPartBlock segments (e.g. shelves) so straddling a subzone boundary cannot bypass protection (H-8)
+                val sideChain = (state.block as? net.minecraft.world.level.block.SideChainPartBlock)
+                    ?.getAllBlocksConnectedTo(level, pos)
+                    .orEmpty()
+                val checkPositions = ZoneWithdrawOnlyGuard.collectContainerPositions(
+                    primary = pos,
+                    partner = ZoneBoundaryGuard.connectedDoubleChestPartner(level, pos),
+                    sideChainConnected = sideChain
+                )
                 var strictestWithdrawOnly: ContainerAccessDecision.AllowWithdrawOnly? = null
                 for (cPos in checkPositions) {
                     when (val decision = ZoneRuntime.policyEvaluator.evaluateContainerAccess(
@@ -482,6 +511,12 @@ object ZoneEnforcementController {
                     }
                 }
                 if (strictestWithdrawOnly != null) {
+                    val isShelf = state.block is net.minecraft.world.level.block.ShelfBlock
+                    val isPowered = isShelf && state.getValue(net.minecraft.world.level.block.ShelfBlock.POWERED)
+                    if (ZoneWithdrawOnlyGuard.isPoweredShelfBlockedInWithdrawOnly(isShelf, isPowered)) {
+                        warnPlayer(player, "[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 전원 선반(Shelf) 핫바 스왑을 사용할 수 없습니다.")
+                        return@register InteractionResult.FAIL
+                    }
                     // Audit H-13: Non-MenuProvider containers (DecoratedPot, ChiseledBookShelf, Jukebox, etc.) accept
                     // direct right-click item insertion without opening a menu; block insertion during WITHDRAW_ONLY!
                     if (!isMenuContainer && !heldStackForContainer.isEmpty) {

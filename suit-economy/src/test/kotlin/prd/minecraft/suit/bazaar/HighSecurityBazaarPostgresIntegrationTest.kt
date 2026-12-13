@@ -224,4 +224,98 @@ class HighSecurityBazaarPostgresIntegrationTest {
 
         assertEquals(300L, requireNotNull(users.findByUuid(owner)).balance)
     }
+
+    @Test
+    fun `SYSTEM_BAN blocks place, cancel, and claim while instantBuy and instantSell skip sanctioned makers`() = runBlocking {
+        val db = requireNotNull(handle)
+        prd.minecraft.suit.core.authz.SuitAuthzEngine.registerCoreNamespaces()
+        val bannedMaker = newUser("banned_maker", balance = 50_000L)
+        val frozenMaker = newUser("frozen_maker", balance = 50_000L)
+        val cleanMaker = newUser("clean_maker", balance = 50_000L)
+        val cleanTaker = newUser("clean_taker", balance = 50_000L)
+        val itemSell = "suit:ban_skip_sell_${UUID.randomUUID().toString().take(8)}"
+        val itemBuy = "suit:ban_skip_buy_${UUID.randomUUID().toString().take(8)}"
+        bazaar.registerItem(itemSell, "Ban Skip Sell Item", "TEST")
+        bazaar.registerItem(itemBuy, "Ban Skip Buy Item", "TEST")
+
+        val bannedSell = bazaar.placeSellOrder(bannedMaker, itemSell, quantity = 5, unitPrice = 50L)
+        val bannedBuy = requireNotNull(bazaar.placeBuyOrder(bannedMaker, itemBuy, quantity = 5, unitPrice = 200L))
+        val frozenSell = bazaar.placeSellOrder(frozenMaker, itemSell, quantity = 5, unitPrice = 60L)
+        val frozenBuy = requireNotNull(bazaar.placeBuyOrder(frozenMaker, itemBuy, quantity = 5, unitPrice = 190L))
+        val cleanSell = bazaar.placeSellOrder(cleanMaker, itemSell, quantity = 10, unitPrice = 100L)
+        val cleanBuy = requireNotNull(bazaar.placeBuyOrder(cleanMaker, itemBuy, quantity = 10, unitPrice = 150L))
+        assertTrue(bannedBuy.remainingAmount == 5 && frozenSell.remainingAmount == 5 && frozenBuy.remainingAmount == 5 && cleanBuy.remainingAmount == 10 && cleanSell.remainingAmount == 10)
+
+        var coinSettlementId = 0L
+        var itemSettlementId = 0L
+        db.dbQuery {
+            val conn = jdbcConnection()
+            conn.prepareStatement(
+                "INSERT INTO bazaar_settlements (owner_uuid, kind, reason, coin_amount, status) VALUES (?, 'COIN', 'MAKER_SELL_PROCEEDS', 250, 'AVAILABLE') RETURNING id"
+            ).use { st ->
+                st.setObject(1, bannedMaker)
+                st.executeQuery().use { rs -> rs.next(); coinSettlementId = rs.getLong("id") }
+            }
+            conn.prepareStatement(
+                "INSERT INTO bazaar_settlements (owner_uuid, kind, reason, item_id, initial_item_amount, item_amount, status) VALUES (?, 'ITEM', 'MAKER_BUY_ITEMS', ?, 3, 3, 'AVAILABLE') RETURNING id"
+            ).use { st ->
+                st.setObject(1, bannedMaker)
+                st.setString(2, itemSell)
+                st.executeQuery().use { rs -> rs.next(); itemSettlementId = rs.getLong("id") }
+            }
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.writeTuplesInTx(
+                this,
+                listOf(
+                    prd.minecraft.suit.core.authz.TupleMutation.Upsert(
+                        prd.minecraft.suit.core.authz.AuthzObject("server", "global"),
+                        "banned",
+                        prd.minecraft.suit.core.authz.AuthzSubject.user(bannedMaker)
+                    ),
+                    prd.minecraft.suit.core.authz.TupleMutation.Upsert(
+                        prd.minecraft.suit.core.authz.AuthzObject("server", "global"),
+                        "trade_frozen",
+                        prd.minecraft.suit.core.authz.AuthzSubject.user(frozenMaker)
+                    )
+                ),
+                null,
+                "ban/freeze bazaar regression"
+            )
+        }
+        prd.minecraft.suit.core.authz.SuitAuthzEngine.snapshotCache.refreshFromDatabase(db)
+
+        try {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+                runBlocking { bazaar.placeBuyOrder(bannedMaker, itemBuy, 1, 100L) }
+            }
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+                runBlocking { bazaar.placeSellOrder(bannedMaker, itemSell, 1, 100L) }
+            }
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+                runBlocking { bazaar.cancelOrder(bannedMaker, bannedSell.id) }
+            }
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+                runBlocking { bazaar.claimCoinSettlement(bannedMaker, coinSettlementId) }
+            }
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+                runBlocking { bazaar.reserveItemSettlement(bannedMaker, itemSettlementId) }
+            }
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException::class.java) {
+                runBlocking { bazaar.claimAllAvailableCoinSettlements(bannedMaker) }
+            }
+
+            // Clean taker instantBuy skips banned (50) and trade_frozen (60) and fills cleanMaker (100)
+            val buyRes = bazaar.instantBuy(cleanTaker, itemSell, requestedQuantity = 5)
+            assertEquals(5, buyRes.filledQuantity)
+            assertEquals(500L, buyRes.totalSpent)
+
+            // Clean taker instantSell skips banned (200) and trade_frozen (190) and fills cleanMaker (150)
+            val sellRes = bazaar.instantSell(cleanTaker, itemBuy, requestedQuantity = 5)
+            assertEquals(5, sellRes.filledQuantity)
+            assertEquals(750L, sellRes.totalEarned)
+        } finally {
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.snapshotCache.clear()
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.registry.clearForTest()
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.registerCoreNamespaces()
+        }
+    }
 }

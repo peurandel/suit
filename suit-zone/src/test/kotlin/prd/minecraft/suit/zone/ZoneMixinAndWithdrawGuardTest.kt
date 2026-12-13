@@ -194,4 +194,21 @@ class ZoneMixinAndWithdrawGuardTest {
             CombatTagTracker.clearPlayer(playerUuid)
         }
     }
+
+    @Test
+    fun `ZoneWithdrawOnlyGuard blocks powered shelves and deduplicates multi-block container positions`() {
+        assertTrue(ZoneWithdrawOnlyGuard.isPoweredShelfBlockedInWithdrawOnly(isShelfBlock = true, isPowered = true))
+        assertFalse(ZoneWithdrawOnlyGuard.isPoweredShelfBlockedInWithdrawOnly(isShelfBlock = true, isPowered = false))
+        assertFalse(ZoneWithdrawOnlyGuard.isPoweredShelfBlockedInWithdrawOnly(isShelfBlock = false, isPowered = true))
+
+        val p1 = net.minecraft.core.BlockPos(10, 64, 10)
+        val p2 = net.minecraft.core.BlockPos(11, 64, 10)
+        val p3 = net.minecraft.core.BlockPos(12, 64, 10)
+        val collected = ZoneWithdrawOnlyGuard.collectContainerPositions(
+            primary = p1,
+            partner = p2,
+            sideChainConnected = listOf(p2, p1, p3)
+        )
+        assertEquals(listOf(p1, p2, p3), collected)
+    }
 }

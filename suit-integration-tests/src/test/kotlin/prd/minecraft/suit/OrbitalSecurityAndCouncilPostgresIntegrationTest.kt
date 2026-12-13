@@ -679,4 +679,220 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
             assertTrue(bootstrap.failClosedInProdOnPreloadFailure)
         }
     }
+
+    @Test
+    fun `Council rejects non-positive TTL and banned or exiled voters, crime revokes amnesty deals, and leave-before-attack catches guild liability`() = runBlocking {
+        prd.minecraft.suit.core.authz.SuitAuthzEngine.registerCoreNamespaces()
+        prd.minecraft.suit.ops.OpsModule.registerZanzibarNamespaces()
+        openIsolatedHandle("suit_sec_hard").use { handle ->
+            DynamicParameterRegistry.loadFromDatabase(handle)
+            val socialCache = SocialSnapshotCache()
+            val social = SocialService(handle, socialCache)
+            val users = UserRepository(handle)
+
+            val leader = UUID.randomUUID()
+            val leaver = UUID.randomUUID()
+            val bannedVoter = UUID.randomUUID()
+            val exiledVoter = UUID.randomUUID()
+            val pvpCriminal = UUID.randomUUID()
+            val mothershipAttacker = UUID.randomUUID()
+            for ((idx, u) in listOf(leader, leaver, bannedVoter, exiledVoter, pvpCriminal, mothershipAttacker).withIndex()) {
+                users.upsertOnJoin(u, "SecHard_$idx")
+            }
+            handle.dbQuery {
+                val conn = jdbcConnection()
+                for (u in listOf(pvpCriminal, mothershipAttacker)) {
+                    conn.prepareStatement("UPDATE users SET balance = 50000000 WHERE uuid = ?").use { st ->
+                        st.setObject(1, u)
+                        st.executeUpdate()
+                    }
+                }
+                prd.minecraft.suit.core.authz.SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(
+                        prd.minecraft.suit.core.authz.TupleMutation.Upsert(
+                            prd.minecraft.suit.core.authz.AuthzObject("server", "global"),
+                            "banned",
+                            prd.minecraft.suit.core.authz.AuthzSubject.user(bannedVoter)
+                        ),
+                        prd.minecraft.suit.core.authz.TupleMutation.Upsert(
+                            prd.minecraft.suit.core.authz.AuthzObject("mothership", "main"),
+                            "exiled",
+                            prd.minecraft.suit.core.authz.AuthzSubject.user(exiledVoter)
+                        )
+                    ),
+                    null,
+                    "council vote sanction test"
+                )
+            }
+            prd.minecraft.suit.core.authz.SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+            try {
+                val msh = MothershipService(handle, VesselService(handle), CapabilityRegistry(), SuitEventBus { SuitCoreRuntime.ioScope })
+                val closesAt = Instant.now().plusSeconds(120)
+
+                // 1. roleTtlSeconds <= 0 rejected
+                assertFalse(
+                    msh.createTypedProposal(
+                        proposerUuid = leader,
+                        proposalType = CouncilProposalType.APPOINT_ROLE,
+                        title = "Zero TTL",
+                        description = "invalid ttl",
+                        quorumVotes = 1,
+                        closesAt = closesAt,
+                        targetUserUuid = leaver,
+                        targetRole = "council_member",
+                        roleTtlSeconds = 0L
+                    ).success
+                )
+                assertFalse(
+                    msh.createTypedProposal(
+                        proposerUuid = leader,
+                        proposalType = CouncilProposalType.APPOINT_ROLE,
+                        title = "Neg TTL",
+                        description = "invalid ttl",
+                        quorumVotes = 1,
+                        closesAt = closesAt,
+                        targetUserUuid = leaver,
+                        targetRole = "council_member",
+                        roleTtlSeconds = -5L
+                    ).success
+                )
+
+                // 2. banned and exiled voters blocked in castVote
+                val openProp = msh.createTypedProposal(
+                    proposerUuid = leader,
+                    proposalType = CouncilProposalType.GENERAL,
+                    title = "Sanctioned Vote Check",
+                    description = "block banned and exiled voters",
+                    quorumVotes = 1,
+                    closesAt = closesAt
+                ).data!!
+                assertFalse(msh.castVote(openProp.proposalId, bannedVoter, CouncilVoteChoice.YES, closesAt.minusSeconds(5)).success)
+                assertFalse(msh.castVote(openProp.proposalId, exiledVoter, CouncilVoteChoice.NO, closesAt.minusSeconds(5)).success)
+                assertTrue(msh.castVote(openProp.proposalId, leader, CouncilVoteChoice.YES, closesAt.minusSeconds(5)).success)
+            } finally {
+                prd.minecraft.suit.core.authz.SuitAuthzEngine.snapshotCache.clear()
+                prd.minecraft.suit.core.authz.SuitAuthzEngine.registry.clearForTest()
+                prd.minecraft.suit.core.authz.SuitAuthzEngine.registerCoreNamespaces()
+                prd.minecraft.suit.ops.OpsModule.registerZanzibarNamespaces()
+            }
+
+            // 3. Reoffending (illegal PvP & Mothership attack) revokes active PENDING_PAYMENT and PROBATION amnesty deals
+            val officerBits = GuildPermission.KICK.bit or GuildPermission.DIPLOMACY.bit or GuildPermission.ZONE_MANAGE.bit
+            val caps = CapabilityRegistry()
+            caps.registerCapability<MothershipTreasuryPort>(MothershipTreasuryService(handle))
+            caps.registerCapability<GuildMembershipHistoryPort>(object : GuildMembershipHistoryPort {
+                override fun isOfficerOrLeaderLockFree(userUuid: UUID, guildId: UUID): Boolean {
+                    val m = socialCache.snapshot().memberOf(userUuid) ?: return false
+                    return m.guildId == guildId && (m.isLeader || (m.permissionsMask and officerBits) != 0L)
+                }
+
+                override fun areSamePartyOrGuildLockFree(userA: UUID, userB: UUID): Boolean = false
+
+                override fun findRecentGuildForUserInTx(conn: java.sql.Connection, userUuid: UUID, lookbackHours: Int): UUID? {
+                    val currentGuild = conn.prepareStatement("SELECT guild_id FROM guild_members WHERE user_uuid = ? LIMIT 1").use { st ->
+                        st.setObject(1, userUuid)
+                        st.executeQuery().use { rs -> if (rs.next()) rs.getObject("guild_id", UUID::class.java) else null }
+                    }
+                    if (currentGuild != null) return currentGuild
+                    return conn.prepareStatement(
+                        """
+                        SELECT guild_id FROM guild_membership_history
+                        WHERE user_uuid = ? AND occurred_at >= NOW() - (? * INTERVAL '1 hour')
+                        ORDER BY occurred_at DESC LIMIT 1
+                        """.trimIndent()
+                    ).use { st ->
+                        st.setObject(1, userUuid)
+                        st.setInt(2, lookbackHours.coerceIn(1, 168))
+                        st.executeQuery().use { rs -> if (rs.next()) rs.getObject("guild_id", UUID::class.java) else null }
+                    }
+                }
+
+                override fun snapshotGuildMembersAndRecentLeaversInTx(
+                    conn: java.sql.Connection,
+                    guildId: UUID,
+                    lookbackHours: Int
+                ): GuildLiabilityRoster {
+                    val byUser = LinkedHashMap<UUID, GuildLiabilityMember>()
+                    conn.prepareStatement(
+                        """
+                        SELECT gm.user_uuid, gr.permissions_mask, (g.leader_uuid = gm.user_uuid) AS is_leader
+                        FROM guild_members gm
+                        JOIN guild_roles gr ON gr.guild_id = gm.guild_id AND gr.role_id = gm.role_id
+                        JOIN guilds g ON g.guild_id = gm.guild_id
+                        WHERE gm.guild_id = ?
+                        """.trimIndent()
+                    ).use { st ->
+                        st.setObject(1, guildId)
+                        st.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                val u = rs.getObject("user_uuid", UUID::class.java)
+                                byUser[u] = GuildLiabilityMember(u, rs.getBoolean("is_leader") || (rs.getLong("permissions_mask") and officerBits) != 0L, true)
+                            }
+                        }
+                    }
+                    conn.prepareStatement(
+                        """
+                        SELECT DISTINCT ON (user_uuid) user_uuid, permissions_mask, was_leader
+                        FROM guild_membership_history
+                        WHERE guild_id = ? AND occurred_at >= NOW() - (? * INTERVAL '1 hour')
+                        ORDER BY user_uuid, occurred_at DESC
+                        """.trimIndent()
+                    ).use { st ->
+                        st.setObject(1, guildId)
+                        st.setInt(2, lookbackHours)
+                        st.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                val u = rs.getObject("user_uuid", UUID::class.java)
+                                byUser.putIfAbsent(u, GuildLiabilityMember(u, rs.getBoolean("was_leader") || (rs.getLong("permissions_mask") and officerBits) != 0L, false))
+                            }
+                        }
+                    }
+                    return GuildLiabilityRoster(guildId, byUser.values.toList())
+                }
+            })
+
+            val standing = SecurityStandingService(handle, PlanetSecuritySnapshotCache(), caps)
+            assertTrue(standing.recordMothershipDirectAttack(pvpCriminal, null, "SUPPLY_OUTPOST").success)
+            val pendingDeal = standing.openStatutoryAmnestyDeal(pvpCriminal, useFallbackTrack = false).data!!
+            assertTrue(standing.recordIllegalPvpCrime(pvpCriminal, "HIGHSEC_PVP", "reoffend during pending payment").success)
+            val pendingStatus = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT status FROM security_amnesty_deals WHERE deal_id = ?").use { st ->
+                    st.setObject(1, pendingDeal.dealId)
+                    st.executeQuery().use { rs -> rs.next(); rs.getString("status") }
+                }
+            }
+            assertEquals("REVOKED", pendingStatus)
+
+            assertTrue(standing.recordMothershipDirectAttack(mothershipAttacker, null, "SUPPLY_OUTPOST").success)
+            val probDeal = standing.openStatutoryAmnestyDeal(mothershipAttacker, useFallbackTrack = false).data!!
+            assertTrue(standing.payAmnestyIndemnity(mothershipAttacker, probDeal.dealId).success)
+            assertTrue(standing.recordMothershipDirectAttack(mothershipAttacker, null, "MOTHERSHIP_HULL").success)
+            val probStatus = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT status FROM security_amnesty_deals WHERE deal_id = ?").use { st ->
+                    st.setObject(1, probDeal.dealId)
+                    st.executeQuery().use { rs -> rs.next(); rs.getString("status") }
+                }
+            }
+            assertEquals("REVOKED", probStatus)
+
+            // 4. Leave-before-attack with attackerGuildId = null STILL resolves recent guild and applies collective liability
+            val guild = social.createGuild(leader, "GhostFleet", "GF").data!!
+            social.inviteToGuild(leader, guild.guildId, leaver)
+            social.acceptGuildInvite(leaver, guild.guildId)
+            assertTrue(social.leaveGuild(leaver).success)
+
+            val ghostAtk = standing.recordMothershipDirectAttack(
+                attackerUuid = leaver,
+                attackerGuildId = null,
+                targetKind = "MOTHERSHIP_CORE",
+                destroyedCoreFacility = true
+            )
+            assertTrue(ghostAtk.success)
+            assertTrue(ghostAtk.data!!.collectiveLiabilityTriggered)
+            assertTrue(leader in ghostAtk.data!!.affectedGuildMembers)
+            assertTrue(standing.getStanding(leader)!!.standingMilli <= -10_001)
+        }
+    }
 }

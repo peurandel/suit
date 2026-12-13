@@ -96,6 +96,21 @@ object ZoneWithdrawOnlyGuard {
         ContainerInput.CLONE -> !isContainerSlot
         ContainerInput.PICKUP_ALL -> !isContainerSlot
     }
+
+    fun isPoweredShelfBlockedInWithdrawOnly(isShelfBlock: Boolean, isPowered: Boolean): Boolean =
+        isShelfBlock && isPowered
+
+    fun collectContainerPositions(
+        primary: BlockPos,
+        partner: BlockPos?,
+        sideChainConnected: Collection<BlockPos>
+    ): List<BlockPos> {
+        val unique = LinkedHashSet<BlockPos>(1 + (if (partner != null) 1 else 0) + sideChainConnected.size)
+        unique.add(primary)
+        if (partner != null) unique.add(partner)
+        unique.addAll(sideChainConnected)
+        return unique.toList()
+    }
 }
 
 /**

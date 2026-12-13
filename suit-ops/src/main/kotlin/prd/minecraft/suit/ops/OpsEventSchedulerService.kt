@@ -69,6 +69,24 @@ class OpsEventSchedulerService(
     private val logger = LoggerFactory.getLogger(OpsEventSchedulerService::class.java)
     private val lifecycleMutex = Mutex()
 
+    companion object {
+        fun isEventActiveForCampaignInTx(conn: java.sql.Connection, eventId: UUID): Boolean =
+            conn.prepareStatement(
+                """
+                SELECT 1
+                FROM ops_scheduled_events
+                WHERE event_id = ? AND status NOT IN ('CONCLUDED', 'CANCELLED')
+                FOR SHARE
+                """.trimIndent()
+            ).use { st ->
+                st.setObject(1, eventId)
+                st.executeQuery().use { rs -> rs.next() }
+            }
+    }
+
+    override fun isEventActiveForCampaignInConnection(conn: java.sql.Connection, eventId: UUID): Boolean =
+        isEventActiveForCampaignInTx(conn, eventId)
+
     override suspend fun escrowedBudgetForEvent(eventId: UUID): Long? = db.readOnlyJdbc { conn ->
         conn.prepareStatement(
             """
@@ -296,6 +314,7 @@ class OpsEventSchedulerService(
                 st.setObject(1, eventId)
                 st.executeUpdate()
             }
+            campaignPort?.cancelEventCampaignsInConnection(jdbc, eventId)
             val msg = if (funding == EventFundingSource.SYSTEM_FAUCET) {
                 "시스템 Faucet 이벤트를 취소했습니다 (별도 계좌 환불 없음)."
             } else {

@@ -66,6 +66,8 @@ object OpsModule {
 object OpsRuntime {
     private val logger = LoggerFactory.getLogger(OpsRuntime::class.java)
     private val eventPollerJob = AtomicReference<Job?>(null)
+    @Volatile
+    var activeServer: MinecraftServer? = null
     val circuitBreakers: OpsCircuitBreakerRegistry = OpsCircuitBreakerRegistry()
     val staleRecovery: OpsStaleRecoveryService = OpsStaleRecoveryService()
     val prometheusExporter: PrometheusMetricsExporter = PrometheusMetricsExporter(circuitBreakers)
@@ -205,6 +207,9 @@ class OpsModuleBootstrap : SuitModuleBootstrap {
         context.capabilities.registerCapability<EventEscrowBudgetPort>(object : EventEscrowBudgetPort {
             override suspend fun escrowedBudgetForEvent(eventId: UUID): Long? =
                 OpsRuntime.eventSchedulerOrNull()?.escrowedBudgetForEvent(eventId)
+
+            override fun isEventActiveForCampaignInConnection(conn: java.sql.Connection, eventId: UUID): Boolean =
+                OpsEventSchedulerService.isEventActiveForCampaignInTx(conn, eventId)
         })
         context.events.subscribeSync<PlayerDisconnectedEvent> { ev ->
             OpsStaffTools.clearOnDisconnect(ev.playerUuid)
@@ -288,12 +293,14 @@ class OpsModuleBootstrap : SuitModuleBootstrap {
 
     override fun onServerStarted(server: MinecraftServer, context: SuitModuleContext) {
         activeServerRef.set(server)
+        OpsRuntime.activeServer = server
         OpsRuntime.prometheusExporter.startIfConfigured()
         OpsRuntime.startEventSchedulerPoller()
     }
 
     override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {
         activeServerRef.set(null)
+        OpsRuntime.activeServer = null
         OpsRuntime.stopEventSchedulerPoller()
         OpsRuntime.prometheusExporter.stop()
     }

@@ -460,12 +460,18 @@ class NbtStorageBlockEntity(
         for (i in slots.indices) slots[i] = ItemStack.EMPTY
         val listOpt = input.childrenList(NbtStorageCodec.BE_ITEMS_KEY)
         if (listOpt.isPresent) {
+            var totalBytes = 0L
             for (child in listOpt.get()) {
                 val idx = child.getIntOr("slot", -1)
-                if (idx !in slots.indices) continue
+                if (idx !in slots.indices || !slots[idx].isEmpty) continue
                 val decoded = child.read("item", ItemStack.CODEC).orElse(ItemStack.EMPTY)
                 if (!decoded.isEmpty && !NbtStorageCodec.isDisallowedCandidate(decoded)) {
                     if (decoded.count > decoded.maxStackSize) decoded.count = decoded.maxStackSize
+                    val payloadBytes = NbtStorageCodec.encodeStackBytes(decoded, input.lookup()) ?: continue
+                    val keyLen = BuiltInRegistries.ITEM.getKey(decoded.item).toString().toByteArray(Charsets.UTF_8).size.toLong()
+                    val entryBytes = payloadBytes.size.toLong() + keyLen + ItemComponentStorageCodec.ENTRY_OVERHEAD_BYTES
+                    if (totalBytes + entryBytes > ItemComponentStorageCodec.MAX_PAYLOAD_BYTES.toLong()) break
+                    totalBytes += entryBytes
                     slots[idx] = decoded
                 }
             }
@@ -551,8 +557,10 @@ class NbtStorageGui private constructor(
 ) : SimpleGui(MenuType.GENERIC_9x3, viewer, false) {
 
     private var cleanedUp: Boolean = false
+    private var lastDepositClickTick: Int = Int.MIN_VALUE
 
     init {
+        setLockPlayerInventory(true)
         title = Component.literal("휴대 보관함 Storage (${blockPos.x}, ${blockPos.y}, ${blockPos.z})")
         renderSlots()
     }
@@ -566,6 +574,8 @@ class NbtStorageGui private constructor(
             blockEntity.editorLock.isHeldBy(viewer.uuid, lockToken) &&
             viewer.level().dimension() == levelKey &&
             viewer.distanceToSqr(blockPos.x + 0.5, blockPos.y + 0.5, blockPos.z + 0.5) <= 64.0
+
+    override fun stillValid(): Boolean = isSessionValid()
 
     internal fun cleanup() {
         if (cleanedUp) return
@@ -619,36 +629,47 @@ class NbtStorageGui private constructor(
         }
     }
 
-    override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean {
+    override fun click(index: Int, type: ClickType, action: ContainerInput): Boolean {
         if (!isSessionValid()) {
             close()
             return false
         }
-        if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return false
+        val zoneAccess = SuitGuiApi.reevaluateContainerAccess(viewer)
+        if (zoneAccess == SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED) {
+            close()
+            return false
+        }
+        if (index < 0) return true
+        if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return true
         if (index >= NbtStorageItems.SLOTS) {
-            if (SuitGuiApi.isWithdrawOnlySession(viewer.uuid)) {
+            if (zoneAccess == SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY) {
                 viewer.sendOverlayMessage(
                     Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 물품을 수납할 수 없습니다.").withStyle(ChatFormatting.RED)
                 )
-                return false
+                return true
             }
+            val nowTick = viewer.level().server.tickCount
+            if (lastDepositClickTick != Int.MIN_VALUE && nowTick - lastDepositClickTick < 2) {
+                return true
+            }
+            lastDepositClickTick = nowTick
             val rel = index - NbtStorageItems.SLOTS
-            if (rel !in 0 until 36) return false
+            if (rel !in 0 until 36) return true
             val invSlot = if (rel < 27) rel + 9 else rel - 27
             val stack = viewer.inventory.getItem(invSlot)
-            if (stack.isEmpty) return false
+            if (stack.isEmpty) return true
             val (res, moved) = blockEntity.tryDeposit(stack, viewer.level().registryAccess())
             if (!res.allowed || moved <= 0) {
                 viewer.sendSystemMessage(Component.literal("[Storage] ${res.reason}").withStyle(ChatFormatting.RED))
-                return false
+                return true
             }
             stack.shrink(moved)
             if (stack.isEmpty) viewer.inventory.setItem(invSlot, ItemStack.EMPTY)
             viewer.inventory.setChanged()
             renderSlots()
-            return false
+            return true
         }
-        return super.onAnyClick(index, type, action)
+        return super.click(index, type, action)
     }
 
     override fun onTick() {

@@ -3,7 +3,7 @@
   "minVersion": "0.8",
   "package": "prd.minecraft.suit.storage.mixin",
   "compatibilityLevel": "JAVA_25",
-  "server": [
+  "mixins": [
     "ShulkerBoxNestingGuardMixin"
   ],
   "injectors": {

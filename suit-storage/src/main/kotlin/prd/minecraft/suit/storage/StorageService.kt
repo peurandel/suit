@@ -382,6 +382,25 @@ class StorageService(
         }
         return db.dbQuery {
             val conn = jdbcConnection()
+            // Read container_uuid first so we lock users -> storage_containers -> storage_deliveries in global DAG order.
+            val preContainerUuid = conn.prepareStatement(
+                "SELECT container_uuid FROM storage_deliveries WHERE delivery_id = ? AND actor_uuid = ? AND status = 'AVAILABLE'"
+            ).use { stmt ->
+                stmt.setObject(1, deliveryId)
+                stmt.setObject(2, actorUuid)
+                stmt.executeQuery().use { rs -> if (rs.next()) rs.getObject("container_uuid", UUID::class.java) else null }
+            } ?: return@dbQuery null
+
+            SuitEconomyApi.ensureUserRow(conn, actorUuid)
+            SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
+
+            val container = lockContainerForUpdate(conn, preContainerUuid) ?: return@dbQuery null
+            val dbNow = conn.fetchDbNow()
+            val hadOverflow = hasOverflowSlotsTx(conn, container.containerUuid, container.maxSlots)
+            if (container.effectiveAccessState(dbNow, hadOverflow) == StorageAccessState.FROZEN) {
+                throw IllegalStateException("동결/압류(FROZEN) 상태의 Cargo에서는 인출할 수 없습니다.")
+            }
+
             val row = conn.prepareStatement(
                 """
                 SELECT * FROM storage_deliveries

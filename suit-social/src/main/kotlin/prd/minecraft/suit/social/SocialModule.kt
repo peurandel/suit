@@ -123,6 +123,38 @@ class SocialModuleBootstrap : SuitModuleBootstrap {
                     return gA != null && gA == socialSnap.guildIdOf(userB)
                 }
 
+                override fun findRecentGuildForUserInTx(
+                    conn: java.sql.Connection,
+                    userUuid: UUID,
+                    lookbackHours: Int
+                ): UUID? {
+                    val currentGuild = conn.prepareStatement(
+                        "SELECT guild_id FROM guild_members WHERE user_uuid = ? LIMIT 1"
+                    ).use { st ->
+                        st.setObject(1, userUuid)
+                        st.executeQuery().use { rs ->
+                            if (rs.next()) rs.getObject("guild_id", UUID::class.java) else null
+                        }
+                    }
+                    if (currentGuild != null) return currentGuild
+                    val boundedHours = lookbackHours.coerceIn(1, 168)
+                    return conn.prepareStatement(
+                        """
+                        SELECT guild_id
+                        FROM guild_membership_history
+                        WHERE user_uuid = ? AND occurred_at >= NOW() - (? * INTERVAL '1 hour')
+                        ORDER BY occurred_at DESC
+                        LIMIT 1
+                        """.trimIndent()
+                    ).use { st ->
+                        st.setObject(1, userUuid)
+                        st.setInt(2, boundedHours)
+                        st.executeQuery().use { rs ->
+                            if (rs.next()) rs.getObject("guild_id", UUID::class.java) else null
+                        }
+                    }
+                }
+
                 override fun snapshotGuildMembersAndRecentLeaversInTx(
                     conn: java.sql.Connection,
                     guildId: UUID,

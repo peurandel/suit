@@ -19,7 +19,10 @@ object BazaarItemResolver {
         "suit:exosuit_carrier",
         "suit:cipher_key",
         "suit:suit_core",
-        "suit:suit_part"
+        "suit:suit_part",
+        "suit:sf_weapon",
+        "suit:sf_ammo",
+        "suit:nbt_storage"
     )
 
     fun isFungibleBazaarItemId(itemId: String): Boolean {

@@ -112,48 +112,6 @@ class MothershipTreasuryService(
 
     override fun lockMainTreasuryInConnection(conn: Connection): Long = lockMainTreasury(conn)
 
-    /**
-     * Grants a governance role tuple (`mothership:main#<role>` or `server:global#key_figure`)
-     * upon a passed Council appointment proposal (`REQ-AUTHZ-005`).
-     */
-    suspend fun appointRoleFromPassedProposal(
-        proposalId: UUID,
-        targetUserUuid: UUID,
-        roleRelation: String,
-        ttl: Duration?,
-        actorUuid: UUID
-    ): Boolean {
-        val (ns, objId) = when (roleRelation.lowercase()) {
-            "key_figure" -> "server" to "global"
-            "council_member", "judiciary" -> "mothership" to "main"
-            else -> return false
-        }
-        val expiresAt = ttl?.let { Instant.now().plus(it) }
-        val granted = db.dbQuery {
-            val jdbc = jdbcConnection()
-            val passed = jdbc.prepareStatement(
-                "SELECT status FROM mothership_council_proposals WHERE proposal_id = ? FOR UPDATE"
-            ).use { st ->
-                st.setObject(1, proposalId)
-                st.executeQuery().use { rs -> rs.next() && rs.getString("status") == "PASSED" }
-            }
-            if (!passed) return@dbQuery false
-            SuitEconomyApi.ensureUserRow(jdbc, actorUuid)
-            SuitEconomyApi.ensureUserRow(jdbc, targetUserUuid)
-            SuitAuthzEngine.writeTuplesInConnection(
-                jdbc,
-                listOf(TupleMutation.Upsert(AuthzObject(ns, objId), roleRelation.lowercase(), AuthzSubject.user(targetUserUuid), expiresAt)),
-                actorUuid,
-                "council appointment proposal $proposalId"
-            )
-            true
-        }
-        if (granted) {
-            SuitAuthzEngine.snapshotCache.refreshFromDatabase(db)
-        }
-        return granted
-    }
-
     private fun lockMainTreasury(jdbc: java.sql.Connection): Long {
         jdbc.prepareStatement(
             "INSERT INTO mothership_treasury (treasury_id, balance) VALUES ('MAIN', 0) ON CONFLICT (treasury_id) DO NOTHING"

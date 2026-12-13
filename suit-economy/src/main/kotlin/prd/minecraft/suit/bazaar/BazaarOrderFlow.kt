@@ -225,6 +225,11 @@ fun BazaarCoordinator.cancelOrder(
             }
         } catch (ex: CancellationException) {
             throw ex
+        } catch (ex: IllegalStateException) {
+            runOnValidatedPlayer(server, playerUuid, player) {
+                player.sendSystemMessage(Component.literal("[Bazaar] ${ex.message ?: "주문 취소가 일시적으로 제한되었습니다."}"))
+                onComplete()
+            }
         } catch (ex: Exception) {
             SuitCoreRuntime.logger.error("cancelOrder failed for {} (orderId={})", playerUuid, orderId, ex)
             runOnValidatedPlayer(server, playerUuid, player) {

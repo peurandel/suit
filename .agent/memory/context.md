@@ -3,7 +3,7 @@
 > 완료된 Phase별 구현 상세와 과거 테스트 스위트 내역은 [phases.md](../history/phases.md)에 보관합니다. 이 문서는 **현재 활성 상태**만 간결하게 유지합니다.
 
 ## 현재 단계 (Phase)
-- **현재 위치**: **`fix/ops-safety-hardening` (기반: `origin/develop` @ `0b6e0e3` PR #42 머지 완료 — 0-마이그레이션 운영·안전·락 DAG 하드닝 완료)**:
+- **현재 위치**: **`fix/security-hardening-ponytail` (기반: `origin/develop` @ `1ed198b` PR #42/#43 머지 완료 — 0-Mixin · 0-마이그레이션 Ponytail 보안 하드닝 완료)**:
   - `M1 ~ M3`: 3계층 독립 JAR 아키텍처, Headless Server GameTest, `:suit-storage` · `:suit-research` · `:suit-combat` 백엔드 완결
   - `M4`: `Phase 3A-2` 나노입자/4대 전개·도킹/V4 유틸 4종 실시간 배선, `:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships` (`ZoneDuelVerifier`), `:suit-news-quest` 계약 퀘스트 원장
   - `M5-1` · `M5-2`: 프로덕션 Docker/WAL·PITR 이중 저장소 DR 키트, DB 기반 일일 예산·`Mutex`·주문 통합 `ColdStartMarketMaker`
@@ -56,7 +56,10 @@
     - 권한·제재 (`BK-004`, `NEW-005`): `SuitAuthzEngine`의 `mothership#council_member`/`judiciary`/`server#staff_admin`/`staff_moderator`/`command#execute`에서 `server:global#banned` 제재 제외(`staff_owner` 면역), `rawStaffRank` & `SuitCorePermCommand.canMutateTuple`/`OpsSanctionService` 계층 가드 추가
     - 전역 락 DAG & 동적 fail-closed: `MothershipTreasuryPort.lockMainTreasuryInConnection` 도입으로 `SecurityStandingService`(`payFineRecovery`/`payAmnestyIndemnity`/`completeAmnestyProbation`)를 `users → mothership_treasury → guilds → standings → security_amnesty_deals` 단조 DAG로 통일; `PlanetsModuleBootstrap.failClosedInProdOnPreloadFailure`를 `planets.orbital_security_enabled` 동적 판정(`false` CBT fail-open / `true` fail-closed)으로 전환
     - 스로틀·UUID·단독 호출·IFF·DR (`BK-005`, `BK-140`, `BK-139`/`RS-004`): `PlanetsCommand`(10)·`MothershipCommand`(6)·`DiscordCommand`(3) 1s 쿨다운 스로틀, `SuitCommandAuthz.resolvePlayerUuid` 공용 해석, `DiscordOpsCommandDispatcher` `checkFresh(..., handle)` 주입, `SocialIffResolver` `HOSTILE` 이중 소속 방어(`WAR` 우선), `ops/scripts/backup-dual-store.sh` `save-all flush` `"Saved"` + `sync` 확인, 15모듈 + Planets/Treasury 배리어 데드락 통합 테스트 추가
-- **작업 브랜치**: `fix/ops-safety-hardening` (기반: `origin/develop` @ `0b6e0e3`, 로컬 커밋 — 푸시/PR 생성 전 사용자 확인 대기)
+  - **Ponytail 0-Mixin · 0-마이그레이션 보안 하드닝 (`2026-12-13`, `fix/security-hardening-ponytail`, 기반 `origin/develop` @ `1ed198b` / PR #42·#43)**:
+    - GUI·Storage·Zone 경계: `:suit-core` `SuitInputGui`(`SuitSignCloseTracker`·제어/BiDi 거부·관전자 차단·`onTickGuard`) & `SuitGuiApi.reevaluateContainerAccess`; `:suit-storage` `ShulkerBoxNestingGuardMixin` `"mixins"` 이동·`reserveAvailableDelivery` `FROZEN` 차단·`NbtStorageBlockEntity.loadAdditional` 64 KiB cap·`NbtStorageGui` 인벤토리 잠금/라이브 Zone/2틱 스로틀; `:suit-zone` `SideChainPartBlock` 연결/전원 `ShelfBlock` `WITHDRAW_ONLY` 차단 및 `isOriginInProtectedSafezone`
+    - 경제·전투·슈트·의회·궤도보안: `:suit-economy` `BazaarItemResolver` 비대체 3종 추가 차단·`enforceTradingAllowed` 제재 계정 주문/취소/정산 차단·`instantBuy`/`instantSell` 제재 메이커 스킵(`scannedBatches<32`); `:suit-exosuit` 무기고 3화면 인벤토리 잠금/`click()` 도달·Zone 가드·사망 멸실(`VANISHING_CURSE`) 제외·전투모드 `stopUsingItem`/탈착·동틱 사용 가드·마이닝 레이저 특수블록/경계 차단; `:suit-combat` 안전구역/아군 실드 피해 차단·부식 DoT 256 캡; `:suit-ops` `SYSTEM_BAN` 즉시 퇴장·이벤트 취소↔캠페인(`quest_contracts`) 단일 TX & 전역 락 DAG(`users → ops_scheduled_events FOR SHARE → advisory → quest_contracts`)·모선 의회 제재 투표/비양수 TTL/0·0 `AMNESTY_DEAL` 차단·재범 사면 회수·탈퇴 이력 길드 연좌·이중 궤도 펄스 방어
+- **작업 브랜치**: `fix/security-hardening-ponytail` (기반: `origin/develop` @ `1ed198b`, 로컬 커밋 전 상태 — 푸시/PR 생성 전 사용자 확인 대기)
 - **다음 구현 대상**:
   - **차기 마이그레이션 PR**: `economy V3` (`A-06` 바자 14d TTL · `BK-013` · `BK-041`) 및 외부 스펙 연동 스키마 변경 (`BK-009`·`BK-014`·`BK-026`)
   - **`ADR-024` 후속 심화**: `:suit-economy`/`storage` 거래·Cargo 제재 훅, 공범 수리/버프·고보안 전리품 절도 실시간 게임 이벤트 리스너, `:suit-robotics` AI 슈트 실체화(`OrbitalEnforcementPort` 교체)
@@ -84,17 +87,17 @@
   - **`:suit-planets`** (Feature JAR, 조건부 fail-closed: `planets.orbital_security_enabled=true` 시 fail-closed / `false` CBT 구간 fail-open, **15번째 JAR**): `PlanetsModuleBootstrap`(`planets V1`, 10테이블 + `planets.*` `DEV_DEBUG` 시드), `PlanetSecuritySnapshotCache`(`readOnlyRepeatableReadJdbc`), `PlanetarySecurityEvaluator`, `PlanetRegistryService`, `SecurityStandingService`(4대 속죄 + 조직적 길드 연좌 + 전역 락 DAG), `CataclysmService`(비스케줄 조건 달성 + 운영자 선언형), `OrbitalEnforcementRuntime`(20 TPS 상한 2단계 응징), `PlanetsCouncilDecreeAdapter`(`extractLockUserUuids`), `PlanetsCommand`(`/planet` · `/security` · `/cataclysm`)
   - **`:suit-integration-tests`** (Test-Only): `IsolatedPostgresSchema` + 15모듈 크로스모듈 통합·동시성(`CrossModuleUserLockDeadlockPostgresIntegrationTest` 15모듈 + Planets/Treasury 배리어, `OrbitalSecurityAndCouncilPostgresIntegrationTest` 포함) + `ModularJarArchitectureIntegrationTest`(34 마이그레이션/롤백 UP→DOWN→RE-UP) + `EngineMicroBenchmarkTest` + `src/scaleTest`(`scaleBenchmark`) + Headless Server GameTest(`SuitMixinRegressionGameTest`, **29종 Mixin 전수 감사**, **`20/20` 통과**)
 
-## 최근 검증 상태 (`2026-12-13` `fix/ops-safety-hardening`)
+## 최근 검증 상태 (`2026-12-13` `fix/security-hardening-ponytail`)
 - **코드베이스 규모 (`code_map.py summary`, `15+1` 모듈)**:
-  - 프로덕션 **15 JAR** (`230` main 파일: Kotlin `216` + Java `14`, **`70,527` main LOC**) + `:suit-integration-tests` · 테스트 **`87`개 파일**(`code_map.py`; `find`: JUnit `86` [`@Test` `84`파일] + `gametest` `1` + `scaleTest` `1`) · **`68` SQL**(`15`도메인 **`34` 마이그레이션 + `34` 롤백**)
+  - 프로덕션 **15 JAR** (`230` main 파일, **`71,096` main LOC**) + `:suit-integration-tests` · 테스트 **`87`개 파일**(`code_map.py`; `@Test` `84`파일) · **`68` SQL**(`15`도메인 **`34` 마이그레이션 + `34` 롤백**)
   - **Mixin · JiJ · fail-closed**: **29종 Mixin (`14 Java + 15 legacy Kotlin`, 45 타깃 메서드)** · `:suit-core` **10개 JiJ JAR** · **7 상시 + 1 조건부(`:suit-planets`) PROD fail-closed 모듈**
 - **전체 통합 검증 통과 (`./gradlew fastUnitTest`, `./gradlew test build assembleModules verifyModuleJars verifyMixinConventions` — 격리 PG16 `SUIT_TEST_DB_*` 전용)**:
-  - **Fast Unit (`fastUnitTest`)**: **`42`스위트 `196/196` 통과 (`0 failed, 0 errors, 0 skipped`)**
-  - **JUnit (`test`)**: **16개 모듈 `84`스위트 `401/401` 통과 (`0 failed, 0 errors, 0 skipped`, `static_@Test=401`, `src/main` 경고 `0`)**
-  - **Headless Server GameTest (`runGameTest`)**: **`20/20` 통과** (`8.149 s` — 15모듈·29 Mixin·행위 회귀 검증)
+  - **Fast Unit (`fastUnitTest`)**: **11개 모듈 `42`스위트 `200/200` 통과 (`0 failed, 0 errors, 0 skipped`)**
+  - **JUnit (`test`)**: **16개 모듈 `84`스위트 `410/410` 통과 (`0 failed, 0 errors, 0 skipped`, `static_@Test=410`, `src/main` 경고 `0`)**
+  - **Headless Server GameTest (`runGameTest`)**: **`20/20` 통과** (`9.013 s` — 15모듈·29 Mixin·행위·`filterVanishingArmor`·Armory 영구 워크스페이스 회귀 검증)
   - **Scale Benchmark Smoke (`scaleBenchmark`)**: 직전 PR #42(`45b6359`) 기준 `1/1` 통과 (`zones=50, orders=100, guilds=10`), 본 비캐시 하드닝에서는 미변경 미재실행
-  - **Mixin·패키징·툴링**: `verifyMixinConventions` (**`14 Java + 15 legacy Kotlin = 29 Mixins`**, `0 @Redirect / @Overwrite / companion object / setAccessible / isAccessible`) · `mixin_manifest.py --check` (`MIXIN_MANIFEST.md` & `.agent/generated/vanilla_targets_baseline.json` `15,207` bytes, Mojang 소스/바이트코드 `0`) · `verifyCoreJarInJar` **10개 중첩 JiJ JAR** · `verifyModuleJars` **15개 독립 JAR (`1,457` 클래스, `40` 고유 패키지, `0` split packages)** · `bash -n ops/scripts/backup-dual-store.sh` 통과
-  - **Suit Studio (`tools/suit-studio`)**: 본 작업에서는 미변경으로 미재실행 (직전 PR #41 기준 `13/13` 통과)
+  - **Mixin·패키징·툴링**: `verifyMixinConventions` (**`14 Java + 15 legacy Kotlin = 29 Mixins`**, `0 @Redirect / @Overwrite / companion object / setAccessible / isAccessible`) · `mixin_manifest.py --check` (`MIXIN_MANIFEST.md` & `.agent/generated/vanilla_targets_baseline.json` `15,207` bytes, 45 타깃 메서드, Mojang 소스/바이트코드 `0`) · `verifyCoreJarInJar` **10개 중첩 JiJ JAR** · `verifyModuleJars` **15개 독립 JAR (`1,465` 클래스, `40` 고유 패키지, `0` split packages)** · `bash -n ops/scripts/backup-dual-store.sh` 통과
+  - **Suit Studio (`tools/suit-studio`)**: `python3 -m unittest discover -s tools/suit-studio -v` **`13/13` 통과 (`3.813s`)**
 - **불변조건**: [invariants.md](../invariants.md) 기준 **65/65 `VERIFIED`** (`INV-CMB-002` `CombatTagTracker` 이전 반영 완료) · 감사 기록 [2026-12-06-full-codebase-audit.md](../audit/2026-12-06-full-codebase-audit.md) (`#1~#20` RESOLVED) · [2026-12-05-full-codebase-audit.md](../audit/2026-12-05-full-codebase-audit.md) (69/69)
 
 ## 활성 계획·스펙 인덱스

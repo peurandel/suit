@@ -177,6 +177,12 @@ object MothershipCommand {
                                                                             }
                                                                             val coins = LongArgumentType.getLong(ctx, "coins")
                                                                             val probH = IntegerArgumentType.getInteger(ctx, "probationHours")
+                                                                            if (coins == 0L && probH == 0) {
+                                                                                ctx.source.sendFailure(
+                                                                                    Component.literal("[Hub 의회] indemnityCoins와 probationHours가 모두 0일 수 없습니다.")
+                                                                                )
+                                                                                return@executes 0
+                                                                            }
                                                                             val hours = IntegerArgumentType.getInteger(ctx, "hours")
                                                                             val title = StringArgumentType.getString(ctx, "title")
                                                                             val payload = mapper.writeValueAsString(
@@ -360,6 +366,12 @@ object MothershipCommand {
         val player = source.player
         val server = source.server
         val closesAt = Instant.now().plus(Duration.ofHours(hours.toLong()))
+        val paramSnap = prd.minecraft.suit.config.DynamicParameterRegistry.snapshot()
+        val quorumVotes = if (!paramSnap.booleanOr("planets.orbital_security_enabled", false) || SuitCommandAuthz.isAdmin(source)) {
+            1
+        } else {
+            paramSnap.intOr("mothership.council.default_quorum", 3).coerceAtLeast(1)
+        }
         SuitCoreRuntime.ioScope.launch {
             try {
                 val res = MothershipService(handle).createTypedProposal(
@@ -367,7 +379,7 @@ object MothershipCommand {
                     proposalType = type,
                     title = title,
                     description = title,
-                    quorumVotes = 1,
+                    quorumVotes = quorumVotes,
                     closesAt = closesAt,
                     payloadJson = payloadJson
                 )

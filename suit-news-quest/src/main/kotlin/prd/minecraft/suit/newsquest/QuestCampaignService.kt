@@ -41,6 +41,32 @@ class QuestCampaignService(
 
     private val mapper = ObjectMapper()
 
+    companion object {
+        fun cancelEventCampaignsInTx(conn: java.sql.Connection, eventId: UUID): Int {
+            conn.prepareStatement(
+                "SELECT pg_advisory_xact_lock(hashtext('quest_campaign_budget'), hashtext(?))"
+            ).use { st ->
+                st.setString(1, eventId.toString())
+                st.executeQuery().use { }
+            }
+            return conn.prepareStatement(
+                """
+                UPDATE quest_contracts
+                SET status = 'CANCELLED',
+                    remaining_escrow_coins = 0,
+                    updated_at = NOW()
+                WHERE parent_event_id = ? AND status IN ('OPEN', 'LOCKED_STAGE')
+                """.trimIndent()
+            ).use { st ->
+                st.setObject(1, eventId)
+                st.executeUpdate()
+            }
+        }
+    }
+
+    override fun cancelEventCampaignsInConnection(conn: java.sql.Connection, eventId: UUID): Int =
+        cancelEventCampaignsInTx(conn, eventId)
+
     suspend fun createCampaignContract(
         parentEventId: UUID,
         issuerUuid: UUID?,
@@ -85,6 +111,10 @@ class QuestCampaignService(
         val rankJson = if (rankPayouts.isNotEmpty()) mapper.writeValueAsString(rankPayouts) else null
         return db.dbQuery {
             val jdbc = jdbcConnection()
+            if (issuerUuid != null) SuitEconomyApi.ensureUserRow(jdbc, issuerUuid)
+            if (!budgetPort.isEventActiveForCampaignInConnection(jdbc, parentEventId)) {
+                throw IllegalStateException("Parent event $parentEventId not found or already closed")
+            }
             jdbc.prepareStatement(
                 "SELECT pg_advisory_xact_lock(hashtext('quest_campaign_budget'), hashtext(?))"
             ).use { st ->
@@ -104,7 +134,6 @@ class QuestCampaignService(
             require(Math.addExact(alreadyAllocated, escrowedCoins) <= parentBudget) {
                 "Campaign escrow allocation (${alreadyAllocated + escrowedCoins}) exceeds parent event budget ($parentBudget) (INV-CONS-001)"
             }
-            if (issuerUuid != null) SuitEconomyApi.ensureUserRow(jdbc, issuerUuid)
             val contractId = UUID.randomUUID()
             jdbc.prepareStatement(
                 """
@@ -449,4 +478,7 @@ internal object LazyEventQuestCampaignPort : EventQuestCampaignPort {
     override suspend fun activateEventCampaigns(eventId: UUID): Int = svc().activateEventCampaigns(eventId)
 
     override suspend fun settleEventCampaigns(eventId: UUID): CampaignSettlementSummary = svc().settleEventCampaigns(eventId)
+
+    override fun cancelEventCampaignsInConnection(conn: java.sql.Connection, eventId: UUID): Int =
+        QuestCampaignService.cancelEventCampaignsInTx(conn, eventId)
 }

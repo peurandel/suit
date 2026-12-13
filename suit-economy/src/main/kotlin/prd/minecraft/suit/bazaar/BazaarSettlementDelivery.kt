@@ -524,6 +524,11 @@ fun BazaarCoordinator.claimSingleSettlement(
             }
         } catch (ex: CancellationException) {
             throw ex
+        } catch (ex: IllegalStateException) {
+            runOnValidatedPlayer(server, playerUuid, player) {
+                player.sendSystemMessage(Component.literal("[Bazaar] ${ex.message ?: "정산 수령이 일시적으로 제한되었습니다."}"))
+                onComplete()
+            }
         } catch (ex: Exception) {
             SuitCoreRuntime.logger.error("claimSingleSettlement failed for {} (settlementId={})", playerUuid, settlementId, ex)
             runOnValidatedPlayer(server, playerUuid, player) {
@@ -643,6 +648,11 @@ fun BazaarCoordinator.claimAllSettlements(
             }
         } catch (ex: CancellationException) {
             throw ex
+        } catch (ex: IllegalStateException) {
+            runOnValidatedPlayer(server, playerUuid, player) {
+                player.sendSystemMessage(Component.literal("[Bazaar] ${ex.message ?: "일괄 수령이 일시적으로 제한되었습니다."}"))
+                onComplete()
+            }
         } catch (ex: Exception) {
             SuitCoreRuntime.logger.error("claimAllSettlements failed for {}", playerUuid, ex)
             runOnValidatedPlayer(server, playerUuid, player) {

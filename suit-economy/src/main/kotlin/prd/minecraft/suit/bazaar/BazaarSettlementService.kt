@@ -1,7 +1,6 @@
 package prd.minecraft.suit.bazaar
 
 import prd.minecraft.suit.core.economy.SuitEconomyApi
-import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Timestamp
@@ -10,47 +9,43 @@ import java.util.UUID
 /**
  * Coin/item settlement reservation, completion, fallback, and stale-audit operations extensions for [BazaarService].
  */
-private fun enforceBazaarTradingOpen() {
-    if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_BAZAAR_TRADING)) {
-        val reason = OpsCircuitBreakerGate.reasonGlobal(OpsCircuitBreakerGate.GATE_BAZAAR_TRADING).orEmpty()
-        throw IllegalStateException("바자 거래가 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}")
-    }
-}
-
 /**
  * Atomically claims a single AVAILABLE COIN settlement for its owner following the global
  * lock order `users -> bazaar_settlements` (`AUD-40`, `INV-CNC-002`, `INV-CNC-004`, `INV-CNC-005`).
  */
-suspend fun BazaarService.claimCoinSettlement(ownerUuid: UUID, settlementId: Long): Long? = db.dbQuery {
-    val conn = jdbcConnection()
-    sqlSupport.ensureUserRow(conn, ownerUuid)
-    val currentBalance = sqlSupport.lockUserBalance(conn, ownerUuid)
+suspend fun BazaarService.claimCoinSettlement(ownerUuid: UUID, settlementId: Long): Long? {
+    enforceTradingAllowed(ownerUuid)
+    return db.dbQuery {
+        val conn = jdbcConnection()
+        sqlSupport.ensureUserRow(conn, ownerUuid)
+        val currentBalance = sqlSupport.lockUserBalance(conn, ownerUuid)
 
-    val selectSql = """
-        SELECT coin_amount
-        FROM bazaar_settlements
-        WHERE id = ? AND owner_uuid = ? AND kind = 'COIN' AND status = 'AVAILABLE'
-        FOR UPDATE
-    """.trimIndent()
+        val selectSql = """
+            SELECT coin_amount
+            FROM bazaar_settlements
+            WHERE id = ? AND owner_uuid = ? AND kind = 'COIN' AND status = 'AVAILABLE'
+            FOR UPDATE
+        """.trimIndent()
 
-    val coinAmount = conn.prepareStatement(selectSql).use { stmt ->
-        stmt.setLong(1, settlementId)
-        stmt.setObject(2, ownerUuid)
-        stmt.executeQuery().use { rs ->
-            if (!rs.next()) null else rs.getLong("coin_amount")
+        val coinAmount = conn.prepareStatement(selectSql).use { stmt ->
+            stmt.setLong(1, settlementId)
+            stmt.setObject(2, ownerUuid)
+            stmt.executeQuery().use { rs ->
+                if (!rs.next()) null else rs.getLong("coin_amount")
+            }
+        } ?: return@dbQuery null
+
+        conn.prepareStatement(
+            "UPDATE bazaar_settlements SET status = 'DELIVERED', delivered_at = NOW() WHERE id = ? AND status = 'AVAILABLE'"
+        ).use { stmt ->
+            stmt.setLong(1, settlementId)
+            if (stmt.executeUpdate() == 0) return@dbQuery null
         }
-    } ?: return@dbQuery null
 
-    conn.prepareStatement(
-        "UPDATE bazaar_settlements SET status = 'DELIVERED', delivered_at = NOW() WHERE id = ? AND status = 'AVAILABLE'"
-    ).use { stmt ->
-        stmt.setLong(1, settlementId)
-        if (stmt.executeUpdate() == 0) return@dbQuery null
+        Math.addExact(currentBalance, coinAmount)
+        SuitEconomyApi.creditLocked(conn, ownerUuid, coinAmount) ?: error("User not found: $ownerUuid")
+        coinAmount
     }
-
-    Math.addExact(currentBalance, coinAmount)
-    SuitEconomyApi.creditLocked(conn, ownerUuid, coinAmount) ?: error("User not found: $ownerUuid")
-    coinAmount
 }
 
 /**
@@ -58,7 +53,7 @@ suspend fun BazaarService.claimCoinSettlement(ownerUuid: UUID, settlementId: Lon
  * Prevents concurrent or non-owner claims (INV-CNC-003, INV-CNC-004, INV-CNC-005).
  */
 suspend fun BazaarService.reserveItemSettlement(ownerUuid: UUID, settlementId: Long): ItemReservation? {
-    enforceBazaarTradingOpen()
+    enforceTradingAllowed(ownerUuid)
     return db.dbQuery {
         val conn = jdbcConnection()
         val selectSql = """
@@ -219,7 +214,7 @@ suspend fun BazaarService.reserveItemSettlementsBatch(
     ownerUuid: UUID,
     settlementIds: List<Long>
 ): List<ItemReservation> {
-    enforceBazaarTradingOpen()
+    enforceTradingAllowed(ownerUuid)
     val uniqueIds = settlementIds.distinct()
     if (uniqueIds.isEmpty()) return emptyList()
     return db.dbQuery {
@@ -505,48 +500,51 @@ suspend fun BazaarService.resolveStaleDelivery(
 suspend fun BazaarService.claimAllAvailableCoinSettlements(
     ownerUuid: UUID,
     batchLimit: Int = 500
-): Pair<Int, Long> = db.dbQuery {
-    val safeLimit = batchLimit.coerceIn(1, 2_000)
-    val conn = jdbcConnection()
-    sqlSupport.ensureUserRow(conn, ownerUuid)
-    val currentBalance = sqlSupport.lockUserBalance(conn, ownerUuid)
+): Pair<Int, Long> {
+    enforceTradingAllowed(ownerUuid)
+    return db.dbQuery {
+        val safeLimit = batchLimit.coerceIn(1, 2_000)
+        val conn = jdbcConnection()
+        sqlSupport.ensureUserRow(conn, ownerUuid)
+        val currentBalance = sqlSupport.lockUserBalance(conn, ownerUuid)
 
-    val selectSql = """
-        SELECT id, coin_amount
-        FROM bazaar_settlements
-        WHERE owner_uuid = ? AND kind = 'COIN' AND status = 'AVAILABLE'
-        ORDER BY id ASC
-        LIMIT ?
-        FOR UPDATE
-    """.trimIndent()
-    val claimedIds = mutableListOf<Long>()
-    var totalCoins = 0L
-    conn.prepareStatement(selectSql).use { stmt ->
-        stmt.setObject(1, ownerUuid)
-        stmt.setInt(2, safeLimit)
-        stmt.executeQuery().use { rs ->
-            while (rs.next()) {
-                claimedIds += rs.getLong("id")
-                totalCoins = Math.addExact(totalCoins, rs.getLong("coin_amount"))
+        val selectSql = """
+            SELECT id, coin_amount
+            FROM bazaar_settlements
+            WHERE owner_uuid = ? AND kind = 'COIN' AND status = 'AVAILABLE'
+            ORDER BY id ASC
+            LIMIT ?
+            FOR UPDATE
+        """.trimIndent()
+        val claimedIds = mutableListOf<Long>()
+        var totalCoins = 0L
+        conn.prepareStatement(selectSql).use { stmt ->
+            stmt.setObject(1, ownerUuid)
+            stmt.setInt(2, safeLimit)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    claimedIds += rs.getLong("id")
+                    totalCoins = Math.addExact(totalCoins, rs.getLong("coin_amount"))
+                }
             }
         }
-    }
-    if (claimedIds.isEmpty()) return@dbQuery (0 to 0L)
+        if (claimedIds.isEmpty()) return@dbQuery (0 to 0L)
 
-    val sqlArray = conn.createArrayOf("bigint", claimedIds.toTypedArray())
-    try {
-        conn.prepareStatement(
-            "UPDATE bazaar_settlements SET status = 'DELIVERED', delivered_at = NOW() WHERE id = ANY(?) AND status = 'AVAILABLE'"
-        ).use { stmt ->
-            stmt.setArray(1, sqlArray)
-            stmt.executeUpdate()
+        val sqlArray = conn.createArrayOf("bigint", claimedIds.toTypedArray())
+        try {
+            conn.prepareStatement(
+                "UPDATE bazaar_settlements SET status = 'DELIVERED', delivered_at = NOW() WHERE id = ANY(?) AND status = 'AVAILABLE'"
+            ).use { stmt ->
+                stmt.setArray(1, sqlArray)
+                stmt.executeUpdate()
+            }
+        } finally {
+            runCatching { sqlArray.free() }
         }
-    } finally {
-        runCatching { sqlArray.free() }
+        Math.addExact(currentBalance, totalCoins)
+        SuitEconomyApi.creditLocked(conn, ownerUuid, totalCoins) ?: error("User not found: $ownerUuid")
+        claimedIds.size to totalCoins
     }
-    Math.addExact(currentBalance, totalCoins)
-    SuitEconomyApi.creditLocked(conn, ownerUuid, totalCoins) ?: error("User not found: $ownerUuid")
-    claimedIds.size to totalCoins
 }
 
 /**

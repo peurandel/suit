@@ -32,6 +32,7 @@ class ArmorySoftwareGui internal constructor(
 ) : SimpleGui(MenuType.GENERIC_9x6, viewer, false), ArmorySessionView {
 
     init {
+        setLockPlayerInventory(true)
         title = Component.literal("무기고 — 소프트웨어 베이 (최대 ${SuitSlotLimits.MAX_SOFTWARE_SLOTS}칸)")
         renderBay()
     }
@@ -52,26 +53,36 @@ class ArmorySoftwareGui internal constructor(
         }
     }
 
-    override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean {
+    override fun click(index: Int, type: ClickType, action: ContainerInput): Boolean {
         if (!session.escrow.isEditable) return false
-        if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return false
+        if (!SuitArmoryGui.isStationContextValid(viewer, stationPos, stationLevelKey)) {
+            close()
+            return false
+        }
+        val zoneAccess = prd.minecraft.suit.core.gui.SuitGuiApi.reevaluateContainerAccess(viewer)
+        if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED) {
+            close()
+            return false
+        }
+        if (index < 0) return true
+        if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return true
         if (index >= 54) {
-            if (prd.minecraft.suit.core.gui.SuitGuiApi.isWithdrawOnlySession(viewer.uuid)) {
+            if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY) {
                 viewer.sendOverlayMessage(
                     Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
                 )
-                return false
+                return true
             }
-            val invSlot = SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(index) ?: return false
+            val invSlot = SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(index) ?: return true
             val stack = viewer.inventory.getItem(invSlot)
-            if (stack.isEmpty) return false
+            if (stack.isEmpty) return true
             val def = SuitPartItem.readPartDefinition(stack)
             if (def == null || def.slot != SuitPartSlot.SOFTWARE) {
                 viewer.sendOverlayMessage(
                     Component.literal("[소프트웨어 베이] 소프트웨어 칩만 투입할 수 있습니다. 일반 부품은 메인 화면에서 투입하세요.")
                         .withStyle(ChatFormatting.YELLOW)
                 )
-                return false
+                return true
             }
             when (val res = session.insertFunctionalPart(stack)) {
                 is WorkbenchInsertResult.Accepted -> {
@@ -84,9 +95,9 @@ class ArmorySoftwareGui internal constructor(
                     viewer.sendOverlayMessage(Component.literal("[소프트웨어 베이] ${res.reason}").withStyle(ChatFormatting.RED))
                 }
             }
-            return false
+            return true
         }
-        return super.onAnyClick(index, type, action)
+        return super.click(index, type, action)
     }
 
     override fun onManualClose() {

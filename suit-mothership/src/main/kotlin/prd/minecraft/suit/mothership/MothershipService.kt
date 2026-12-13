@@ -95,6 +95,9 @@ class MothershipService(
         if (cleanTitle.isBlank() || cleanTitle.length > 128) return MothershipActionResult.fail("안건 제목이 유효하지 않습니다.")
         if (description.isBlank()) return MothershipActionResult.fail("안건 내용이 비어 있습니다.")
         if (quorumVotes < 1) return MothershipActionResult.fail("정족수는 1 이상이어야 합니다.")
+        if (roleTtlSeconds != null && roleTtlSeconds <= 0L) {
+            return MothershipActionResult.fail("역할 만료 시간(roleTtlSeconds)은 1초 이상이어야 합니다.")
+        }
 
         val normalizedPayload = normalizeAndValidatePayload(proposalType, payloadJson, targetUserUuid, targetRole)
             ?: return MothershipActionResult.fail("안건 페이로드 JSON 형식이 유효하지 않습니다.")
@@ -149,6 +152,12 @@ class MothershipService(
         choice: CouncilVoteChoice,
         nowOverride: Instant? = null
     ): MothershipActionResult<CouncilProposalRecord> = db.dbQuery {
+        val subj = AuthzSubject.user(voterUuid)
+        if (SuitAuthzEngine.check(subj, "server", "global", "banned") ||
+            SuitAuthzEngine.check(subj, "mothership", "main", "exiled")
+        ) {
+            return@dbQuery MothershipActionResult.fail("제재(banned/exiled) 상태에서는 의회 투표에 참여할 수 없습니다.")
+        }
         val conn = jdbcConnection()
         val now = nowOverride ?: conn.fetchDbNow()
         SuitEconomyApi.ensureUserRow(conn, voterUuid)

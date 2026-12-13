@@ -153,4 +153,28 @@ class Audit20261206ExosuitHardeningTest {
         assertTrue(SuitUtilityController.computeRepairAmount(repairBeam, 50) > 0)
         assertTrue(SuitUtilityController.MINING_LASER_MAX_HARDNESS in 30.0f..49.9f)
     }
+
+    @Test
+    fun `SuitDeathListener filterVanishingArmor handles empty plan and Mining Laser denylist blocks special blocks`() {
+        val emptyPlan = DeathSalvagePlan(
+            armorSnbts = emptyMap(),
+            recoverableParts = listOf(requireNotNull(SuitPartRegistry.findPart(SuitPartCatalog.FRAME_STANDARD_ID)))
+        )
+        val (filtered, vanishedCount) = SuitDeathListener.filterVanishingArmor(
+            emptyPlan,
+            net.minecraft.data.registries.VanillaRegistries.createWorldLookup()
+        )
+        assertEquals(0, vanishedCount)
+        assertTrue(filtered.armorSnbts.isEmpty())
+        assertEquals(1, filtered.recoverableParts.size)
+
+        assertTrue(SuitWeaponController.isMiningLaserDeniedBlock(net.minecraft.world.level.block.Blocks.DRAGON_EGG.defaultBlockState()))
+        assertTrue(SuitWeaponController.isMiningLaserDeniedBlock(net.minecraft.world.level.block.Blocks.SPAWNER.defaultBlockState()))
+        assertTrue(SuitWeaponController.isMiningLaserDeniedBlock(net.minecraft.world.level.block.Blocks.PISTON_HEAD.defaultBlockState()))
+        assertTrue(SuitWeaponController.isMiningLaserDeniedBlock(net.minecraft.world.level.block.Blocks.BED.red().defaultBlockState()))
+        assertTrue(SuitWeaponController.isMiningLaserDeniedBlock(net.minecraft.world.level.block.Blocks.OAK_DOOR.defaultBlockState()))
+        assertTrue(SuitWeaponController.isMiningLaserDeniedBlock(net.minecraft.world.level.block.Blocks.CAMPFIRE.defaultBlockState()))
+        assertFalse(SuitWeaponController.isMiningLaserDeniedBlock(net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()))
+        assertFalse(SuitWeaponController.isMiningLaserDeniedBlock(net.minecraft.world.level.block.Blocks.DIAMOND_ORE.defaultBlockState()))
+    }
 }

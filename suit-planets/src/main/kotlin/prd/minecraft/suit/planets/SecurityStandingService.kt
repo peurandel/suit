@@ -199,6 +199,7 @@ class SecurityStandingService(
                 idempotencyKey = null,
                 reason = reason
             )
+            revokeActiveAmnestyDealsTx(conn, attackerUuid, now)
             saved
         }
         snapshotCache.refreshBestEffort(db)
@@ -224,15 +225,22 @@ class SecurityStandingService(
         val law = lawProvider()
         val historyPort = capabilities.getCapability<GuildMembershipHistoryPort>()
 
-        // Pre-fetch candidate user set outside write tx so we lock users BEFORE guilds (zero lock-order inversion!)
-        var candidateUsers = if (attackerGuildId != null && historyPort != null) {
-            db.readOnlyJdbc { conn ->
-                val roster = historyPort.snapshotGuildMembersAndRecentLeaversInTx(conn, attackerGuildId, law.guildLeaveLookbackHours)
+        // Pre-fetch recent guild (if leave-before-attack) and candidate user set outside write tx so we lock users BEFORE guilds (zero lock-order inversion!)
+        val (effectiveGuildId, initialCandidates) = db.readOnlyJdbc { conn ->
+            val resolvedGuild = attackerGuildId ?: historyPort?.findRecentGuildForUserInTx(
+                conn,
+                attackerUuid,
+                law.guildLeaveLookbackHours
+            )
+            val candidates = if (resolvedGuild != null && historyPort != null) {
+                val roster = historyPort.snapshotGuildMembersAndRecentLeaversInTx(conn, resolvedGuild, law.guildLeaveLookbackHours)
                 (roster.membersAndRecentLeavers.map { it.userUuid } + attackerUuid).toSet()
+            } else {
+                setOf(attackerUuid)
             }
-        } else {
-            setOf(attackerUuid)
+            resolvedGuild to candidates
         }
+        var candidateUsers = initialCandidates
 
         var result: MothershipAttackResult? = null
         for (attempt in 0 until 3) {
@@ -248,15 +256,15 @@ class SecurityStandingService(
 
                 // Lock guild row strictly AFTER users so concurrent leaveGuild/kickMember/disbandGuild cannot deadlock
                 var rosterMembers = emptyList<prd.minecraft.suit.core.persistence.GuildLiabilityMember>()
-                if (attackerGuildId != null) {
+                if (effectiveGuildId != null) {
                     conn.prepareStatement("SELECT 1 FROM guilds WHERE guild_id = ? FOR UPDATE").use { st ->
-                        st.setObject(1, attackerGuildId)
+                        st.setObject(1, effectiveGuildId)
                         st.executeQuery().close()
                     }
                     if (historyPort != null) {
                         val liveRoster = historyPort.snapshotGuildMembersAndRecentLeaversInTx(
                             conn,
-                            attackerGuildId,
+                            effectiveGuildId,
                             law.guildLeaveLookbackHours
                         )
                         val liveIds = (liveRoster.membersAndRecentLeavers.map { it.userUuid } + attackerUuid).toSet()
@@ -269,11 +277,11 @@ class SecurityStandingService(
                 }
 
                 val attackerIsOfficer = rosterMembers.any { it.userUuid == attackerUuid && it.isOfficerOrLeader } ||
-                    (attackerGuildId != null && historyPort?.isOfficerOrLeaderLockFree(attackerUuid, attackerGuildId) == true)
+                    (effectiveGuildId != null && historyPort?.isOfficerOrLeaderLockFree(attackerUuid, effectiveGuildId) == true)
 
                 var collectiveTriggered = false
                 val incidentId = UUID.randomUUID()
-                if (attackerGuildId != null) {
+                if (effectiveGuildId != null) {
                     conn.prepareStatement(
                         """
                         INSERT INTO security_guild_attack_incidents (
@@ -283,7 +291,7 @@ class SecurityStandingService(
                         """.trimIndent()
                     ).use { st ->
                         st.setObject(1, incidentId)
-                        st.setObject(2, attackerGuildId)
+                        st.setObject(2, effectiveGuildId)
                         st.setObject(3, attackerUuid)
                         st.setString(4, targetKind.take(32))
                         if (targetRefId != null) st.setObject(5, targetRefId) else st.setNull(5, Types.OTHER)
@@ -301,7 +309,7 @@ class SecurityStandingService(
                         WHERE guild_id = ? AND occurred_at >= ?
                         """.trimIndent()
                     ).use { st ->
-                        st.setObject(1, attackerGuildId)
+                        st.setObject(1, effectiveGuildId)
                         st.setTimestamp(2, Timestamp.from(windowStart))
                         st.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
                     }
@@ -387,6 +395,7 @@ class SecurityStandingService(
                         idempotencyKey = null,
                         reason = if (targetUser == attackerUuid) reason else "$reason (조직적 길드 연좌)"
                     )
+                    revokeActiveAmnestyDealsTx(conn, targetUser, now)
                     if (targetUser == attackerUuid) attackerAfter = rawNext
                 }
 
@@ -1145,6 +1154,20 @@ class SecurityStandingService(
             reason = "모선 의회 외교 사면 완료 ($track)"
         )
     }
+
+    private fun revokeActiveAmnestyDealsTx(conn: Connection, userUuid: UUID, now: Instant): Int =
+        conn.prepareStatement(
+            """
+            UPDATE security_amnesty_deals
+            SET status = 'REVOKED',
+                completed_at = ?
+            WHERE user_uuid = ? AND status IN ('PENDING_PAYMENT', 'PROBATION')
+            """.trimIndent()
+        ).use { st ->
+            st.setTimestamp(1, Timestamp.from(now))
+            st.setObject(2, userUuid)
+            st.executeUpdate()
+        }
 
     private fun ensureAndLockStandingTx(conn: Connection, userUuid: UUID): PlayerSecurityRecord {
         conn.prepareStatement(

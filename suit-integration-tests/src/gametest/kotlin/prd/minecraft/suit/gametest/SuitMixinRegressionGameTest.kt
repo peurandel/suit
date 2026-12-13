@@ -965,6 +965,24 @@ class SuitMixinRegressionGameTest {
             if (!hurtLanded || !player.isAlive) {
                 helper.fail(Component.literal("M-10 ExosuitDamageMitigationMixin smoke failed (hurt=$hurtLanded, alive=${player.isAlive})"))
             }
+
+            // 5. Curse of Vanishing armor pieces are stripped before death salvage while normal armor & parts remain.
+            val lookup = level.registryAccess()
+            val vanishing = lookup.lookupOrThrow(net.minecraft.core.registries.Registries.ENCHANTMENT)
+                .getOrThrow(net.minecraft.world.item.enchantment.Enchantments.VANISHING_CURSE)
+            val vanishedHead = ItemStack(Items.DIAMOND_HELMET).apply { enchant(vanishing, 1) }
+            val normalBoots = ItemStack(Items.DIAMOND_BOOTS)
+            val rawPlan = prd.minecraft.suit.exosuit.DeathSalvagePlan(
+                armorSnbts = mapOf(
+                    EquipmentSlot.HEAD to requireNotNull(prd.minecraft.suit.exosuit.SuitArmorSnapshot.encodeStack(vanishedHead, lookup)),
+                    EquipmentSlot.FEET to requireNotNull(prd.minecraft.suit.exosuit.SuitArmorSnapshot.encodeStack(normalBoots, lookup))
+                ),
+                recoverableParts = listOf(requireNotNull(prd.minecraft.suit.exosuit.SuitPartRegistry.findPart(prd.minecraft.suit.exosuit.SuitPartCatalog.FRAME_STANDARD_ID)))
+            )
+            val (filteredPlan, vanishedCount) = prd.minecraft.suit.exosuit.SuitDeathListener.filterVanishingArmor(rawPlan, lookup)
+            if (vanishedCount != 1 || filteredPlan.armorSnbts.containsKey(EquipmentSlot.HEAD) || !filteredPlan.armorSnbts.containsKey(EquipmentSlot.FEET) || filteredPlan.recoverableParts.size != 1) {
+                helper.fail(Component.literal("SuitDeathListener.filterVanishingArmor failed on live ItemStack: vanishedCount=$vanishedCount keys=${filteredPlan.armorSnbts.keys}"))
+            }
             helper.succeed()
         } finally {
             CombatTagTracker.clearPlayer(player.uuid)

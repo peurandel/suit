@@ -342,6 +342,12 @@ interface GuildMembershipHistoryPort {
         guildId: UUID,
         lookbackHours: Int
     ): GuildLiabilityRoster
+
+    fun findRecentGuildForUserInTx(
+        conn: Connection,
+        userUuid: UUID,
+        lookbackHours: Int
+    ): UUID? = null
 }
 
 /**
