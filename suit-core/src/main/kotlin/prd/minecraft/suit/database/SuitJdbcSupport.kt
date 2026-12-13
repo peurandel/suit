@@ -20,14 +20,36 @@ fun Connection.fetchDbNow(): Instant =
         }
     }
 
-/**
- * Returns `true` if [ex] or any cause in its chain is a PostgreSQL `23505` (`unique_violation`) error.
- */
-fun isPostgresUniqueViolation(ex: Throwable): Boolean {
+private fun hasPostgresSqlState(ex: Throwable, expectedState: String): Boolean {
     var cur: Throwable? = ex
-    while (cur != null) {
-        if (cur is SQLException && cur.sqlState == "23505") return true
+    var hops = 0
+    while (cur != null && hops < 64) {
+        if (cur is SQLException) {
+            var sqlEx: SQLException? = cur
+            var sqlHops = 0
+            while (sqlEx != null && sqlHops < 32) {
+                if (sqlEx.sqlState == expectedState) return true
+                sqlEx = sqlEx.nextException
+                sqlHops++
+            }
+        }
         cur = cur.cause
+        hops++
     }
     return false
 }
+
+/**
+ * Returns `true` if [ex] or any cause in its chain is a PostgreSQL `23505` (`unique_violation`) error.
+ */
+fun isPostgresUniqueViolation(ex: Throwable): Boolean = hasPostgresSqlState(ex, "23505")
+
+/**
+ * Returns `true` if [ex] or any cause in its chain is a PostgreSQL `40P01` (`deadlock_detected`) error (`A-08`).
+ */
+fun isPostgresDeadlock(ex: Throwable): Boolean = hasPostgresSqlState(ex, "40P01")
+
+/**
+ * Returns `true` if [ex] or any cause in its chain is a PostgreSQL `57014` (`query_canceled` / `statement_timeout`) error (`A-08`).
+ */
+fun isPostgresQueryCanceled(ex: Throwable): Boolean = hasPostgresSqlState(ex, "57014")

@@ -154,13 +154,11 @@ class SuitCommandSystemV2Test {
     }
 
     @Test
-    fun `SuitCommandRegistry replaces vanilla HelpCommand node and locks suitdev in PROD even with dev branches (30-C2, 30-M17)`() {
+    fun `SuitCommandRegistry mounts help topic on fresh dispatcher and locks suitdev in PROD even with dev branches (30-C2, 30-M17, M-04)`() {
         net.minecraft.SharedConstants.tryDetectVersion()
         net.minecraft.server.Bootstrap.bootStrap()
+        // Vanilla HelpCommand.register is suppressed at runtime by HelpCommandMixin (covered by GameTest; JUnit has no Mixin runtime).
         val dispatcher = CommandDispatcher<CommandSourceStack>()
-        // Pre-register vanilla /help <command> to verify SuitCommandRegistry removes it before mounting /help [topic]
-        net.minecraft.server.commands.HelpCommand.register(dispatcher)
-        assertNotNull(dispatcher.root.getChild("help").getChild("command"))
 
         SuitCommandRegistry.beginRegistration()
         SuitConfigCommand.register(dispatcher)
@@ -171,7 +169,7 @@ class SuitCommandSystemV2Test {
         for (name in listOf("menu", "m", "settings", "opt", "help", "ops", "admin")) {
             assertNotNull(dispatcher.root.getChild(name), "Missing root /$name")
         }
-        // Vanilla /help <command> replaced by Suit /help [topic] (30-C2)
+        // Suit /help [topic] mounted cleanly without vanilla <command> argument (30-C2, M-04)
         assertNull(dispatcher.root.getChild("help").getChild("command"))
         assertNotNull(dispatcher.root.getChild("help").getChild("topic"))
         // Legacy /suitcore removed

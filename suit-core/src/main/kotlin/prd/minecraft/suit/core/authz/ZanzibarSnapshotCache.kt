@@ -209,6 +209,9 @@ class ZanzibarSnapshotCache {
     private val requestedVersion = AtomicLong(0L)
     private val loadedVersion = AtomicLong(0L)
 
+    @Volatile
+    private var lastSchemaKey: String? = null
+
     fun snapshot(): ZanzibarSnapshot = ref.get()
 
     fun isDirty(): Boolean = loadedVersion.get() < requestedVersion.get()
@@ -225,59 +228,97 @@ class ZanzibarSnapshotCache {
 
     fun clear() {
         ref.set(ZanzibarSnapshot.EMPTY)
+        lastSchemaKey = null
         requestedVersion.set(0L)
         loadedVersion.set(0L)
     }
 
     suspend fun refreshFromDatabase(handle: DatabaseHandle): ZanzibarSnapshot {
         val targetVersion = requestedVersion.incrementAndGet()
+        val schemaKey = handle.schema ?: DEFAULT_SCHEMA_KEY
         return refreshMutex.withLock {
             if (loadedVersion.get() >= targetVersion) {
                 return@withLock ref.get()
             }
-            // Capture version before DB read so concurrent markDirty() leaves loadedVersion < requestedVersion.
-            val versionAtStart = requestedVersion.get()
-            val snapshot = handle.readOnlyJdbc { conn ->
-                val maxSeq = conn.prepareStatement("SELECT COALESCE(MAX(zookie_seq), 0) FROM authz_changelog").use { st ->
-                    st.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+            var attempts = 0
+            while (loadedVersion.get() < maxOf(targetVersion, requestedVersion.get()) && attempts < MAX_REFRESH_DRAIN_ATTEMPTS) {
+                attempts++
+                // Capture version before DB read so concurrent markDirty() leaves loadedVersion < requestedVersion.
+                val versionAtStart = requestedVersion.get()
+                val loaded = handle.readOnlyRepeatableReadJdbc { conn ->
+                    loadSnapshotFromConnection(conn)
                 }
-                val tuples = ArrayList<AuthzTuple>(256)
-                conn.prepareStatement(
-                    """
-                    SELECT namespace, object_id, relation, subject_namespace, subject_id, subject_relation, expires_at, zookie_seq
-                    FROM authz_relation_tuples
-                    WHERE expires_at IS NULL OR expires_at > NOW()
-                    """.trimIndent()
-                ).use { st ->
-                    st.executeQuery().use { rs ->
-                        while (rs.next()) {
-                            tuples.add(
-                                AuthzTuple(
-                                    namespace = rs.getString("namespace"),
-                                    objectId = rs.getString("object_id"),
-                                    relation = rs.getString("relation"),
-                                    subjectNamespace = rs.getString("subject_namespace"),
-                                    subjectId = rs.getString("subject_id"),
-                                    subjectRelation = rs.getString("subject_relation"),
-                                    expiresAt = rs.getTimestamp("expires_at")?.toInstant(),
-                                    zookieSeq = rs.getLong("zookie_seq")
-                                )
-                            )
-                        }
-                    }
+                if (!publishLoaded(loaded, versionAtStart, schemaKey)) {
+                    break
                 }
-                ZanzibarSnapshot(Zookie(maxSeq), tuples)
             }
-            ref.set(snapshot)
-            loadedVersion.set(versionAtStart)
-            SuitMetricsRegistry.recordSnapshotRefresh("zanzibar")
-            logger.debug("Zanzibar snapshot refreshed (zookie={})", snapshot.zookie.seq)
-            snapshot
+            ref.get()
         }
+    }
+
+    internal fun publishLoaded(
+        loaded: ZanzibarSnapshot,
+        versionAtStart: Long,
+        schemaKey: String = DEFAULT_SCHEMA_KEY
+    ): Boolean {
+        val current = ref.get()
+        val schemaChanged = lastSchemaKey != null && lastSchemaKey != schemaKey
+        if (!schemaChanged && loaded.zookie.seq < current.zookie.seq) {
+            logger.warn(
+                "Ignoring Zanzibar snapshot zookie rollback (loaded={}, current={}, schema={})",
+                loaded.zookie.seq,
+                current.zookie.seq,
+                schemaKey
+            )
+            return false
+        }
+        ref.set(loaded)
+        lastSchemaKey = schemaKey
+        loadedVersion.updateAndGet { maxOf(it, versionAtStart) }
+        SuitMetricsRegistry.recordSnapshotRefresh("zanzibar")
+        logger.debug("Zanzibar snapshot refreshed (zookie={})", loaded.zookie.seq)
+        return true
+    }
+
+    private fun loadSnapshotFromConnection(conn: java.sql.Connection): ZanzibarSnapshot {
+        val maxSeq = conn.prepareStatement("SELECT COALESCE(MAX(zookie_seq), 0) FROM authz_changelog").use { st ->
+            st.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+        }
+        val tuples = ArrayList<AuthzTuple>(256)
+        conn.prepareStatement(
+            """
+            SELECT namespace, object_id, relation, subject_namespace, subject_id, subject_relation, expires_at, zookie_seq
+            FROM authz_relation_tuples
+            WHERE expires_at IS NULL OR expires_at > NOW()
+            """.trimIndent()
+        ).use { st ->
+            st.executeQuery().use { rs ->
+                while (rs.next()) {
+                    tuples.add(
+                        AuthzTuple(
+                            namespace = rs.getString("namespace"),
+                            objectId = rs.getString("object_id"),
+                            relation = rs.getString("relation"),
+                            subjectNamespace = rs.getString("subject_namespace"),
+                            subjectId = rs.getString("subject_id"),
+                            subjectRelation = rs.getString("subject_relation"),
+                            expiresAt = rs.getTimestamp("expires_at")?.toInstant(),
+                            zookieSeq = rs.getLong("zookie_seq")
+                        )
+                    )
+                }
+            }
+        }
+        return ZanzibarSnapshot(Zookie(maxSeq), tuples)
     }
 
     suspend fun reconcileIfDirty(handle: DatabaseHandle): ZanzibarSnapshot? {
         if (!isDirty()) return null
         return refreshFromDatabase(handle)
+    }
+
+    companion object {
+        private const val MAX_REFRESH_DRAIN_ATTEMPTS: Int = 4
+        internal const val DEFAULT_SCHEMA_KEY: String = "<default>"
     }
 }

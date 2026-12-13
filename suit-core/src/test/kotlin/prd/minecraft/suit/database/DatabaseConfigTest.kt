@@ -98,4 +98,32 @@ class DatabaseConfigTest {
         assertTrue(redacted.contains("token=***REDACTED***"))
         assertTrue(redacted.contains("applicationName=suit"))
     }
+
+    @Test
+    fun `A-04 and A-08 DatabaseConfig parses and clamps readPoolSize and slowQueryThresholdMs`() {
+        val defaults = DatabaseConfig.fromEnv(mapOf("SUIT_DB_PASSWORD" to "secret"))
+        assertEquals(10, defaults?.maxPoolSize)
+        assertEquals(6, defaults?.readPoolSize)
+        assertEquals(500L, defaults?.slowQueryThresholdMs)
+
+        val clamped = DatabaseConfig.fromEnv(
+            mapOf(
+                "SUIT_DB_PASSWORD" to "secret",
+                "SUIT_DB_READ_POOL_SIZE" to "999",
+                "SUIT_DB_SLOW_QUERY_MS" to "250"
+            )
+        )
+        assertEquals(DatabaseConfig.MAX_READ_POOL_SIZE, clamped?.readPoolSize)
+        assertEquals(250L, clamped?.slowQueryThresholdMs)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            DatabaseConfig.fromEnv(mapOf("SUIT_DB_PASSWORD" to "secret", "SUIT_DB_READ_POOL_SIZE" to "0"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            DatabaseConfig.fromEnv(mapOf("SUIT_DB_PASSWORD" to "secret", "SUIT_DB_SLOW_QUERY_MS" to "0"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            DatabaseConfig("jdbc:postgresql://localhost:5432/db", "u", "p", readPoolSize = 65)
+        }
+    }
 }

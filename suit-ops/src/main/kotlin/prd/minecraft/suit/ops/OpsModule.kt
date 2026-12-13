@@ -6,6 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback
 import net.fabricmc.fabric.api.event.player.UseBlockCallback
 import net.fabricmc.fabric.api.event.player.UseEntityCallback
@@ -37,6 +38,7 @@ import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
 import java.time.Duration
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 object OpsModule {
@@ -186,6 +188,9 @@ object OpsRuntime {
 }
 
 class OpsModuleBootstrap : SuitModuleBootstrap {
+    private val logger = LoggerFactory.getLogger(OpsModuleBootstrap::class.java)
+    private val circuitBreakerReconcileInFlight = AtomicBoolean(false)
+
     override val moduleId: String = OpsModule.MODULE_ID
     override val tier: ModuleTier = ModuleTier.SERVICE
     override val requiredModules: List<String> = OpsModule.requiredModules
@@ -239,6 +244,32 @@ class OpsModuleBootstrap : SuitModuleBootstrap {
         }
         UseEntityCallback.EVENT.register { player, _, _, _, _ ->
             if (OpsStaffTools.shouldBlockCombatOrInteraction(player.uuid)) InteractionResult.FAIL else InteractionResult.PASS
+        }
+        var tickCounter = 0
+        ServerTickEvents.END_SERVER_TICK.register {
+            tickCounter++
+            if (tickCounter >= 20) {
+                tickCounter = 0
+                reconcileCircuitBreakersIfDirty()
+            }
+        }
+    }
+
+    private fun reconcileCircuitBreakersIfDirty() {
+        if (SuitCoreRuntime.isShuttingDown) return
+        if (!OpsRuntime.circuitBreakers.isDirty()) return
+        val handle = DatabaseManager.handleOrNull() ?: return
+        if (!circuitBreakerReconcileInFlight.compareAndSet(false, true)) return
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                OpsRuntime.circuitBreakers.reconcileIfDirty(handle)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.warn("OpsCircuitBreakerRegistry periodic reconcile error", ex)
+            } finally {
+                circuitBreakerReconcileInFlight.set(false)
+            }
         }
     }
 

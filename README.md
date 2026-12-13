@@ -8,13 +8,13 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JA
 ## 주요 기능
 
 ### 1. 코어 플랫폼, Zanzibar ReBAC & 3계층 명령어 (`:suit-core`, `/menu` · `/ops` · `/suitdev`)
-- **3계층 독립 JAR 부트스트랩 (`ADR-017`, `INV-MOD-001 ~ 003`)**: Fabric `suit:module` Entrypoint + `ServiceLoader` Kahn 위상 정렬(`SuitModuleRegistry`), 선택적 모듈 연동용 `CapabilityRegistry` & `SuitEventBus`, `SuitContentRegistry`, `SuitEconomyApi`(`users FOR NO KEY UPDATE`), `SuitGuiApi`(`SingleBlockEditorLock`·`SuitInputGui` 표지판 입력), `CoreCombatTagMixin`(**1종**)을 제공하며 `PROD` 환경에서 핵심 **8모듈**(`core`·`social`·`zone`·`combat`·`research`·`ops`·`guild-ships`·`planets`)이 fail-closed로 기동합니다.
-- **Zanzibar ReBAC 권한 엔진 (`core V2`, `ADR-021`, `INV-AUTHZ-001 ~ 002`)**: 관계 튜플(`authz_relation_tuples`)과 `Zookie` 인과 일관성, `guild`/`zone` 무잠금 읽기 위임(`ExternalRelationResolver`), `fabric-permissions-api` 브릿지를 제공합니다.
-- **3계층 Command System v2 (`PR #30`, `ADR-023 ~ ADR-024`)**: 유저(`/menu`·`/settings`·`/help`·`/balance`·`/planet`·`/security`·`/cataclysm` 등), 단일 운영(`/ops`[`/admin`], 15초 2단계 `OpsConfirmRegistry` 확인 토큰), 개발(`/suitdev`, `PROD` 기본 비활성) 3계층으로 15모듈을 통합했습니다(레거시 `/suitcore`·`/bazaar admin`·`/suit admin` 제거).
+- **3계층 독립 JAR 부트스트랩 (`ADR-017`, `INV-MOD-001 ~ 003`)**: Fabric `suit:module` Entrypoint + `ServiceLoader` Kahn 위상 정렬(`SuitModuleRegistry`), 선택적 모듈 연동용 `CapabilityRegistry` & `SuitEventBus`, `SuitContentRegistry`, `SuitEconomyApi`(`users FOR NO KEY UPDATE`), `SuitGuiApi`(`SingleBlockEditorLock`·`SuitInputGui` 표지판 입력), `HelpCommandMixin`(**1종**) & `ServerLivingEntityEvents`(`CombatTagTracker`)를 제공하며 `PROD` 환경에서 핵심 **8모듈**(`core`·`social`·`zone`·`combat`·`research`·`ops`·`guild-ships`·`planets`)이 fail-closed로 기동합니다.
+- **Zanzibar ReBAC 권한 엔진 (`core V2`, `ADR-021`, `INV-AUTHZ-001 ~ 002`)**: 관계 튜플(`authz_relation_tuples`)과 `Zookie` 인과 일관성(`readOnlyRepeatableReadJdbc` + `zookie` 역행 가드), `guild`/`zone` 무잠금 읽기 위임(`ExternalRelationResolver`), `fabric-permissions-api` 브릿지를 제공합니다.
+- **3계층 Command System v2 (`PR #30`, `ADR-023 ~ ADR-026`)**: 유저(`/menu`·`/settings`·`/help`·`/balance`·`/planet`·`/security`·`/cataclysm` 등), 단일 운영(`/ops`[`/admin`], 15초 2단계 `OpsConfirmRegistry` 확인 토큰), 개발(`/suitdev`, `PROD` 기본 비활성) 3계층으로 15모듈을 통합했습니다(레거시 `/suitcore`·`/bazaar admin`·`/suit admin` 제거, `HelpCommandMixin`으로 Brigadier 리플렉션 `0`건 유지).
 - **모듈별 독립 Flyway & 동적 파라미터 (`core V1`)**: 15개 DB 도메인이 전용 `flyway_history_<domain>`과 `db/migration/<domain>/`(+`db/rollback/<domain>/`)을 독립 운영하며(`LegacyFlywayMigrationBridge`로 구 `V8.4` 무손실 전환), `system_parameters`를 `/ops config`로 무중단 변경합니다.
 
 ### 2. 경제·바자 & 2계층 저장소 (`:suit-economy` `/bazaar`, `:suit-storage` `/cargo`)
-- **바자 거래소 (`economy V1~V2`, `INV-CONS-001 ~ 006`, `INV-CNC-001 ~ 005`)**: `SELECT ... FOR UPDATE` 행 잠금, `bazaar_escrow_ledger`, 멱등키(`bazaar_idempotency_keys`), 36칸 사전 수용량 검사 즉시 거래, 3단계 정산함(`AVAILABLE -> DELIVERING -> DELIVERED`), 체결 시점 동적 거래세(`BigDecimal`/`CEILING`)·지연 보관료, `ColdStartMarketMaker`(`INV-MM-001`), 하이픽셀형 `BazaarMarketGui` v2(`ADR-022`), `/ops bazaar` · `/ops stale` 수동 복구를 제공합니다.
+- **바자 거래소 (`economy V1~V2`, `INV-CONS-001 ~ 006`, `INV-CNC-001 ~ 005`)**: `SELECT ... FOR UPDATE` 행 잠금, `bazaar_escrow_ledger`, 멱등키(`bazaar_idempotency_keys`), 36칸 사전 수용량 검사 즉시 거래, 3단계 정산함(`AVAILABLE -> DELIVERING -> DELIVERED`), 체결 시점 동적 거래세(`BigDecimal`/`CEILING`)·지연 보관료, `BazaarReadGuard`(유계 네거티브 캐시), `ColdStartMarketMaker`(`INV-MM-001`), 하이픽셀형 `BazaarMarketGui` v2(`ADR-022`), `/ops bazaar` · `/ops stale` 수동 복구를 제공합니다.
 - **DB `Cargo` & 설치형 NBT `Storage` (`storage V1~V3`, `INV-STR-001 ~ 003`)**: 모선 개인 약탈 불가·공권력 제재 감사·길드 `BREACHED` 락·행위자별 멱등키를 지원하는 DB Cargo와, **PR #29**에서 추가된 설치형 27칸 셜커식 `suit:nbt_storage`(`NbtStorageBlock`, 호퍼 차단·깊이 1 & 64 KiB 가드·`ShulkerBoxNestingGuardMixin` **1종**·`SingleBlockEditorLock`)를 제공합니다.
 
 ### 3. SF 탄도 전투 v2 & 외골격 슈트·영구 무기고 (`:suit-combat`, `:suit-exosuit` `/suit`)
@@ -29,7 +29,7 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JA
 - **함선·모선·길드 결투 (`:suit-vessel-core` `vessel V1`, `:suit-mothership` `mothership V1~V4`, `:suit-guild-ships` `guild_ships V1~V2`)**: 워프 연료·잔류 파동(`/ship`, `INV-VSL-001`), 1인 1표 모선 의회(입법·`AUTO_ENACT`·`AWAITING_OPS_REVIEW` 검토 큐)·공공 국고·조선소(`/hub`, `INV-MSH-001 ~ 002`), 상호 동의 길드 함선 결투 & `ZoneDuelVerifier`(`/ship duel`)를 제공합니다.
 - **행성 궤도 보안·속죄·대격변 (`:suit-planets` `planets V1`, `ADR-024`, `INV-SEC-001 ~ 004`)**: 무잠금 O(1) 행성 보안 등급(`PlanetSecuritySnapshotCache`), 개인 보안 등급(`-20.0 ~ +5.0`)·4대 속죄 트랙·조직적 길드 연좌, 비스케줄 운영자 선언형 대격변, 20 TPS 상한 2단계 응징(`/planet`·`/security`·`/cataclysm`, 기본 `planets.orbital_security_enabled=false` CBT 격리)을 제공합니다.
 - **글로벌 연구 & 계약·캠페인 퀘스트 (`:suit-research` `research V1`, `:suit-news-quest` `news_quest V1~V3`)**: 이중 Pacing Cap·영구 코스메틱·`ResearchGate`(`/hub research`, `INV-RES-001`), 100% 선에스크로 계약·온보딩 NPC 3종·3대 캠페인(`GLOBAL_COOP`/`COMPETITIVE_RANKED`/`PHASED_CAMPAIGN`, `/quest`, `INV-QST-001`)을 제공합니다.
-- **라이브 운영 제어면 & Discord 브릿지 (`:suit-ops` `ops V1`, `:suit-discord` `discord V1`, `ADR-021`)**: `SYSTEM`/`CIVIC` 2트랙 제재, 6대 서킷 브레이커, 4도메인 `DELIVERING` 수동 복구(`/ops stale`), 3계층 이벤트 스케줄러, 의회 검토·대격변 운영 제어(`/ops council|security|cataclysm`), 루프백 Prometheus 메트릭(`INV-OPS-001`, `INV-EVT-001`), 그리고 무의존 Java 25 `HttpClient` + PG Outbox(`SKIP LOCKED`) + 5분 1:1 OTP(`/discord`) + `MC UUID + Zookie` 이중 검증(`INV-DSC-001`)을 제공합니다.
+- **라이브 운영 제어면 & Discord 브릿지 (`:suit-ops` `ops V1`, `:suit-discord` `discord V1`, `ADR-021`, `ADR-026`)**: `SYSTEM`/`CIVIC` 2트랙 제재, 6대 서킷 브레이커(`20t` reconcile), 4도메인 `DELIVERING` 수동 복구(`/ops stale`), 3계층 이벤트 스케줄러, 의회 검토·대격변 운영 제어(`/ops council|security|cataclysm`), 루프백 Prometheus 메트릭(DB 슬로우/데드락/타임아웃 포함, `INV-OPS-001`, `INV-EVT-001`), 그리고 무의존 Java 25 `HttpClient` + PG Outbox(`SKIP LOCKED`, 60분 Stale 중복 알림 억제) + 5분 1:1 OTP(`/discord`) + `MC UUID + Zookie` 이중 검증(`INV-DSC-001`)을 제공합니다.
 
 ---
 
@@ -39,13 +39,13 @@ PostgreSQL을 단일 진실 원천(SSOT)으로 삼아 **3계층 독립 Fabric JA
 |---|---|
 | **Platform** | Minecraft `26.3` (Unobfuscated, `serverOnlyMinecraftJar`), Fabric Loader `0.20.1`, Fabric API `0.167.0+26.3`, Fabric Loom `1.19.4` |
 | **Language / Runtime** | Kotlin `2.4.21` (`fabric-language-kotlin` `1.14.2+kotlin.2.4.21`), Java `25`, Gradle `9.8.2` |
-| **Database** | PostgreSQL `16`, 순수 JDBC `SuitTransaction`(`ADR-025`, `READ COMMITTED`, pre-commit `40001` 한정 재시도), Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` **15도메인 · 34 마이그레이션 + 34 롤백 SQL** + 레거시 `V8.4` 브릿지), HikariCP `6.2.1` (`:suit-core` JiJ **10개** 공유 런타임 JAR 번들 — `fabric-permissions-api` `0.7.2` 포함 & `verifyCoreJarInJar` 검증) |
+| **Database** | PostgreSQL `16`, 순수 JDBC `SuitTransaction`(`ADR-025`, `READ COMMITTED`, pre-commit `40001` 한정 재시도) + 동일 Primary HikariCP R/W 벌크헤드(`ADR-026`, `readOnlyRepeatableReadJdbc`, `SUIT_DB_READ_POOL_SIZE` · `SUIT_DB_SLOW_QUERY_MS`), Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` **15도메인 · 34 마이그레이션 + 34 롤백 SQL** + 레거시 `V8.4` 브릿지), HikariCP `6.2.1` (`:suit-core` JiJ **10개** 공유 런타임 JAR 번들 — `fabric-permissions-api` `0.7.2` 포함 & `verifyCoreJarInJar` 검증) |
 | **Server UI & Items** | `polymer-core` `0.18.7+26.3`, `sgui` `2.2.1+26.3` |
-| **Testing & Packaging** | JUnit `6.1.3` (**16개 모듈 82개 스위트 `374/374` 통과 · `0 skipped`**, 정적 `@Test` `374`건 / 82개 파일 · **65/65 `INV-*` VERIFIED**) · Headless Server GameTest (**`16/16` 통과**, 정적 `@GameTest` `15`건 + 바닐라 기본 `1`건, **29종 Mixin** 전수 감사) · `assembleModules` & `verifyModuleJars` (**15개 독립 JAR**, `1,442` 클래스, `40` 고유 패키지, `0` split packages) · Suit Studio Python **`13/13` 통과** |
+| **Testing & Packaging** | JUnit `6.1.3` (**16개 모듈 84개 스위트 `393/393` 통과 · `0 skipped`**, 정적 `@Test` `393`건 / 84개 파일 · **65/65 `INV-*` VERIFIED**; `fastUnitTest` **42스위트 `192/192`** & opt-in `scaleBenchmark` 격리) · Headless Server GameTest (**`20/20` 통과**, `7.394s`, 정적 `@GameTest` `19`건 + 바닐라 기본 `1`건, **29종 Mixin** `14 Java + 15 legacy Kotlin` · `0 @Redirect` · `0` 리플렉션, [MIXIN_MANIFEST.md](MIXIN_MANIFEST.md)) · `assembleModules` & `verifyModuleJars` (**15개 독립 JAR**, `1,456` 클래스, `40` 고유 패키지, `0` split packages) |
 
 ---
 
-## 프로젝트 구조 (3계층 독립 Fabric JAR 15모듈 + 통합 테스트 — `ADR-017 ~ ADR-025`)
+## 프로젝트 구조 (3계층 독립 Fabric JAR 15모듈 + 통합 테스트 — `ADR-017 ~ ADR-026`)
 
 ```text
                        ┌─► :suit-economy
@@ -79,8 +79,9 @@ suit/
 ├── suit-planets/           # [Feature, fail-closed] 행성 궤도 보안·개인 보안 등급/4대 속죄·대격변(planets V1), /planet·/security·/cataclysm
 ├── suit-integration-tests/ # [Test-Only] 크로스모듈 통합·동시성·벤치마크·Headless GameTest 29-Mixin 감사 (JAR 미배포)
 ├── ops/                    # 프로덕션 Docker Compose · 이중 저장소 WAL/PITR 백업 스크립트 · DR 런북
-├── scripts/                # code_map.py (심볼/아웃라인/불변조건 탐색), setup-cloud-env.sh, dev-headless-server.sh
+├── scripts/                # code_map.py, mixin_manifest.py, setup-cloud-env.sh, dev-headless-server.sh
 ├── tools/suit-studio/      # GUI 프리뷰어 · 리소스팩 에디터 · Headless 터미널
+├── MIXIN_MANIFEST.md       # 29종 Mixin 자동 생성 매니페스트 & javap SHA-256 베이스라인 요약
 ├── STRUCTURE.md            # 15모듈 독립 JAR DAG·핵심 파일·명령어 1장 구조 지도
 └── AGENTS.md               # AI 에이전트 규칙 단일 진실 원천 (SSOT)
 ```
@@ -111,8 +112,15 @@ export SUIT_TEST_DB_PASSWORD=<password>
 ### 실행 명령어
 
 ```bash
-# 전체 단위·통합 테스트, 15개 독립 JAR 조립(build/distributions/modules/) 및 무결성 검증
-./gradlew test build assembleModules verifyModuleJars --no-daemon
+# 빠른 순수 단위 테스트 루프 (DB 미사용, build/test-results/fastUnitTest/ 격리)
+./gradlew fastUnitTest --no-daemon
+
+# 전체 단위·통합 테스트, 15개 독립 JAR 조립/검증, Mixin 규약 & Headless GameTest
+./gradlew test build assembleModules verifyModuleJars verifyMixinConventions runGameTest --no-daemon
+
+# Mixin javap SHA-256 매니페스트 검증 & opt-in 대규모 벤치마크 (SUIT_TEST_DB_* 전용)
+python3 scripts/mixin_manifest.py --check
+./gradlew :suit-integration-tests:scaleBenchmark --no-daemon --info
 
 # 코드 탐색 도우미 (15+1모듈 요약)
 python3 scripts/code_map.py summary
@@ -123,7 +131,7 @@ git diff --check
 
 ---
 
-## 로드맵 현황 (`ADR-011 ~ ADR-025` 반영 · Minecraft `26.3` 전역 전 버전 동결)
+## 로드맵 현황 (`ADR-011 ~ ADR-026` 반영 · Minecraft `26.3` 전역 전 버전 동결)
 
 - [x] **Phase 0 ~ Phase 3M & M1 ~ M3**: MC `26.3`/Kotlin/PostgreSQL 기반, 바자·슈트·소셜/IFF·3D 보호구역/플라즈마 방어막, `2026-12-03` 전수 감사(57/57), 3계층 독립 JAR 전환(`ADR-017`), 대형 서비스 분리(`M1`), Headless GameTest & SRE 훅(`M2`), `:suit-storage`·`:suit-research`·`:suit-combat` CBT 백엔드(`M3`)
 - [x] **M4 완료 — 확장 토대 & 온보딩**: `Phase 3A-2`(나노입자·4대 전개·도킹·유틸 4종), `:suit-vessel-core` · `:suit-mothership` · `:suit-guild-ships`(`ZoneDuelVerifier`), `:suit-news-quest` 선에스크로 계약·온보딩 NPC 3종
@@ -131,7 +139,7 @@ git diff --check
 - [x] **M5-3 완료 (`ADR-021`, PR #25) — Zanzibar · 운영 제어면 · Discord**: `:suit-core` Zanzibar ReBAC(`core V2`), `:suit-ops`(`ops V1`), `:suit-mothership V3` 공공 국고, `:suit-news-quest V3` 3대 캠페인, `:suit-discord`(`discord V1`)
 - [x] **GUI v2 & 무기고 로드아웃 재설계 (`ADR-022`, PR #26)**: `SuitInputGui`, 하이픽셀형 `BazaarMarketGui` v2, `exosuit V5`(통합 핫바 `1~8`·`SLB1:` 18칸·3화면 무기고)
 - [x] **`ADR-023` 스펙 & PR #28 ~ #30 완료 (`develop` @ `3400638`)**: 4대 스펙 확정(PR #27) → `combat-v2`(PR #28 `5632888`) → `persistent-armory-and-nbt-storage`(PR #29 `10049c3`) → `command-system-v2`(PR #30 `3400638`)
-- [x] **`ADR-024` 모선 의회·`:suit-planets` 기본 틀 & `ADR-025` 순수 JDBC `SuitTransaction` 전환 (PR #36 `fd8c36a` + 리뷰 하드닝)**: 15번째 독립 JAR `:suit-planets`(`planets V1`, `planets.orbital_security_enabled=false` 기본 격리), `social V4`·`mothership V4`, Exposed ORM 제거(JiJ `13 → 10`, pre-commit `40001` 한정 재시도 · 중첩 가드) — **15 JAR · 15 Flyway(34+34 SQL) · 10 JiJ · 29 Mixin · 8 fail-closed · 65/65 `INV-*` VERIFIED**
+- [x] **`ADR-024` · `ADR-025` · PR #38~#41 & `ADR-026` Mixin·R/W 벌크헤드·캐시·운영 가드 하드닝**: `:suit-planets`(`planets V1`), 순수 JDBC `SuitTransaction`(JiJ `10`), 모듈 경계·퍼사드/단방향 정리(PR #38~#41) + Mixin Thin-Shell/MixinExtras(`@Redirect` `4→0`)·`HelpCommandMixin`(리플렉션 `0`)·`CoreCombatTagMixin`→Fabric 이벤트·Option-B `14 Java + 15 legacy Kotlin` allowlist·`javap` 베이스라인·동일 Primary R/W 벌크헤드·캐시 정합성 6건·6대 게이트·`fastUnitTest`/`scaleBenchmark` — **15 JAR · 15 Flyway(34+34 SQL) · 10 JiJ · 29 Mixin · 8 fail-closed · 65/65 `INV-*` VERIFIED · JUnit `393/393` · GameTest `20/20`**
 - [ ] **M5-4 & 후속 → 전역 후 3단계 점진적 런칭 (`ADR-020`, `ADR-023`, `ADR-024`)**: `SuitTelemetryApi` 중재기·`SuitPostEffectAdapter`, 최신 안정 MC(`27.x`) 1회 일괄 포팅 및 29-Mixin+ Headless GameTest 검증 → **1단계 CBT**(3D 리소스팩·전투 손맛·안티치트) → **2단계 시즌 1**(`:suit-industry`·신규 유저 오리진·길드 전쟁·SRE) → **3단계 Phase 4 확장팩**(`:suit-robotics`·`:suit-planets` 실가동·`:suit-construction`·Hermes LLM·멀티서버 스케일아웃)
 
 ---
@@ -140,6 +148,7 @@ git diff --check
 
 프로젝트의 구조, 아키텍처, 불변조건(`INV-*`), 로드맵, Git Flow 브랜치 전략은 아래 문서를 기준으로 관리됩니다. (규칙 원본은 `AGENTS.md` SSOT 단일 관리이며, `.agent/`는 설계·불변조건·로드맵 문서를, `.agents/`는 클라우드 환경 부트스트랩 및 에이전트 스킬만 보관합니다.)
 - [STRUCTURE.md](STRUCTURE.md): 15모듈 독립 JAR DAG·핵심 파일·탐색/빌드 명령어 1장 요약
+- [MIXIN_MANIFEST.md](MIXIN_MANIFEST.md): 29종 Mixin 자동 생성 인벤토리·`javap` SHA-256 베이스라인 요약
 - [AGENTS.md](AGENTS.md): 프로젝트 규칙 단일 진실 원천 (SSOT)
 - [.agent/memory/context.md](.agent/memory/context.md): 현재 구현·검증 활성 상태
 - [.agent/plans/roadmap.md](.agent/plans/roadmap.md): 단계별 로드맵 및 남은 태스크

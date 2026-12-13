@@ -78,6 +78,26 @@ class PrometheusMetricsExporter(
             sb.appendLine("suit_db_pool_max_size ${pool.maxPoolSize}")
         }
 
+        snap.dbReadPool?.let { readPool ->
+            sb.appendLine("# HELP suit_db_read_pool_active Active HikariCP read-bulkhead connections")
+            sb.appendLine("# TYPE suit_db_read_pool_active gauge")
+            sb.appendLine("suit_db_read_pool_active ${readPool.activeConnections}")
+            sb.appendLine("suit_db_read_pool_idle ${readPool.idleConnections}")
+            sb.appendLine("suit_db_read_pool_total ${readPool.totalConnections}")
+            sb.appendLine("suit_db_read_pool_pending ${readPool.threadsAwaitingConnection}")
+            sb.appendLine("suit_db_read_pool_max ${readPool.maxPoolSize}")
+        }
+
+        sb.appendLine("# HELP ${SuitMetricsRegistry.METRIC_DB_SLOW_QUERIES_TOTAL} Total PostgreSQL operations exceeding slow-query threshold")
+        sb.appendLine("# TYPE ${SuitMetricsRegistry.METRIC_DB_SLOW_QUERIES_TOTAL} counter")
+        sb.appendLine("${SuitMetricsRegistry.METRIC_DB_SLOW_QUERIES_TOTAL} ${snap.dbSlowQueriesTotal}")
+        sb.appendLine("# HELP ${SuitMetricsRegistry.METRIC_DB_DEADLOCKS_TOTAL} Total PostgreSQL deadlocks (SQLSTATE 40P01)")
+        sb.appendLine("# TYPE ${SuitMetricsRegistry.METRIC_DB_DEADLOCKS_TOTAL} counter")
+        sb.appendLine("${SuitMetricsRegistry.METRIC_DB_DEADLOCKS_TOTAL} ${snap.dbDeadlocksTotal}")
+        sb.appendLine("# HELP ${SuitMetricsRegistry.METRIC_DB_TIMEOUTS_TOTAL} Total PostgreSQL query cancellations/timeouts (SQLSTATE 57014)")
+        sb.appendLine("# TYPE ${SuitMetricsRegistry.METRIC_DB_TIMEOUTS_TOTAL} counter")
+        sb.appendLine("${SuitMetricsRegistry.METRIC_DB_TIMEOUTS_TOTAL} ${snap.dbTimeoutsTotal}")
+
         sb.appendLine("# HELP suit_snapshot_refreshes_total Total lock-free snapshot refreshes by domain")
         sb.appendLine("# TYPE suit_snapshot_refreshes_total counter")
         for ((domain, count) in snap.snapshotRefreshesByDomain.toSortedMap()) {

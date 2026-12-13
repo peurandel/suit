@@ -1,5 +1,8 @@
 package prd.minecraft.suit.bazaar
 
+import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +14,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
@@ -413,6 +417,44 @@ class BazaarPostgresConcurrencyIntegrationTest {
         assertEquals(700L, settlements.single().coinAmount)
         // Maker's existing balance (500) was never eroded by storage fees (INV-CONS-004, INV-IDN-002)
         assertEquals(500L, feeService.getBalance(maker))
+    }
+
+    @Test
+    fun `A-10 BAZAAR_TRADING gate blocks item settlement reservation and fails open when unregistered`() {
+        runBlocking {
+            val db = requireNotNull(handle)
+            val svc = BazaarService(db)
+            val itemId = newItem("gate_settlement")
+            val owner = newUser("gate_owner")
+            val settlementId = svc.createFallbackItemSettlement(
+                ownerUuid = owner,
+                itemId = itemId,
+                quantity = 8,
+                reason = SettlementReason.INSTANT_BUY_REMAINDER
+            )
+
+            val trippedGate = object : OpsCircuitBreakerGate {
+                override fun isTripped(gateKey: String): Boolean = gateKey == OpsCircuitBreakerGate.GATE_BAZAAR_TRADING
+                override fun reasonOf(gateKey: String): String? = if (isTripped(gateKey)) "stale audit" else null
+            }
+            SuitCoreRuntime.capabilities.registerCapability<OpsCircuitBreakerGate>(trippedGate)
+            try {
+                assertThrows(IllegalStateException::class.java) {
+                    runBlocking { svc.reserveItemSettlement(owner, settlementId) }
+                }
+                assertThrows(IllegalStateException::class.java) {
+                    runBlocking { svc.reserveItemSettlementsBatch(owner, listOf(settlementId)) }
+                }
+                val stillAvailable = svc.listSettlementsForOwner(owner).single { it.id == settlementId }
+                assertEquals(SettlementStatus.AVAILABLE, stillAvailable.status)
+            } finally {
+                SuitCoreRuntime.capabilities.unregister(OpsCircuitBreakerGate::class.java, trippedGate)
+            }
+
+            // Fail-open when OpsCircuitBreakerGate capability is absent
+            val reserved = requireNotNull(svc.reserveItemSettlement(owner, settlementId))
+            assertEquals(settlementId, reserved.settlementId)
+        }
     }
 }
 

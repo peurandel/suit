@@ -6,7 +6,6 @@ import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.core.persistence.SuitMetricsRegistry
 import prd.minecraft.suit.database.DatabaseHandle
-import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.time.Instant
 import java.util.Collections
@@ -94,7 +93,7 @@ class PlanetSecuritySnapshotCache {
                 return@withLock current.get()
             }
             val versionAtStart = requestedVersion.get()
-            val loaded = db.dbQuery { loadSnapshotFromConnection(jdbcConnection()) }
+            val loaded = db.readOnlyRepeatableReadJdbc { loadSnapshotFromConnection(it) }
             val published = publishLoaded(loaded, versionAtStart)
             SuitMetricsRegistry.recordSnapshotRefresh("planets")
             published

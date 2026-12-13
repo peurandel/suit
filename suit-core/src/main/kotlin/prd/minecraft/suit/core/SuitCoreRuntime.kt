@@ -16,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import net.fabricmc.api.ModInitializer
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.minecraft.commands.CommandSourceStack
@@ -67,6 +68,14 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
         SuitAuthzEngine.registerCoreNamespaces()
         FabricPermissionsBridge.register()
         CorePlayerJoinListener.register()
+        if (combatTagEventsRegistered.compareAndSet(false, true)) {
+            ServerLivingEntityEvents.AFTER_DAMAGE.register { entity, source, _, damageTaken, blocked ->
+                CombatTagTracker.onLivingDamaged(entity, source, damageTaken, blocked)
+            }
+            ServerLivingEntityEvents.AFTER_DEATH.register { entity, source ->
+                CombatTagTracker.onLivingKilled(entity, source)
+            }
+        }
 
         var authzTick = 0
         ServerTickEvents.END_SERVER_TICK.register {
@@ -86,6 +95,10 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
         SuitCoreRuntime.ioScope.launch {
             try {
                 SuitAuthzEngine.snapshotCache.reconcileIfDirty(handle)
+            } catch (ex: kotlinx.coroutines.CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.warn("Zanzibar snapshot dirty reconciliation failed; will retry", ex)
             } finally {
                 authzReconcileInFlight.set(false)
             }
@@ -122,6 +135,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
 
     companion object {
         const val MODULE_ID: String = "suit-core"
+        private val combatTagEventsRegistered = AtomicBoolean(false)
 
         val MIGRATION_SPEC = ModuleMigrationSpec(
             moduleId = MODULE_ID,

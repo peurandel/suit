@@ -25,11 +25,19 @@ data class DatabaseConfig(
     val username: String,
     val password: String,
     val schema: String? = null,
-    val maxPoolSize: Int = 10,
-    val mode: SuitEnvironmentMode = SuitEnvironmentMode.DEV
+    val maxPoolSize: Int = DEFAULT_MAX_POOL_SIZE,
+    val mode: SuitEnvironmentMode = SuitEnvironmentMode.DEV,
+    val readPoolSize: Int = DEFAULT_READ_POOL_SIZE,
+    val slowQueryThresholdMs: Long = DEFAULT_SLOW_QUERY_THRESHOLD_MS
 ) {
     init {
         require(maxPoolSize > 0) { "maxPoolSize must be positive, got $maxPoolSize" }
+        require(readPoolSize in 1..MAX_READ_POOL_SIZE) {
+            "readPoolSize must be in 1..$MAX_READ_POOL_SIZE, got $readPoolSize"
+        }
+        require(slowQueryThresholdMs >= 1L) {
+            "slowQueryThresholdMs must be >= 1, got $slowQueryThresholdMs"
+        }
         if (schema != null) {
             require(VALID_SCHEMA_REGEX.matches(schema)) {
                 "Invalid PostgreSQL schema identifier '$schema'; expected a single identifier matching [A-Za-z_][A-Za-z0-9_]*"
@@ -41,11 +49,15 @@ data class DatabaseConfig(
         get() = redactJdbcUrl(jdbcUrl)
 
     override fun toString(): String =
-        "DatabaseConfig(jdbcUrl='$redactedJdbcUrl', username='$username', password='***REDACTED***', schema=$schema, maxPoolSize=$maxPoolSize, mode=$mode)"
+        "DatabaseConfig(jdbcUrl='$redactedJdbcUrl', username='$username', password='***REDACTED***', schema=$schema, maxPoolSize=$maxPoolSize, readPoolSize=$readPoolSize, slowQueryThresholdMs=$slowQueryThresholdMs, mode=$mode)"
 
     companion object {
         const val DEFAULT_DEV_URL: String = "jdbc:postgresql://localhost:5432/suit_dev"
         const val DEFAULT_DEV_USER: String = "suit_dev"
+        const val DEFAULT_MAX_POOL_SIZE: Int = 10
+        const val DEFAULT_READ_POOL_SIZE: Int = 6
+        const val MAX_READ_POOL_SIZE: Int = 64
+        const val DEFAULT_SLOW_QUERY_THRESHOLD_MS: Long = 500L
 
         private val VALID_SCHEMA_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
         private val URI_CREDENTIALS_REGEX = Regex("(jdbc:postgresql://)([^/@:]+):([^/@]+)@")
@@ -79,7 +91,15 @@ data class DatabaseConfig(
             val maxPoolSize = env["SUIT_DB_MAX_POOL_SIZE"]?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
                 raw.toIntOrNull()?.takeIf { it > 0 }
                     ?: throw IllegalArgumentException("Invalid SUIT_DB_MAX_POOL_SIZE '$raw'; expected a positive integer")
-            } ?: 10
+            } ?: DEFAULT_MAX_POOL_SIZE
+            val readPoolSize = env["SUIT_DB_READ_POOL_SIZE"]?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                raw.toIntOrNull()?.takeIf { it > 0 }?.coerceAtMost(MAX_READ_POOL_SIZE)
+                    ?: throw IllegalArgumentException("Invalid SUIT_DB_READ_POOL_SIZE '$raw'; expected a positive integer")
+            } ?: DEFAULT_READ_POOL_SIZE
+            val slowQueryThresholdMs = env["SUIT_DB_SLOW_QUERY_MS"]?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                raw.toLongOrNull()?.takeIf { it >= 1L }
+                    ?: throw IllegalArgumentException("Invalid SUIT_DB_SLOW_QUERY_MS '$raw'; expected an integer >= 1")
+            } ?: DEFAULT_SLOW_QUERY_THRESHOLD_MS
 
             if (mode == SuitEnvironmentMode.PROD) {
                 val missing = buildList {
@@ -98,7 +118,9 @@ data class DatabaseConfig(
                     password = password!!,
                     schema = schema,
                     maxPoolSize = maxPoolSize,
-                    mode = SuitEnvironmentMode.PROD
+                    mode = SuitEnvironmentMode.PROD,
+                    readPoolSize = readPoolSize,
+                    slowQueryThresholdMs = slowQueryThresholdMs
                 )
             }
 
@@ -111,7 +133,9 @@ data class DatabaseConfig(
                 password = password,
                 schema = schema,
                 maxPoolSize = maxPoolSize,
-                mode = SuitEnvironmentMode.DEV
+                mode = SuitEnvironmentMode.DEV,
+                readPoolSize = readPoolSize,
+                slowQueryThresholdMs = slowQueryThresholdMs
             )
         }
 

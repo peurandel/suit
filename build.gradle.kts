@@ -102,6 +102,34 @@ subprojects {
                 systemProperty("suit.bench.strict", it)
             }
         }
+
+        // M-10: Opt-in fast local pure-unit loop (~10-15s). Isolated in build/test-results/fastUnitTest/
+        // so default `./gradlew test` and CI's RS-001 XML gate (`*/build/test-results/test/TEST-*.xml`) stay untouched.
+        val testSourceSet = extensions.getByType<org.gradle.api.tasks.SourceSetContainer>().named("test")
+        tasks.register<Test>("fastUnitTest") {
+            group = "verification"
+            description = "Runs pure unit tests only (excludes *Postgres*, DB-backed integration tests, ModularJarArchitectureIntegrationTest, and SuitCommandSystemV2Test)."
+            testClassesDirs = testSourceSet.get().output.classesDirs
+            classpath = testSourceSet.get().runtimeClasspath
+            useJUnitPlatform()
+            failOnNoDiscoveredTests.set(false)
+            filter {
+                isFailOnNoMatchingTests = false
+            }
+            exclude(
+                "**/*Postgres*.class",
+                "**/ModularJarArchitectureIntegrationTest*.class",
+                "**/SuitCommandSystemV2Test*.class",
+                // Non-*Postgres* classes that invoke DatabaseHandle.connect in src/test:
+                "**/BazaarQueryIntegrationTest*.class",
+                "**/CombatPipelineIntegrationTest*.class",
+                "**/DiscordIntegrationTest*.class",
+                "**/Audit2026HardeningAndOptTest*.class",
+                "**/AuditBatch5SocialOptTest*.class",
+                "**/AuditHardeningExosuitTest*.class",
+                "**/SuitMetricsAndAlertSpiTest*.class"
+            )
+        }
     }
 }
 
@@ -286,6 +314,275 @@ val verifyModuleJars = tasks.register("verifyModuleJars") {
     }
 }
 
+val verifyMixinConventions = tasks.register("verifyMixinConventions") {
+    group = "verification"
+    description = "Enforces M-05 Option B shrink-only Kotlin Mixin allowlist (15 legacy files), forbids @Redirect/@Overwrite/companion object in Mixins, and forbids setAccessible/isAccessible=true in production code."
+
+    val repoRoot = layout.projectDirectory.asFile
+    val expectedModules = productionModuleNames
+
+    doLast {
+        // M-05 Option B shrink-only allowlist of untouched legacy Kotlin Mixins (15 total).
+        // Remove an entry in the same change whenever converting or deleting that Mixin; never add new entries.
+        val legacyKotlinMixinAllowlist = linkedSetOf(
+            "suit-exosuit:ExosuitDamageMitigationMixin",
+            "suit-exosuit:ServerPlayerDeathMixin",
+            "suit-zone:ZoneChorusMixin",
+            "suit-zone:ZoneCrafterMixin",
+            "suit-zone:ZoneDispenserMixin",
+            "suit-zone:ZoneDropperMixin",
+            "suit-zone:ZoneFireMixin",
+            "suit-zone:ZoneFluidMixin",
+            "suit-zone:ZoneHorseInventoryMixin",
+            "suit-zone:ZoneItemPickupMixin",
+            "suit-zone:ZonePistonMixin",
+            "suit-zone:ZoneRandomTeleportMixin",
+            "suit-zone:ZoneSpongeMixin",
+            "suit-zone:ZoneTeleportMixin",
+            "suit-zone:ZoneWithdrawOnlyContainerMixin"
+        )
+
+        fun stripCommentsAndStrings(src: String, isKotlin: Boolean): String {
+            val out = StringBuilder(src.length)
+            val n = src.length
+            var i = 0
+            while (i < n) {
+                val c = src[i]
+                val next = if (i + 1 < n) src[i + 1] else '\u0000'
+                when {
+                    c == '/' && next == '/' -> {
+                        out.append("  ")
+                        i += 2
+                        while (i < n && src[i] != '\n') {
+                            out.append(' ')
+                            i++
+                        }
+                    }
+                    c == '/' && next == '*' -> {
+                        out.append("  ")
+                        i += 2
+                        var depth = 1
+                        while (i < n && depth > 0) {
+                            if (isKotlin && i + 1 < n && src[i] == '/' && src[i + 1] == '*') {
+                                out.append("  ")
+                                depth++
+                                i += 2
+                            } else if (i + 1 < n && src[i] == '*' && src[i + 1] == '/') {
+                                out.append("  ")
+                                depth--
+                                i += 2
+                            } else {
+                                out.append(if (src[i] == '\n') '\n' else ' ')
+                                i++
+                            }
+                        }
+                    }
+                    c == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"' -> {
+                        out.append("   ")
+                        i += 3
+                        while (i < n) {
+                            if (i + 2 < n && src[i] == '"' && src[i + 1] == '"' && src[i + 2] == '"') {
+                                out.append("   ")
+                                i += 3
+                                while (i < n && src[i] == '"') {
+                                    out.append(' ')
+                                    i++
+                                }
+                                break
+                            }
+                            out.append(if (src[i] == '\n') '\n' else ' ')
+                            i++
+                        }
+                    }
+                    c == '"' -> {
+                        out.append(' ')
+                        i++
+                        while (i < n) {
+                            val sc = src[i]
+                            if (sc == '\\' && i + 1 < n) {
+                                out.append(' ')
+                                out.append(if (src[i + 1] == '\n') '\n' else ' ')
+                                i += 2
+                            } else if (sc == '"') {
+                                out.append(' ')
+                                i++
+                                break
+                            } else {
+                                out.append(if (sc == '\n') '\n' else ' ')
+                                i++
+                            }
+                        }
+                    }
+                    c == '\'' -> {
+                        out.append(' ')
+                        i++
+                        while (i < n) {
+                            val sc = src[i]
+                            if (sc == '\\' && i + 1 < n) {
+                                out.append("  ")
+                                i += 2
+                            } else if (sc == '\'') {
+                                out.append(' ')
+                                i++
+                                break
+                            } else {
+                                out.append(if (sc == '\n') '\n' else ' ')
+                                i++
+                            }
+                        }
+                    }
+                    else -> {
+                        out.append(c)
+                        i++
+                    }
+                }
+            }
+            return out.toString()
+        }
+
+        fun lineNumberOf(text: String, offset: Int): Int {
+            var line = 1
+            for (idx in 0 until offset.coerceAtMost(text.length)) {
+                if (text[idx] == '\n') line++
+            }
+            return line
+        }
+
+        val forbiddenMixinAnnRe = Regex("""@(?:[A-Za-z0-9_.]+\.)?(Redirect|Overwrite)\b""")
+        val forbiddenCompanionRe = Regex("""\bcompanion\s+object\b""")
+        val forbiddenReflectionRe = Regex("""\.\s*setAccessible\s*\(\s*true\s*\)|\.\s*isAccessible\s*=\s*true\b""")
+
+        val slurper = JsonSlurper()
+        val violations = mutableListOf<String>()
+        val declaredMixins = linkedSetOf<String>()
+        val seenAllowlistedKotlin = linkedSetOf<String>()
+        var javaMixinCount = 0
+        var modulesWithMixins = 0
+
+        for (modName in expectedModules) {
+            val modDir = java.io.File(repoRoot, modName)
+            val resDir = java.io.File(modDir, "src/main/resources")
+            val mixinConfigs = resDir.listFiles { f ->
+                f.isFile && f.name.startsWith("suit-") && f.name.endsWith(".mixins.json")
+            }?.sortedBy { it.name }.orEmpty()
+
+            if (mixinConfigs.isNotEmpty()) modulesWithMixins++
+
+            for (cfgFile in mixinConfigs) {
+                @Suppress("UNCHECKED_CAST")
+                val cfg = slurper.parse(cfgFile) as Map<String, Any?>
+                val pkg = (cfg["package"] as? String)?.trim()
+                if (pkg.isNullOrEmpty()) {
+                    violations += "$modName/${cfgFile.name}: missing 'package' field"
+                    continue
+                }
+                val pkgPath = pkg.replace('.', '/')
+                val entries = buildList {
+                    @Suppress("UNCHECKED_CAST")
+                    addAll((cfg["mixins"] as? List<String>).orEmpty())
+                    @Suppress("UNCHECKED_CAST")
+                    addAll((cfg["server"] as? List<String>).orEmpty())
+                    @Suppress("UNCHECKED_CAST")
+                    addAll((cfg["client"] as? List<String>).orEmpty())
+                }
+
+                for (entry in entries) {
+                    val key = "$modName:$entry"
+                    declaredMixins += key
+                    val relClass = entry.replace('.', '/')
+                    val javaFile = java.io.File(modDir, "src/main/java/$pkgPath/$relClass.java")
+                    val ktFile = java.io.File(modDir, "src/main/kotlin/$pkgPath/$relClass.kt")
+                    when {
+                        javaFile.isFile && ktFile.isFile ->
+                            violations += "$key: duplicate .java and .kt Mixin files exist"
+                        javaFile.isFile -> {
+                            javaMixinCount++
+                            if (key in legacyKotlinMixinAllowlist) {
+                                violations += "$key: converted to .java — remove from legacyKotlinMixinAllowlist in root build.gradle.kts"
+                            }
+                        }
+                        ktFile.isFile -> {
+                            if (key !in legacyKotlinMixinAllowlist) {
+                                violations += "$key: new/unallowlisted Kotlin Mixin forbidden (M-05 Option B — write under src/main/java as .java)"
+                            } else {
+                                seenAllowlistedKotlin += key
+                            }
+                        }
+                        else ->
+                            violations += "$key: declared in ${cfgFile.name} but neither .java nor .kt source file exists"
+                    }
+                }
+            }
+
+            // Scan src/main for Mixin rules and production reflection ban.
+            val mainDir = java.io.File(modDir, "src/main")
+            if (mainDir.isDirectory) {
+                mainDir.walkTopDown()
+                    .filter { it.isFile && (it.extension == "java" || it.extension == "kt") }
+                    .sortedBy { it.path }
+                    .forEach { file ->
+                        val relPath = file.relativeTo(repoRoot).invariantSeparatorsPath
+                        val segments = relPath.split('/')
+                        val mixinIdx = segments.indexOf("mixin")
+                        val isKotlin = file.extension == "kt"
+                        val stripped = stripCommentsAndStrings(file.readText(Charsets.UTF_8), isKotlin)
+
+                        if (mixinIdx >= 0) {
+                            if (isKotlin) {
+                                val entryName = segments.drop(mixinIdx + 1)
+                                    .joinToString(".")
+                                    .removeSuffix(".kt")
+                                val key = "$modName:$entryName"
+                                if (key !in legacyKotlinMixinAllowlist) {
+                                    violations += "$relPath: unallowlisted .kt file under mixin/ forbidden (M-05 Option B)"
+                                } else if (key !in declaredMixins) {
+                                    violations += "$relPath: allowlisted .kt Mixin is not declared in any suit-*.mixins.json"
+                                }
+                            }
+                            for (m in forbiddenMixinAnnRe.findAll(stripped)) {
+                                violations += "$relPath:${lineNumberOf(stripped, m.range.first)}: forbidden Mixin injector '${m.value}' (use MixinExtras instead — M-02)"
+                            }
+                            if (isKotlin) {
+                                for (m in forbiddenCompanionRe.findAll(stripped)) {
+                                    violations += "$relPath:${lineNumberOf(stripped, m.range.first)}: forbidden 'companion object' inside Mixin class"
+                                }
+                            }
+                        }
+
+                        for (m in forbiddenReflectionRe.findAll(stripped)) {
+                            violations += "$relPath:${lineNumberOf(stripped, m.range.first)}: forbidden accessibility escalation '${m.value.trim()}' in production code (M-04)"
+                        }
+                    }
+            }
+        }
+
+        val staleAllowlist = legacyKotlinMixinAllowlist - seenAllowlistedKotlin
+        for (stale in staleAllowlist) {
+            violations += "$stale: entry in legacyKotlinMixinAllowlist no longer exists as a .kt Mixin — shrink the allowlist in root build.gradle.kts"
+        }
+
+        if (violations.isNotEmpty()) {
+            val detail = violations.joinToString("\n  - ", prefix = "  - ")
+            throw GradleException("verifyMixinConventions FAILED with ${violations.size} violation(s):\n$detail")
+        }
+
+        val totalMixins = javaMixinCount + seenAllowlistedKotlin.size
+        logger.lifecycle(
+            "verifyMixinConventions PASSED: {} Java + {} legacy Kotlin = {} Mixins across {} modules (0 @Redirect, 0 @Overwrite, 0 companion object, 0 setAccessible/isAccessible).",
+            javaMixinCount,
+            seenAllowlistedKotlin.size,
+            totalMixins,
+            modulesWithMixins
+        )
+    }
+}
+
+tasks.register("fastUnitTest") {
+    group = "verification"
+    description = "Runs pure unit tests across all subprojects (excludes *Postgres*, DB-backed integration tests, ModularJarArchitectureIntegrationTest, and SuitCommandSystemV2Test)."
+    dependsOn(subprojects.map { sub -> sub.tasks.matching { it.name == "fastUnitTest" } })
+}
+
 tasks.named("check") {
-    dependsOn(verifyModuleJars)
+    dependsOn(verifyModuleJars, verifyMixinConventions)
 }

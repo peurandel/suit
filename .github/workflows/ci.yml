@@ -71,8 +71,11 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Build, verify 15 standalone JARs, run all unit/PostgreSQL/benchmark tests, and run Headless Server GameTest (29-Mixin audit)
-        run: ./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary
+      - name: Build, verify 15 standalone JARs & Mixin conventions, run all unit/PostgreSQL/benchmark tests, and run Headless Server GameTest (29-Mixin audit)
+        run: ./gradlew test build assembleModules verifyModuleJars verifyMixinConventions --no-daemon --warning-mode=summary
+
+      - name: Verify Mixin manifest and vanilla target bytecode baseline (M-03/M-07)
+        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/mixin_manifest.py --check
 
       - name: Enforce zero skipped or silently dropped tests (AGENTS.md §4 Skip = Unverified)
         run: |

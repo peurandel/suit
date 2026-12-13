@@ -913,7 +913,7 @@ object ZoneEnforcementController {
             InteractionResult.PASS
         }
 
-        // 5. Periodic server tick: checkpoints (2t), visualizers & BossBars (10t), shield DB checkpoints (100t), evictions (600t)
+        // 5. Periodic server tick: checkpoints (2t), visualizers & BossBars (10t), dirty snapshot reconcile (20t), shield DB checkpoints (100t), evictions (600t)
         var tickCounter = 0
         ServerTickEvents.END_SERVER_TICK.register { server ->
             tickCounter++
@@ -924,9 +924,11 @@ object ZoneEnforcementController {
                 ZoneEnforcementTicker.tickBoundaryVisualizers(server)
                 ZoneEnforcementTicker.tickShieldBossBars(server)
             }
+            if (tickCounter % 20 == 0) {
+                ZoneEnforcementTicker.reconcileDirtySnapshots()
+            }
             if (tickCounter % 100 == 0) {
                 ZoneEnforcementTicker.flushDirtyShieldCheckpoints()
-                ZoneEnforcementTicker.reconcileDirtySnapshots()
             }
             if (tickCounter % 600 == 0) {
                 ZoneEnforcementTicker.triggerAsyncLeaseEvictions()

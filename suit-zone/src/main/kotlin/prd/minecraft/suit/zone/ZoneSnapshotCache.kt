@@ -8,7 +8,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.database.DatabaseHandle
-import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.time.Instant
 import java.util.Collections
@@ -47,13 +46,13 @@ data class ZoneSnapshot(
     val shieldSchedulesByZone: Map<UUID, ZoneShieldScheduleRecord> = emptyMap(),
     val loadedAt: Instant = Instant.EPOCH,
     val shieldRootZones: List<ZoneRecord> = extractShieldRootZones(zonesById, shieldSchedulesByZone),
-    val version: Long = 0L
+    val version: Long = 0L,
+    // AUD-66: Nested Map<zoneId, Map<userUuid, ZoneBanRecord>> avoids allocating a Pair<UUID, UUID> on every activeBan()
+    // lookup and lives in the primary constructor so copy(version = ...) reuses the existing map without rebuilding.
+    val bansByZone: Map<UUID, Map<UUID, ZoneBanRecord>> = buildBansByZone(bansByZoneAndUser)
 ) {
-    // O-08: Precomputed Comparator reused across all lookups (zero per-lookup Comparator allocation).
+    // O-08: Precomputed Comparator reused across all lookups (kept out of primary constructor to preserve data-class equality).
     private val cachedComparator: Comparator<ZoneRecord> = zoneComparator(depthByZoneId)
-
-    // AUD-66: Nested Map<zoneId, Map<userUuid, ZoneBanRecord>> avoids allocating a Pair<UUID, UUID> on every activeBan() lookup.
-    private val bansByZone: Map<UUID, Map<UUID, ZoneBanRecord>> = buildBansByZone(bansByZoneAndUser)
 
     fun zoneByKey(key: String): ZoneRecord? = zonesByKey[key.lowercase()]
 
@@ -556,8 +555,8 @@ class ZoneSnapshotCache {
             }
             val versionAtStart = requestedVersion.get()
             refreshDbQueryCount.incrementAndGet()
-            val loaded = db.dbQuery {
-                loadSnapshotFromConnection(jdbcConnection())
+            val loaded = db.readOnlyRepeatableReadJdbc { conn ->
+                loadSnapshotFromConnection(conn)
             }
             val published = publishLoaded(loaded, versionAtStart)
             prd.minecraft.suit.core.persistence.SuitMetricsRegistry.recordSnapshotRefresh("zone")
@@ -590,14 +589,10 @@ class ZoneSnapshotCache {
     companion object {
         private val logger = LoggerFactory.getLogger(ZoneSnapshotCache::class.java)
         /**
-         * Loads a point-in-time consistent [ZoneSnapshot] under `REPEATABLE READ READ ONLY`.
-         * Must be invoked as the first statement of a PostgreSQL transaction.
+         * Loads a point-in-time consistent [ZoneSnapshot] using a caller-managed
+         * `REPEATABLE READ READ ONLY` transaction (e.g. [DatabaseHandle.readOnlyRepeatableReadJdbc]).
          */
         internal fun loadSnapshotFromConnection(jdbc: Connection): ZoneSnapshot {
-            jdbc.createStatement().use { stmt ->
-                stmt.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            }
-
             val zones = ArrayList<ZoneRecord>()
             jdbc.prepareStatement(
                 """

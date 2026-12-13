@@ -135,4 +135,24 @@ class ZanzibarEvaluatorUnitTest {
             listOf(delB, upsA).sortedWith(SuitAuthzEngine.tupleMutationComparator)
         )
     }
+
+    @Test
+    fun `ZanzibarSnapshotCache rejects zookie rollback on same schema but permits schema switch`() {
+        val cache = ZanzibarSnapshotCache()
+        cache.markDirty()
+        assertTrue(cache.publishLoaded(ZanzibarSnapshot(Zookie(10L), emptyList()), versionAtStart = 1L, schemaKey = "schema_a"))
+        assertEquals(10L, cache.snapshot().zookie.seq)
+        assertFalse(cache.isDirty())
+
+        // Lower zookie on the same schema is rejected and keeps cache dirty for retry.
+        cache.markDirty()
+        assertFalse(cache.publishLoaded(ZanzibarSnapshot(Zookie(9L), emptyList()), versionAtStart = 2L, schemaKey = "schema_a"))
+        assertEquals(10L, cache.snapshot().zookie.seq)
+        assertTrue(cache.isDirty())
+
+        // Switching to a different schema permits starting from a lower zookie sequence.
+        assertTrue(cache.publishLoaded(ZanzibarSnapshot(Zookie(1L), emptyList()), versionAtStart = 2L, schemaKey = "schema_b"))
+        assertEquals(1L, cache.snapshot().zookie.seq)
+        assertFalse(cache.isDirty())
+    }
 }
