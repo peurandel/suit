@@ -201,4 +201,22 @@ class PlanetarySecurityPolicyUnitTest {
             adapter.extractLockUserUuids("AMNESTY_DEAL", """{"targetUserUuid":"not-a-uuid"}""")
         )
     }
+
+    @Test
+    fun `PlanetsModuleBootstrap preload defaults fail-open in CBT and PlanetsCommand cooldown throttles rapid spam`() {
+        prd.minecraft.suit.config.DynamicParameterRegistry.resetToDefaults()
+        PlanetsCommand.cooldown.reset()
+        try {
+            assertFalse(PlanetsModuleBootstrap().failClosedInProdOnPreloadFailure)
+
+            val player = UUID.randomUUID()
+            assertEquals(0L, PlanetsCommand.cooldown.tryAcquire(player, nowMs = 10_000L))
+            val wait = PlanetsCommand.cooldown.tryAcquire(player, nowMs = 10_250L)
+            assertTrue(wait > 0L, "Expected cooldown wait > 0ms within 1s window")
+            assertEquals(0L, PlanetsCommand.cooldown.tryAcquire(player, nowMs = 11_000L))
+        } finally {
+            PlanetsCommand.cooldown.reset()
+            prd.minecraft.suit.config.DynamicParameterRegistry.resetToDefaults()
+        }
+    }
 }

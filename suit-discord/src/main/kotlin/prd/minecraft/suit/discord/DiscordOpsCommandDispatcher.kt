@@ -9,6 +9,8 @@ import prd.minecraft.suit.core.authz.Zookie
 import prd.minecraft.suit.core.module.getCapability
 import prd.minecraft.suit.core.persistence.OpsControlPlanePort
 import prd.minecraft.suit.core.persistence.StaleDeliveryMonitor
+import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.DatabaseManager
 import java.time.Duration
 import java.util.UUID
 
@@ -29,6 +31,7 @@ data class DiscordCommandOutcome(
  */
 class DiscordOpsCommandDispatcher(
     private val linkService: DiscordAccountLinkService,
+    private val dbHandleProvider: () -> DatabaseHandle? = DatabaseManager::handleOrNull,
     private val controlPlaneProvider: () -> OpsControlPlanePort? = {
         SuitCoreRuntime.capabilities.getCapability<OpsControlPlanePort>()
     }
@@ -68,7 +71,8 @@ class DiscordOpsCommandDispatcher(
             namespace = "server",
             objectId = "global",
             relation = requiredRelation,
-            minZookie = minZookie
+            minZookie = minZookie,
+            handle = dbHandleProvider()
         )
         if (!authorized) {
             logger.warn(

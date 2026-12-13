@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.core.command.CommandCooldownThrottle
 import prd.minecraft.suit.core.module.ModuleMigrationSpec
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
@@ -83,6 +84,17 @@ object DiscordRuntime {
 
 object DiscordCommand {
     private val logger = LoggerFactory.getLogger(DiscordCommand::class.java)
+    internal val cooldown = CommandCooldownThrottle(cooldownMs = 1_000L)
+
+    private fun tryAcquirePlayerCooldown(source: CommandSourceStack): Boolean {
+        val player = source.player ?: return true
+        val wait = cooldown.tryAcquire(player.uuid)
+        if (wait > 0L) {
+            source.sendFailure(Component.literal("[Discord] 잠시 후 다시 시도하세요."))
+            return false
+        }
+        return true
+    }
 
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         dispatcher.register(
@@ -103,6 +115,7 @@ object DiscordCommand {
     }
 
     private fun executeLink(source: CommandSourceStack): Int {
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: run {
             source.sendFailure(Component.literal("[Discord] 플레이어만 연동 코드를 발급할 수 있습니다."))
             return 0
@@ -136,6 +149,7 @@ object DiscordCommand {
     }
 
     private fun executeStatus(source: CommandSourceStack): Int {
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -163,6 +177,7 @@ object DiscordCommand {
     }
 
     private fun executeUnlink(source: CommandSourceStack): Int {
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server

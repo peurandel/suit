@@ -204,4 +204,21 @@ class SuitCommandSystemV2Test {
         PlayerSettingsStore.remove(p)
         assertTrue(PlayerSettingsStore.get(p).recoilKick)
     }
+
+    @Test
+    fun `SuitCommandAuthz resolvePlayerUuid resolves player names first, trims whitespace, falls back to UUID, and rejects invalid inputs (ADR-023)`() {
+        val byName = UUID.randomUUID()
+        val byLiteral = UUID.randomUUID()
+
+        assertEquals(
+            byName,
+            SuitCommandAuthz.resolvePlayerUuid("  Alice  ") { if (it == "Alice") byName else null }
+        )
+        assertEquals(
+            byLiteral,
+            SuitCommandAuthz.resolvePlayerUuid("  $byLiteral  ") { null }
+        )
+        assertNull(SuitCommandAuthz.resolvePlayerUuid("   ") { byName })
+        assertNull(SuitCommandAuthz.resolvePlayerUuid("not-a-uuid-and-offline") { null })
+    }
 }

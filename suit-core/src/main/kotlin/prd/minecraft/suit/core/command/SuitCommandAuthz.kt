@@ -133,6 +133,16 @@ object SuitCommandAuthz {
     fun actorUuidOrNull(source: CommandSourceStack): UUID? =
         source.player?.uuid ?: if (isConsoleBootstrap(source)) OpsConfirmRegistry.CONSOLE_ACTOR_UUID else null
 
+    /** Resolves an online player name first and falls back to UUID literal parsing (`ADR-023`). */
+    fun resolvePlayerUuid(source: CommandSourceStack, rawTarget: String): UUID? =
+        resolvePlayerUuid(rawTarget) { name -> source.server.playerList.getPlayerByName(name)?.uuid }
+
+    internal fun resolvePlayerUuid(rawTarget: String, lookupByName: (String) -> UUID?): UUID? {
+        val trimmed = rawTarget.trim()
+        if (trimmed.isEmpty()) return null
+        return lookupByName(trimmed) ?: runCatching { UUID.fromString(trimmed) }.getOrNull()
+    }
+
     /**
      * Pure deterministic tier evaluation helper for unit tests verifying TAB visibility
      * across `user` / `council` / `mod` / `admin` / `owner` roles.

@@ -53,6 +53,12 @@ interface MothershipTreasuryPort {
         eventId: UUID,
         reason: String
     ): Long
+
+    /**
+     * Acquires `FOR UPDATE` on `mothership_treasury('MAIN')` BEFORE any child-table lock
+     * when updating treasury in the same transaction (Global lock DAG: `users -> mothership_treasury -> child tables`).
+     */
+    fun lockMainTreasuryInConnection(conn: Connection): Long = 0L
 }
 
 /**

@@ -264,7 +264,8 @@ class PlanetsModuleBootstrap : SuitModuleBootstrap {
     override val tier: ModuleTier = ModuleTier.FEATURE
     override val requiredModules: List<String> = PlanetsModule.requiredModules
     override val migrationSpec: ModuleMigrationSpec = PlanetsModule.MIGRATION_SPEC
-    override val failClosedInProdOnPreloadFailure: Boolean = true
+    override val failClosedInProdOnPreloadFailure: Boolean
+        get() = SecurityLawConfig.from(DynamicParameterRegistry.snapshot()).orbitalSecurityEnabled
 
     private val reconcileInFlight = AtomicBoolean(false)
 

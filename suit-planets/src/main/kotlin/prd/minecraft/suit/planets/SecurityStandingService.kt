@@ -449,6 +449,9 @@ class SecurityStandingService(
                 }
 
                 // Lock treasury BEFORE player_security_standings to obey global lock DAG: users -> mothership_treasury -> standings
+                if (law.fineSinkMode == "TREASURY" && treasuryPort != null) {
+                    treasuryPort.lockMainTreasuryInConnection(conn)
+                }
                 val current = ensureAndLockStandingTx(conn, userUuid)
                 if (current.standingMilli < law.ordinaryPvpFloorMilli) {
                     return@dbQuery PlanetsActionResult.fail(
@@ -944,6 +947,8 @@ class SecurityStandingService(
             val now = nowOverride ?: conn.fetchDbNow()
             SuitEconomyApi.ensureUserRow(conn, userUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, userUuid)
+            treasuryPort?.lockMainTreasuryInConnection(conn)
+            ensureAndLockStandingTx(conn, userUuid)
 
             val deal = conn.prepareStatement("SELECT * FROM security_amnesty_deals WHERE deal_id = ? FOR UPDATE").use { st ->
                 st.setObject(1, dealId)
@@ -1019,6 +1024,7 @@ class SecurityStandingService(
             val now = nowOverride ?: conn.fetchDbNow()
             SuitEconomyApi.ensureUserRow(conn, userUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, userUuid)
+            ensureAndLockStandingTx(conn, userUuid)
 
             val deal = conn.prepareStatement("SELECT * FROM security_amnesty_deals WHERE deal_id = ? FOR UPDATE").use { st ->
                 st.setObject(1, dealId)

@@ -19,6 +19,7 @@ RESTORE_POINT="suit_sync_${STAMP}"
 WAL_ARCHIVE_DIR="/var/lib/postgresql/wal_archive"
 WAL_ARCHIVE_TIMEOUT_SEC="${WAL_ARCHIVE_TIMEOUT_SEC:-60}"
 PRUNE_OLD_WAL="${PRUNE_OLD_WAL:-1}"
+SAVE_FLUSH_SETTLE_SEC="${SAVE_FLUSH_SETTLE_SEC:-0}"
 
 mkdir -p "${TARGET_DIR}/pg_base" "${TARGET_DIR}/wal"
 
@@ -50,8 +51,16 @@ mv "${TARGET_DIR}/pg_base/base.tar.gz.tmp" "${TARGET_DIR}/pg_base/base.tar.gz"
 echo "[2/6] Freezing Minecraft world writes and flushing chunks (T1)..."
 SAVE_DISABLED=1
 docker compose -f "${COMPOSE_FILE}" exec -T minecraft rcon-cli save-off
-docker compose -f "${COMPOSE_FILE}" exec -T minecraft rcon-cli "save-all flush"
-sleep 2
+SAVE_OUT="$(docker compose -f "${COMPOSE_FILE}" exec -T minecraft rcon-cli "save-all flush")"
+printf '%s\n' "${SAVE_OUT}"
+if ! printf '%s' "${SAVE_OUT}" | grep -qi "saved"; then
+  echo "ERROR: Expected 'save-all flush' confirmation ('Saved'), got: ${SAVE_OUT}" >&2
+  exit 1
+fi
+docker compose -f "${COMPOSE_FILE}" exec -T minecraft sync
+if [ "${SAVE_FLUSH_SETTLE_SEC}" -gt 0 ] 2>/dev/null; then
+  sleep "${SAVE_FLUSH_SETTLE_SEC}"
+fi
 
 echo "[3/6] Recording synchronized PostgreSQL PITR restore point (${RESTORE_POINT})..."
 PITR_META="$(docker compose -f "${COMPOSE_FILE}" exec -T postgres \

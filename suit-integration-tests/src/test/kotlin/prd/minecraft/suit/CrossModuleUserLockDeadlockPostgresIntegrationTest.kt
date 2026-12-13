@@ -14,7 +14,13 @@ import prd.minecraft.suit.bazaar.EconomyModule
 import prd.minecraft.suit.combat.CombatBallisticsModule
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.core.authz.SuitAuthzEngine
+import prd.minecraft.suit.core.module.CapabilityRegistry
+import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.MothershipTreasuryPort
 import prd.minecraft.suit.database.UserRepository
+import prd.minecraft.suit.discord.DiscordAccountLinkService
+import prd.minecraft.suit.discord.DiscordModule
 import prd.minecraft.suit.exosuit.ExosuitModule
 import prd.minecraft.suit.exosuit.SuitArmoryService
 import prd.minecraft.suit.exosuit.SuitDockService
@@ -24,10 +30,18 @@ import prd.minecraft.suit.guildships.GuildShipService
 import prd.minecraft.suit.guildships.GuildShipsModule
 import prd.minecraft.suit.mothership.MothershipModule
 import prd.minecraft.suit.mothership.MothershipService
+import prd.minecraft.suit.mothership.MothershipTreasuryService
 import prd.minecraft.suit.newsquest.NewsQuestModule
 import prd.minecraft.suit.newsquest.QuestContractService
 import prd.minecraft.suit.newsquest.QuestIssuerType
 import prd.minecraft.suit.newsquest.QuestObjectiveType
+import prd.minecraft.suit.ops.OpsModule
+import prd.minecraft.suit.ops.OpsSanctionService
+import prd.minecraft.suit.ops.SanctionType
+import prd.minecraft.suit.planets.PlanetSecuritySnapshotCache
+import prd.minecraft.suit.planets.PlanetsModule
+import prd.minecraft.suit.planets.SecurityLawConfig
+import prd.minecraft.suit.planets.SecurityStandingService
 import prd.minecraft.suit.research.ResearchContributionSource
 import prd.minecraft.suit.research.ResearchModule
 import prd.minecraft.suit.research.ResearchService
@@ -62,14 +76,14 @@ import prd.minecraft.suit.zone.createRootZone
 import prd.minecraft.suit.zone.rechargeShieldBattery
 
 /**
- * Verifies INV-MOD-003 / INV-CNC-002 global lock DAG (`users FOR NO KEY UPDATE` -> `guilds` -> `zones` -> module tables)
- * across ALL 12 standalone modules contending concurrently on the same shared `users` row without PostgreSQL 40P01 deadlocks
- * (`AUD-40`, `AUD-44`, `AUD-48`).
+ * Verifies INV-MOD-003 / INV-CNC-002 global lock DAG (`users FOR NO KEY UPDATE` -> `mothership_treasury` ->
+ * `guilds` -> `zones` -> module tables) across ALL 15 standalone modules contending concurrently on the same
+ * shared `users` / `mothership_treasury` rows without PostgreSQL 40P01 deadlocks (`AUD-40`, `BK-139`, `RS-004`).
  */
 class CrossModuleUserLockDeadlockPostgresIntegrationTest {
 
     @Test
-    fun `real 12-module cross-service contention on shared users row produces zero 40P01 deadlocks and conserves balance`() = runBlocking {
+    fun `real 15-module cross-service contention on shared users row produces zero 40P01 deadlocks and conserves balance`() = runBlocking {
         val allSpecs = listOf(
             CoreModuleBootstrap.MIGRATION_SPEC,
             SocialModule.MIGRATION_SPEC,
@@ -81,15 +95,26 @@ class CrossModuleUserLockDeadlockPostgresIntegrationTest {
             MothershipModule.MIGRATION_SPEC,
             ResearchModule.MIGRATION_SPEC,
             NewsQuestModule.MIGRATION_SPEC,
+            OpsModule.MIGRATION_SPEC,
+            DiscordModule.MIGRATION_SPEC,
             ExosuitModule.MIGRATION_SPEC,
-            GuildShipsModule.MIGRATION_SPEC
+            GuildShipsModule.MIGRATION_SPEC,
+            PlanetsModule.MIGRATION_SPEC
         )
+
+        SuitAuthzEngine.registerCoreNamespaces()
+        OpsModule.registerZanzibarNamespaces()
+        SuitAuthzEngine.validateSchemasFailClosed()
 
         try {
             IsolatedPostgresSchema.openOrSkip("suit_lockdag", migrationSpecs = allSpecs, maxPoolSize = 16).use { env ->
                 val db = env.handle
                 DynamicParameterRegistry.loadFromDatabase(db)
                 SuitPartRegistry.loadFromDatabaseOrFallback(db)
+
+                val caps = CapabilityRegistry()
+                val treasury = MothershipTreasuryService(db)
+                caps.registerCapability<MothershipTreasuryPort>(treasury)
 
                 val users = UserRepository(db)
                 val socialCache = SocialSnapshotCache()
@@ -106,6 +131,22 @@ class CrossModuleUserLockDeadlockPostgresIntegrationTest {
                 val mothership = MothershipService(db, vessel)
                 val quests = QuestContractService(db)
                 val guildShips = GuildShipService(db)
+                val opsSanctions = OpsSanctionService(db)
+                val discordLinks = DiscordAccountLinkService(db)
+                val fineLaw = SecurityLawConfig(
+                    orbitalSecurityEnabled = true,
+                    fineSinkMode = "TREASURY",
+                    fineBaseCoinsPer100Milli = 1_000L,
+                    fineEscalationFactor = 1.0,
+                    fineDailyCapMilli = 20_000,
+                    fineCooldownSeconds = 0L
+                )
+                val securityStanding = SecurityStandingService(
+                    db = db,
+                    snapshotCache = PlanetSecuritySnapshotCache(),
+                    capabilities = caps,
+                    lawProvider = { fineLaw }
+                )
 
                 val actor = UUID.randomUUID()
                 val rivalLeader = UUID.randomUUID()
@@ -114,6 +155,8 @@ class CrossModuleUserLockDeadlockPostgresIntegrationTest {
 
                 val initialBalance = 10_000_000L
                 bazaar.creditBalance(actor, initialBalance)
+                assertTrue(securityStanding.adminSetStanding(rivalLeader, actor, -5_000, "dag seed standing").success)
+                treasury.deposit("SEED_RESERVE", 100_000L, rivalLeader, null, "seed reserve")
 
                 val guild = requireNotNull(social.createGuild(actor, "DagLockGuild", "DLG").data)
                 val rivalGuild = requireNotNull(social.createGuild(rivalLeader, "DagRivalGuild", "DRG").data)
@@ -346,10 +389,61 @@ class CrossModuleUserLockDeadlockPostgresIntegrationTest {
                         }
                     }
 
+                    val opsJobs = (1..3).map { idx ->
+                        async<Long>(Dispatchers.IO) {
+                            gate.await()
+                            val res = opsSanctions.issueSanction(
+                                issuerUuid = null,
+                                targetUuid = actor,
+                                type = SanctionType.CHAT_MUTE,
+                                duration = Duration.ofMinutes(15),
+                                rawReason = "15-mod dag mute #$idx",
+                                bypassAuthCheckForConsole = true
+                            )
+                            assertTrue(res.success, "Ops sanction failed: ${res.message}")
+                            0L
+                        }
+                    }
+                    val discordJobs = (1..3).map {
+                        async<Long>(Dispatchers.IO) {
+                            gate.await()
+                            val res = discordLinks.issueOtpChallenge(actor)
+                            assertTrue(res.success, "Discord OTP failed: ${res.message}")
+                            0L
+                        }
+                    }
+                    val treasuryJobs = (1..3).map { idx ->
+                        async<Long>(Dispatchers.IO) {
+                            gate.await()
+                            val afterBal = treasury.deposit(
+                                sourceTag = "DAG_PATRON",
+                                amount = 2_500L,
+                                actorUuid = actor,
+                                referenceId = null,
+                                reason = "15-mod treasury deposit #$idx"
+                            )
+                            assertTrue(afterBal > 0L)
+                            0L
+                        }
+                    }
+                    val planetsFineJobs = (1..3).map {
+                        async<Long>(Dispatchers.IO) {
+                            gate.await()
+                            val res = securityStanding.payFineRecovery(
+                                userUuid = actor,
+                                requestedRecoverMilli = 100,
+                                idempotencyKey = UUID.randomUUID()
+                            )
+                            assertTrue(res.success, "Planets payFineRecovery failed: ${res.message}")
+                            res.data!!.coinsPaid
+                        }
+                    }
+
                     gate.complete(Unit)
                     (
                         bazaarJobs + coinClaimJobs + armoryJobs + shieldJobs + storageJobs +
-                            researchJobs + mothershipJobs + questJobs + vesselWarpJobs + duelJobs + dockJobs
+                            researchJobs + mothershipJobs + questJobs + vesselWarpJobs + duelJobs + dockJobs +
+                            opsJobs + discordJobs + treasuryJobs + planetsFineJobs
                         ).awaitAll()
                 }
 
@@ -358,12 +452,137 @@ class CrossModuleUserLockDeadlockPostgresIntegrationTest {
                 assertEquals(
                     initialBalance - netDelta,
                     actualRemaining,
-                    "Cross-module balance conservation violated under 12-module shared users contention"
+                    "Cross-module balance conservation violated under 15-module shared users contention"
                 )
             }
         } finally {
+            SuitAuthzEngine.snapshotCache.clear()
             DynamicParameterRegistry.resetToDefaults()
             SuitPartRegistry.resetToDefaults()
+        }
+    }
+
+    @Test
+    fun `barrier Planets security and treasury contention causes no deadlock and conserves coins`() = runBlocking {
+        val specs = listOf(
+            CoreModuleBootstrap.MIGRATION_SPEC,
+            SocialModule.MIGRATION_SPEC,
+            ZoneProtectionModule.MIGRATION_SPEC,
+            VesselCoreModule.MIGRATION_SPEC,
+            MothershipModule.MIGRATION_SPEC,
+            PlanetsModule.MIGRATION_SPEC
+        )
+        try {
+            IsolatedPostgresSchema.openOrSkip("suit_sec_dag", migrationSpecs = specs, maxPoolSize = 16).use { env ->
+                val db = env.handle
+                DynamicParameterRegistry.loadFromDatabase(db)
+                val caps = CapabilityRegistry()
+                val treasury = MothershipTreasuryService(db)
+                caps.registerCapability<MothershipTreasuryPort>(treasury)
+
+                val users = UserRepository(db)
+                val admin = UUID.randomUUID()
+                val userA = UUID.randomUUID()
+                users.upsertOnJoin(admin, "SecDagAdmin")
+                users.upsertOnJoin(userA, "SecDagActor")
+
+                val initialUserBalance = 10_000_000L
+                db.dbQuery {
+                    connection.prepareStatement(
+                        "UPDATE users SET balance = ? WHERE uuid = ?"
+                    ).use { st ->
+                        st.setLong(1, initialUserBalance)
+                        st.setObject(2, userA)
+                        st.executeUpdate()
+                    }
+                }
+
+                val law = SecurityLawConfig(
+                    orbitalSecurityEnabled = true,
+                    fineSinkMode = "TREASURY",
+                    fineBaseCoinsPer100Milli = 1_000L,
+                    fineEscalationFactor = 1.0,
+                    fineDailyCapMilli = 20_000,
+                    fineCooldownSeconds = 0L
+                )
+                val standing = SecurityStandingService(
+                    db = db,
+                    snapshotCache = PlanetSecuritySnapshotCache(),
+                    capabilities = caps,
+                    lawProvider = { law }
+                )
+
+                // Seed 3 statutory amnesty deals at -12.0, complete payment on 1 for probation completion contention, then move standing to -5.0 for concurrent fine recovery
+                assertTrue(standing.adminSetStanding(admin, userA, -12_000, "hostile for amnesty").success)
+                val deal1 = standing.openStatutoryAmnestyDeal(userA, idempotencyKey = UUID.randomUUID()).data!!
+                val deal2 = standing.openStatutoryAmnestyDeal(userA, idempotencyKey = UUID.randomUUID()).data!!
+                val probationDeal = standing.openStatutoryAmnestyDeal(userA, idempotencyKey = UUID.randomUUID()).data!!
+                val probationStart = Instant.now()
+                val probationPaid = standing.payAmnestyIndemnity(userA, probationDeal.dealId, nowOverride = probationStart)
+                assertTrue(probationPaid.success, probationPaid.message)
+                val balanceAfterProbationSeed = requireNotNull(users.findByUuid(userA)).balance
+                val initialTreasurySeed = 100_000L
+                treasury.deposit("INIT_RESERVE", initialTreasurySeed, admin, null, "seed")
+                val treasuryBeforeRace = treasury.balance()
+                assertTrue(standing.adminSetStanding(admin, userA, -5_000, "fine-eligible").success)
+
+                val barrier = CompletableDeferred<Unit>()
+                val completionNow = probationStart.plus(Duration.ofHours(probationDeal.probationHours.toLong() + 1L))
+                val (fineSpent, amnestySpent, treasuryNetDelta) = coroutineScope {
+                    val fineJobs = (1..4).map {
+                        async<Long>(Dispatchers.IO) {
+                            barrier.await()
+                            val res = standing.payFineRecovery(userA, requestedRecoverMilli = 100, idempotencyKey = UUID.randomUUID())
+                            assertTrue(res.success, "payFineRecovery failed: ${res.message}")
+                            res.data!!.coinsPaid
+                        }
+                    }
+                    val amnestyPayJobs = listOf(deal1.dealId, deal2.dealId).map { dealId ->
+                        async<Long>(Dispatchers.IO) {
+                            barrier.await()
+                            val res = standing.payAmnestyIndemnity(userA, dealId)
+                            assertTrue(res.success, "payAmnestyIndemnity failed: ${res.message}")
+                            res.data!!.indemnityCoins
+                        }
+                    }
+                    val probationJob = async(Dispatchers.IO) {
+                        barrier.await()
+                        val res = standing.completeAmnestyProbation(userA, probationDeal.dealId, nowOverride = completionNow)
+                        assertTrue(res.success, "completeAmnestyProbation failed: ${res.message}")
+                    }
+                    val depositJobs = (1..4).map { idx ->
+                        async<Long>(Dispatchers.IO) {
+                            barrier.await()
+                            treasury.deposit("PATRON_GRANT", 5_000L, userA, null, "deposit #$idx")
+                            5_000L
+                        }
+                    }
+                    val escrowJobs = (1..3).map { idx ->
+                        async<Long>(Dispatchers.IO) {
+                            barrier.await()
+                            val ok = treasury.escrowForEvent(2_000L, userA, UUID.randomUUID(), "escrow #$idx")
+                            assertTrue(ok, "escrowForEvent #$idx failed unexpectedly")
+                            -2_000L
+                        }
+                    }
+
+                    barrier.complete(Unit)
+                    val fines = fineJobs.awaitAll().sum()
+                    val amnesties = amnestyPayJobs.awaitAll().sum()
+                    probationJob.await()
+                    val tDelta = depositJobs.awaitAll().sum() + escrowJobs.awaitAll().sum()
+                    Triple(fines, amnesties, tDelta)
+                }
+
+                val expectedUserBalance = balanceAfterProbationSeed - fineSpent - amnestySpent
+                val actualUserBalance = requireNotNull(users.findByUuid(userA)).balance
+                assertEquals(expectedUserBalance, actualUserBalance, "User coin conservation violated under Planets/Treasury contention")
+
+                val expectedTreasuryBalance = treasuryBeforeRace + fineSpent + amnestySpent + treasuryNetDelta
+                assertEquals(expectedTreasuryBalance, treasury.balance(), "Mothership treasury conservation violated under Planets/Treasury contention")
+            }
+        } finally {
+            DynamicParameterRegistry.resetToDefaults()
         }
     }
 }

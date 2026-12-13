@@ -664,6 +664,19 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
             assertTrue(cataclysm.activateCataclysm(admin, "Main battle begins").success)
             assertTrue(cataclysm.concludeCataclysm(admin, "DEFENDED", "Mothership survived").success)
             assertEquals(null, cataclysm.getActiveCampaignSummary())
+
+            // 6. Verify dynamic PlanetsModuleBootstrap failClosedInProdOnPreloadFailure policy toggle
+            val bootstrap = prd.minecraft.suit.planets.PlanetsModuleBootstrap()
+            assertFalse(bootstrap.failClosedInProdOnPreloadFailure)
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = "planets.orbital_security_enabled",
+                newValue = "true",
+                actorUuid = admin,
+                reason = "enable orbital security",
+                allowedTiers = setOf(ParameterAccessTier.DEV_DEBUG, ParameterAccessTier.COUNCIL)
+            )
+            assertTrue(bootstrap.failClosedInProdOnPreloadFailure)
         }
     }
 }

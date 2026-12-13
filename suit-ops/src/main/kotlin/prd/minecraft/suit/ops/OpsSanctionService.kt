@@ -58,6 +58,13 @@ class OpsSanctionService(
         if (issuerUuid != null && issuerUuid == targetUuid && !bypassAuthCheckForConsole) {
             return OpsActionResult.fail("자기 자신에게 제재를 부과할 수 없습니다.")
         }
+        if (!bypassAuthCheckForConsole && issuerUuid != null) {
+            val issuerRank = SuitAuthzEngine.rawStaffRank(issuerUuid)
+            val targetRank = SuitAuthzEngine.rawStaffRank(targetUuid)
+            if (targetRank > 0 && issuerRank <= targetRank) {
+                return OpsActionResult.fail("동급 또는 상위 권한 운영진에게는 제재를 부과할 수 없습니다.")
+            }
+        }
 
         val cleanEvidence = evidenceRef?.trim()?.take(128)?.takeIf { it.isNotEmpty() }
         val result = db.dbQuery {
@@ -169,6 +176,13 @@ class OpsSanctionService(
                 return@dbQuery OpsActionResult.fail(
                     "${pre.track.name} 트랙 제재를 해제할 권한이 없습니다."
                 )
+            }
+            if (!bypassAuthCheckForConsole && actorUuid != null) {
+                val actorRank = SuitAuthzEngine.rawStaffRank(actorUuid)
+                val targetRank = SuitAuthzEngine.rawStaffRank(pre.targetUuid)
+                if (targetRank > 0 && actorRank <= targetRank) {
+                    return@dbQuery OpsActionResult.fail("동급 또는 상위 권한 운영진의 제재는 해제할 수 없습니다.")
+                }
             }
 
             val lockOrder = listOfNotNull(actorUuid, pre.targetUuid).distinct().sorted()

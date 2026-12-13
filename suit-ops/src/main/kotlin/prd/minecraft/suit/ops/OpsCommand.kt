@@ -108,14 +108,14 @@ object OpsCommand {
                 .then(
                     Commands.argument("type", StringArgumentType.word())
                         .then(
-                            Commands.argument("targetUuid", StringArgumentType.string())
+                            Commands.argument("target", StringArgumentType.string())
                                 .then(
                                     Commands.argument("durationMinutes", LongArgumentType.longArg(0L))
                                         .then(
                                             Commands.argument("reason", StringArgumentType.greedyString())
                                                 .executes { ctx ->
                                                     val type = StringArgumentType.getString(ctx, "type")
-                                                    val target = StringArgumentType.getString(ctx, "targetUuid")
+                                                    val target = StringArgumentType.getString(ctx, "target")
                                                     val mins = LongArgumentType.getLong(ctx, "durationMinutes")
                                                     val reason = StringArgumentType.getString(ctx, "reason")
                                                     OpsConfirmRegistry.promptConfirmation(
@@ -314,13 +314,13 @@ object OpsCommand {
                         .then(
                             Commands.literal("set")
                                 .then(
-                                    Commands.argument("targetUuid", StringArgumentType.word())
+                                    Commands.argument("target", StringArgumentType.word())
                                         .then(
                                             Commands.argument("standingMilli", com.mojang.brigadier.arguments.IntegerArgumentType.integer(-20_000, 5_000))
                                                 .then(
                                                     Commands.argument("reason", StringArgumentType.greedyString())
                                                         .executes { ctx ->
-                                                            val target = StringArgumentType.getString(ctx, "targetUuid")
+                                                            val target = StringArgumentType.getString(ctx, "target")
                                                             val milli = com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "standingMilli")
                                                             val reason = StringArgumentType.getString(ctx, "reason")
                                                             OpsConfirmRegistry.promptConfirmation(
@@ -587,7 +587,7 @@ object OpsCommand {
     private fun issueSanction(
         source: CommandSourceStack,
         rawType: String,
-        rawTargetUuid: String,
+        rawTarget: String,
         durationMinutes: Long,
         reason: String
     ): Int {
@@ -595,8 +595,8 @@ object OpsCommand {
             source.sendFailure(Component.literal("[Ops] 알 수 없는 제재 유형: $rawType"))
             return 0
         }
-        val targetUuid = runCatching { UUID.fromString(rawTargetUuid.trim()) }.getOrElse {
-            source.sendFailure(Component.literal("[Ops] 잘못된 UUID: $rawTargetUuid"))
+        val targetUuid = SuitCommandAuthz.resolvePlayerUuid(source, rawTarget) ?: run {
+            source.sendFailure(Component.literal("[Ops] 대상 플레이어를 찾을 수 없거나 올바른 UUID가 아닙니다: $rawTarget"))
             return 0
         }
         val svc = OpsRuntime.sanctionServiceOrNull() ?: run {
@@ -788,7 +788,10 @@ object OpsCommand {
     }
 
     private fun approveCouncilCmd(source: CommandSourceStack, rawId: String, overrideJson: String?, reason: String): Int {
-        val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: return 0
+        val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
+            source.sendFailure(Component.literal("[Ops Council] 올바른 안건 UUID가 아닙니다: $rawId"))
+            return 0
+        }
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
         val reviewPort = SuitCoreRuntime.capabilities.getOrNull(
             prd.minecraft.suit.core.persistence.CouncilOpsReviewPort::class.java
@@ -808,7 +811,10 @@ object OpsCommand {
     }
 
     private fun vetoCouncilCmd(source: CommandSourceStack, rawId: String, reason: String): Int {
-        val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: return 0
+        val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
+            source.sendFailure(Component.literal("[Ops Council] 올바른 안건 UUID가 아닙니다: $rawId"))
+            return 0
+        }
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
         val reviewPort = SuitCoreRuntime.capabilities.getOrNull(
             prd.minecraft.suit.core.persistence.CouncilOpsReviewPort::class.java
@@ -850,7 +856,10 @@ object OpsCommand {
     }
 
     private fun adjustStandingCmd(source: CommandSourceStack, rawTarget: String, milli: Int, reason: String): Int {
-        val target = runCatching { UUID.fromString(rawTarget) }.getOrNull() ?: return 0
+        val target = SuitCommandAuthz.resolvePlayerUuid(source, rawTarget) ?: run {
+            source.sendFailure(Component.literal("[Ops Security] 대상 플레이어를 찾을 수 없거나 올바른 UUID가 아닙니다: $rawTarget"))
+            return 0
+        }
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
         val opsPort = SuitCoreRuntime.capabilities.getOrNull(
             prd.minecraft.suit.core.persistence.CataclysmOpsPort::class.java
