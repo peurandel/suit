@@ -110,7 +110,7 @@ class SuitArmoryGui internal constructor(
     private var pendingSwapSlot: Int? = null
 
     init {
-        title = Component.literal("Suit 무기고 v2 (필수 3골격 · 통합 핫바 1~8)")
+        title = Component.literal("Suit 무기고 (필수 3골격 · 통합 핫바 1~8)")
         renderWorkbench()
     }
 
@@ -611,7 +611,7 @@ class SuitArmoryGui internal constructor(
 
         private val GUIDE_BOOK_ELEMENT by lazy {
             GuiElementBuilder(Items.BOOK)
-                .setName(Component.literal("무기고 v2 사용 안내").withStyle(ChatFormatting.AQUA))
+                .setName(Component.literal("무기고 사용 안내").withStyle(ChatFormatting.AQUA))
                 .addLoreLine(Component.literal("1. 필수: 코어 + 장갑판 + 추진체 + 프레임 (무장 0개도 가능)").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("2. Row 2(18~25)가 전투 핫바 1~8번과 1:1 매핑됩니다.").withStyle(ChatFormatting.GREEN))
                 .addLoreLine(Component.literal("3. 핫바 슬롯 좌클릭=회수, 우클릭=위치 이동/스왑").withStyle(ChatFormatting.YELLOW))

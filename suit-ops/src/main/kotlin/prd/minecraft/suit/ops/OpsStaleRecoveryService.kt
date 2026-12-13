@@ -46,11 +46,11 @@ class OpsStaleRecoveryService(
         bypassAuthCheckForConsole: Boolean = false
     ): StaleResolutionOutcome {
         if (!bypassAuthCheckForConsole && (actorUuid == null || !SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin"))) {
-            return StaleResolutionOutcome(false, "Stale DELIVERING 수동 복구는 staff_admin 이상만 가능합니다 (INV-OPS-001).")
+            return StaleResolutionOutcome(false, "Stale DELIVERING 수동 복구는 staff_admin 이상만 가능합니다.")
         }
         val reason = rawReason.trim()
         if (reason.isEmpty() || reason.length > 255) {
-            return StaleResolutionOutcome(false, "수동 복구 사유를 1~255자로 입력해야 합니다 (INV-CNC-005).")
+            return StaleResolutionOutcome(false, "수동 복구 사유를 1~255자로 입력해야 합니다.")
         }
         val port = capabilities.getCapabilities<StaleDeliveryAuditor>()
             .firstOrNull { it.domainName.equals(domain.trim(), ignoreCase = true) }

@@ -54,7 +54,7 @@ suspend fun ZoneService.scheduleShieldWindow(
 
         // Anti-Timer-Dodge: forbid changing Shield Timer while guild has any active WAR
         if (!isAdmin && ZoneSqlSupport.hasAnyActiveWar(jdbc, zone.ownerGuildId)) {
-            return@dbQuery ZoneActionResult.fail("전쟁(WAR) 진행 중에는 방어막 취약 시간대를 변경할 수 없습니다 (INV-ZONE-004).")
+            return@dbQuery ZoneActionResult.fail("전쟁(WAR) 진행 중에는 방어막 취약 시간대를 변경할 수 없습니다.")
         }
 
         val updated = jdbc.prepareStatement(
@@ -187,7 +187,7 @@ suspend fun ZoneService.transitionOperationalState(
                 reason == ZoneStateReason.WAR_SHIELD_TIMER
             if (!warAlreadyEnded && !warPreemptingDuel) {
                 return@dbQuery ZoneActionResult.fail(
-                    "진행 중인 ${currentEffectiveState.name} 상태는 종료 시각 이전에 수동 해제·덮어쓰기·단축할 수 없습니다 (INV-ZONE-004)."
+                    "진행 중인 ${currentEffectiveState.name} 상태는 종료 시각 이전에 수동 해제·덮어쓰기·단축할 수 없습니다."
                 )
             }
         }
@@ -200,7 +200,7 @@ suspend fun ZoneService.transitionOperationalState(
             !isAdminOverride
         ) {
             return@dbQuery ZoneActionResult.fail(
-                "하위 구역(GUILD_SUBZONE)은 직접 ${targetState.name} 상태로 전환할 수 없으며 부모 구역의 상태를 상속합니다 (INV-ZONE-005)."
+                "하위 구역(GUILD_SUBZONE)은 직접 ${targetState.name} 상태로 전환할 수 없으며 부모 구역의 상태를 상속합니다."
             )
         }
 
@@ -215,7 +215,7 @@ suspend fun ZoneService.transitionOperationalState(
                 ZoneStateReason.DUEL -> {
                     // Audit C-05: DUEL can NEVER directly set BREACHED or SHIELD_ENGAGED (prevents landlord tenant-loot rugpull & siege bypass).
                     return@dbQuery ZoneActionResult.fail(
-                        "결투(DUEL) 사유로는 ${targetState.name} 상태를 직접 설정할 수 없습니다. 결투는 검증된 DUEL_COMBAT만 허용됩니다 (INV-ZONE-004, INV-ZONE-005)."
+                        "결투(DUEL) 사유로는 ${targetState.name} 상태를 직접 설정할 수 없습니다. 결투는 검증된 DUEL_COMBAT만 허용됩니다."
                     )
                 }
                 ZoneStateReason.WAR_SHIELD_TIMER -> {
@@ -225,18 +225,18 @@ suspend fun ZoneService.transitionOperationalState(
                         ?: return@dbQuery ZoneActionResult.fail("방어막 취약 시간대 스케줄이 설정되지 않았습니다.")
                     val relevantWarUpdatedAt = if (isAdmin) {
                         ZoneSqlSupport.findOldestActiveWarUpdatedAt(jdbc, ownerGuildId)
-                            ?: return@dbQuery ZoneActionResult.fail("활성 전쟁(WAR)이 없어 공성을 개시할 수 없습니다 (INV-ZONE-004).")
+                            ?: return@dbQuery ZoneActionResult.fail("활성 전쟁(WAR)이 없어 공성을 개시할 수 없습니다.")
                     } else {
                         val caller = actorUuid
                             ?: return@dbQuery ZoneActionResult.fail("전쟁 공성 전환에는 인증된 공격측 길드원 신원이 필요합니다.")
                         ZoneSqlSupport.findActiveWarUpdatedAtForActor(jdbc, caller, ownerGuildId)
-                            ?: return@dbQuery ZoneActionResult.fail("대상 길드와 활성 전쟁(WAR) 중인 적대 길드원만 공성을 개시할 수 있습니다 (INV-ZONE-004).")
+                            ?: return@dbQuery ZoneActionResult.fail("대상 길드와 활성 전쟁(WAR) 중인 적대 길드원만 공성을 개시할 수 있습니다.")
                     }
                     if (!ZoneShieldEvaluator.isWarPastGrace(relevantWarUpdatedAt, schedule.warGraceHours, now)) {
-                        return@dbQuery ZoneActionResult.fail("전쟁 유예 시간(${schedule.warGraceHours}시간)이 아직 종료되지 않았습니다 (INV-ZONE-004).")
+                        return@dbQuery ZoneActionResult.fail("전쟁 유예 시간(${schedule.warGraceHours}시간)이 아직 종료되지 않았습니다.")
                     }
                     val remainingWindow = ZoneShieldEvaluator.remainingVulnerabilityDuration(schedule, now)
-                        ?: return@dbQuery ZoneActionResult.fail("현재 시각은 방어측 방어막 취약 시간대(Shield Timer)가 아닙니다 (INV-ZONE-004).")
+                        ?: return@dbQuery ZoneActionResult.fail("현재 시각은 방어측 방어막 취약 시간대(Shield Timer)가 아닙니다.")
 
                     // Protoss Plasma Shield invariant: cannot jump straight to BREACHED while Shield HP > 0!
                     if (targetState == ZoneOperationalState.BREACHED && !schedule.shieldInvulnerable && schedule.shieldHp > 0L) {
@@ -258,29 +258,29 @@ suspend fun ZoneService.transitionOperationalState(
                     }
                 }
                 ZoneStateReason.MANUAL -> {
-                    return@dbQuery ZoneActionResult.fail("길드 함선/거점은 수동으로 ${targetState.name} 전환할 수 없습니다 (INV-ZONE-004).")
+                    return@dbQuery ZoneActionResult.fail("길드 함선/거점은 수동으로 ${targetState.name} 전환할 수 없습니다.")
                 }
             }
         } else if (targetState == ZoneOperationalState.DUEL_COMBAT && !isAdminOverride) {
             // Audit C-05: Non-admin DUEL_COMBAT requires DUEL reason, verified mutual-duel SPI, no active WAR, and bounded duration.
             if (reason != ZoneStateReason.DUEL) {
                 return@dbQuery ZoneActionResult.fail(
-                    "DUEL_COMBAT 상태는 수동(MANUAL)으로 설정할 수 없으며 상호 합의된 결투(DUEL)를 통해서만 진입할 수 있습니다 (INV-ZONE-004)."
+                    "DUEL_COMBAT 상태는 수동(MANUAL)으로 설정할 수 없으며 상호 합의된 결투(DUEL)를 통해서만 진입할 수 있습니다."
                 )
             }
             if (actorUuid == null || !ZoneSqlSupport.canManageZone(jdbc, actorUuid, false, zone, leaderUuid)) {
                 return@dbQuery ZoneActionResult.fail("결투 상태 전환 권한이 없습니다.")
             }
             if (zone.ownerGuildId != null && ZoneSqlSupport.hasAnyActiveWar(jdbc, zone.ownerGuildId)) {
-                return@dbQuery ZoneActionResult.fail("활성 전쟁(WAR) 중인 길드 구역은 결투(DUEL_COMBAT)를 개시할 수 없습니다 (INV-ZONE-004).")
+                return@dbQuery ZoneActionResult.fail("활성 전쟁(WAR) 중인 길드 구역은 결투(DUEL_COMBAT)를 개시할 수 없습니다.")
             }
             if (!duelVerifier.isMutualDuelAuthorized(zoneId, actorUuid, now)) {
-                return@dbQuery ZoneActionResult.fail("상호 합의된 유효 결투 계약이 확인되지 않아 DUEL_COMBAT으로 전환할 수 없습니다 (INV-ZONE-004).")
+                return@dbQuery ZoneActionResult.fail("상호 합의된 유효 결투 계약이 확인되지 않아 DUEL_COMBAT으로 전환할 수 없습니다.")
             }
             val requestedDuelDuration = duration ?: ZoneService.DEFAULT_DUEL_DURATION
             if (requestedDuelDuration > ZoneService.MAX_DUEL_DURATION) {
                 return@dbQuery ZoneActionResult.fail(
-                    "결투(DUEL_COMBAT) 지속 시간은 최대 ${ZoneService.MAX_DUEL_DURATION.toMinutes()}분 이하여야 합니다 (INV-ZONE-004)."
+                    "결투(DUEL_COMBAT) 지속 시간은 최대 ${ZoneService.MAX_DUEL_DURATION.toMinutes()}분 이하여야 합니다."
                 )
             }
             effectiveDuration = requestedDuelDuration

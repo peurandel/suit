@@ -184,7 +184,7 @@ class ArmoryBlueprintGui internal constructor(
                 .addLoreLine(Component.literal("• 공식/개인 청사진 좌클릭: 보유 실물 부품만 자동 배치").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("• 개인 청사진 우클릭 2회: 삭제").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("• 인벤토리 물리 청사진 종이 클릭: 좌=배치 / 우=내 DB 저장").withStyle(ChatFormatting.YELLOW))
-                .addLoreLine(Component.literal("• 무료 부품 생성 0% (INV-PART-CONSERVATION)").withStyle(ChatFormatting.GREEN))
+                .addLoreLine(Component.literal("• 무료 부품 생성 0%").withStyle(ChatFormatting.GREEN))
                 .build()
         )
 

@@ -36,7 +36,7 @@ suspend fun ZoneService.grantLease(
     // Audit C-11 / INV-ZONE-005: Exclusive cabin/dock leases MUST guarantee at least 24h EVICTION_GRACE.
     if (!isAdmin && leaseType.isExclusiveSubzoneLease() && graceDuration < ZoneService.DEFAULT_EVICTION_GRACE) {
         return ZoneActionResult.fail(
-            "단독 임대(${leaseType.name})의 반출 유예 기간은 최소 ${ZoneService.DEFAULT_EVICTION_GRACE.toHours()}시간 이상이어야 합니다 (INV-ZONE-005)."
+            "단독 임대(${leaseType.name})의 반출 유예 기간은 최소 ${ZoneService.DEFAULT_EVICTION_GRACE.toHours()}시간 이상이어야 합니다."
         )
     }
     if (!ZonePermission.isValidMask(permissionsMask) || permissionsMask == 0L) {
@@ -74,7 +74,7 @@ suspend fun ZoneService.grantLease(
             }
             if (!validRole) {
                 return@dbQuery ZoneActionResult.fail(
-                    "${leaseType.name}은(는) ${zone.subzoneRole?.name} 역할 구획(MODULE_BAY/VAULT 등)에 발급할 수 없습니다 (INV-ZONE-004)."
+                    "${leaseType.name}은(는) ${zone.subzoneRole?.name} 역할 구획(MODULE_BAY/VAULT 등)에 발급할 수 없습니다."
                 )
             }
         }
@@ -95,7 +95,7 @@ suspend fun ZoneService.grantLease(
                 stmt.executeQuery().use { it.next() }
             }
             if (occupied) {
-                return@dbQuery ZoneActionResult.fail("이미 활성 또는 반출 유예 중인 단독 세입자가 존재합니다 (INV-ZONE-005).")
+                return@dbQuery ZoneActionResult.fail("이미 활성 또는 반출 유예 중인 단독 세입자가 존재합니다.")
             }
         }
 
@@ -222,7 +222,7 @@ suspend fun ZoneService.revokeLease(actorUuid: UUID, isAdmin: Boolean, leaseId: 
             ZoneActionResult.ok("임대권을 해지했습니다.")
         } else if (!now.isBefore(row.expiresAt)) {
             // Already in EVICTION_GRACE: landlord MUST NOT cut short tenant's WITHDRAW_ONLY window!
-            ZoneActionResult.fail("세입자 반출 유예(EVICTION_GRACE) 기간 중에는 임대인이 임대를 강제 종료할 수 없습니다 (INV-ZONE-005).")
+            ZoneActionResult.fail("세입자 반출 유예(EVICTION_GRACE) 기간 중에는 임대인이 임대를 강제 종료할 수 없습니다.")
         } else {
             // Landlord terminating ACTIVE exclusive lease -> cleanly enters EVICTION_GRACE with >= ZoneService.DEFAULT_EVICTION_GRACE
             val contractedGrace = Duration.between(row.expiresAt, row.graceEndsAt)

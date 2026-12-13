@@ -438,7 +438,7 @@ class ZonePolicyEvaluator(
         // Audit AUD-12 / INV-ZONE-005: Exclusive ACTIVE/EVICTION_GRACE lease bars landlord/other guild members from interacting inside tenant's unit.
         val exclusiveLease = findAnyExclusiveActiveOrGraceLease(primary, snapshot, now)
         if (exclusiveLease != null && exclusiveLease.tenantUuid != actorUuid) {
-            return ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획은 세입자 외 상호작용이 차단됩니다 (INV-ZONE-005).", primary)
+            return ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획은 세입자 외 상호작용이 차단됩니다.", primary)
         }
 
         if (hasZonePermission(actorUuid, primary, ZonePermission.INTERACT, GuildPermission.ZONE_CONTAINER, snapshot, now)) {
@@ -522,7 +522,7 @@ class ZonePolicyEvaluator(
                     val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED && !sameShieldDome && attackerUuid != null) {
                         "shield_absorbed"
                     } else if (blockedByExclusiveLease) {
-                        "단독 임대 또는 반출 유예 중인 구획의 비적대 엔티티는 세입자 외 공격이 차단됩니다 (INV-ZONE-005)."
+                        "단독 임대 또는 반출 유예 중인 구획의 비적대 엔티티는 세입자 외 공격이 차단됩니다."
                     } else {
                         "[${victimPrimary.displayName}] 구역의 비적대 엔티티는 보호됩니다."
                     }
@@ -935,7 +935,7 @@ class ZonePolicyEvaluator(
         }
         val exclusiveLease = findAnyExclusiveActiveOrGraceLease(primary, snapshot, now)
         if (exclusiveLease != null && exclusiveLease.tenantUuid != actorUuid) {
-            return ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획은 세입자 외 아이템 줍기/버리기가 차단됩니다 (INV-ZONE-005).", primary)
+            return ZoneDecision(false, "단독 임대 또는 반출 유예 중인 구획은 세입자 외 아이템 줍기/버리기가 차단됩니다.", primary)
         }
         if (hasZonePermission(actorUuid, primary, ZonePermission.INTERACT, GuildPermission.ZONE_CONTAINER, snapshot, now) ||
             hasZonePermission(actorUuid, primary, ZonePermission.BUILD, GuildPermission.ZONE_BUILD, snapshot, now)

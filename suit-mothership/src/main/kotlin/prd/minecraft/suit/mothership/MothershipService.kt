@@ -783,10 +783,10 @@ class MothershipService(
         val validPairing = (ownerType == VesselOwnerType.GUILD && vesselClass == VesselClass.GUILD_SHIP) ||
             (ownerType == VesselOwnerType.PLAYER && vesselClass == VesselClass.PERSONAL_CRAFT)
         if (!validPairing) {
-            return MothershipActionResult.fail("함선 소유 주체($ownerType)와 함급($vesselClass) 조합이 일치하지 않습니다 (INV-MSH-001).")
+            return MothershipActionResult.fail("함선 소유 주체($ownerType)와 함급($vesselClass) 조합이 일치하지 않습니다.")
         }
         if (ownerType == VesselOwnerType.PLAYER && ownerId != buyerUuid) {
-            return MothershipActionResult.fail("소형 개인정은 구매자 본인 소유로만 건조할 수 있습니다 (INV-IDN-001).")
+            return MothershipActionResult.fail("소형 개인정은 구매자 본인 소유로만 건조할 수 있습니다.")
         }
         val cleanName = displayName.trim()
         if (cleanName.isBlank() || cleanName.length > 128) return MothershipActionResult.fail("함선 이름이 유효하지 않습니다.")
@@ -800,7 +800,7 @@ class MothershipService(
             val permissionApi = capabilities.getCapability<SuitPermissionApi>()
                 ?: return MothershipActionResult.fail("길드 권한 검증 서비스(SuitPermissionApi)가 초기화되지 않아 길드 함선을 건조할 수 없습니다.")
             if (!permissionApi.hasGuildPermission(buyerUuid, ownerId, GUILD_SHIP_COMMISSION_PERMISSION_BIT)) {
-                return MothershipActionResult.fail("해당 길드의 함선 건조 권한(ZONE_MANAGE)이 없습니다 (INV-MSH-001).")
+                return MothershipActionResult.fail("해당 길드의 함선 건조 권한(ZONE_MANAGE)이 없습니다.")
             }
         }
 

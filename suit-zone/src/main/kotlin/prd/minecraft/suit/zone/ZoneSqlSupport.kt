@@ -606,7 +606,7 @@ internal object ZoneSqlSupport {
             stmt.executeQuery().use { it.next() }
         }
         if (hasActiveOrGraceLease) {
-            return "활성 또는 반출 유예 중인 임대가 남아 있는 구역이 있어 길드를 해산할 수 없습니다 (INV-ZONE-005)."
+            return "활성 또는 반출 유예 중인 임대가 남아 있는 구역이 있어 길드를 해산할 수 없습니다."
         }
 
         val now = jdbc.prepareStatement("SELECT NOW() AS now_ts").use { stmt ->
@@ -626,7 +626,7 @@ internal object ZoneSqlSupport {
                 effective == ZoneOperationalState.DUEL_COMBAT
         }
         if (underActiveCombat) {
-            return "공성(SHIELD_ENGAGED/BREACHED) 또는 결투(DUEL_COMBAT) 진행 중인 구역이 있어 길드를 해산할 수 없습니다 (INV-ZONE-004)."
+            return "공성(SHIELD_ENGAGED/BREACHED) 또는 결투(DUEL_COMBAT) 진행 중인 구역이 있어 길드를 해산할 수 없습니다."
         }
 
         val hasActiveWar = jdbc.prepareStatement(
@@ -637,7 +637,7 @@ internal object ZoneSqlSupport {
             stmt.executeQuery().use { it.next() }
         }
         if (hasActiveWar) {
-            return "활성 전쟁(WAR) 진행 중이며 방어 구역이 남아 있어 길드를 해산할 수 없습니다 (INV-ZONE-004)."
+            return "활성 전쟁(WAR) 진행 중이며 방어 구역이 남아 있어 길드를 해산할 수 없습니다."
         }
 
         // Peaceful unleased zones only: record audit events and delete explicitly before DELETE FROM guilds

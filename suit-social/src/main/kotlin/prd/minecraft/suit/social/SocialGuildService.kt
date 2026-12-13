@@ -27,7 +27,7 @@ suspend fun SocialService.createGuild(leaderUuid: UUID, rawName: String, rawTag:
                 return@dbQuery SocialActionResult.fail("플레이어 계정이 등록되어 있지 않습니다.")
             }
             if (SocialSqlSupport.findMemberGuildId(jdbc, leaderUuid) != null) {
-                return@dbQuery SocialActionResult.fail("이미 다른 길드에 소속되어 있습니다 (INV-SOC-001).")
+                return@dbQuery SocialActionResult.fail("이미 다른 길드에 소속되어 있습니다.")
             }
 
             val guildId = UUID.randomUUID()
@@ -123,7 +123,7 @@ suspend fun SocialService.inviteToGuild(
             return@dbQuery SocialActionResult.fail("차단 상태에서는 길드 초대를 보낼 수 없습니다.")
         }
         if (SocialSqlSupport.findMemberGuildId(jdbc, targetUserUuid) != null) {
-            return@dbQuery SocialActionResult.fail("대상 플레이어가 이미 다른 길드에 소속되어 있습니다 (INV-SOC-001).")
+            return@dbQuery SocialActionResult.fail("대상 플레이어가 이미 다른 길드에 소속되어 있습니다.")
         }
 
         val invitationId = UUID.randomUUID()
@@ -217,7 +217,7 @@ suspend fun SocialService.acceptGuildInvite(
                 return@dbQuery SocialActionResult.fail("차단 상태에서는 길드 초대를 수락할 수 없습니다.")
             }
             if (SocialSqlSupport.findMemberGuildId(jdbc, inviteeUuid) != null) {
-                return@dbQuery SocialActionResult.fail("이미 다른 길드에 소속되어 있습니다 (INV-SOC-001).")
+                return@dbQuery SocialActionResult.fail("이미 다른 길드에 소속되어 있습니다.")
             }
 
             val targetRole = (requestedRoleId?.let { SocialSqlSupport.findAssignableRole(jdbc, guildId, it) })
@@ -272,7 +272,7 @@ suspend fun SocialService.acceptGuildInvite(
         }
     } catch (ex: Exception) {
         if (isPostgresUniqueViolation(ex)) {
-            SocialActionResult.fail("이미 길드에 소속되어 있습니다 (INV-SOC-001).")
+            SocialActionResult.fail("이미 길드에 소속되어 있습니다.")
         } else {
             throw ex
         }
@@ -412,7 +412,7 @@ suspend fun SocialService.leaveGuild(memberUuid: UUID): SocialActionResult<Unit>
         val leaderUuid = SocialSqlSupport.lockGuildLeader(jdbc, guildId)
             ?: return@dbQuery SocialActionResult.fail("길드가 이미 해산되었습니다.")
         if (leaderUuid == memberUuid) {
-            return@dbQuery SocialActionResult.fail("길드장은 탈퇴하기 전에 길드장을 위임하거나 길드를 해산해야 합니다 (INV-SOC-001).")
+            return@dbQuery SocialActionResult.fail("길드장은 탈퇴하기 전에 길드장을 위임하거나 길드를 해산해야 합니다.")
         }
         recordMemberHistoryBeforeDelete(jdbc, guildId, memberUuid, leaderUuid, "LEFT")
         val deleted = jdbc.prepareStatement(

@@ -84,10 +84,10 @@ object ItemComponentStorageCodec {
         if (!slotsCheck.allowed) return slotsCheck
         if (targetSlot !in 0 until maxSlots) return ValidationResult.reject("유효하지 않은 슬롯 범위입니다.")
         if (isNestedStorageItem(candidate)) {
-            return ValidationResult.reject("보관함 내부에 다른 가방·슈트 창고·셜커 상자를 중첩 수납할 수 없습니다 (INV-STR-003).")
+            return ValidationResult.reject("보관함 내부에 다른 가방·슈트 창고·셜커 상자를 중첩 수납할 수 없습니다.")
         }
         if (serializedCandidateBytes < 0 || serializedCandidateBytes > MAX_PAYLOAD_BYTES) {
-            return ValidationResult.reject("아이템 페이로드 크기가 허용 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다 (INV-STR-003).")
+            return ValidationResult.reject("아이템 페이로드 크기가 허용 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다.")
         }
         val candidateResourceKey = BuiltInRegistries.ITEM.getKey(candidate.item).toString()
         val existingBytes = readEntries(containerStack)?.second
@@ -96,7 +96,7 @@ object ItemComponentStorageCodec {
             ?: 0L
         val candidateTotal = existingBytes + entrySerializedBytes(candidateResourceKey, serializedCandidateBytes)
         if (candidateTotal > MAX_PAYLOAD_BYTES.toLong()) {
-            return ValidationResult.reject("내부 저장소 총 페이로드가 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다 (INV-STR-003).")
+            return ValidationResult.reject("내부 저장소 총 페이로드가 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다.")
         }
         return ValidationResult.OK
     }
@@ -109,10 +109,10 @@ object ItemComponentStorageCodec {
         nestingDepth: Int
     ): ValidationResult {
         if (payloadBytes.size > MAX_PAYLOAD_BYTES) {
-            return ValidationResult.reject("Cargo 페이로드 크기가 허용 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다 (INV-STR-003).")
+            return ValidationResult.reject("Cargo 페이로드 크기가 허용 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다.")
         }
         if (nestingDepth !in 0..MAX_NESTING_DEPTH) {
-            return ValidationResult.reject("중첩 깊이(${nestingDepth})가 허용 범위(0..${MAX_NESTING_DEPTH})를 벗어났습니다 (INV-STR-003).")
+            return ValidationResult.reject("중첩 깊이(${nestingDepth})가 허용 범위(0..${MAX_NESTING_DEPTH})를 벗어났습니다.")
         }
         return ValidationResult.OK
     }
@@ -138,7 +138,7 @@ object ItemComponentStorageCodec {
             }
             totalBytes += entrySerializedBytes(entry.resourceKey, entry.payloadBytes.size)
             if (totalBytes > MAX_PAYLOAD_BYTES.toLong()) {
-                return ValidationResult.reject("내부 저장소 총 페이로드가 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다 (INV-STR-003).") to null
+                return ValidationResult.reject("내부 저장소 총 페이로드가 상한(${MAX_PAYLOAD_BYTES}B)을 초과합니다.") to null
             }
             val tag = CompoundTag()
             tag.putInt("slot", entry.slotIndex)

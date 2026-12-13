@@ -398,7 +398,7 @@ function buildBlueprintSlots() {
 
 const GUI_PRESETS = {
   armory_v2: {
-    title: 'Suit 무기고 v2 (필수 3골격 · 통합 핫바 1~8)',
+    title: 'Suit 무기고 (필수 3골격 · 통합 핫바 1~8)',
     source: 'suit-exosuit/.../gui/SuitArmoryGui.kt',
     slots: {
       0: { icon: '🪖', item: 'NETHERITE_HELMET', name: '실물 갑옷: 투구 [보호 IV]', color: 'c-aqua', lore: [['인벤토리에서 실제 갑옷 클릭 투입/회수', 'c-gray']] },
@@ -406,7 +406,7 @@ const GUI_PRESETS = {
       2: { icon: '👖', item: 'IRON_LEGGINGS', name: '실물 갑옷: 각반 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷 클릭 투입', 'c-gray']] },
       3: { icon: '🥾', item: 'IRON_BOOTS', name: '실물 갑옷: 부츠 (비어 있음)', color: 'c-white', lore: [['인벤토리에서 실제 갑옷 클릭 투입', 'c-gray']] },
       4: { icon: '💠', item: 'NETHER_STAR', suitItemId: 'suit:core_mk2', name: '중앙 슬롯: MK-II 물리 코어', color: 'c-gold', lore: [['핫바 활성 슬롯: 6/8칸 해금', 'c-aqua'], ['소프트웨어 베이: 6/27칸 해금', 'c-blue']] },
-      8: { icon: '📖', item: 'BOOK', name: '무기고 v2 안내', color: 'c-aqua', lore: [['1. 필수: 코어 + 장갑판 + 추진체 + 프레임 (무장은 선택 0~N개)', 'c-gray'], ['2. Row 2가 전투 핫바 1~8번과 1:1 매핑됩니다 (우클릭 이동/스왑)', 'c-green'], ['3. 소프트웨어·청사진 창 전환 시 에스크로 100% 유지', 'c-yellow']] },
+      8: { icon: '📖', item: 'BOOK', name: '무기고 안내', color: 'c-aqua', lore: [['1. 필수: 코어 + 장갑판 + 추진체 + 프레임 (무장은 선택 0~N개)', 'c-gray'], ['2. Row 2가 전투 핫바 1~8번과 1:1 매핑됩니다 (우클릭 이동/스왑)', 'c-green'], ['3. 소프트웨어·청사진 창 전환 시 에스크로 100% 유지', 'c-yellow']] },
       10: { icon: '🛡️', item: 'IRON_CHESTPLATE', suitItemId: 'suit:part_armor', name: '장갑판 (필수) — 반응형 세라믹', color: 'c-aqua', lore: [['외장 무기 하드포인트 보정: +1', 'c-gold'], ['실탄 -32% / 폭발 -25%', 'c-gray']] },
       13: { icon: '🚀', item: 'FIREWORK_ROCKET', suitItemId: 'suit:part_propulsion', name: '추진체 (필수) — 플라즈마 벡터', color: 'c-aqua', lore: [['추력 1.45 · 도약 스택 3', 'c-gray']] },
       16: { icon: '⚙️', item: 'PISTON', suitItemId: 'suit:part_frame', name: '프레임 (필수) — 중장 외골격 프레임', color: 'c-aqua', lore: [['기본 무기 하드포인트: 2 (장갑 보정 합산 최대 3무장)', 'c-gold']] },
@@ -437,21 +437,21 @@ const GUI_PRESETS = {
     slots: buildBlueprintSlots()
   },
   bazaar_v2_catalog: {
-    title: 'Suit Bazaar v2 — 카테고리 마켓',
+    title: 'Suit Bazaar — 카테고리 마켓',
     source: 'suit-economy/.../bazaar/gui/BazaarMarketGui.kt',
     dynamicBazaar: true,
     slots: {}
   },
   bazaar_v2_detail: {
-    title: 'Suit Bazaar v2 — 정제 티타늄 코어',
+    title: 'Suit Bazaar — 정제 티타늄 코어',
     source: 'suit-economy/.../bazaar/gui/BazaarMarketGui.kt',
     slots: {
       13: { icon: '💎', item: 'DIAMOND', suitItemId: 'suit:titanium_core', name: '정제 티타늄 코어', color: 'c-aqua', lore: [['ID: suit:titanium_core | 카테고리: EXOSUIT_PARTS', 'c-gray'], ['최저 매도가 (즉시구매): 450 코인 (18개)', 'c-green'], ['최고 매수가 (즉시판매): 410 코인 (32개)', 'c-gold']] },
       19: { icon: '💚', qty: 1, item: 'EMERALD', name: '즉시 구매 x1', color: 'c-green', lore: [['예상 최대 473 코인 (+5% 슬리피지 보호)', 'c-yellow']] },
       20: { icon: '💚', qty: 16, item: 'EMERALD', name: '즉시 구매 x16', color: 'c-green', lore: [['36칸 인벤토리 수용량 사전 검사 적용', 'c-gray']] },
       21: { icon: '💚', qty: 64, item: 'EMERALD', name: '즉시 구매 x64 (1스택)', color: 'c-green', lore: [['36칸 인벤토리 수용량 사전 검사 적용', 'c-gray']] },
-      22: { icon: '💚', qty: 128, item: 'EMERALD_BLOCK', name: '즉시 구매 x128 (2스택)', color: 'c-green', lore: [['64스택 품목 기준 메인 인벤 2칸 필요 (INV-INST-001)', 'c-yellow']] },
-      23: { icon: '💚', qty: 256, item: 'EMERALD_BLOCK', name: '즉시 구매 x256 (4스택)', color: 'c-green', lore: [['64스택 품목 기준 메인 인벤 4칸 필요 (INV-INST-001)', 'c-yellow']] },
+      22: { icon: '💚', qty: 128, item: 'EMERALD_BLOCK', name: '즉시 구매 x128 (2스택)', color: 'c-green', lore: [['64스택 품목 기준 메인 인벤 2칸 필요', 'c-yellow']] },
+      23: { icon: '💚', qty: 256, item: 'EMERALD_BLOCK', name: '즉시 구매 x256 (4스택)', color: 'c-green', lore: [['64스택 품목 기준 메인 인벤 4칸 필요', 'c-yellow']] },
       24: { icon: '🪧', item: 'OAK_SIGN', name: '즉시 구매 — 원하는 수량 직접 입력', color: 'c-aqua', signPrompt: { mode: 'buy_qty', hints: '^^^^^^^^^^^^^^^\n구매 수량 입력\n(1 ~ 2304, 빈칸 취소)' }, lore: [['클릭 시 공용 표지판 입력 GUI(SuitInputGui) 열기', 'c-yellow']] },
       28: { icon: '🪙', qty: 1, item: 'GOLD_INGOT', name: '즉시 판매 x1', color: 'c-gold', lore: [['예상 최소 389 코인 (-5% 슬리피지 보호)', 'c-yellow']] },
       29: { icon: '🪙', qty: 16, item: 'GOLD_INGOT', name: '즉시 판매 x16', color: 'c-gold', lore: [['체결분만 소비, 미체결분 즉시 반환', 'c-gray']] },

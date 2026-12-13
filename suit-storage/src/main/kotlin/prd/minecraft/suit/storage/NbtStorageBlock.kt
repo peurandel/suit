@@ -168,7 +168,7 @@ object NbtStorageCodec {
             if (stack.isEmpty) continue
             if (isDisallowedCandidate(stack)) {
                 return ItemComponentStorageCodec.ValidationResult.reject(
-                    "보관함 내부에 다른 보관함·가방·셜커 상자를 중첩 수납할 수 없습니다 (INV-STR-003)."
+                    "보관함 내부에 다른 보관함·가방·셜커 상자를 중첩 수납할 수 없습니다."
                 ) to null
             }
             val bytes = encodeStackBytes(stack, lookup)
@@ -359,7 +359,7 @@ class NbtStorageBlockEntity(
         if (incoming.isEmpty) return ItemComponentStorageCodec.ValidationResult.reject("비어 있는 아이템입니다.") to 0
         if (NbtStorageCodec.isDisallowedCandidate(incoming)) {
             return ItemComponentStorageCodec.ValidationResult.reject(
-                "보관함 내부에 다른 보관함·가방·셜커 상자를 중첩 수납할 수 없습니다 (INV-STR-003)."
+                "보관함 내부에 다른 보관함·가방·셜커 상자를 중첩 수납할 수 없습니다."
             ) to 0
         }
         val simulated = Array(slots.size) { slots[it].copy() }

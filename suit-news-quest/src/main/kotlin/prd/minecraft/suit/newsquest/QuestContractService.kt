@@ -91,7 +91,7 @@ class QuestContractService(private val db: DatabaseHandle) {
                 }
 
                 val remaining = SuitEconomyApi.tryDebitLocked(conn, issuerUuid, totalEscrow)
-                    ?: return@dbQuery QuestActionResult.fail("선(先)에스크로 예치 잔고가 부족합니다 (필요: $totalEscrow, INV-QST-001).")
+                    ?: return@dbQuery QuestActionResult.fail("선(先)에스크로 예치 잔고가 부족합니다 (필요: $totalEscrow).")
                 check(remaining >= 0L)
 
                 val record = conn.prepareStatement(
@@ -219,7 +219,7 @@ class QuestContractService(private val db: DatabaseHandle) {
             val preContract = findContractTx(conn, contractId)
                 ?: return@dbQuery QuestActionResult.fail("존재하지 않는 퀘스트 계약입니다: $contractId")
             if (isCampaignOrFactoryAi(preContract)) {
-                return@dbQuery QuestActionResult.fail("캠페인(FACTORY_AI) 계약은 개별 정산할 수 없습니다 (INV-QST-001).")
+                return@dbQuery QuestActionResult.fail("캠페인(FACTORY_AI) 계약은 개별 정산할 수 없습니다.")
             }
             val preClaim = findActiveClaimTx(conn, contractId, claimerUuid)
                 ?: return@dbQuery QuestActionResult.fail("진행 중인 퀘스트 수락 내역이 없습니다.")
@@ -232,7 +232,7 @@ class QuestContractService(private val db: DatabaseHandle) {
                 lockContractForShare(conn, contractId)
             } ?: return@dbQuery QuestActionResult.fail("존재하지 않는 퀘스트 계약입니다: $contractId")
             if (isCampaignOrFactoryAi(contract)) {
-                return@dbQuery QuestActionResult.fail("캠페인(FACTORY_AI) 계약은 개별 정산할 수 없습니다 (INV-QST-001).")
+                return@dbQuery QuestActionResult.fail("캠페인(FACTORY_AI) 계약은 개별 정산할 수 없습니다.")
             }
             if (contract.status != QuestContractStatus.OPEN) {
                 return@dbQuery QuestActionResult.fail("종료된 계약은 정산할 수 없습니다 (${contract.status}).")
@@ -343,14 +343,14 @@ class QuestContractService(private val db: DatabaseHandle) {
         val contract = lockContractForUpdate(conn, contractId)
             ?: return@dbQuery QuestActionResult.fail("존재하지 않는 퀘스트 계약입니다: $contractId")
         if (isCampaignOrFactoryAi(contract)) {
-            return@dbQuery QuestActionResult.fail("캠페인(FACTORY_AI) 계약은 개별 취소·만료할 수 없습니다 (INV-QST-001).")
+            return@dbQuery QuestActionResult.fail("캠페인(FACTORY_AI) 계약은 개별 취소·만료할 수 없습니다.")
         }
         if (contract.status != QuestContractStatus.OPEN) {
             return@dbQuery QuestActionResult.fail("이미 종료된 계약입니다 (${contract.status}).")
         }
         if (asExpiration) {
             if (contract.issuerType == QuestIssuerType.FIXED_NPC) {
-                return@dbQuery QuestActionResult.fail("고정 NPC 퀘스트는 만료시킬 수 없습니다 (INV-QST-001).")
+                return@dbQuery QuestActionResult.fail("고정 NPC 퀘스트는 만료시킬 수 없습니다.")
             }
             val exp = contract.expiresAt
                 ?: return@dbQuery QuestActionResult.fail("만료 시각이 설정되지 않은 무기한 계약은 만료시킬 수 없습니다.")

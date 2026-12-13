@@ -88,7 +88,7 @@ object SuitDeploymentController {
             return DeploymentDecision(
                 allowed = false,
                 rejection = DeploymentRejection.SUIT_DESTROYED,
-                message = "파괴된 슈트는 착용하거나 배치할 수 없습니다 (INV-DEATH-LOOT-ONCE)."
+                message = "파괴된 슈트는 착용하거나 배치할 수 없습니다."
             )
         }
         if (carrier.deploymentMode == SuitDeploymentMode.ARMORY_GANTRY && !inArmoryStation) {
@@ -103,7 +103,7 @@ object SuitDeploymentController {
             return DeploymentDecision(
                 allowed = false,
                 rejection = DeploymentRejection.CIPHER_KEY_REQUIRED,
-                message = "암호화된 슈트입니다. 일치하는 물리 암호화 키가 필요합니다 (INV-CIPHER-KEY)."
+                message = "암호화된 슈트입니다. 일치하는 물리 암호화 키가 필요합니다."
             )
         }
         return DeploymentDecision(allowed = true)
@@ -168,7 +168,7 @@ object SuitDeploymentController {
             return DeploymentDecision(
                 allowed = false,
                 rejection = DeploymentRejection.CIPHER_KEY_REQUIRED,
-                message = "도킹된 암호화 슈트를 재착용하려면 일치하는 암호화 키가 필요합니다 (INV-CIPHER-KEY)."
+                message = "도킹된 암호화 슈트를 재착용하려면 일치하는 암호화 키가 필요합니다."
             )
         }
         if (encryptionUuid == null && inSafezone && ownerUuid != null && actorUuid != null && ownerUuid != actorUuid) {

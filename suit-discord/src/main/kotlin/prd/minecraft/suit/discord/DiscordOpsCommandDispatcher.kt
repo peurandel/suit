@@ -80,7 +80,7 @@ class DiscordOpsCommandDispatcher(
             )
             return DiscordCommandOutcome(
                 allowed = false,
-                message = "권한 부족: Minecraft UUID($mcUuid)에 server:global#$requiredRelation 권한이 없습니다 (INV-DSC-001).",
+                message = "권한 부족: Minecraft UUID($mcUuid)에 server:global#$requiredRelation 권한이 없습니다.",
                 actorMinecraftUuid = mcUuid
             )
         }

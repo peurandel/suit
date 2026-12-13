@@ -373,7 +373,7 @@ object MothershipCommand {
 
     private fun voteCmd(source: CommandSourceStack, rawId: String, rawChoice: String): Int {
         val player = source.player ?: run {
-            source.sendFailure(Component.literal("[Hub 의회] 투표는 인증된 플레이어만 참여할 수 있습니다 (INV-MSH-001)."))
+            source.sendFailure(Component.literal("[Hub 의회] 투표는 인증된 플레이어만 참여할 수 있습니다."))
             return 0
         }
         val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {

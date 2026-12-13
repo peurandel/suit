@@ -108,7 +108,7 @@ suspend fun ZoneService.createRootZone(
                     }
                     if (existing.bounds.overlaps(bounds)) {
                         return@dbQuery ZoneActionResult.fail(
-                            "새 구역이 기존 루트 구역('${existing.zoneKey}')과 3D 공간에서 겹칩니다 (INV-ZONE-005)."
+                            "새 구역이 기존 루트 구역('${existing.zoneKey}')과 3D 공간에서 겹칩니다."
                         )
                     }
                 }
@@ -125,7 +125,7 @@ suspend fun ZoneService.createRootZone(
                         )
                         if (virtualBounds.overlaps(bounds)) {
                             return@dbQuery ZoneActionResult.fail(
-                                "모선 안전구역(Mothership) 영역과 겹쳐서 길드 구역을 생성할 수 없습니다 (INV-ZONE-005)."
+                                "모선 안전구역(Mothership) 영역과 겹쳐서 길드 구역을 생성할 수 없습니다."
                             )
                         }
                     }
@@ -274,7 +274,7 @@ suspend fun ZoneService.createSubzone(
             }
 
             if (!parent.bounds.fullyContains(bounds)) {
-                return@dbQuery ZoneActionResult.fail("하위 구역 경계가 부모 구역 경계 내부에 완전히 포함되어야 합니다 (INV-ZONE-005).")
+                return@dbQuery ZoneActionResult.fail("하위 구역 경계가 부모 구역 경계 내부에 완전히 포함되어야 합니다.")
             }
 
             val siblings = ZoneSqlSupport.loadChildZones(jdbc, parentZoneId)
@@ -284,7 +284,7 @@ suspend fun ZoneService.createSubzone(
             for (sibling in siblings) {
                 if (sibling.bounds.overlaps(bounds)) {
                     return@dbQuery ZoneActionResult.fail(
-                        "하위 구역이 기존 형제 구역('${sibling.zoneKey}')과 3D 공간에서 겹칩니다 (INV-ZONE-005)."
+                        "하위 구역이 기존 형제 구역('${sibling.zoneKey}')과 3D 공간에서 겹칩니다."
                     )
                 }
             }
@@ -399,19 +399,19 @@ suspend fun ZoneService.deleteZone(actorUuid: UUID, isAdmin: Boolean, zoneId: UU
                 parentState == ZoneOperationalState.DUEL_COMBAT
             ) {
                 return@dbQuery ZoneActionResult.fail(
-                    "공성(SHIELD_ENGAGED/BREACHED) 또는 결투(DUEL_COMBAT) 진행 중인 길드 구역은 삭제할 수 없습니다 (INV-ZONE-004)."
+                    "공성(SHIELD_ENGAGED/BREACHED) 또는 결투(DUEL_COMBAT) 진행 중인 길드 구역은 삭제할 수 없습니다."
                 )
             }
             if (zone.zoneType.isSiegeableGuildRoot()) {
                 if (zone.ownerGuildId != null && ZoneSqlSupport.hasAnyActiveWar(jdbc, zone.ownerGuildId)) {
                     return@dbQuery ZoneActionResult.fail(
-                        "활성 전쟁(WAR) 중인 길드 함선/거점은 삭제할 수 없습니다 (INV-ZONE-004)."
+                        "활성 전쟁(WAR) 중인 길드 함선/거점은 삭제할 수 없습니다."
                     )
                 }
                 val schedule = ZoneSqlSupport.loadShieldSchedule(jdbc, zoneId)
                 if (schedule?.pendingEffectiveAt != null && now.isBefore(schedule.pendingEffectiveAt)) {
                     return@dbQuery ZoneActionResult.fail(
-                        "48시간 방어막 취약 시간대 변경이 대기 중인 구역은 삭제할 수 없습니다 (INV-ZONE-004)."
+                        "48시간 방어막 취약 시간대 변경이 대기 중인 구역은 삭제할 수 없습니다."
                     )
                 }
             }
@@ -465,7 +465,7 @@ suspend fun ZoneService.setFlag(
                 )
             if (resolvesPermissiveDestructive || weakensNonHostileProtect) {
                 return@dbQuery ZoneActionResult.fail(
-                    "활성 또는 반출 유예 중인 단독 임대 구획이 있는 구역에서는 ${flag.name} 보호 플래그를 완화할 수 없습니다 (INV-ZONE-005)."
+                    "활성 또는 반출 유예 중인 단독 임대 구획이 있는 구역에서는 ${flag.name} 보호 플래그를 완화할 수 없습니다."
                 )
             }
         }
@@ -546,7 +546,7 @@ suspend fun ZoneService.setAcl(
             }
             if (blocksActiveTenant) {
                 return@dbQuery ZoneActionResult.fail(
-                    "활성 또는 반출 유예 중인 단독 임대 세입자에게는 ACL DENY를 설정할 수 없습니다 (INV-ZONE-005)."
+                    "활성 또는 반출 유예 중인 단독 임대 세입자에게는 ACL DENY를 설정할 수 없습니다."
                 )
             }
         }
@@ -689,7 +689,7 @@ suspend fun ZoneService.banPlayer(
         // Anti-Landlord-Rugpull (INV-ZONE-005): cannot ban an active or EVICTION_GRACE exclusive tenant from the zone or its parent
         if (!isAdmin && ZoneSqlSupport.hasUserExclusiveLeaseInSubtree(jdbc, zoneId, targetUserUuid)) {
             return@dbQuery ZoneActionResult.fail(
-                "활성 또는 반출 유예 중인 단독 임대 세입자는 물품 회수 기간 동안 추방할 수 없습니다 (INV-ZONE-005)."
+                "활성 또는 반출 유예 중인 단독 임대 세입자는 물품 회수 기간 동안 추방할 수 없습니다."
             )
         }
 
