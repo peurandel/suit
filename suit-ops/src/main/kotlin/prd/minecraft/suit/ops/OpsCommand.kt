@@ -283,7 +283,7 @@ object OpsCommand {
                                     val reason = StringArgumentType.getString(ctx, "reason")
                                     OpsConfirmRegistry.promptConfirmation(
                                         source = ctx.source,
-                                        summary = "ADR-024 궤도 보안 체계 활성화 (ON)",
+                                        summary = "궤도 보안 체계 활성화 (ON)",
                                         reason = reason,
                                         authorize = ::hasAdminOpsPermission
                                     ) { liveSrc ->
@@ -300,7 +300,7 @@ object OpsCommand {
                                     val reason = StringArgumentType.getString(ctx, "reason")
                                     OpsConfirmRegistry.promptConfirmation(
                                         source = ctx.source,
-                                        summary = "ADR-024 궤도 보안 체계 비활성화 (OFF)",
+                                        summary = "궤도 보안 체계 비활성화 (OFF)",
                                         reason = reason,
                                         authorize = ::hasAdminOpsPermission
                                     ) { liveSrc ->

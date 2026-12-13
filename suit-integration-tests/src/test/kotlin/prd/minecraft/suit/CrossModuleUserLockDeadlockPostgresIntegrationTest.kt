@@ -50,6 +50,16 @@ import prd.minecraft.suit.zone.ZoneType
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import prd.minecraft.suit.bazaar.claimAllAvailableCoinSettlements
+import prd.minecraft.suit.bazaar.creditBalance
+import prd.minecraft.suit.bazaar.instantBuy
+import prd.minecraft.suit.bazaar.placeBuyOrder
+import prd.minecraft.suit.bazaar.placeSellOrder
+import prd.minecraft.suit.bazaar.registerItem
+import prd.minecraft.suit.social.createGuild
+import prd.minecraft.suit.zone.configureShieldParams
+import prd.minecraft.suit.zone.createRootZone
+import prd.minecraft.suit.zone.rechargeShieldBattery
 
 /**
  * Verifies INV-MOD-003 / INV-CNC-002 global lock DAG (`users FOR NO KEY UPDATE` -> `guilds` -> `zones` -> module tables)

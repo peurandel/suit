@@ -23,11 +23,11 @@ import prd.minecraft.suit.bazaar.BazaarReadGuard
 import prd.minecraft.suit.bazaar.BazaarService
 import prd.minecraft.suit.bazaar.SettlementReason
 import prd.minecraft.suit.bazaar.SettlementStatus
+import prd.minecraft.suit.bazaar.bazaarPricing
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.SuitBootstrapOutcome
 import prd.minecraft.suit.core.SuitCoreRuntime
-import prd.minecraft.suit.core.event.CancellableServerEvent
 import prd.minecraft.suit.core.event.DomainAsyncEvent
 import prd.minecraft.suit.core.event.ServerSyncEvent
 import prd.minecraft.suit.core.event.SuitEventBus
@@ -61,6 +61,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import prd.minecraft.suit.bazaar.createFallbackItemSettlement
+import prd.minecraft.suit.bazaar.creditBalance
+import prd.minecraft.suit.bazaar.finishItemDeliveriesBatch
+import prd.minecraft.suit.bazaar.listActiveItemsWithOrderBookSummaries
+import prd.minecraft.suit.bazaar.listSettlementsForOwner
+import prd.minecraft.suit.bazaar.placeBuyOrder
+import prd.minecraft.suit.bazaar.placeSellOrder
+import prd.minecraft.suit.bazaar.registerItem
+import prd.minecraft.suit.bazaar.reserveItemSettlementsBatch
 
 class Audit2026HardeningAndOptTest {
 
@@ -366,49 +375,26 @@ class Audit2026HardeningAndOptTest {
     }
 
     @Test
-    fun `BUG-10-B, BUG-10-C, BUG-10-F StaleDeliveryMonitor clamp, SuitEventBus Error rethrow and ignoreCancelled, ZoneGeometry exact polygon overlaps`() {
+    fun `BUG-10-B, BUG-10-C, BUG-10-F StaleDeliveryMonitor clamp, SuitEventBus Error rethrow, ZoneGeometry exact polygon overlaps`() {
         // BUG-10-B: min interval constant
         assertEquals(10_000L, StaleDeliveryMonitor.MIN_CHECK_INTERVAL_MS)
 
-        // BUG-10-C: SuitEventBus rethrows Error and honors ignoreCancelled
-        val busScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        // BUG-10-C: SuitEventBus rethrows Error on both sync and async paths
+        val asyncErrDeferred = CompletableDeferred<Throwable>()
+        val errHandler = CoroutineExceptionHandler { _, throwable -> asyncErrDeferred.complete(throwable) }
+        val errScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + errHandler)
         try {
-            val bus = SuitEventBus { busScope }
-            class TestCancellableEvent : CancellableServerEvent {
-                override var isCancelled: Boolean = false
-            }
-            val order = mutableListOf<String>()
-            bus.subscribeSync<TestCancellableEvent>(priority = 10) { ev ->
-                order += "first"
-                ev.isCancelled = true
-            }
-            bus.subscribeSync<TestCancellableEvent>(priority = 20, ignoreCancelled = true) {
-                order += "skipped"
-            }
-            bus.subscribeSync<TestCancellableEvent>(priority = 30, ignoreCancelled = false) {
-                order += "still_called"
-            }
-            bus.postSync(TestCancellableEvent())
-            assertEquals(listOf("first", "still_called"), order)
-
-            val asyncErrDeferred = CompletableDeferred<Throwable>()
-            val errHandler = CoroutineExceptionHandler { _, throwable -> asyncErrDeferred.complete(throwable) }
-            val errScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + errHandler)
-            try {
-                val errBus = SuitEventBus { errScope }
-                class FatalSyncEvent : ServerSyncEvent
-                class FatalAsyncEvent : DomainAsyncEvent
-                errBus.subscribeSync<FatalSyncEvent> { throw AssertionError("fatal sync error") }
-                assertThrows(AssertionError::class.java) { errBus.postSync(FatalSyncEvent()) }
-                errBus.subscribeAsync<FatalAsyncEvent> { throw AssertionError("fatal async error") }
-                errBus.postAsync(FatalAsyncEvent())
-                val propagated = runBlocking { withTimeout(2_000L) { asyncErrDeferred.await() } }
-                assertTrue(propagated is AssertionError, "postAsync must rethrow fatal Error instead of swallowing it")
-            } finally {
-                errScope.cancel()
-            }
+            val errBus = SuitEventBus { errScope }
+            class FatalSyncEvent : ServerSyncEvent
+            class FatalAsyncEvent : DomainAsyncEvent
+            errBus.subscribeSync<FatalSyncEvent> { throw AssertionError("fatal sync error") }
+            assertThrows(AssertionError::class.java) { errBus.postSync(FatalSyncEvent()) }
+            errBus.subscribeAsync<FatalAsyncEvent> { throw AssertionError("fatal async error") }
+            errBus.postAsync(FatalAsyncEvent())
+            val propagated = runBlocking { withTimeout(2_000L) { asyncErrDeferred.await() } }
+            assertTrue(propagated is AssertionError, "postAsync must rethrow fatal Error instead of swallowing it")
         } finally {
-            busScope.cancel()
+            errScope.cancel()
         }
 
         // BUG-10-F: Rotated diamond polygon vs AABB and Circle

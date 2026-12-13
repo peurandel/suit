@@ -88,10 +88,10 @@ class SuitDockService(private val db: DatabaseHandle) {
                 return@dbQuery DockActionResult.fail("파괴된 슈트는 도킹할 수 없습니다.")
             }
             if (suitMeta.second != ownerUuid) {
-                return@dbQuery DockActionResult.fail("슈트 소유자 본인만 거치대에 도킹할 수 있습니다 (INV-IDN-001).")
+                return@dbQuery DockActionResult.fail("슈트 소유자 본인만 거치대에 도킹할 수 있습니다.")
             }
             if (suitMeta.third != SuitDeliveryStatus.DELIVERED.name) {
-                return@dbQuery DockActionResult.fail("지급 완료(DELIVERED)된 슈트만 월드에 도킹할 수 있습니다 (INV-PART-CONSERVATION).")
+                return@dbQuery DockActionResult.fail("지급 완료(DELIVERED)된 슈트만 월드에 도킹할 수 있습니다.")
             }
 
             // Reject if already actively docked
@@ -153,7 +153,7 @@ class SuitDockService(private val db: DatabaseHandle) {
         val suitStatus = lockSuitStatusTx(conn, preSuitUuid)
             ?: return@dbQuery DockActionResult.fail("존재하지 않는 슈트입니다: $preSuitUuid")
         if (suitStatus != SuitStatus.ACTIVE.name) {
-            return@dbQuery DockActionResult.fail("파괴된 슈트는 도킹 거치대에서 부활·회수할 수 없습니다 (INV-DEATH-LOOT-ONCE).")
+            return@dbQuery DockActionResult.fail("파괴된 슈트는 도킹 거치대에서 부활·회수할 수 없습니다.")
         }
 
         val current = lockDockForUpdate(conn, dockId)
@@ -216,7 +216,7 @@ class SuitDockService(private val db: DatabaseHandle) {
             val suitStatus = lockSuitStatusTx(conn, preSuitUuid)
                 ?: return@dbQuery DockActionResult.fail("존재하지 않는 슈트입니다: $preSuitUuid")
             if (suitStatus != SuitStatus.ACTIVE.name) {
-                return@dbQuery DockActionResult.fail("파괴된 슈트는 노획할 수 없습니다 (INV-DEATH-LOOT-ONCE).")
+                return@dbQuery DockActionResult.fail("파괴된 슈트는 노획할 수 없습니다.")
             }
 
             val current = lockDockForUpdate(conn, dockId)

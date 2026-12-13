@@ -152,7 +152,7 @@ class GuildShipService(
             stmt.executeQuery().use { it.next() }
         }
         if (hasLiveDuel) {
-            return@dbQuery GuildShipActionResult.fail("진행 중인 결투가 있는 함선은 비활성화할 수 없습니다 (INV-ZONE-004).")
+            return@dbQuery GuildShipActionResult.fail("진행 중인 결투가 있는 함선은 비활성화할 수 없습니다.")
         }
 
         val updated = conn.prepareStatement(
@@ -210,7 +210,7 @@ class GuildShipService(
             val zoneInfo = lockZoneForUpdate(conn, targetZoneId)
                 ?: return@dbQuery GuildShipActionResult.fail("대상 구역이 존재하지 않습니다: $targetZoneId")
             if (zoneInfo.second != defenderGuildId || (zoneInfo.first != "GUILD_SHIP" && zoneInfo.first != "GUILD_OUTPOST")) {
-                return@dbQuery GuildShipActionResult.fail("방어 길드 소유의 GUILD_SHIP 또는 GUILD_OUTPOST 구역만 결투 대상으로 지정할 수 있습니다 (INV-ZONE-004).")
+                return@dbQuery GuildShipActionResult.fail("방어 길드 소유의 GUILD_SHIP 또는 GUILD_OUTPOST 구역만 결투 대상으로 지정할 수 있습니다.")
             }
 
             val contract = conn.prepareStatement(

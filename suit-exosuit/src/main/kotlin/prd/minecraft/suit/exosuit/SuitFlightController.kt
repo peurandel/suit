@@ -210,6 +210,8 @@ object SuitFlightController {
             val tickCount = server.tickCount
             val nowMs = System.currentTimeMillis()
             val params = DynamicParameterRegistry.snapshot()
+            val sneakCooldownMs = params.sneakJumpCooldownMs
+            val hudIntervalTicks = params.hudIntervalTicks
             val dbOnline = DatabaseManager.isReady
 
             for (player in server.playerList.players) {
@@ -313,12 +315,12 @@ object SuitFlightController {
                 val monoMs = CombatTagTracker.monotonicMillis()
                 if (player.isShiftKeyDown && !player.onGround() && player.deltaMovement.y > 0.25) {
                     val lastTrigger = lastSneakAirTrigger[player.uuid] ?: Long.MIN_VALUE
-                    if (lastTrigger == Long.MIN_VALUE || (monoMs - lastTrigger) >= params.sneakJumpCooldownMs) {
+                    if (lastTrigger == Long.MIN_VALUE || (monoMs - lastTrigger) >= sneakCooldownMs) {
                         tryTriggerImpulse(player, nowMs, bypassCooldown = false)
                     }
                 }
 
-                if (tickCount % params.hudIntervalTicks == 0) {
+                if (tickCount % hudIntervalTicks == 0) {
                     val liveCarrier = resolveWornCarrier(player, player.getItemBySlot(EquipmentSlot.CHEST))
                         ?: continue
                     if (!isSuitReconciliationVerified(SuitWornStateRegistry.wornCache[player.uuid]?.reconcileState, dbOnline)) continue

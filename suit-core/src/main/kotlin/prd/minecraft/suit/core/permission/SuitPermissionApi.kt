@@ -31,12 +31,3 @@ interface SuitPermissionApi {
     fun guildIdOf(playerUuid: UUID): UUID?
     fun hasGuildPermission(playerUuid: UUID, guildId: UUID, permissionBit: Long): Boolean
 }
-
-/**
- * Core Ownership / Zone SPI port (`ADR-017` Core API #5).
- * Implemented and registered via `CapabilityRegistry` by `suit-zone`.
- */
-interface SuitOwnershipApi {
-    fun isInsideProtectedZone(dimensionId: String, x: Double, y: Double, z: Double): Boolean
-    fun ownerGuildAt(dimensionId: String, x: Double, y: Double, z: Double): UUID?
-}

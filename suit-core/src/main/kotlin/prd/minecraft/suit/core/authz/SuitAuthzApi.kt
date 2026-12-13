@@ -12,78 +12,9 @@ import java.time.Instant
 import java.util.UUID
 
 /**
- * Core single-ledger Zanzibar ReBAC API (`ADR-021`, `INV-AUTHZ-001 ~ 002`).
+ * Core single-ledger Zanzibar ReBAC engine hosted in `:suit-core` (`ADR-021`, `INV-AUTHZ-001 ~ 002`).
  */
-interface SuitAuthzApi {
-    fun registerSchema(block: ZanzibarSchemaBuilder.() -> Unit)
-
-    fun registerExternalResolver(namespace: String, resolver: ExternalRelationResolver)
-
-    fun check(
-        subject: AuthzSubject,
-        namespace: String,
-        objectId: String,
-        relation: String,
-        now: Instant = Instant.now()
-    ): Boolean
-
-    fun checkCommand(playerUuid: UUID, permissionNode: String, now: Instant = Instant.now()): Boolean
-
-    fun explain(
-        subject: AuthzSubject,
-        namespace: String,
-        objectId: String,
-        relation: String,
-        now: Instant = Instant.now()
-    ): AuthzExplainNode
-
-    fun currentZookie(): Zookie
-
-    suspend fun checkAtLeast(
-        minZookie: Zookie,
-        subject: AuthzSubject,
-        namespace: String,
-        objectId: String,
-        relation: String,
-        now: Instant = Instant.now()
-    ): Boolean
-
-    suspend fun checkFresh(
-        subject: AuthzSubject,
-        namespace: String,
-        objectId: String,
-        relation: String,
-        minZookie: Zookie = Zookie.ZERO,
-        now: Instant = Instant.now()
-    ): Boolean
-
-    fun writeTuplesInTx(
-        jdbc: SuitTransaction,
-        mutations: List<TupleMutation>,
-        actorUuid: UUID? = null,
-        reason: String = ""
-    ): Zookie
-
-    fun writeTuplesInConnection(
-        conn: Connection,
-        mutations: List<TupleMutation>,
-        actorUuid: UUID? = null,
-        reason: String = ""
-    ): Zookie
-
-    suspend fun writeTuples(
-        mutations: List<TupleMutation>,
-        actorUuid: UUID? = null,
-        reason: String = ""
-    ): Zookie
-
-    fun markDirty()
-}
-
-/**
- * Production implementation of [SuitAuthzApi] hosted in `:suit-core` (`core V2`).
- */
-object SuitAuthzEngine : SuitAuthzApi {
+object SuitAuthzEngine {
     val registry: ZanzibarNamespaceRegistry = ZanzibarNamespaceRegistry()
     val snapshotCache: ZanzibarSnapshotCache = ZanzibarSnapshotCache()
 
@@ -123,11 +54,11 @@ object SuitAuthzEngine : SuitAuthzApi {
         }
     }
 
-    override fun registerSchema(block: ZanzibarSchemaBuilder.() -> Unit) {
+    fun registerSchema(block: ZanzibarSchemaBuilder.() -> Unit) {
         registry.register(block)
     }
 
-    override fun registerExternalResolver(namespace: String, resolver: ExternalRelationResolver) {
+    fun registerExternalResolver(namespace: String, resolver: ExternalRelationResolver) {
         registry.registerExternalResolver(namespace, resolver)
     }
 
@@ -140,15 +71,15 @@ object SuitAuthzEngine : SuitAuthzApi {
         snapshotCache.refreshFromDatabase(handle)
     }
 
-    override fun check(
+    fun check(
         subject: AuthzSubject,
         namespace: String,
         objectId: String,
         relation: String,
-        now: Instant
+        now: Instant = Instant.now()
     ): Boolean = snapshotCache.snapshot().check(subject, namespace, objectId, relation, registry, now)
 
-    override fun checkCommand(playerUuid: UUID, permissionNode: String, now: Instant): Boolean {
+    fun checkCommand(playerUuid: UUID, permissionNode: String, now: Instant = Instant.now()): Boolean {
         val snap = snapshotCache.snapshot()
         val subj = AuthzSubject.user(playerUuid)
         if (snap.check(subj, "command", permissionNode, "execute", registry, now)) return true
@@ -163,41 +94,23 @@ object SuitAuthzEngine : SuitAuthzApi {
         return snap.check(subj, "command", "*", "execute", registry, now)
     }
 
-    override fun explain(
+    fun explain(
         subject: AuthzSubject,
         namespace: String,
         objectId: String,
         relation: String,
-        now: Instant
+        now: Instant = Instant.now()
     ): AuthzExplainNode = snapshotCache.snapshot().explain(subject, namespace, objectId, relation, registry, now)
 
-    override fun currentZookie(): Zookie = snapshotCache.snapshot().zookie
+    fun currentZookie(): Zookie = snapshotCache.snapshot().zookie
 
-    override suspend fun checkAtLeast(
-        minZookie: Zookie,
+    suspend fun checkFresh(
         subject: AuthzSubject,
         namespace: String,
         objectId: String,
         relation: String,
-        now: Instant
-    ): Boolean {
-        var snap = snapshotCache.snapshot()
-        if (snap.zookie < minZookie || snapshotCache.isDirty()) {
-            val handle = DatabaseManager.handleOrNull()
-            if (handle != null) {
-                snap = snapshotCache.refreshFromDatabase(handle)
-            }
-        }
-        return snap.check(subject, namespace, objectId, relation, registry, now)
-    }
-
-    override suspend fun checkFresh(
-        subject: AuthzSubject,
-        namespace: String,
-        objectId: String,
-        relation: String,
-        minZookie: Zookie,
-        now: Instant
+        minZookie: Zookie = Zookie.ZERO,
+        now: Instant = Instant.now()
     ): Boolean {
         val handle = DatabaseManager.handleOrNull()
         val snap = if (handle != null) {
@@ -219,11 +132,11 @@ object SuitAuthzEngine : SuitAuthzApi {
         return snap.check(subject, namespace, objectId, relation, registry, now)
     }
 
-    override fun writeTuplesInTx(
+    fun writeTuplesInTx(
         jdbc: SuitTransaction,
         mutations: List<TupleMutation>,
-        actorUuid: UUID?,
-        reason: String
+        actorUuid: UUID? = null,
+        reason: String = ""
     ): Zookie = writeTuplesInConnection(jdbc.jdbcConnection(), mutations, actorUuid, reason)
 
     // DeleteByObject precedes per-subject ops; subject keys precede Delete/Upsert tie-break so mixed batches lock in one order (BK-002).
@@ -262,11 +175,11 @@ object SuitAuthzEngine : SuitAuthzApi {
         }
     )
 
-    override fun writeTuplesInConnection(
+    fun writeTuplesInConnection(
         conn: Connection,
         mutations: List<TupleMutation>,
-        actorUuid: UUID?,
-        reason: String
+        actorUuid: UUID? = null,
+        reason: String = ""
     ): Zookie {
         if (mutations.isEmpty()) return currentZookie()
         if (actorUuid != null) {
@@ -411,10 +324,10 @@ object SuitAuthzEngine : SuitAuthzApi {
         }
     }
 
-    override suspend fun writeTuples(
+    suspend fun writeTuples(
         mutations: List<TupleMutation>,
-        actorUuid: UUID?,
-        reason: String
+        actorUuid: UUID? = null,
+        reason: String = ""
     ): Zookie {
         val handle = DatabaseManager.handleOrNull()
             ?: error("DatabaseHandle is not initialized")
@@ -425,7 +338,7 @@ object SuitAuthzEngine : SuitAuthzApi {
         return zookie
     }
 
-    override fun markDirty() {
+    fun markDirty() {
         snapshotCache.markDirty()
     }
 }

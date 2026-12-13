@@ -100,7 +100,7 @@ class OpsCircuitBreakerRegistry : OpsCircuitBreakerGate {
             return OpsActionResult.fail("알 수 없는 서킷 브레이커 키: $gateKey (허용: ${OpsCircuitBreakerGate.ALL_GATES.joinToString()})")
         }
         if (!bypassAuthCheckForConsole && (actorUuid == null || !isStaffAdminFresh(db, actorUuid))) {
-            return OpsActionResult.fail("서킷 브레이커 제어는 staff_admin 이상만 가능합니다 (INV-OPS-001).")
+            return OpsActionResult.fail("서킷 브레이커 제어는 staff_admin 이상만 가능합니다.")
         }
         val reason = rawReason.trim().take(255)
         if (tripped && reason.isEmpty()) {

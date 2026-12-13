@@ -23,6 +23,11 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import prd.minecraft.suit.bazaar.instantBuy
+import prd.minecraft.suit.bazaar.instantSell
+import prd.minecraft.suit.bazaar.listActiveItemsWithOrderBookSummaries
+import prd.minecraft.suit.bazaar.placeBuyOrder
+import prd.minecraft.suit.bazaar.placeSellOrder
 
 /**
  * Hypixel-style server-side `sgui` Bazaar Market UI v2 (`/bazaar`, `ADR-022`).
@@ -52,7 +57,7 @@ class BazaarMarketGui private constructor(
     private var refreshGeneration: Long = 0L
 
     init {
-        title = Component.literal("Suit Bazaar v2 — 카테고리 마켓")
+        title = Component.literal("Suit Bazaar — 카테고리 마켓")
         renderLoading()
     }
 
@@ -200,7 +205,7 @@ class BazaarMarketGui private constructor(
         val totalPages = ((filtered.size + pageSize - 1) / pageSize).coerceAtLeast(1)
         page = page.coerceIn(0, totalPages - 1)
         val searchSuffix = searchQuery?.let { " | 검색: $it" }.orEmpty()
-        title = Component.literal("Suit Bazaar v2 (${page + 1}/$totalPages$searchSuffix)")
+        title = Component.literal("Suit Bazaar (${page + 1}/$totalPages$searchSuffix)")
 
         val start = page * pageSize
         val end = minOf(start + pageSize, filtered.size)
@@ -251,7 +256,7 @@ class BazaarMarketGui private constructor(
 
     private fun renderItemTradeView(item: BazaarItemRecord, summary: OrderBookSummary) {
         for (slot in 0 until 54) clearSlot(slot)
-        title = Component.literal("Suit Bazaar v2 — ${item.displayName}")
+        title = Component.literal("Suit Bazaar — ${item.displayName}")
 
         val iconItem = BazaarItemResolver.resolveItem(item.itemId) ?: Items.PAPER
         val maxStack = iconItem.defaultMaxStackSize.coerceIn(1, 64)
@@ -304,7 +309,7 @@ class BazaarMarketGui private constructor(
                 GuiElementBuilder(Items.OAK_SIGN)
                     .setName(Component.literal("즉시 구매 — 수량 직접 입력").withStyle(ChatFormatting.AQUA))
                     .addLoreLine(Component.literal("표지판에 1..${max36Capacity} 입력 (+5% 슬리피지 보호)").withStyle(ChatFormatting.YELLOW))
-                    .addLoreLine(Component.literal("36칸 인벤토리 수용량 사전 검사 적용 (INV-INST-001)").withStyle(ChatFormatting.GRAY))
+                    .addLoreLine(Component.literal("36칸 인벤토리 수용량 사전 검사 적용").withStyle(ChatFormatting.GRAY))
                     .setCallback(Runnable {
                         SuitInputGui.promptPositiveInt(
                             player = viewer,

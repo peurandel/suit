@@ -52,7 +52,7 @@ class OpsSanctionService(
         }
         if (!bypassAuthCheckForConsole && (issuerUuid == null || !canOperateTrack(issuerUuid, type.track))) {
             return OpsActionResult.fail(
-                "${type.track.name} 트랙 제재(${type.name})를 집행할 권한이 없습니다 (INV-OPS-001)."
+                "${type.track.name} 트랙 제재(${type.name})를 집행할 권한이 없습니다."
             )
         }
         if (issuerUuid != null && issuerUuid == targetUuid && !bypassAuthCheckForConsole) {
@@ -167,7 +167,7 @@ class OpsSanctionService(
 
             if (!bypassAuthCheckForConsole && (actorUuid == null || !canOperateTrack(actorUuid, pre.track))) {
                 return@dbQuery OpsActionResult.fail(
-                    "${pre.track.name} 트랙 제재를 해제할 권한이 없습니다 (INV-OPS-001)."
+                    "${pre.track.name} 트랙 제재를 해제할 권한이 없습니다."
                 )
             }
 

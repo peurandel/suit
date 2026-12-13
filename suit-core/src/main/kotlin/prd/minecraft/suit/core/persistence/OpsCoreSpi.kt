@@ -2,7 +2,6 @@ package prd.minecraft.suit.core.persistence
 
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.module.getCapability
-import prd.minecraft.suit.database.DatabaseHandle
 import java.time.Duration
 import java.util.UUID
 
@@ -38,28 +37,6 @@ interface OpsCircuitBreakerGate {
             SuitCoreRuntime.capabilities.getCapability<OpsCircuitBreakerGate>()?.reasonOf(gateKey)
     }
 }
-
-/**
- * Optional manual stale-resolution SPI registered by domain modules (`bazaar`, `suits`, `armory`, `storage`)
- * so `:suit-ops` can manually confirm `DELIVERED` or reopen `AVAILABLE` with audit reason (`INV-CNC-005`).
- */
-interface StaleDeliveryAdminPort {
-    val domainName: String
-
-    suspend fun resolveStale(
-        handle: DatabaseHandle,
-        recordId: String,
-        action: StaleResolutionAction,
-        actorUuid: UUID?,
-        reason: String,
-        minAgeMinutes: Long
-    ): StaleResolutionOutcome
-}
-
-data class StaleResolutionOutcome(
-    val success: Boolean,
-    val message: String
-)
 
 /**
  * Modular remote control-plane SPI implemented by `:suit-ops` (`ADR-021`).

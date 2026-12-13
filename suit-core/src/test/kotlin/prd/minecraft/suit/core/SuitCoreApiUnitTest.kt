@@ -16,8 +16,8 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import prd.minecraft.suit.core.combat.CombatTagTracker
-import prd.minecraft.suit.core.event.CancellableServerEvent
 import prd.minecraft.suit.core.event.DomainAsyncEvent
+import prd.minecraft.suit.core.event.ServerSyncEvent
 import prd.minecraft.suit.core.event.SuitEventBus
 import prd.minecraft.suit.core.module.CapabilityRegistry
 import prd.minecraft.suit.core.module.ModuleTier
@@ -46,7 +46,7 @@ class SuitCoreApiUnitTest {
         fun ping(): String
     }
 
-    private data class TestSyncEvent(var trace: String = "", override var isCancelled: Boolean = false) : CancellableServerEvent
+    private data class TestSyncEvent(var trace: String = "") : ServerSyncEvent
     private data class TestAsyncEvent(val value: Int) : DomainAsyncEvent
 
     @Test
@@ -106,13 +106,9 @@ class SuitCoreApiUnitTest {
         try {
             val bus = SuitEventBus { scope }
             bus.subscribeSync<TestSyncEvent>(priority = 20) { ev -> ev.trace += "B" }
-            bus.subscribeSync<TestSyncEvent>(priority = 10) { ev ->
-                ev.trace += "A"
-                ev.isCancelled = true
-            }
+            bus.subscribeSync<TestSyncEvent>(priority = 10) { ev -> ev.trace += "A" }
             val result = bus.postSync(TestSyncEvent())
             assertEquals("AB", result.trace)
-            assertTrue(result.isCancelled)
 
             val asyncLatch = CountDownLatch(1)
             val asyncObserved = AtomicInteger(0)

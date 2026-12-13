@@ -27,6 +27,7 @@ import prd.minecraft.suit.exosuit.SuitDeliveryReservation
 import prd.minecraft.suit.exosuit.SuitFlightController
 import prd.minecraft.suit.exosuit.SuitService
 import prd.minecraft.suit.exosuit.gui.SuitArmoryGui
+import prd.minecraft.suit.exosuit.legacyDirectBuyEnabled
 import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap

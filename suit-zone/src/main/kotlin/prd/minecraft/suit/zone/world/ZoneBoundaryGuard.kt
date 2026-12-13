@@ -122,7 +122,7 @@ object ZoneBoundaryGuard {
         toDestroy: List<BlockPos>
     ): Boolean {
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = dimId(level)
         val evaluator = ZoneRuntime.policyEvaluator
         val px = pistonPos.x + 0.5
         val py = pistonPos.y + 0.5
@@ -153,7 +153,7 @@ object ZoneBoundaryGuard {
 
     fun allowDispenser(level: Level, dispenserPos: BlockPos, targetPos: BlockPos): Boolean {
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = dimId(level)
         val evaluator = ZoneRuntime.policyEvaluator
         if (!evaluator.evaluateBoundaryCross(
                 dimId,
@@ -186,7 +186,7 @@ object ZoneBoundaryGuard {
         shieldedZonesHit: MutableSet<UUID> = HashSet(),
         causer: ServerPlayer? = null
     ): Boolean {
-        val dimId = level.dimension().identifier().toString()
+        val dimId = dimId(level)
         val decision = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
             dimId,
             center.x, center.y, center.z,
@@ -222,7 +222,7 @@ object ZoneBoundaryGuard {
         inBlastRange: Boolean = true,
         causer: ServerPlayer? = null
     ): Boolean {
-        val dimId = level.dimension().identifier().toString()
+        val dimId = dimId(level)
         val decision = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
             dimId,
             center.x, center.y, center.z,
@@ -251,7 +251,7 @@ object ZoneBoundaryGuard {
 
     fun allowFireAt(level: Level, pos: BlockPos): Boolean {
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = dimId(level)
         return ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
             dimId,
             pos.x + 0.5, pos.y + 0.5, pos.z + 0.5,
@@ -263,7 +263,7 @@ object ZoneBoundaryGuard {
     fun allowFluidFlow(levelAccessor: LevelAccessor, fromPos: BlockPos, toPos: BlockPos): Boolean {
         val level = levelAccessor as? Level ?: return true
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = dimId(level)
         return ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
             dimId,
             fromPos.x + 0.5, fromPos.y + 0.5, fromPos.z + 0.5,
@@ -328,7 +328,7 @@ object ZoneBoundaryGuard {
 
     fun allowMobGriefBlock(level: Level, pos: BlockPos): Boolean {
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = dimId(level)
         return ZoneRuntime.policyEvaluator.evaluateEnvironmentBlockModify(
             dimId,
             pos.x + 0.5, pos.y + 0.5, pos.z + 0.5
@@ -413,9 +413,8 @@ object ZoneBoundaryGuard {
     fun allowProjectileImpact(projectile: Projectile, hitResult: HitResult): Boolean {
         val level = projectile.level()
         if (level.isClientSide) return true
-        val dimId = level.dimension().identifier().toString()
+        val dimId = dimId(level)
         val owner = projectile.owner as? ServerPlayer
-        if (owner != null && ZoneEnforcementController.isZoneAdmin(owner)) return true
 
         // Audit H-11 / AUD-16: Always prefer recorded launch origin & dimension over live owner position
         // to block safezone border-stepping and cross-dimension coordinate spoofing.
@@ -423,13 +422,15 @@ object ZoneBoundaryGuard {
         val fromX = originDuck?.suitOriginX() ?: owner?.x ?: projectile.x
         val fromY = originDuck?.suitOriginY() ?: owner?.y ?: projectile.y
         val fromZ = originDuck?.suitOriginZ() ?: owner?.z ?: projectile.z
-        val fromDim = originDuck?.suitOriginDimension() ?: owner?.level()?.dimension()?.identifier()?.toString() ?: dimId
+        val fromDim = originDuck?.suitOriginDimension() ?: owner?.let { dimId(it.level()) } ?: dimId
 
         // Audit AUD-17: Only genuine siege projectiles count as SIEGE_EXPLOSION; exclude 0-damage snowballs/eggs/
         // wind-charges/ownerless non-siege dispenser spam and friendly guild owners from draining shields.
         val isSiegeProjectile = projectile is LargeFireball || projectile is WitherSkull
         val canDamageShield = isSiegeProjectile ||
             (owner != null && (projectile is AbstractArrow || projectile is ThrownTrident))
+
+        fun isOwnerAdmin(): Boolean = owner != null && ZoneEnforcementController.isZoneAdmin(owner)
 
         fun maybeApplyProjectileShieldImpact(targetZone: prd.minecraft.suit.zone.ZoneRecord) {
             if (!canDamageShield || level !is ServerLevel) return
@@ -463,6 +464,7 @@ object ZoneBoundaryGuard {
                     )
                 }
                 if (!boundary.allowed) {
+                    if (isOwnerAdmin()) return true
                     if (boundary.reason == "shield_absorbed" && boundary.zone != null) {
                         maybeApplyProjectileShieldImpact(boundary.zone)
                     }
@@ -484,10 +486,14 @@ object ZoneBoundaryGuard {
                     isVictimNonHostile = ZoneEnforcementController.isNonHostileProtectedEntity(target),
                     victimTrespassZoneId = (target as? ServerPlayer)?.let { ZoneEnforcementController.trespassZoneIdOf(it.uuid) }
                 )
-                if (!damageDecision.allowed && damageDecision.reason == "shield_absorbed" && damageDecision.zone != null) {
-                    maybeApplyProjectileShieldImpact(damageDecision.zone)
+                if (!damageDecision.allowed) {
+                    if (isOwnerAdmin()) return true
+                    if (damageDecision.reason == "shield_absorbed" && damageDecision.zone != null) {
+                        maybeApplyProjectileShieldImpact(damageDecision.zone)
+                    }
+                    return false
                 }
-                damageDecision.allowed
+                true
             }
             is BlockHitResult -> {
                 val hitPos = hitResult.blockPos
@@ -507,6 +513,7 @@ object ZoneBoundaryGuard {
                     )
                 }
                 if (!boundary.allowed) {
+                    if (isOwnerAdmin()) return true
                     if (boundary.reason == "shield_absorbed" && boundary.zone != null) {
                         maybeApplyProjectileShieldImpact(boundary.zone)
                     }
@@ -522,9 +529,8 @@ object ZoneBoundaryGuard {
     fun allowEnderPearlTeleport(
         player: ServerPlayer,
         targetPos: Vec3,
-        targetDimensionId: String = player.level().dimension().identifier().toString()
+        targetDimensionId: String = dimId(player.level())
     ): Boolean {
-        if (ZoneEnforcementController.isZoneAdmin(player)) return true
         val combatTagged = CombatTagTracker.isPvpCombatTagged(player.uuid)
         val decision = ZoneRuntime.policyEvaluator.isZoneProtectedAgainstTeleport(
             playerUuid = player.uuid,
@@ -536,14 +542,14 @@ object ZoneBoundaryGuard {
             isAdminBypass = false
         )
         if (!decision.allowed) {
+            if (ZoneEnforcementController.isZoneAdmin(player)) return true
             player.sendOverlayMessage(Component.literal("[Zone] ${decision.reason}").withStyle(ChatFormatting.YELLOW))
         }
         return decision.allowed
     }
 
     fun allowChorusTeleport(player: ServerPlayer, diameter: Float): Boolean {
-        if (ZoneEnforcementController.isZoneAdmin(player)) return true
-        val dimId = player.level().dimension().identifier().toString()
+        val dimId = dimId(player.level())
         val combatTagged = CombatTagTracker.isPvpCombatTagged(player.uuid)
         // Check current point and 8 compass perimeter points at radius so chorus fruit cannot clip into protected/restricted zones.
         val radius = (diameter / 2.0).coerceAtLeast(1.0)
@@ -564,6 +570,7 @@ object ZoneBoundaryGuard {
                 isAdminBypass = false
             )
             if (!check.allowed) {
+                if (ZoneEnforcementController.isZoneAdmin(player)) return true
                 player.sendOverlayMessage(Component.literal("[Zone] ${check.reason}").withStyle(ChatFormatting.YELLOW))
                 return false
             }
@@ -576,8 +583,7 @@ object ZoneBoundaryGuard {
      * or arbitrary-diameter chorus/random teleports from landing inside protected or combat-locked zones.
      */
     fun allowExactRandomTeleport(player: ServerPlayer, toX: Double, toY: Double, toZ: Double): Boolean {
-        if (ZoneEnforcementController.isZoneAdmin(player)) return true
-        val dimId = player.level().dimension().identifier().toString()
+        val dimId = dimId(player.level())
         val combatTagged = CombatTagTracker.isPvpCombatTagged(player.uuid)
         val decision = ZoneRuntime.policyEvaluator.isZoneProtectedAgainstTeleport(
             playerUuid = player.uuid,
@@ -589,6 +595,7 @@ object ZoneBoundaryGuard {
             isAdminBypass = false
         )
         if (!decision.allowed) {
+            if (ZoneEnforcementController.isZoneAdmin(player)) return true
             player.sendOverlayMessage(Component.literal("[Zone] ${decision.reason}").withStyle(ChatFormatting.YELLOW))
         }
         return decision.allowed
@@ -599,9 +606,7 @@ object ZoneBoundaryGuard {
      * inventory (including non-chested Horse saddle/armor — `H-13`, `AUD-13`, `AUD-14`).
      */
     fun allowHorseInventoryOpen(player: ServerPlayer, horse: AbstractHorse): Boolean {
-        val isAdmin = ZoneEnforcementController.isZoneAdmin(player)
-        if (isAdmin) return true
-        val dimId = horse.level().dimension().identifier().toString()
+        val dimId = dimId(horse.level())
         val pos = horse.blockPosition()
         return when (val decision = ZoneRuntime.policyEvaluator.evaluateContainerAccess(
             actorUuid = player.uuid,
@@ -618,6 +623,10 @@ object ZoneBoundaryGuard {
             }
             is ContainerAccessDecision.AllowWithdrawOnly -> {
                 ZoneEnforcementController.trackOpenContainerSession(player.uuid, dimId, listOf(pos))
+                if (ZoneEnforcementController.isZoneAdmin(player)) {
+                    ZoneEnforcementController.clearWithdrawOnlySession(player.uuid)
+                    return true
+                }
                 ZoneEnforcementController.activateWithdrawOnlySession(
                     player.uuid,
                     ZoneEnforcementController.WithdrawOnlySession(
@@ -633,6 +642,11 @@ object ZoneBoundaryGuard {
                 true
             }
             is ContainerAccessDecision.Deny -> {
+                if (ZoneEnforcementController.isZoneAdmin(player)) {
+                    ZoneEnforcementController.clearWithdrawOnlySession(player.uuid)
+                    ZoneEnforcementController.trackOpenContainerSession(player.uuid, dimId, listOf(pos))
+                    return true
+                }
                 player.sendOverlayMessage(Component.literal("[Zone] ${decision.reason}").withStyle(ChatFormatting.YELLOW))
                 false
             }
@@ -645,14 +659,17 @@ object ZoneBoundaryGuard {
     fun allowItemPickupDrop(player: ServerPlayer, x: Double, y: Double, z: Double, notify: Boolean = true): Boolean {
         val decision = ZoneRuntime.policyEvaluator.evaluateItemPickupDrop(
             actorUuid = player.uuid,
-            dimensionId = player.level().dimension().identifier().toString(),
+            dimensionId = dimId(player.level()),
             x = x,
             y = y,
             z = z,
-            isAdminBypass = ZoneEnforcementController.isZoneAdmin(player)
+            isAdminBypass = false
         )
-        if (!decision.allowed && notify) {
-            player.sendOverlayMessage(Component.literal("[Zone] ${decision.reason}").withStyle(ChatFormatting.YELLOW))
+        if (!decision.allowed) {
+            if (ZoneEnforcementController.isZoneAdmin(player)) return true
+            if (notify) {
+                player.sendOverlayMessage(Component.literal("[Zone] ${decision.reason}").withStyle(ChatFormatting.YELLOW))
+            }
         }
         return decision.allowed
     }

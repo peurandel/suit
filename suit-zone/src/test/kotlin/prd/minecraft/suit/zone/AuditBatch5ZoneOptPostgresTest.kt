@@ -18,6 +18,7 @@ import prd.minecraft.suit.social.SocialService
 import prd.minecraft.suit.social.SocialSnapshotCache
 import java.sql.DriverManager
 import java.util.UUID
+import prd.minecraft.suit.social.createGuild
 
 class AuditBatch5ZoneOptPostgresTest {
 

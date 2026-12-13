@@ -24,7 +24,6 @@ import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.authz.FabricPermissionsBridge
-import prd.minecraft.suit.core.authz.SuitAuthzApi
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.combat.CombatTagTracker
 import prd.minecraft.suit.core.command.BalanceCommand
@@ -38,7 +37,6 @@ import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.SuitModuleRegistry
-import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.persistence.StaleDeliveryMonitor
 import prd.minecraft.suit.core.registry.SuitContentRegistry
 import prd.minecraft.suit.database.DatabaseConfig
@@ -67,7 +65,6 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
 
     override fun onInitialize(context: SuitModuleContext) {
         SuitAuthzEngine.registerCoreNamespaces()
-        context.capabilities.registerCapability<SuitAuthzApi>(SuitAuthzEngine)
         FabricPermissionsBridge.register()
         CorePlayerJoinListener.register()
 

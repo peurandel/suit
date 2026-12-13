@@ -10,8 +10,6 @@ import prd.minecraft.suit.core.module.ModuleMigrationSpec
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
-import prd.minecraft.suit.core.module.registerCapability
-import prd.minecraft.suit.core.permission.SuitOwnershipApi
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.social.GuildPermission
 import prd.minecraft.suit.social.SocialModule
@@ -102,18 +100,9 @@ class ZoneModuleBootstrap : SuitModuleBootstrap {
         ZoneProtectionModule.registerZanzibarNamespaces()
         ZoneRuntime.registerDisbandHooks()
         ZoneRuntime.shieldBatteryCostProvider = ShieldBatteryCostProvider { _, hp ->
-            val perHp = DynamicParameterRegistry.snapshot().shieldCoinPerHp.coerceAtLeast(0L)
+            val perHp = DynamicParameterRegistry.snapshot().longOr("zone.shield.coin_per_hp", 10L).coerceAtLeast(0L)
             Math.multiplyExact(hp, perHp)
         }
-
-        context.capabilities.registerCapability<SuitOwnershipApi>(object : SuitOwnershipApi {
-            override fun isInsideProtectedZone(dimensionId: String, x: Double, y: Double, z: Double): Boolean =
-                ZoneRuntime.policyEvaluator.primaryZoneAt(dimensionId, x, y, z)
-                    ?.let { it.zoneType != ZoneType.DIMENSION } == true
-
-            override fun ownerGuildAt(dimensionId: String, x: Double, y: Double, z: Double): UUID? =
-                ZoneRuntime.policyEvaluator.primaryZoneAt(dimensionId, x, y, z)?.ownerGuildId
-        })
 
         ZoneEnforcementController.register()
     }

@@ -29,6 +29,14 @@ import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import prd.minecraft.suit.social.acceptDiplomacyProposal
+import prd.minecraft.suit.social.acceptGuildInvite
+import prd.minecraft.suit.social.createGuild
+import prd.minecraft.suit.social.disbandGuild
+import prd.minecraft.suit.social.inviteToGuild
+import prd.minecraft.suit.social.offerMercenaryContract
+import prd.minecraft.suit.social.proposeDiplomacy
+import prd.minecraft.suit.social.setDiplomacy
 
 class AuditBatch3ZoneSocialPostgresIntegrationTest {
     companion object {

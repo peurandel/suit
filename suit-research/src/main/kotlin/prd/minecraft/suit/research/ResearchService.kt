@@ -92,7 +92,7 @@ class ResearchService(
             val node = lockNodeForUpdate(conn, nodeKey)
                 ?: return@dbQuery ResearchActionResult.fail("존재하지 않는 연구 노드입니다: $nodeKey")
             when (node.status) {
-                ResearchNodeStatus.UNLOCKED -> return@dbQuery ResearchActionResult.fail("이미 해금된(UNLOCKED) 연구 노드는 상태를 되돌릴 수 없습니다 (INV-RES-001).")
+                ResearchNodeStatus.UNLOCKED -> return@dbQuery ResearchActionResult.fail("이미 해금된(UNLOCKED) 연구 노드는 상태를 되돌릴 수 없습니다.")
                 ResearchNodeStatus.ACTIVE -> return@dbQuery ResearchActionResult.ok(node)
                 ResearchNodeStatus.LOCKED -> {
                     val updated = conn.prepareStatement(
@@ -125,7 +125,7 @@ class ResearchService(
         nowOverride: Instant? = null
     ): ResearchActionResult<ResearchNodeRecord> {
         if (sourceType == ResearchContributionSource.DONATION) {
-            return ResearchActionResult.fail("후원 가속은 applyDonationAcceleration을 사용해야 합니다 (INV-RES-001).")
+            return ResearchActionResult.fail("후원 가속은 applyDonationAcceleration을 사용해야 합니다.")
         }
         if (pointsDelta <= 0L) return ResearchActionResult.fail("기여 포인트는 1 이상이어야 합니다.")
         val cleanReceipt = receiptId?.trim()?.takeIf { it.isNotEmpty() }
@@ -202,7 +202,7 @@ class ResearchService(
         if (requestedPoints <= 0L) return ResearchActionResult.fail("후원 가속 포인트는 1 이상이어야 합니다.")
         val cleanReceipt = receiptId.trim()
         if (cleanReceipt.isBlank() || cleanReceipt.length > 128) {
-            return ResearchActionResult.fail("후원 가속에는 고유한 receiptId가 필수입니다 (INV-RES-001).")
+            return ResearchActionResult.fail("후원 가속에는 고유한 receiptId가 필수입니다.")
         }
         val cleanCosmetic = cosmeticKey?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanCosmetic != null && cleanCosmetic.length > 128) {
@@ -247,7 +247,7 @@ class ResearchService(
 
             val allowance = node.remainingDonationAllowance()
             if (allowance <= 0L) {
-                return@dbQuery ResearchActionResult.fail("이 연구 노드의 후원 가속 상한(Pacing Cap)에 도달했습니다 (INV-RES-001).")
+                return@dbQuery ResearchActionResult.fail("이 연구 노드의 후원 가속 상한(Pacing Cap)에 도달했습니다.")
             }
 
             val applied = minOf(requestedPoints, allowance, remainingPointsNeeded)
@@ -320,7 +320,7 @@ class ResearchService(
             }
             val now = nowOverride ?: conn.fetchDbNow()
             if (!node.isEligibleToUnlock(now)) {
-                return@dbQuery ResearchActionResult.fail("해금 조건(포인트 및 min_unlock_at)이 아직 충족되지 않았습니다 (INV-RES-001).")
+                return@dbQuery ResearchActionResult.fail("해금 조건(포인트 및 min_unlock_at)이 아직 충족되지 않았습니다.")
             }
             val updated = updateNodeProgressTx(
                 conn = conn,

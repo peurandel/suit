@@ -123,7 +123,7 @@ class StorageService(
             val container = lockContainerForUpdate(conn, containerUuid)
                 ?: return@dbQuery StorageActionResult.fail("존재하지 않는 Cargo 컨테이너입니다.", StorageDepositOutcome.REJECTED)
             if (container.containerType == StorageContainerType.MOTHERSHIP_PERSONAL && container.ownerId != actorUuid) {
-                return@dbQuery StorageActionResult.fail("모선 개인 Cargo에는 소유자 본인만 입고할 수 있습니다 (INV-STR-002).", StorageDepositOutcome.REJECTED)
+                return@dbQuery StorageActionResult.fail("모선 개인 Cargo에는 소유자 본인만 입고할 수 있습니다.", StorageDepositOutcome.REJECTED)
             }
 
             // Check actor-scoped idempotency BEFORE accessState/slot mutations so retries of an
@@ -157,7 +157,7 @@ class StorageService(
                 return@dbQuery StorageActionResult.fail("압류/동결(FROZEN) 상태의 Cargo에는 입고할 수 없습니다.", StorageDepositOutcome.REJECTED)
             }
             if (effectiveState == StorageAccessState.WITHDRAW_ONLY) {
-                return@dbQuery StorageActionResult.fail("반출 전용(WITHDRAW_ONLY) 상태의 Cargo에는 신규 입고할 수 없습니다 (INV-STR-002).", StorageDepositOutcome.REJECTED)
+                return@dbQuery StorageActionResult.fail("반출 전용(WITHDRAW_ONLY) 상태의 Cargo에는 신규 입고할 수 없습니다.", StorageDepositOutcome.REJECTED)
             }
             if (slotIndex !in 0 until container.maxSlots) {
                 return@dbQuery StorageActionResult.fail("슬롯 인덱스($slotIndex)가 컨테이너 용량(${container.maxSlots})을 초과합니다.", StorageDepositOutcome.REJECTED)
@@ -282,13 +282,13 @@ class StorageService(
             val effectiveState = container.effectiveAccessState(now, hadOverflow)
 
             if (effectiveState == StorageAccessState.FROZEN) {
-                return@dbQuery StorageActionResult.fail("동결/압류(FROZEN) 상태의 Cargo에서는 인출할 수 없습니다 (INV-STR-002).")
+                return@dbQuery StorageActionResult.fail("동결/압류(FROZEN) 상태의 Cargo에서는 인출할 수 없습니다.")
             }
 
             // INV-STR-002: Mothership personal cargo is permanently immune to player/guild raids.
             if (container.containerType == StorageContainerType.MOTHERSHIP_PERSONAL) {
                 if (!isAuthorized || container.ownerId != actorUuid) {
-                    return@dbQuery StorageActionResult.fail("모선 개인 Cargo는 타 유저·길드가 약탈할 수 없습니다 (INV-STR-002).")
+                    return@dbQuery StorageActionResult.fail("모선 개인 Cargo는 타 유저·길드가 약탈할 수 없습니다.")
                 }
             } else if (!isAuthorized) {
                 if (!isZoneBreached) {
@@ -751,7 +751,7 @@ class StorageService(
     ): StorageActionResult<StorageSanctionAuditRecord> {
         val cleanDest = destinationRef.trim()
         if (cleanDest.isBlank() || cleanDest.length > 128) {
-            return StorageActionResult.fail("몰수 자산 귀속처(destinationRef)가 필수입니다 (INV-STR-002).")
+            return StorageActionResult.fail("몰수 자산 귀속처(destinationRef)가 필수입니다.")
         }
         if (reason.isBlank() || reason.length > 256) {
             return StorageActionResult.fail("사유는 1~256자여야 합니다.")

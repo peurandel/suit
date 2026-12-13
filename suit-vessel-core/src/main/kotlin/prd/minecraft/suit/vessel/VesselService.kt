@@ -138,7 +138,7 @@ class VesselService(private val db: DatabaseHandle) {
             val vessel = lockVesselForUpdate(conn, vesselUuid)
                 ?: return@dbQuery VesselActionResult.fail("존재하지 않는 함선입니다: $vesselUuid")
             if (!isActorAuthorizedForVessel(vessel, actorUuid, isAuthorized)) {
-                return@dbQuery VesselActionResult.fail("해당 함선에 연료를 보급할 권한이 없습니다 (INV-VSL-001).")
+                return@dbQuery VesselActionResult.fail("해당 함선에 연료를 보급할 권한이 없습니다.")
             }
             if (vessel.status == VesselStatus.DECOMMISSIONED) {
                 return@dbQuery VesselActionResult.fail("퇴역한 함선에는 연료를 보급할 수 없습니다.")
@@ -229,7 +229,7 @@ class VesselService(private val db: DatabaseHandle) {
         val vessel = lockVesselForUpdate(conn, vesselUuid)
             ?: return VesselActionResult.fail("존재하지 않는 함선입니다: $vesselUuid")
         if (!isActorAuthorizedForVessel(vessel, actorUuid, isAuthorized)) {
-            return VesselActionResult.fail("해당 함선을 워프할 권한이 없습니다 (INV-VSL-001).")
+            return VesselActionResult.fail("해당 함선을 워프할 권한이 없습니다.")
         }
         if (vessel.status == VesselStatus.DECOMMISSIONED) {
             return VesselActionResult.fail("퇴역한 함선은 워프할 수 없습니다.")

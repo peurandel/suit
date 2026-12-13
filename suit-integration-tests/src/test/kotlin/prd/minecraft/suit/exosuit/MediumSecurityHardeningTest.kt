@@ -22,7 +22,7 @@ import prd.minecraft.suit.config.ParameterValueType
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.bazaar.gui.BazaarMarketGui
-import prd.minecraft.suit.config.MothershipSafezoneConfig
+import prd.minecraft.suit.mothership.MothershipSafezoneConfig
 import java.util.UUID
 
 /**

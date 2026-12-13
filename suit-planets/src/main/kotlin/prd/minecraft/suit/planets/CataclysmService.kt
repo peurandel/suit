@@ -321,7 +321,7 @@ class CataclysmService(
             val camp = lockOpenCampaignForUpdate(conn)
                 ?: return@dbQuery PlanetsActionResult.fail("활성 대격변 캠페인이 없습니다.")
             if (camp.status != CataclysmStatus.CATACLYSM_PREP && camp.status != CataclysmStatus.CATACLYSM_ACTIVE) {
-                return@dbQuery PlanetsActionResult.fail("평시(${camp.status})에는 모선 보급 거점이 완전 무적 상태입니다 (INV-SEC-004).")
+                return@dbQuery PlanetsActionResult.fail("평시(${camp.status})에는 모선 보급 거점이 완전 무적 상태입니다.")
             }
             val node = conn.prepareStatement(
                 "SELECT * FROM cataclysm_sabotage_nodes WHERE node_id = ? AND campaign_id = ? FOR UPDATE"

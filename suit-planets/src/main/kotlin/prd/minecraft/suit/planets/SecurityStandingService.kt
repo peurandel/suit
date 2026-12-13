@@ -452,7 +452,7 @@ class SecurityStandingService(
                 val current = ensureAndLockStandingTx(conn, userUuid)
                 if (current.standingMilli < law.ordinaryPvpFloorMilli) {
                     return@dbQuery PlanetsActionResult.fail(
-                        "개인 보안 등급(${String.format("%.1f", current.standingMilli / 1000.0)})이 -10.0 미만이므로 시스템 금전 복구가 영구 차단됩니다. 모선 의회 외교 거래를 이용하세요 (INV-SEC-002)."
+                        "개인 보안 등급(${String.format("%.1f", current.standingMilli / 1000.0)})이 -10.0 미만이므로 시스템 금전 복구가 영구 차단됩니다. 모선 의회 외교 거래를 이용하세요."
                     )
                 }
                 if (current.standingMilli >= 0) {
@@ -473,7 +473,7 @@ class SecurityStandingService(
                 val usedTodayMilli = if (windowExpired) 0 else current.fineCountToday
                 val remainingCapMilli = (law.fineDailyCapMilli - usedTodayMilli).coerceAtLeast(0)
                 if (remainingCapMilli <= 0) {
-                    return@dbQuery PlanetsActionResult.fail("24시간 벌금 복구 한도(${law.fineDailyCapMilli / 1000.0})를 모두 소진했습니다 (INV-SEC-003).")
+                    return@dbQuery PlanetsActionResult.fail("24시간 벌금 복구 한도(${law.fineDailyCapMilli / 1000.0})를 모두 소진했습니다.")
                 }
 
                 val maxRecoverToZero = -current.standingMilli
@@ -592,11 +592,11 @@ class SecurityStandingService(
         if (killerUuid == victimUuid) return PlanetsActionResult.fail("자기 처치는 인정되지 않습니다.")
         val law = lawProvider()
         if (victimGearValueEstimate < law.outlawKillMinGearValue) {
-            return PlanetsActionResult.fail("저가치/무장비 대상 처치는 보안 등급 복구에서 제외됩니다 (최소 ${law.outlawKillMinGearValue}, INV-SEC-003).")
+            return PlanetsActionResult.fail("저가치/무장비 대상 처치는 보안 등급 복구에서 제외됩니다 (최소 ${law.outlawKillMinGearValue}).")
         }
         val historyPort = capabilities.getCapability<GuildMembershipHistoryPort>()
         if (historyPort != null && historyPort.areSamePartyOrGuildLockFree(killerUuid, victimUuid)) {
-            return PlanetsActionResult.fail("동일 길드원 또는 파티원 처치는 보안 등급 복구에서 제외됩니다 (INV-SEC-003).")
+            return PlanetsActionResult.fail("동일 길드원 또는 파티원 처치는 보안 등급 복구에서 제외됩니다.")
         }
 
         val res = db.dbQuery {
@@ -637,7 +637,7 @@ class SecurityStandingService(
                 st.executeQuery().use { rs -> if (rs.next()) rs.getTimestamp(1).toInstant() else null }
             }
             if (lastCredit != null && now.isBefore(lastCredit.plusSeconds(law.outlawKillRepeatCooldownSec))) {
-                return@dbQuery PlanetsActionResult.fail("최근 동일 수배자를 이미 처치해 반복 복구 쿨다운 중입니다 (INV-SEC-003).")
+                return@dbQuery PlanetsActionResult.fail("최근 동일 수배자를 이미 처치해 반복 복구 쿨다운 중입니다.")
             }
 
             conn.prepareStatement(
@@ -706,7 +706,7 @@ class SecurityStandingService(
 
                 val standing = ensureAndLockStandingTx(conn, userUuid)
                 if (standing.enlistmentPermanentlyBanned) {
-                    return@dbQuery PlanetsActionResult.fail("과거 탈영/불명예 제대 이력으로 재입대가 영구 박탈되었습니다 (INV-SEC-003).")
+                    return@dbQuery PlanetsActionResult.fail("과거 탈영/불명예 제대 이력으로 재입대가 영구 박탈되었습니다.")
                 }
                 if (standing.standingMilli >= 0) {
                     return@dbQuery PlanetsActionResult.fail("입대 속죄 대상(음수 보안 등급)이 아닙니다.")
@@ -950,7 +950,7 @@ class SecurityStandingService(
                 st.executeQuery().use { rs -> if (rs.next()) rs.toAmnestyDealRecord() else null }
             } ?: return@dbQuery PlanetsActionResult.fail("존재하지 않는 사면 계약입니다.")
             if (deal.userUuid != userUuid) {
-                return@dbQuery PlanetsActionResult.fail("본인의 사면 계약만 납부할 수 있습니다 (INV-IDN-001).")
+                return@dbQuery PlanetsActionResult.fail("본인의 사면 계약만 납부할 수 있습니다.")
             }
             if (deal.status != AmnestyDealStatus.PENDING_PAYMENT) {
                 return@dbQuery PlanetsActionResult.fail("납부 대기 상태가 아닙니다 (${deal.status}).")

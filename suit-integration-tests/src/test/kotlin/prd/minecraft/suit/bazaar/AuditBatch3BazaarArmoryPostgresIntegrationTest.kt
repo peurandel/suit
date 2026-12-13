@@ -164,7 +164,7 @@ class AuditBatch3BazaarArmoryPostgresIntegrationTest {
             allowedTiers = setOf(ParameterAccessTier.COUNCIL)
         )
         assertEquals("25", updated.paramValue)
-        assertEquals(25L, DynamicParameterRegistry.snapshot().shieldCoinPerHp)
+        assertEquals(25L, DynamicParameterRegistry.snapshot().longOr("zone.shield.coin_per_hp", -1L))
 
         // M-13: Also write audit history for V5 and V6 parameters to ensure rollbacks clear parameter_audit_log first!
         DynamicParameterRegistry.updateParameter(

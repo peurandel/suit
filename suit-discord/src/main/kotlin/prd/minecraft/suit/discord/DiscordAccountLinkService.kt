@@ -162,7 +162,7 @@ class DiscordAccountLinkService(
             }
         } catch (ex: Exception) {
             if (isPostgresUniqueViolation(ex)) {
-                false to "해당 Discord 계정은 이미 다른 Minecraft 계정과 1:1 연동되어 있습니다 (INV-DSC-001)."
+                false to "해당 Discord 계정은 이미 다른 Minecraft 계정과 1:1 연동되어 있습니다."
             } else {
                 throw ex
             }

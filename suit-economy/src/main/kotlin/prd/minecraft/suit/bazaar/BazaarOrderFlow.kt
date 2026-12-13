@@ -10,236 +10,229 @@ import java.util.UUID
 
 
 /**
- * Limit order placement and cancellation orchestration delegated by [BazaarCoordinator] (`INV-CONS-001 ~ 006`, `C-04`).
+ * Limit order placement and cancellation extensions for [BazaarCoordinator] (`INV-CONS-001 ~ 006`, `C-04`).
  */
-internal object BazaarOrderFlow {
-    fun placeBuyOrder(
-        player: ServerPlayer,
-        rawItemId: String,
-        quantity: Int,
-        unitPrice: Long,
-        onComplete: () -> Unit = {}
-    ) {
-        if (!BazaarCoordinator.requireLivePlayer(player, "매수 주문")) return
-        if (quantity <= 0 || unitPrice <= 0L) {
-            player.sendSystemMessage(Component.literal("[Bazaar] 수량과 단가는 1 이상이어야 합니다."))
-            return
-        }
-        val totalEscrow = try {
-            Math.multiplyExact(quantity.toLong(), unitPrice)
-        } catch (_: ArithmeticException) {
-            player.sendSystemMessage(Component.literal("[Bazaar] 주문 총액이 허용 범위를 초과했습니다."))
-            return
-        }
-        val itemId = BazaarItemResolver.normalizeItemId(rawItemId)
-        if (BazaarItemResolver.createTemplateStack(itemId) == null) {
-            player.sendSystemMessage(Component.literal("[Bazaar] 바자에서 거래할 수 없는 아이템입니다: $itemId"))
-            return
-        }
-        val service = BazaarCoordinator.serviceOrNull() ?: run {
-            player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
-            return
-        }
-        if (!BazaarCoordinator.acquireInFlightOrNotify(player, "매수 주문")) return
-        val server = player.level().server
-        val playerUuid = player.uuid
+fun BazaarCoordinator.placeBuyOrder(
+    player: ServerPlayer,
+    rawItemId: String,
+    quantity: Int,
+    unitPrice: Long,
+    onComplete: () -> Unit = {}
+) {
+    if (!requireLivePlayer(player, "매수 주문")) return
+    if (quantity <= 0 || unitPrice <= 0L) {
+        player.sendSystemMessage(Component.literal("[Bazaar] 수량과 단가는 1 이상이어야 합니다."))
+        return
+    }
+    val totalEscrow = try {
+        Math.multiplyExact(quantity.toLong(), unitPrice)
+    } catch (_: ArithmeticException) {
+        player.sendSystemMessage(Component.literal("[Bazaar] 주문 총액이 허용 범위를 초과했습니다."))
+        return
+    }
+    val itemId = BazaarItemResolver.normalizeItemId(rawItemId)
+    if (BazaarItemResolver.createTemplateStack(itemId) == null) {
+        player.sendSystemMessage(Component.literal("[Bazaar] 바자에서 거래할 수 없는 아이템입니다: $itemId"))
+        return
+    }
+    val service = serviceOrNull() ?: run {
+        player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
+        return
+    }
+    if (!acquireInFlightOrNotify(player, "매수 주문")) return
+    val server = player.level().server
+    val playerUuid = player.uuid
 
-        SuitCoreRuntime.ioScope.launch {
+    SuitCoreRuntime.ioScope.launch {
+        try {
+            val order = service.placeBuyOrder(playerUuid, itemId, quantity, unitPrice)
+            runOnValidatedPlayer(server, playerUuid, player) {
+                if (order == null) {
+                    player.sendSystemMessage(
+                        Component.literal("[Bazaar] 잔고가 부족하여 매수 주문을 등록할 수 없습니다. (필요: $totalEscrow 코인)")
+                    )
+                } else {
+                    player.sendSystemMessage(
+                        Component.literal(
+                            "[Bazaar] 매수 주문 #${order.id} 등록 완료: $itemId ${quantity}개 @ ${unitPrice} 코인"
+                        )
+                    )
+                }
+                onComplete()
+            }
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: Exception) {
+            SuitCoreRuntime.logger.error("placeBuyOrder failed for {} ({})", playerUuid, itemId, ex)
+            runOnValidatedPlayer(server, playerUuid, player) {
+                player.sendSystemMessage(Component.literal("[Bazaar] 매수 주문 등록 실패: ${formatSafeOrderError(ex)}"))
+                onComplete()
+            }
+        } finally {
+            releaseInFlight(playerUuid)
+        }
+    }
+}
+
+fun BazaarCoordinator.placeSellOrder(
+    player: ServerPlayer,
+    rawItemId: String,
+    quantity: Int,
+    unitPrice: Long,
+    onComplete: () -> Unit = {}
+) {
+    if (!requireLivePlayer(player, "매도 주문")) return
+    if (quantity <= 0 || unitPrice <= 0L) {
+        player.sendSystemMessage(Component.literal("[Bazaar] 수량과 단가는 1 이상이어야 합니다."))
+        return
+    }
+    try {
+        Math.multiplyExact(quantity.toLong(), unitPrice)
+    } catch (_: ArithmeticException) {
+        player.sendSystemMessage(Component.literal("[Bazaar] 주문 총액이 허용 범위를 초과했습니다."))
+        return
+    }
+    val itemId = BazaarItemResolver.normalizeItemId(rawItemId)
+    val template = BazaarItemResolver.createTemplateStack(itemId)
+    if (template == null) {
+        player.sendSystemMessage(Component.literal("[Bazaar] 알 수 없는 아이템입니다: $itemId"))
+        return
+    }
+    val service = serviceOrNull() ?: run {
+        player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
+        return
+    }
+
+    // Non-mutating pre-check on server thread before async item registration check (H-8).
+    val initialOwned = InventoryDelivery.countMatching(player.inventory, template)
+    if (initialOwned < quantity) {
+        player.sendSystemMessage(
+            Component.literal("[Bazaar] 인벤토리에 아이템이 부족합니다. (요청: ${quantity}개, 보유: ${initialOwned}개)")
+        )
+        return
+    }
+    if (!acquireInFlightOrNotify(player, "매도 주문")) return
+
+    val server = player.level().server
+    val playerUuid = player.uuid
+
+    SuitCoreRuntime.ioScope.launch {
+        try {
+            if (!prepareSellInventoryRemoval(
+                    server = server,
+                    service = service,
+                    player = player,
+                    playerUuid = playerUuid,
+                    itemId = itemId,
+                    template = template,
+                    quantity = quantity,
+                    actionLabel = "매도 주문 등록",
+                    onComplete = onComplete
+                )
+            ) {
+                return@launch
+            }
+
+            val idempotencyKey = UUID.randomUUID()
             try {
-                val order = service.placeBuyOrder(playerUuid, itemId, quantity, unitPrice)
-                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                    if (order == null) {
-                        player.sendSystemMessage(
-                            Component.literal("[Bazaar] 잔고가 부족하여 매수 주문을 등록할 수 없습니다. (필요: $totalEscrow 코인)")
+                val order = service.placeSellOrder(
+                    ownerUuid = playerUuid,
+                    itemId = itemId,
+                    quantity = quantity,
+                    unitPrice = unitPrice,
+                    idempotencyKey = idempotencyKey
+                )
+                runOnValidatedPlayer(server, playerUuid, player) {
+                    player.sendSystemMessage(
+                        Component.literal(
+                            "[Bazaar] 매도 주문 #${order.id} 등록 완료: $itemId ${quantity}개 @ ${unitPrice} 코인"
                         )
-                    } else {
-                        player.sendSystemMessage(
-                            Component.literal(
-                                "[Bazaar] 매수 주문 #${order.id} 등록 완료: $itemId ${quantity}개 @ ${unitPrice} 코인"
-                            )
-                        )
-                    }
+                    )
                     onComplete()
                 }
             } catch (ex: CancellationException) {
+                // M-1: Never return items on shutdown cancellation because DB order may have committed!
+                SuitCoreRuntime.logger.warn("placeSellOrder coroutine cancelled during shutdown for {} ({}); skipping automatic return to prevent duplication", playerUuid, itemId)
                 throw ex
             } catch (ex: Exception) {
-                SuitCoreRuntime.logger.error("placeBuyOrder failed for {} ({})", playerUuid, itemId, ex)
-                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                    player.sendSystemMessage(Component.literal("[Bazaar] 매수 주문 등록 실패: ${BazaarCoordinator.formatSafeOrderError(ex)}"))
-                    onComplete()
-                }
-            } finally {
-                BazaarCoordinator.releaseInFlight(playerUuid)
-            }
-        }
-    }
-
-    fun placeSellOrder(
-        player: ServerPlayer,
-        rawItemId: String,
-        quantity: Int,
-        unitPrice: Long,
-        onComplete: () -> Unit = {}
-    ) {
-        if (!BazaarCoordinator.requireLivePlayer(player, "매도 주문")) return
-        if (quantity <= 0 || unitPrice <= 0L) {
-            player.sendSystemMessage(Component.literal("[Bazaar] 수량과 단가는 1 이상이어야 합니다."))
-            return
-        }
-        try {
-            Math.multiplyExact(quantity.toLong(), unitPrice)
-        } catch (_: ArithmeticException) {
-            player.sendSystemMessage(Component.literal("[Bazaar] 주문 총액이 허용 범위를 초과했습니다."))
-            return
-        }
-        val itemId = BazaarItemResolver.normalizeItemId(rawItemId)
-        val template = BazaarItemResolver.createTemplateStack(itemId)
-        if (template == null) {
-            player.sendSystemMessage(Component.literal("[Bazaar] 알 수 없는 아이템입니다: $itemId"))
-            return
-        }
-        val service = BazaarCoordinator.serviceOrNull() ?: run {
-            player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
-            return
-        }
-
-        // Non-mutating pre-check on server thread before async item registration check (H-8).
-        val initialOwned = InventoryDelivery.countMatching(player.inventory, template)
-        if (initialOwned < quantity) {
-            player.sendSystemMessage(
-                Component.literal("[Bazaar] 인벤토리에 아이템이 부족합니다. (요청: ${quantity}개, 보유: ${initialOwned}개)")
-            )
-            return
-        }
-        if (!BazaarCoordinator.acquireInFlightOrNotify(player, "매도 주문")) return
-
-        val server = player.level().server
-        val playerUuid = player.uuid
-
-        SuitCoreRuntime.ioScope.launch {
-            try {
-                if (!BazaarCoordinator.prepareSellInventoryRemoval(
-                        server = server,
-                        service = service,
-                        player = player,
-                        playerUuid = playerUuid,
-                        itemId = itemId,
-                        template = template,
-                        quantity = quantity,
-                        actionLabel = "매도 주문 등록",
-                        onComplete = onComplete
+                // C-04: Never blindly refund on ambiguous DB/JDBC exceptions — probe PostgreSQL by idempotencyKey first!
+                BazaarSettlementDelivery.handleSellCommitException(
+                    server = server,
+                    service = service,
+                    player = player,
+                    playerUuid = playerUuid,
+                    itemId = itemId,
+                    template = template,
+                    quantity = quantity,
+                    idempotencyKey = idempotencyKey,
+                    fallbackReason = SettlementReason.CANCEL_SELL_RETURN,
+                    opName = "placeSellOrder",
+                    failurePrefix = "매도 주문 등록 실패",
+                    indeterminateMessage = "데이터베이스 연결 불안정으로 매도 주문 등록 결과를 확인할 수 없습니다. 중복 방지를 위해 자동 환불을 보류했으니 관리자에게 문의하세요.",
+                    ex = ex,
+                    onComplete = onComplete
+                ) { committed ->
+                    SuitCoreRuntime.logger.warn(
+                        "placeSellOrder threw post-commit exception for {} ({}, key={}); DB commit confirmed (orderId={}) — suppressing duplicate refund",
+                        playerUuid, itemId, idempotencyKey, committed.orderId, ex
                     )
-                ) {
-                    return@launch
-                }
-
-                val idempotencyKey = UUID.randomUUID()
-                try {
-                    val order = service.placeSellOrder(
-                        ownerUuid = playerUuid,
-                        itemId = itemId,
-                        quantity = quantity,
-                        unitPrice = unitPrice,
-                        idempotencyKey = idempotencyKey
-                    )
-                    BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
+                    runOnValidatedPlayer(server, playerUuid, player) {
                         player.sendSystemMessage(
                             Component.literal(
-                                "[Bazaar] 매도 주문 #${order.id} 등록 완료: $itemId ${quantity}개 @ ${unitPrice} 코인"
+                                "[Bazaar] 매도 주문 #${committed.orderId ?: "-"} 이(가) DB에 정상 등록되었습니다: $itemId ${quantity}개 @ ${unitPrice} 코인"
                             )
                         )
                         onComplete()
                     }
-                } catch (ex: CancellationException) {
-                    // M-1: Never return items on shutdown cancellation because DB order may have committed!
-                    SuitCoreRuntime.logger.warn("placeSellOrder coroutine cancelled during shutdown for {} ({}); skipping automatic return to prevent duplication", playerUuid, itemId)
-                    throw ex
-                } catch (ex: Exception) {
-                    // C-04: Never blindly refund on ambiguous DB/JDBC exceptions — probe PostgreSQL by idempotencyKey first!
-                    BazaarCoordinator.handleSellCommitException(
-                        server = server,
-                        service = service,
-                        player = player,
-                        playerUuid = playerUuid,
-                        itemId = itemId,
-                        template = template,
-                        quantity = quantity,
-                        idempotencyKey = idempotencyKey,
-                        fallbackReason = SettlementReason.CANCEL_SELL_RETURN,
-                        opName = "placeSellOrder",
-                        failurePrefix = "매도 주문 등록 실패",
-                        indeterminateMessage = "데이터베이스 연결 불안정으로 매도 주문 등록 결과를 확인할 수 없습니다. 중복 방지를 위해 자동 환불을 보류했으니 관리자에게 문의하세요.",
-                        ex = ex,
-                        onComplete = onComplete
-                    ) { committed ->
-                        SuitCoreRuntime.logger.warn(
-                            "placeSellOrder threw post-commit exception for {} ({}, key={}); DB commit confirmed (orderId={}) — suppressing duplicate refund",
-                            playerUuid, itemId, idempotencyKey, committed.orderId, ex
-                        )
-                        BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                            player.sendSystemMessage(
-                                Component.literal(
-                                    "[Bazaar] 매도 주문 #${committed.orderId ?: "-"} 이(가) DB에 정상 등록되었습니다: $itemId ${quantity}개 @ ${unitPrice} 코인"
-                                )
-                            )
-                            onComplete()
-                        }
-                    }
                 }
-            } finally {
-                BazaarCoordinator.releaseInFlight(playerUuid)
             }
+        } finally {
+            releaseInFlight(playerUuid)
         }
     }
+}
 
-    fun cancelOrder(
-        player: ServerPlayer,
-        orderId: Long,
-        onComplete: () -> Unit = {}
-    ) {
-        if (!BazaarCoordinator.requireLivePlayer(player, "주문 취소")) return
-        val service = BazaarCoordinator.serviceOrNull() ?: run {
-            player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
-            return
-        }
-        if (!BazaarCoordinator.acquireInFlightOrNotify(player, "주문 취소")) return
-        val server = player.level().server
-        val playerUuid = player.uuid
+fun BazaarCoordinator.cancelOrder(
+    player: ServerPlayer,
+    orderId: Long,
+    onComplete: () -> Unit = {}
+) {
+    if (!requireLivePlayer(player, "주문 취소")) return
+    val service = serviceOrNull() ?: run {
+        player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
+        return
+    }
+    if (!acquireInFlightOrNotify(player, "주문 취소")) return
+    val server = player.level().server
+    val playerUuid = player.uuid
 
-        SuitCoreRuntime.ioScope.launch {
-            try {
-                val cancelled = service.cancelOrder(playerUuid, orderId)
-                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                    if (cancelled == null) {
-                        player.sendSystemMessage(
-                            Component.literal("[Bazaar] 주문 #$orderId 을(를) 취소할 수 없습니다. (없거나 본인 소유가 아니거나 이미 종료됨)")
-                        )
-                    } else {
-                        val detail = when (cancelled.side) {
-                            OrderSide.BUY -> "환불 코인 ${cancelled.refundedCoins} (정산함 #${cancelled.settlementId ?: "-"})"
-                            OrderSide.SELL -> "반환 아이템 ${cancelled.refundedQuantity}개 (정산함 #${cancelled.settlementId ?: "-"})"
-                        }
-                        player.sendSystemMessage(Component.literal("[Bazaar] 주문 #${cancelled.orderId} 취소 완료: $detail"))
+    SuitCoreRuntime.ioScope.launch {
+        try {
+            val cancelled = service.cancelOrder(playerUuid, orderId)
+            runOnValidatedPlayer(server, playerUuid, player) {
+                if (cancelled == null) {
+                    player.sendSystemMessage(
+                        Component.literal("[Bazaar] 주문 #$orderId 을(를) 취소할 수 없습니다. (없거나 본인 소유가 아니거나 이미 종료됨)")
+                    )
+                } else {
+                    val detail = when (cancelled.side) {
+                        OrderSide.BUY -> "환불 코인 ${cancelled.refundedCoins} (정산함 #${cancelled.settlementId ?: "-"})"
+                        OrderSide.SELL -> "반환 아이템 ${cancelled.refundedQuantity}개 (정산함 #${cancelled.settlementId ?: "-"})"
                     }
-                    onComplete()
+                    player.sendSystemMessage(Component.literal("[Bazaar] 주문 #${cancelled.orderId} 취소 완료: $detail"))
                 }
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: Exception) {
-                SuitCoreRuntime.logger.error("cancelOrder failed for {} (orderId={})", playerUuid, orderId, ex)
-                BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                    player.sendSystemMessage(Component.literal("[Bazaar] 주문 취소 중 오류가 발생했습니다."))
-                    onComplete()
-                }
-            } finally {
-                BazaarCoordinator.releaseInFlight(playerUuid)
+                onComplete()
             }
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: Exception) {
+            SuitCoreRuntime.logger.error("cancelOrder failed for {} (orderId={})", playerUuid, orderId, ex)
+            runOnValidatedPlayer(server, playerUuid, player) {
+                player.sendSystemMessage(Component.literal("[Bazaar] 주문 취소 중 오류가 발생했습니다."))
+                onComplete()
+            }
+        } finally {
+            releaseInFlight(playerUuid)
         }
     }
-
-    /**
-     * Claims a single settlement by ID (COIN or ITEM).
-     * Item settlements follow AVAILABLE -> DELIVERING -> server-thread insert -> DELIVERED (INV-CNC-003).
-     */
 }

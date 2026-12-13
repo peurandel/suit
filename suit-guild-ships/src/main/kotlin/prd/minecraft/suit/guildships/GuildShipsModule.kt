@@ -75,7 +75,7 @@ object GuildShipsModule {
             stmt.executeQuery().use { it.next() }
         }
         if (hasLiveDuel) {
-            return "진행 중인 길드 함선 결투가 있어 길드를 해산할 수 없습니다 (INV-ZONE-004)."
+            return "진행 중인 길드 함선 결투가 있어 길드를 해산할 수 없습니다."
         }
 
         jdbc.prepareStatement(

@@ -34,6 +34,8 @@ import prd.minecraft.suit.vessel.VesselCoreModule
 import prd.minecraft.suit.zone.ZoneProtectionModule
 import java.time.Instant
 import java.util.UUID
+import prd.minecraft.suit.bazaar.placeBuyOrder
+import prd.minecraft.suit.bazaar.registerItem
 
 class EventSchedulerAndCampaignPostgresConcurrencyTest {
 
