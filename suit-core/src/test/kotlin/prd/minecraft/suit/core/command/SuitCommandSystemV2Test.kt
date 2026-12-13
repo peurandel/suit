@@ -198,14 +198,10 @@ class SuitCommandSystemV2Test {
         val p = UUID.randomUUID()
         val def = PlayerSettingsStore.get(p)
         assertTrue(def.recoilKick)
-        assertEquals(ShaderStrength.FULL, def.shaderStrength)
-        assertTrue(def.miniSidebar)
 
-        PlayerSettingsStore.update(p) { it.copy(recoilKick = false, shaderStrength = ShaderStrength.LOW, miniSidebar = false) }
+        PlayerSettingsStore.update(p) { it.copy(recoilKick = false) }
         val updated = PlayerSettingsStore.get(p)
         assertFalse(updated.recoilKick)
-        assertEquals(ShaderStrength.LOW, updated.shaderStrength)
-        assertFalse(updated.miniSidebar)
 
         PlayerSettingsStore.remove(p)
         assertTrue(PlayerSettingsStore.get(p).recoilKick)

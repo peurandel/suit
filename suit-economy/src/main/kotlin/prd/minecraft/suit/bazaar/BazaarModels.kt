@@ -1,7 +1,45 @@
 package prd.minecraft.suit.bazaar
 
+import prd.minecraft.suit.config.SystemParameterSnapshot
+import java.math.BigDecimal
 import java.time.Instant
 import java.util.UUID
+
+/**
+ * Pure pricing parameters for Bazaar lazy storage fee and trade tax (read lock-free from [SystemParameterSnapshot]).
+ */
+data class BazaarPricingConfig(
+    val storageFeeRatePerHour: Double = 0.0,
+    val tradeTaxRate: Double = 0.0
+) {
+    val storageFeeRatePerHourBd: BigDecimal = BigDecimal.valueOf(storageFeeRatePerHour)
+    val tradeTaxRateBd: BigDecimal = BigDecimal.valueOf(tradeTaxRate)
+
+    init {
+        require(storageFeeRatePerHour >= 0.0 && storageFeeRatePerHour.isFinite()) {
+            "storageFeeRatePerHour must be finite and non-negative"
+        }
+        require(tradeTaxRate >= 0.0 && tradeTaxRate <= 1.0 && tradeTaxRate.isFinite()) {
+            "tradeTaxRate must be finite and in [0.0, 1.0]"
+        }
+    }
+
+    companion object {
+        /** Phase 2 default: 2% basic trade tax. */
+        val PHASE2_DEFAULT = BazaarPricingConfig(
+            storageFeeRatePerHour = 0.0,
+            tradeTaxRate = 0.02
+        )
+
+        fun from(snapshot: SystemParameterSnapshot): BazaarPricingConfig = BazaarPricingConfig(
+            storageFeeRatePerHour = snapshot.doubleOr("bazaar.storage_fee_rate_per_hour", PHASE2_DEFAULT.storageFeeRatePerHour),
+            tradeTaxRate = snapshot.doubleOr("bazaar.trade_tax_rate", PHASE2_DEFAULT.tradeTaxRate)
+        )
+    }
+}
+
+val SystemParameterSnapshot.bazaarPricing: BazaarPricingConfig
+    get() = BazaarPricingConfig.from(this)
 
 enum class OrderSide { BUY, SELL }
 

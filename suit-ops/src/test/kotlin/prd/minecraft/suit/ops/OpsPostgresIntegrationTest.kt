@@ -23,7 +23,6 @@ import prd.minecraft.suit.core.persistence.CampaignSettlementSummary
 import prd.minecraft.suit.core.persistence.EventQuestCampaignPort
 import prd.minecraft.suit.core.persistence.MothershipTreasuryPort
 import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
-import prd.minecraft.suit.core.persistence.StaleDeliveryAdminPort
 import prd.minecraft.suit.core.persistence.StaleDeliveryAuditor
 import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
@@ -217,14 +216,12 @@ class OpsPostgresIntegrationTest {
             SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
 
             val caps = CapabilityRegistry()
+            var resolvedAction: StaleResolutionAction? = null
             caps.registerCapability<StaleDeliveryAuditor>(object : StaleDeliveryAuditor {
                 override val domainName: String = "bazaar"
                 override suspend fun findStaleDeliveries(handle: DatabaseHandle, staleThresholdMinutes: Long) =
                     listOf(StaleDeliveryEntry("bazaar", "settlement #42 DELIVERING"))
-            })
-            var resolvedAction: StaleResolutionAction? = null
-            caps.registerCapability<StaleDeliveryAdminPort>(object : StaleDeliveryAdminPort {
-                override val domainName: String = "bazaar"
+
                 override suspend fun resolveStale(
                     handle: DatabaseHandle,
                     recordId: String,

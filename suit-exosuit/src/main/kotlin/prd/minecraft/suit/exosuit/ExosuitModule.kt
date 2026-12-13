@@ -5,6 +5,7 @@ import net.minecraft.commands.CommandSourceStack
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import prd.minecraft.suit.combat.CombatBallisticsModule
+import prd.minecraft.suit.config.SystemParameterSnapshot
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.event.GuiBeforeOpenEvent
 import prd.minecraft.suit.core.module.ModuleMigrationSpec
@@ -12,7 +13,6 @@ import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.registerCapability
-import prd.minecraft.suit.core.persistence.StaleDeliveryAdminPort
 import prd.minecraft.suit.core.persistence.StaleDeliveryAuditor
 import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
@@ -99,7 +99,7 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
             }
         }
 
-        // Register read-only stale DELIVERING auditors for suits and armory_deliveries (INV-CNC-005)
+        // Register unified stale DELIVERING auditors/resolvers for suits and armory_deliveries (INV-CNC-005)
         context.capabilities.registerCapability<StaleDeliveryAuditor>(object : StaleDeliveryAuditor {
             override val domainName: String = "exosuit-delivery"
 
@@ -109,21 +109,6 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
             ): List<StaleDeliveryEntry> = SuitService(handle)
                 .findStaleSuitDeliveries(staleThresholdMinutes)
                 .map { StaleDeliveryEntry(domainName, ExosuitModule.formatStaleSuitSummary(it)) }
-        })
-
-        context.capabilities.registerCapability<StaleDeliveryAuditor>(object : StaleDeliveryAuditor {
-            override val domainName: String = "armory-delivery"
-
-            override suspend fun findStaleDeliveries(
-                handle: DatabaseHandle,
-                staleThresholdMinutes: Long
-            ): List<StaleDeliveryEntry> = SuitArmoryService(handle)
-                .findStaleArmoryDeliveries(staleThresholdMinutes)
-                .map { StaleDeliveryEntry(domainName, ExosuitModule.formatStaleArmorySummary(it)) }
-        })
-
-        context.capabilities.registerCapability<StaleDeliveryAdminPort>(object : StaleDeliveryAdminPort {
-            override val domainName: String = "exosuit-delivery"
 
             override suspend fun resolveStale(
                 handle: DatabaseHandle,
@@ -141,8 +126,15 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
             }
         })
 
-        context.capabilities.registerCapability<StaleDeliveryAdminPort>(object : StaleDeliveryAdminPort {
+        context.capabilities.registerCapability<StaleDeliveryAuditor>(object : StaleDeliveryAuditor {
             override val domainName: String = "armory-delivery"
+
+            override suspend fun findStaleDeliveries(
+                handle: DatabaseHandle,
+                staleThresholdMinutes: Long
+            ): List<StaleDeliveryEntry> = SuitArmoryService(handle)
+                .findStaleArmoryDeliveries(staleThresholdMinutes)
+                .map { StaleDeliveryEntry(domainName, ExosuitModule.formatStaleArmorySummary(it)) }
 
             override suspend fun resolveStale(
                 handle: DatabaseHandle,
@@ -247,3 +239,27 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
         SuitArmoryGui.clearCommittingSessionsForShutdown()
     }
 }
+
+val SystemParameterSnapshot.maxThrustDensityCap: Double
+    get() = doubleOr("physics.impulse.max_thrust_density_cap", 1.5).takeIf { it > 0.0 } ?: 1.5
+
+val SystemParameterSnapshot.minVerticalBoostOffset: Double
+    get() = doubleOr("physics.impulse.min_vertical_boost_offset", 0.35).coerceAtLeast(0.0)
+
+val SystemParameterSnapshot.sneakJumpCooldownMs: Long
+    get() = longOr("physics.flight.sneak_cooldown_ms", 600L).coerceAtLeast(1L)
+
+val SystemParameterSnapshot.hudIntervalTicks: Int
+    get() = intOr("physics.flight.hud_interval_ticks", 10).coerceAtLeast(1)
+
+val SystemParameterSnapshot.armoryDefaultTuningFeeCoins: Long
+    get() = longOr("suit.armory.default_tuning_fee_coins", 500L).coerceAtLeast(0L)
+
+val SystemParameterSnapshot.armoryRequireZone: Boolean
+    get() = booleanOr("suit.armory.require_zone", false)
+
+val SystemParameterSnapshot.deathPartDropRate: Double
+    get() = doubleOr("suit.death.part_drop_rate", 1.0).coerceIn(0.0, 1.0)
+
+val SystemParameterSnapshot.legacyDirectBuyEnabled: Boolean
+    get() = booleanOr("suit.legacy_direct_buy_enabled", false)

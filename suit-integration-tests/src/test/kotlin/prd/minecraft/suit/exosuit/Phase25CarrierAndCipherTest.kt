@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test
 import prd.minecraft.suit.config.AtmosphereProfile
 import prd.minecraft.suit.config.SystemParameterSnapshot
 import prd.minecraft.suit.mothership.MothershipSafezone
-import prd.minecraft.suit.config.MothershipSafezoneConfig
+import prd.minecraft.suit.mothership.MothershipSafezoneConfig
 import java.util.UUID
 
 class Phase25CarrierAndCipherTest {

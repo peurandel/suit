@@ -1,6 +1,5 @@
 package prd.minecraft.suit.bazaar
 
-import prd.minecraft.suit.config.BazaarPricingConfig
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseHandle
 import java.math.BigDecimal

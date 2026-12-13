@@ -5,7 +5,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import prd.minecraft.suit.config.MothershipSafezoneConfig
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.vessel.VesselCoreModule
 import prd.minecraft.suit.zone.ZoneProtectionModule
@@ -31,6 +31,7 @@ class MothershipSafezoneTest {
         assertFalse(MothershipSafezone.isInside("minecraft:overworld", 60.1, -20.0, cfg))
         assertFalse(MothershipSafezone.isInside("minecraft:the_nether", 10.0, -20.0, cfg))
         assertFalse(MothershipSafezone.isInside("minecraft:overworld", 10.0, -20.0, cfg.copy(enabled = false)))
+        assertFalse(DynamicParameterRegistry.snapshot().safezoneProtectBlocks)
 
         // L-3 overflow guard
         assertThrows(IllegalArgumentException::class.java) {

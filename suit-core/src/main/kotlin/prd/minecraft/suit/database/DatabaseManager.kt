@@ -447,16 +447,6 @@ object DatabaseManager {
         }
     }
 
-    fun connect(
-        config: DatabaseConfig,
-        runMigrations: Boolean = true,
-        migrationSpecs: List<ModuleMigrationSpec>? = null
-    ): DatabaseHandle {
-        val newHandle = DatabaseHandle.connect(config, runMigrations, migrationSpecs)
-        publishHandle(newHandle, config)
-        return newHandle
-    }
-
     /**
      * Opens a PostgreSQL handle from environment variables without publishing it to [activeHandle] yet,
      * allowing callers to preload registries before exposing the DB handle to runtime requests (M-9).

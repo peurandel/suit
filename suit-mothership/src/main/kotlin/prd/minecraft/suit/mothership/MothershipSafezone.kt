@@ -1,7 +1,6 @@
 package prd.minecraft.suit.mothership
 
 import prd.minecraft.suit.config.DynamicParameterRegistry
-import prd.minecraft.suit.config.MothershipSafezoneConfig
 import prd.minecraft.suit.config.SystemParameterSnapshot
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.module.ModuleTier
@@ -14,6 +13,43 @@ import prd.minecraft.suit.zone.VirtualMothershipFallback
 import prd.minecraft.suit.zone.ZoneProtectionModule
 
 /**
+ * Virtual Mothership Safezone fallback coordinates (read lock-free from [SystemParameterSnapshot]).
+ */
+data class MothershipSafezoneConfig(
+    val dimensionId: String = "minecraft:overworld",
+    val centerX: Double = 0.0,
+    val centerZ: Double = 0.0,
+    val radius: Double = 64.0,
+    val enabled: Boolean = true
+) {
+    val radiusSquared: Double = radius * radius
+
+    init {
+        require(dimensionId.isNotBlank()) { "dimensionId must not be blank" }
+        require(centerX.isFinite()) { "centerX must be finite" }
+        require(centerZ.isFinite()) { "centerZ must be finite" }
+        require(radius >= 0.0 && radius.isFinite()) { "radius must be finite and non-negative" }
+        require(radiusSquared.isFinite()) { "radiusSquared must be finite" }
+    }
+
+    companion object {
+        fun from(snapshot: SystemParameterSnapshot): MothershipSafezoneConfig = MothershipSafezoneConfig(
+            enabled = snapshot.booleanOr("mothership.safezone.enabled", true),
+            dimensionId = snapshot.stringOr("mothership.safezone.dimension_id", "minecraft:overworld"),
+            centerX = snapshot.doubleOr("mothership.safezone.center_x", 0.0),
+            centerZ = snapshot.doubleOr("mothership.safezone.center_z", 0.0),
+            radius = snapshot.doubleOr("mothership.safezone.radius", 64.0)
+        )
+    }
+}
+
+val SystemParameterSnapshot.mothershipSafezone: MothershipSafezoneConfig
+    get() = MothershipSafezoneConfig.from(this)
+
+val SystemParameterSnapshot.safezoneProtectBlocks: Boolean
+    get() = booleanOr("mothership.safezone.protect_blocks", false)
+
+/**
  * Logical coordinate-based Mothership Safezone protection (`ADR-010`, `ADR-016`, `ADR-018`).
  * Reads live configuration lock-free from [DynamicParameterRegistry.snapshot] and uses
  * squared-distance (`d^2`) evaluation without sqrt for 20 TPS efficiency.
@@ -22,7 +58,7 @@ object MothershipSafezone {
     @Volatile
     private var cachedEntry: Pair<SystemParameterSnapshot, VirtualMothershipFallback>? = null
 
-    fun currentConfig(): MothershipSafezoneConfig = DynamicParameterRegistry.snapshot().safezone
+    fun currentConfig(): MothershipSafezoneConfig = DynamicParameterRegistry.snapshot().mothershipSafezone
 
     fun isInside(
         dimensionId: String,
@@ -44,7 +80,7 @@ object MothershipSafezone {
             if (entry != null && entry.first === params) {
                 return@bindVirtualSafezoneFallback entry.second
             }
-            val cfg = params.safezone
+            val cfg = params.mothershipSafezone
             val built = VirtualMothershipFallback(
                 enabled = cfg.enabled,
                 dimensionId = cfg.dimensionId,

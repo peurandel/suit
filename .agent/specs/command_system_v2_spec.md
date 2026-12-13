@@ -9,7 +9,7 @@
 > - `/ops config set`(`SuitConfigCommand.setParameter`)은 사유만 검사하고 15초 확인 없이 즉시 실행.
 > - `/ops perm`(`SuitCorePermCommand`)은 별도 `staff_owner` 가드 없이 `hasPermAdmin`(`isAdmin || suit.ops.perm`)으로 검사.
 > - 미등록 항목: `/ops event` · `/hub event` · 콘솔 `--force`(콘솔도 `CONSOLE_ACTOR_UUID=UUID(0,0)`로 15초 토큰 후 `/ops confirm`) · 인자 없는 `/discord` 루트 실행.
-> - `PlayerUiSettings.miniSidebar`는 현재 기본값 `true`(`recoilKick`만 실전투 연동, `shaderStrength`/`miniSidebar`는 "준비 중" 플레이스홀더).
+> - `PlayerUiSettings`는 현재 `recoilKick`만 유지(`recoilKick`만 실전투 연동; 미연동 `shaderStrength`/`miniSidebar` 플레이스홀더 2종 및 GUI 슬롯/서브커맨드는 PR 2에서 어댑터 연동 시점까지 제거됨).
 > - `SocialCommand`는 부분집합만 등록(`list`/`kick`/`role`/`ally|war|neutral`/`merc`/`ff`/`block` 미등록), `/guild accept <guildUuid>`·`/party accept <partyUuid>`는 UUID 인자 수용(`/friend accept`는 닉네임 또는 UUID, 채팅 `[수락]` 버튼 동반).
 > - `/ops combat`은 `list|info|reload`로 구현(`give`/`ammo` 미등록), `/zone subzone|delete`는 길드 임원용으로 `/zone` 아래에도 유지.
 > - *(선행 구현)* `§2`의 영구 `ArmoryStationBlockEntity` 및 설치형 NBT `Storage`(`suit:nbt_storage`)는 PR #29(`10049c3`)로 완료.
@@ -93,7 +93,7 @@ flowchart TD
 |---|---|---|---|---|
 | `/menu` | `/m` | `:suit-core` | 통합 허브 `sgui` *(로드된 모듈 버튼만 표시)* | — |
 | `/help` | — | `:suit-core` | 권한 필터링 클릭 도움말 카드 | `/help [topic]` |
-| `/settings` | `/opt` | `:suit-core` | 유저 설정 `sgui` *(카메라 반동·`/posteffect` 강도·미니 사이드바; 구현: `miniSidebar` 기본 `true`, `recoilKick`만 실전투 연동·나머지 2종 플레이스홀더)* | `/settings recoil <on\|off>`, `/settings shader <full\|low\|off>`, `/settings sidebar <on\|off>` |
+| `/settings` | `/opt` | `:suit-core` | 유저 설정 `sgui` *(현재 `recoilKick` 토글만 제공 — `shader`/`sidebar` 미연동 플레이스홀더는 어댑터 연동 전까지 PR 2에서 제거됨)* | `/settings recoil <on\|off>` *(계획/보류: `shader <full\|low\|off>`, `sidebar <on\|off>`)* |
 | `/balance` | `/bal` | `:suit-core` | 보유 코인 채팅 요약 | *(추후 송금 추가 시 `/bal pay <player> <amount>`)* |
 | `/bazaar` | `/bz` | `:suit-economy` | `BazaarMarketGui` | `buy\|sell <item> <qty>`, `order buy\|sell <item> <qty> <price>`, `orders`, `cancel <id>`, `history`, `claim [all\|id]` |
 | `/hub` | `/warp` | `:suit-mothership` | 모선 빠른 이동 `sgui` *(파일런 워프 연동)* | `warp [district]`, `council [list\|info\|propose\|vote\|treasury]`, `research [list\|info\|contribute]`, `shipyard [list\|order]`, `event [list\|create\|cancel]` *(구현: `event` 미등록)* |

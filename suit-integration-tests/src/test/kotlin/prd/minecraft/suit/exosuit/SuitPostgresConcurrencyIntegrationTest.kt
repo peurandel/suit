@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import prd.minecraft.suit.IsolatedPostgresSchema
 import prd.minecraft.suit.MutableClock
-import prd.minecraft.suit.config.BazaarPricingConfig
+import prd.minecraft.suit.bazaar.BazaarPricingConfig
 import prd.minecraft.suit.bazaar.BazaarService
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseHandle

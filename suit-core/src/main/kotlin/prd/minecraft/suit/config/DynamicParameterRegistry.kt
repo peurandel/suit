@@ -5,7 +5,6 @@ import kotlinx.coroutines.sync.withLock
 import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.jdbcConnection
-import java.math.BigDecimal
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Timestamp
@@ -24,55 +23,6 @@ enum class ParameterValueType {
     INT,
     BOOLEAN,
     STRING
-}
-
-/**
- * Pure pricing parameters for Bazaar lazy storage fee and trade tax (read lock-free from [SystemParameterSnapshot]).
- */
-data class BazaarPricingConfig(
-    val storageFeeRatePerHour: Double = 0.0,
-    val tradeTaxRate: Double = 0.0
-) {
-    val storageFeeRatePerHourBd: BigDecimal = BigDecimal.valueOf(storageFeeRatePerHour)
-    val tradeTaxRateBd: BigDecimal = BigDecimal.valueOf(tradeTaxRate)
-
-    init {
-        require(storageFeeRatePerHour >= 0.0 && storageFeeRatePerHour.isFinite()) {
-            "storageFeeRatePerHour must be finite and non-negative"
-        }
-        require(tradeTaxRate >= 0.0 && tradeTaxRate <= 1.0 && tradeTaxRate.isFinite()) {
-            "tradeTaxRate must be finite and in [0.0, 1.0]"
-        }
-    }
-
-    companion object {
-        /** Phase 2 default: 2% basic trade tax. */
-        val PHASE2_DEFAULT = BazaarPricingConfig(
-            storageFeeRatePerHour = 0.0,
-            tradeTaxRate = 0.02
-        )
-    }
-}
-
-/**
- * Virtual Mothership Safezone fallback coordinates (read lock-free from [SystemParameterSnapshot]).
- */
-data class MothershipSafezoneConfig(
-    val dimensionId: String = "minecraft:overworld",
-    val centerX: Double = 0.0,
-    val centerZ: Double = 0.0,
-    val radius: Double = 64.0,
-    val enabled: Boolean = true
-) {
-    val radiusSquared: Double = radius * radius
-
-    init {
-        require(dimensionId.isNotBlank()) { "dimensionId must not be blank" }
-        require(centerX.isFinite()) { "centerX must be finite" }
-        require(centerZ.isFinite()) { "centerZ must be finite" }
-        require(radius >= 0.0 && radius.isFinite()) { "radius must be finite and non-negative" }
-        require(radiusSquared.isFinite()) { "radiusSquared must be finite" }
-    }
 }
 
 /**
@@ -125,40 +75,15 @@ data class ParameterAuditRecord(
  * typed parameters lock-free without coupling to Core snapshot fields (`ADR-017`).
  */
 data class SystemParameterSnapshot(
-    val bazaarPricing: BazaarPricingConfig = BazaarPricingConfig.PHASE2_DEFAULT,
-    val safezone: MothershipSafezoneConfig = MothershipSafezoneConfig(),
     val defaultAtmosphere: AtmosphereProfile = AtmosphereProfile.VACUUM,
     val dimensionAtmospheres: Map<String, AtmosphereProfile> = mapOf("minecraft:overworld" to AtmosphereProfile.OVERWORLD),
-    val maxThrustDensityCap: Double = 1.5,
-    val minVerticalBoostOffset: Double = 0.35,
-    val sneakJumpCooldownMs: Long = 600L,
-    val hudIntervalTicks: Int = 10,
     val staleThresholdMinutes: Long = 5L,
     val staleCheckIntervalMs: Long = 15L * 60L * 1000L,
-    val armoryDefaultTuningFeeCoins: Long = 500L,
-    val armoryRequireZone: Boolean = false,
-    val deathPartDropRate: Double = 1.0,
-    val legacyDirectBuyEnabled: Boolean = false,
-    val safezoneProtectBlocks: Boolean = false,
-    val shieldCoinPerHp: Long = 10L,
     val rawValues: Map<String, String> = emptyMap()
 ) {
     init {
-        require(maxThrustDensityCap > 0.0 && maxThrustDensityCap.isFinite()) {
-            "maxThrustDensityCap must be positive and finite"
-        }
-        require(minVerticalBoostOffset >= 0.0 && minVerticalBoostOffset.isFinite()) {
-            "minVerticalBoostOffset must be non-negative and finite"
-        }
-        require(sneakJumpCooldownMs > 0L) { "sneakJumpCooldownMs must be positive" }
-        require(hudIntervalTicks > 0) { "hudIntervalTicks must be positive" }
         require(staleThresholdMinutes >= 0L) { "staleThresholdMinutes must be non-negative" }
         require(staleCheckIntervalMs >= 1_000L) { "staleCheckIntervalMs must be >= 1000ms" }
-        require(armoryDefaultTuningFeeCoins >= 0L) { "armoryDefaultTuningFeeCoins must be non-negative" }
-        require(deathPartDropRate in 0.0..1.0 && deathPartDropRate.isFinite()) {
-            "deathPartDropRate must be in [0.0, 1.0]"
-        }
-        require(shieldCoinPerHp >= 0L) { "shieldCoinPerHp must be non-negative" }
     }
 
     fun atmosphereForDimension(dimensionId: String): AtmosphereProfile =
@@ -485,34 +410,6 @@ object DynamicParameterRegistry {
         fun longOr(key: String, fallback: Long): Long =
             byKey[key]?.paramValue?.toLongOrNull() ?: fallback
 
-        fun intOr(key: String, fallback: Int): Int =
-            byKey[key]?.paramValue?.toIntOrNull() ?: fallback
-
-        fun boolOr(key: String, fallback: Boolean): Boolean =
-            byKey[key]?.paramValue?.lowercase()?.let {
-                when (it) {
-                    "true" -> true
-                    "false" -> false
-                    else -> null
-                }
-            } ?: fallback
-
-        fun stringOr(key: String, fallback: String): String =
-            byKey[key]?.paramValue?.takeIf { it.isNotBlank() } ?: fallback
-
-        val pricing = BazaarPricingConfig(
-            storageFeeRatePerHour = doubleOr("bazaar.storage_fee_rate_per_hour", BazaarPricingConfig.PHASE2_DEFAULT.storageFeeRatePerHour),
-            tradeTaxRate = doubleOr("bazaar.trade_tax_rate", BazaarPricingConfig.PHASE2_DEFAULT.tradeTaxRate)
-        )
-
-        val safezone = MothershipSafezoneConfig(
-            enabled = boolOr("mothership.safezone.enabled", true),
-            dimensionId = stringOr("mothership.safezone.dimension_id", "minecraft:overworld"),
-            centerX = doubleOr("mothership.safezone.center_x", 0.0),
-            centerZ = doubleOr("mothership.safezone.center_z", 0.0),
-            radius = doubleOr("mothership.safezone.radius", 64.0)
-        )
-
         val defaultAtmosphere = AtmosphereProfile(
             yBase = doubleOr("atmosphere.default.y_base", AtmosphereProfile.VACUUM.yBase),
             rho0 = doubleOr("atmosphere.default.rho0", AtmosphereProfile.VACUUM.rho0),
@@ -547,22 +444,10 @@ object DynamicParameterRegistry {
         }
 
         return SystemParameterSnapshot(
-            bazaarPricing = pricing,
-            safezone = safezone,
             defaultAtmosphere = defaultAtmosphere,
             dimensionAtmospheres = atmospheres.toMap(),
-            maxThrustDensityCap = doubleOr("physics.impulse.max_thrust_density_cap", 1.5),
-            minVerticalBoostOffset = doubleOr("physics.impulse.min_vertical_boost_offset", 0.35),
-            sneakJumpCooldownMs = longOr("physics.flight.sneak_cooldown_ms", 600L),
-            hudIntervalTicks = intOr("physics.flight.hud_interval_ticks", 10),
             staleThresholdMinutes = longOr("monitor.stale.threshold_minutes", 5L),
             staleCheckIntervalMs = longOr("monitor.stale.check_interval_ms", 15L * 60L * 1000L),
-            armoryDefaultTuningFeeCoins = longOr("suit.armory.default_tuning_fee_coins", 500L),
-            armoryRequireZone = boolOr("suit.armory.require_zone", false),
-            deathPartDropRate = doubleOr("suit.death.part_drop_rate", 1.0),
-            legacyDirectBuyEnabled = boolOr("suit.legacy_direct_buy_enabled", false),
-            safezoneProtectBlocks = boolOr("mothership.safezone.protect_blocks", false),
-            shieldCoinPerHp = longOr("zone.shield.coin_per_hp", 10L),
             rawValues = rawMap
         )
     }

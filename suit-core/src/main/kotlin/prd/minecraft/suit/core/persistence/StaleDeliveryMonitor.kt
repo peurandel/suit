@@ -17,6 +17,7 @@ import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
 import java.sql.Timestamp
 import java.time.Clock
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -26,6 +27,11 @@ enum class StaleResolutionAction {
     CONFIRM_DELIVERED,
     REOPEN_AVAILABLE
 }
+
+data class StaleResolutionOutcome(
+    val success: Boolean,
+    val message: String
+)
 
 const val MAX_STALE_AUDIT_MINUTES: Long = 525_600L
 
@@ -52,12 +58,23 @@ data class StaleDeliveryEntry(
 )
 
 /**
- * SPI implemented by domain modules (`suit-economy`, `suit-exosuit`, future `suit-storage`)
- * so [StaleDeliveryMonitor] audits every loaded domain without cross-module coupling (`ADR-017`).
+ * Unified stale-delivery inspection and manual resolution SPI implemented by domain modules
+ * (`bazaar-settlement`, `storage-delivery`, `exosuit-delivery`, `armory-delivery`) without cross-module coupling (`ADR-017`).
  */
 interface StaleDeliveryAuditor {
     val domainName: String
     suspend fun findStaleDeliveries(handle: DatabaseHandle, staleThresholdMinutes: Long): List<StaleDeliveryEntry>
+    suspend fun resolveStale(
+        handle: DatabaseHandle,
+        recordId: String,
+        action: StaleResolutionAction,
+        actorUuid: UUID?,
+        reason: String,
+        minAgeMinutes: Long
+    ): StaleResolutionOutcome = StaleResolutionOutcome(
+        success = false,
+        message = "도메인 '$domainName'의 수동 복구 어댑터가 등록되어 있지 않습니다."
+    )
 }
 
 /**
