@@ -30,7 +30,7 @@ class OpsCircuitBreakerRegistry : OpsCircuitBreakerGate {
 
     fun snapshot(): Map<String, CircuitBreakerState> = statesRef.get()
 
-    fun resetForTest() {
+    fun reset() {
         statesRef.set(defaultClosedMap())
         requestedVersion.incrementAndGet()
     }

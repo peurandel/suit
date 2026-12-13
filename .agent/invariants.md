@@ -2,7 +2,7 @@
 
 경제·인벤토리·주문·정산 변경은 아래 불변조건을 의무적으로 보존한다. ID는 안정적인 추적 키이며 의미를 다른 규칙으로 재사용하지 않는다. 변경 작업은 관련 ID를 스펙, 구현 주석 또는 테스트 이름, 추적표에 기록한다.
 
-상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-12-12` `fix/pr36-review-hardening`, 기반 `develop` @ `fd8c36a`: **65/65 VERIFIED**, **JUnit `374/374` 통과(`16`모듈 `82`스위트, `0 skipped`, 정적 `@Test` `374`개/`82`파일) + Headless GameTest `16/16` 통과(정적 `@GameTest` `15`개/`1`파일 + 바닐라 기본 `1`개, `suit-planets` 포함 15모듈 로드 검증)**, **34-마이그레이션 + 34-롤백**, **29종 Mixin**)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`와 `.agent/audit/2026-12-03-full-codebase-audit.md`는 각 감사 기준선과 해결 이력을 보존한다.
+상태 표기: **VERIFIED** = 전용 테스트가 실행 가능한 형태로 존재, **PARTIAL** = 구현 또는 일부 테스트만 존재, **MISSING** = 요구된 구현/테스트 경계가 없음. 현재 공식 상태는 하단 `## Implementation and test traceability` 추적표(`2026-12-12` `fix/pr1-boundary-and-hardening`, 기반 `origin/develop` @ `c33bff9`: **65/65 VERIFIED**, **JUnit `376/376` 통과(`16`모듈 `82`스위트, `0 skipped`, 정적 `@Test` `376`개/`82`파일) + Headless GameTest `16/16` 통과(정적 `@GameTest` `15`개/`1`파일 + 바닐라 기본 `1`개, `suit-planets` 포함 15모듈 로드 검증)**, **34-마이그레이션 + 34-롤백**, **29종 Mixin**)를 따르며, `.agent/audit/2026-09-06-bazaar-rules-vs-code.md`와 `.agent/audit/2026-12-03-full-codebase-audit.md`는 각 감사 기준선과 해결 이력을 보존한다.
 
 ## Identity and availability
 
@@ -103,7 +103,7 @@
 
 ## Implementation and test traceability
 
-> `2026-12-12` `fix/pr36-review-hardening` (기반: `develop` @ `fd8c36a`) 격리 PG16(`SUIT_TEST_DB_*`) 통합 검증 완료 (**65/65 `VERIFIED`**, `15개 독립 JAR` / `1,442` 클래스 / `40` 고유 패키지 / `0` split packages, `10개 JiJ JAR`(Exposed 제거 + 양방향 검증, `ADR-025`), `15모듈 34-마이그레이션 + 34-롤백 UP → DOWN → RE-UP` 통과, `29종 Mixin`, **JUnit `16`모듈 `82`스위트 `374/374` 통과 (`0 failed, 0 errors, 0 skipped`)** · 정적 `@Test` `374`개(`82`파일, `SuitTransactionContractUnitTest` 4건 + `DatabasePostgresIntegrationTest` ADR-025 1건 + `PlanetarySecurityPolicyUnitTest` 1건 + `MothershipSafezoneTest` 1건 추가) · **Headless Server GameTest `16/16` 통과 (`suit-planets` 포함 15모듈)**). *Suit Studio Python 테스트는 이번 작업에서 재실행하지 않음.*
+> `2026-12-12` `fix/pr1-boundary-and-hardening` (기반: `origin/develop` @ `c33bff9`) 격리 PG16(`SUIT_TEST_DB_*`) 통합 검증 완료 (**65/65 `VERIFIED`**, `15개 독립 JAR` / `1,442` 클래스 / `40` 고유 패키지 / `0` split packages, `10개 JiJ JAR`(Exposed 제거 + 양방향 검증, `ADR-025`), `15모듈 34-마이그레이션 + 34-롤백 UP → DOWN → RE-UP` 통과, `29종 Mixin`, **JUnit `16`모듈 `82`스위트 `376/376` 통과 (`0 failed, 0 errors, 0 skipped`)** · 정적 `@Test` `376`개(`82`파일, `SocialIffAndPartyTest` 2건 추가) · **Headless Server GameTest `16/16` 통과 (`suit-planets` 포함 15모듈)** · Suit Studio Python `13/13` 통과).
 
 | Invariant | 주요 구현 경계 | DB/동시성 경계 | 현재 테스트 | 상태 |
 |---|---|---|---|---|

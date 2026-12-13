@@ -25,14 +25,14 @@ class SuitCommandSystemV2Test {
     @BeforeEach
     fun setup() {
         SuitAuthzEngine.registerCoreNamespaces()
-        SuitAuthzEngine.snapshotCache.clearForTest()
+        SuitAuthzEngine.snapshotCache.clear()
         OpsConfirmRegistry.clear()
         PlayerSettingsStore.clear()
     }
 
     @AfterEach
     fun teardown() {
-        SuitAuthzEngine.snapshotCache.clearForTest()
+        SuitAuthzEngine.snapshotCache.clear()
         OpsConfirmRegistry.clear()
         PlayerSettingsStore.clear()
     }

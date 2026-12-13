@@ -23,8 +23,8 @@
     "java": ">=25",
     "fabric-api": "*",
     "fabric-language-kotlin": ">=${fabric_kotlin_version}",
-    "suit-core": "*",
-    "suit-zone": "*",
-    "suit-vessel-core": "*"
+    "suit-core": "=${version}",
+    "suit-zone": "=${version}",
+    "suit-vessel-core": "=${version}"
   }
 }

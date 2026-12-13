@@ -1,5 +1,6 @@
 package prd.minecraft.suit.bazaar
 
+import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.jdbcConnection
@@ -46,7 +47,8 @@ internal class BazaarSettlementService(
             if (stmt.executeUpdate() == 0) return@dbQuery null
         }
 
-        sqlSupport.updateUserBalance(conn, ownerUuid, Math.addExact(currentBalance, coinAmount))
+        Math.addExact(currentBalance, coinAmount)
+        SuitEconomyApi.creditLocked(conn, ownerUuid, coinAmount) ?: error("User not found: $ownerUuid")
         coinAmount
     }
 
@@ -537,7 +539,8 @@ internal class BazaarSettlementService(
         } finally {
             runCatching { sqlArray.free() }
         }
-        sqlSupport.updateUserBalance(conn, ownerUuid, Math.addExact(currentBalance, totalCoins))
+        Math.addExact(currentBalance, totalCoins)
+        SuitEconomyApi.creditLocked(conn, ownerUuid, totalCoins) ?: error("User not found: $ownerUuid")
         claimedIds.size to totalCoins
     }
 

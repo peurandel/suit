@@ -120,7 +120,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
         CombatTagTracker.clearAll()
         prd.minecraft.suit.core.command.OpsConfirmRegistry.clear()
         prd.minecraft.suit.core.command.PlayerSettingsStore.clear()
-        SuitAuthzEngine.snapshotCache.clearForTest()
+        SuitAuthzEngine.snapshotCache.clear()
     }
 
     companion object {

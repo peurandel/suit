@@ -13,7 +13,7 @@ class ZanzibarEvaluatorUnitTest {
 
     @AfterEach
     fun tearDown() {
-        SuitAuthzEngine.snapshotCache.clearForTest()
+        SuitAuthzEngine.snapshotCache.clear()
         SuitAuthzEngine.registry.clearForTest()
         SuitAuthzEngine.registerCoreNamespaces()
     }

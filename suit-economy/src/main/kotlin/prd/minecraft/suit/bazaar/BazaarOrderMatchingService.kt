@@ -3,6 +3,7 @@ package prd.minecraft.suit.bazaar
 import prd.minecraft.suit.config.BazaarPricingConfig
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
+import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.jdbcConnection
@@ -57,7 +58,7 @@ internal class BazaarOrderMatchingService(
             return@dbQuery null
         }
 
-        sqlSupport.updateUserBalance(conn, ownerUuid, balance - totalEscrow)
+        SuitEconomyApi.tryDebitLocked(conn, ownerUuid, totalEscrow) ?: return@dbQuery null
         sqlSupport.insertOrder(conn, ownerUuid, itemId, OrderSide.BUY, unitPrice, quantity)
         }
     }
@@ -242,7 +243,8 @@ internal class BazaarOrderMatchingService(
         }
 
         if (totalSpent > 0L) {
-            sqlSupport.updateUserBalance(conn, takerUuid, availableBalance)
+            SuitEconomyApi.tryDebitLocked(conn, takerUuid, totalSpent)
+                ?: error("Failed to debit locked buyer balance for $takerUuid")
         }
 
         // H-9: Atomically persist a DELIVERING settlement row inside the same DB transaction as coin debit
@@ -388,7 +390,8 @@ internal class BazaarOrderMatchingService(
         }
 
         if (totalEarned > 0L) {
-            sqlSupport.updateUserBalance(conn, takerUuid, Math.addExact(currentTakerBalance, totalEarned))
+            Math.addExact(currentTakerBalance, totalEarned)
+            SuitEconomyApi.creditLocked(conn, takerUuid, totalEarned) ?: error("User not found: $takerUuid")
         }
 
         // C-04: Atomically persist a DELIVERING return settlement inside the same DB transaction

@@ -181,7 +181,7 @@ object OpsRuntime {
         stopEventSchedulerPoller()
         prometheusExporter.stop()
         OpsStaffTools.clearAll()
-        circuitBreakers.resetForTest()
+        circuitBreakers.reset()
     }
 }
 

@@ -17,8 +17,8 @@ loom {
 }
 
 dependencies {
-    api(project(":suit-core"))
-    api(project(":suit-social"))
-    api(project(":suit-zone"))
-    api(project(":suit-vessel-core"))
+    implementation(project(":suit-core"))
+    implementation(project(":suit-social"))
+    implementation(project(":suit-zone"))
+    implementation(project(":suit-vessel-core"))
 }

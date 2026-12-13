@@ -17,6 +17,6 @@ loom {
 }
 
 dependencies {
-    api(project(":suit-core"))
-    api(project(":suit-mothership"))
+    implementation(project(":suit-core"))
+    implementation(project(":suit-mothership"))
 }

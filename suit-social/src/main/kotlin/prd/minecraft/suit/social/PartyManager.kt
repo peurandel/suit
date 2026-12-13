@@ -3,6 +3,7 @@ package prd.minecraft.suit.social
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
@@ -61,7 +62,7 @@ class PartyManager(
         fun toImmutable(): PartyState = cachedState ?: PartyState(
             partyId = partyId,
             leaderUuid = leaderUuid,
-            members = members.toSet(),
+            members = Collections.unmodifiableSet(LinkedHashSet(members)),
             friendlyFireAllowed = friendlyFireAllowed,
             createdAt = createdAt
         ).also { cachedState = it }
@@ -224,7 +225,10 @@ class PartyManager(
     }
 
     fun onPlayerReconnect(playerUuid: UUID) = lock.withLock {
-        disconnectedDeadlines.remove(playerUuid)
+        val deadline = disconnectedDeadlines.remove(playerUuid) ?: return@withLock
+        if (!clock.instant().isBefore(deadline) && removeMemberLocked(playerUuid)) {
+            publishLocked()
+        }
     }
 
     /**
@@ -330,8 +334,8 @@ class PartyManager(
         }
         publishedSnapshot.set(
             PartySnapshot(
-                partiesById = immutableParties,
-                partyIdByMember = HashMap(partyIdByMember)
+                partiesById = Collections.unmodifiableMap(immutableParties),
+                partyIdByMember = Collections.unmodifiableMap(HashMap(partyIdByMember))
             )
         )
     }

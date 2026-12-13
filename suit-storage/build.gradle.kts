@@ -17,5 +17,5 @@ loom {
 }
 
 dependencies {
-    api(project(":suit-core"))
+    implementation(project(":suit-core"))
 }

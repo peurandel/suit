@@ -40,7 +40,7 @@ class EventSchedulerAndCampaignPostgresConcurrencyTest {
     @AfterEach
     fun tearDown() {
         OpsRuntime.resetForShutdown()
-        SuitAuthzEngine.snapshotCache.clearForTest()
+        SuitAuthzEngine.snapshotCache.clear()
         SuitAuthzEngine.registry.clearForTest()
         SuitAuthzEngine.registerCoreNamespaces()
     }
