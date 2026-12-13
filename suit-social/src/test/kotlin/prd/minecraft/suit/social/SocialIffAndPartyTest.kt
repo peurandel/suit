@@ -349,4 +349,55 @@ class SocialIffAndPartyTest {
             (snap.partyIdByMember as MutableMap<UUID, UUID>).clear()
         }
     }
+
+    @Test
+    fun `BK-005 HOSTILE conflict on dual affiliation withholds friendly and allied protection while WAR still outranks HOSTILE`() {
+        val now = Instant.parse("2026-12-13T00:00:00Z")
+        val targetGuild = UUID.randomUUID()
+        val allyGuild = UUID.randomUUID()
+        val hostileGuild = UUID.randomUUID()
+        val warGuild = UUID.randomUUID()
+        val roleId = UUID.randomUUID()
+
+        val targetMember = UUID.randomUUID()
+        val hostileDoubleAgent = UUID.randomUUID() // own hostileGuild + merc for targetGuild
+        val warAndHostileAgent = UUID.randomUUID() // own warGuild + merc for hostileGuild
+        val alliedHostileMerc = UUID.randomUUID()  // merc for allyGuild AND merc for hostileGuild
+
+        val cache = SocialSnapshotCache()
+        cache.publish(
+            SocialSnapshot(
+                guildMemberByUser = mapOf(
+                    targetMember to GuildMemberSnapshot(targetMember, targetGuild, roleId, GuildPermission.DEFAULT_MEMBER_MASK, isLeader = false),
+                    hostileDoubleAgent to GuildMemberSnapshot(hostileDoubleAgent, hostileGuild, roleId, GuildPermission.DEFAULT_MEMBER_MASK, isLeader = false),
+                    warAndHostileAgent to GuildMemberSnapshot(warAndHostileAgent, warGuild, roleId, GuildPermission.DEFAULT_MEMBER_MASK, isLeader = false)
+                ),
+                diplomacyByPair = mapOf(
+                    CanonicalUuidPair.of(targetGuild, allyGuild) to DiplomacyStatus.ALLY,
+                    CanonicalUuidPair.of(targetGuild, hostileGuild) to DiplomacyStatus.HOSTILE,
+                    CanonicalUuidPair.of(targetGuild, warGuild) to DiplomacyStatus.WAR
+                ),
+                mercenaryByUser = mapOf(
+                    hostileDoubleAgent to listOf(ActiveMercenaryWindow(targetGuild, now.plusSeconds(3600))),
+                    warAndHostileAgent to listOf(ActiveMercenaryWindow(hostileGuild, now.plusSeconds(3600))),
+                    alliedHostileMerc to listOf(
+                        ActiveMercenaryWindow(allyGuild, now.plusSeconds(3600)),
+                        ActiveMercenaryWindow(hostileGuild, now.plusSeconds(3600))
+                    )
+                ),
+                loadedAt = now
+            )
+        )
+        val resolver = SocialIffResolver(PartyManager(clock = MutableClock(now)), cache)
+
+        val hostileRes = resolver.resolve(hostileDoubleAgent, targetMember, IffContext.COMBAT_DAMAGE, now)
+        assertEquals(IffRelation.HOSTILE, hostileRes.relation)
+        assertFalse(hostileRes.friendlyFireBlocked)
+        assertFalse(hostileRes.guildZoneFriendly)
+        assertFalse(resolver.isFriendlyToGuild(hostileDoubleAgent, targetGuild, now))
+        assertFalse(resolver.isFriendlyToGuild(alliedHostileMerc, targetGuild, now))
+
+        val warOverHostile = resolver.resolve(warAndHostileAgent, targetMember, IffContext.COMBAT_DAMAGE, now)
+        assertEquals(IffRelation.WAR, warOverHostile.relation)
+    }
 }

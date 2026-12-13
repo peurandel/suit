@@ -152,6 +152,23 @@ object SuitCorePermCommand {
         }
     }
 
+    internal fun canMutateTuple(
+        isConsole: Boolean,
+        actorRank: Int,
+        obj: AuthzObject,
+        relation: String
+    ): Boolean {
+        if (isConsole) return true
+        if (obj.namespace == "server" && obj.objectId == "global") {
+            return when (relation) {
+                "staff_owner" -> actorRank >= 3
+                "staff_admin", "staff_moderator" -> actorRank >= 2
+                else -> true
+            }
+        }
+        return true
+    }
+
     private fun resyncOnlineTargetCommands(source: CommandSourceStack, subject: AuthzSubject) {
         if (subject.namespace != "user") return
         val targetUuid = runCatching { UUID.fromString(subject.id) }.getOrNull() ?: return
@@ -173,6 +190,12 @@ object SuitCorePermCommand {
         }
         val subject = runCatching { AuthzSubject.parse(rawSubject) }.getOrElse {
             source.sendFailure(Component.literal("[Authz] 잘못된 subject 형식: ${it.message}"))
+            return 0
+        }
+        val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
+        val actorRank = source.player?.uuid?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
+        if (!canMutateTuple(isConsole, actorRank, obj, relation)) {
+            source.sendFailure(Component.literal("[Authz] 해당 상위 권한($obj#$relation)을 변경할 수 있는 직급이 아닙니다."))
             return 0
         }
         val actorUuid = source.player?.uuid
@@ -219,6 +242,12 @@ object SuitCorePermCommand {
         }
         val subject = runCatching { AuthzSubject.parse(rawSubject) }.getOrElse {
             source.sendFailure(Component.literal("[Authz] 잘못된 subject 형식: ${it.message}"))
+            return 0
+        }
+        val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
+        val actorRank = source.player?.uuid?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
+        if (!canMutateTuple(isConsole, actorRank, obj, relation)) {
+            source.sendFailure(Component.literal("[Authz] 해당 상위 권한($obj#$relation)을 변경할 수 있는 직급이 아닙니다."))
             return 0
         }
         val actorUuid = source.player?.uuid

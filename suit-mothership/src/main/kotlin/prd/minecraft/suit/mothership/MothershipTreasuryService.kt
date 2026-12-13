@@ -110,6 +110,8 @@ class MothershipTreasuryService(
         return next
     }
 
+    override fun lockMainTreasuryInConnection(conn: Connection): Long = lockMainTreasury(conn)
+
     /**
      * Grants a governance role tuple (`mothership:main#<role>` or `server:global#key_figure`)
      * upon a passed Council appointment proposal (`REQ-AUTHZ-005`).
@@ -222,4 +224,7 @@ internal object LazyMothershipTreasuryPort : MothershipTreasuryPort {
 
     override fun refundFromEventInConnection(conn: Connection, amount: Long, eventId: UUID, reason: String): Long =
         svc().refundFromEventInConnection(conn, amount, eventId, reason)
+
+    override fun lockMainTreasuryInConnection(conn: Connection): Long =
+        svc().lockMainTreasuryInConnection(conn)
 }

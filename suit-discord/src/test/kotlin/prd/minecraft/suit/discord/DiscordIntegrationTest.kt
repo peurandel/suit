@@ -413,6 +413,77 @@ class DiscordIntegrationTest {
         }
     }
 
+    @Test
+    fun `BK-004 DiscordOpsCommandDispatcher uses injected dbHandleProvider to reject newly banned staff_admin while keeping owner immune`() {
+        SuitAuthzEngine.registerCoreNamespaces()
+        runBlocking {
+            openDiscordDb("suit_dsc_ban").use { handle ->
+                val adminUuid = UUID.randomUUID()
+                val ownerUuid = UUID.randomUUID()
+
+                val linkSvc = DiscordAccountLinkService(handle)
+                val adminDiscord = "111222333444555666"
+                val ownerDiscord = "999888777666555444"
+                val adminOtp = linkSvc.issueOtpChallenge(adminUuid)
+                assertTrue(adminOtp.success)
+                assertTrue(linkSvc.completeLink(adminDiscord, requireNotNull(adminOtp.code)).first)
+                val ownerOtp = linkSvc.issueOtpChallenge(ownerUuid)
+                assertTrue(ownerOtp.success)
+                assertTrue(linkSvc.completeLink(ownerDiscord, requireNotNull(ownerOtp.code)).first)
+
+                handle.dbQuery {
+                    SuitAuthzEngine.writeTuplesInTx(
+                        this,
+                        listOf(
+                            TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(adminUuid)),
+                            TupleMutation.Upsert(AuthzObject("server", "global"), "staff_owner", AuthzSubject.user(ownerUuid))
+                        ),
+                        null,
+                        "setup discord ban test"
+                    )
+                }
+                SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+                val fakeOps = object : OpsControlPlanePort {
+                    override suspend fun getHealthSummary() = mapOf("status" to "ok")
+                    override fun listCircuitBreakers() = emptyMap<String, Pair<Boolean, String>>()
+                    override suspend fun setCircuitBreaker(actorUuid: UUID, gateKey: String, tripped: Boolean, reason: String) = true to "ok"
+                    override suspend fun issueSanction(actorUuid: UUID, targetUuid: UUID, sanctionType: String, duration: Duration?, reason: String, evidenceRef: String?) = true to "ok"
+                    override suspend fun revokeSanction(actorUuid: UUID, sanctionId: UUID, reason: String) = true to "ok"
+                    override suspend fun listStaleDeliveries(thresholdMinutes: Long) = emptyList<StaleDeliveryEntry>()
+                    override suspend fun resolveStaleDelivery(actorUuid: UUID, domain: String, recordId: String, action: StaleResolutionAction, reason: String, minAgeMinutes: Long) = StaleResolutionOutcome(true, "ok")
+                }
+
+                // Do NOT call DatabaseManager.publishHandle — verify explicit dbHandleProvider works standalone
+                val dispatcher = DiscordOpsCommandDispatcher(
+                    linkSvc,
+                    dbHandleProvider = { handle },
+                    controlPlaneProvider = { fakeOps }
+                )
+                assertTrue(dispatcher.dispatchOpsCommand(adminDiscord, "status").allowed)
+                assertTrue(dispatcher.dispatchOpsCommand(ownerDiscord, "status").allowed)
+
+                // Insert server:global#banned directly in DB without touching local snapshotCache
+                handle.dbQuery {
+                    SuitAuthzEngine.writeTuplesInTx(
+                        this,
+                        listOf(
+                            TupleMutation.Upsert(AuthzObject("server", "global"), "banned", AuthzSubject.user(adminUuid)),
+                            TupleMutation.Upsert(AuthzObject("server", "global"), "banned", AuthzSubject.user(ownerUuid))
+                        ),
+                        null,
+                        "ban both in DB"
+                    )
+                }
+
+                val adminOutcome = dispatcher.dispatchOpsCommand(adminDiscord, "circuit", mapOf("gate" to "BAZAAR_TRADING", "tripped" to "true"))
+                assertFalse(adminOutcome.allowed, "Banned admin must be rejected via injected dbHandleProvider checkFresh")
+                val ownerOutcome = dispatcher.dispatchOpsCommand(ownerDiscord, "status")
+                assertTrue(ownerOutcome.allowed, "staff_owner must remain immune against lockout")
+            }
+        }
+    }
+
     private class CancellingHttpClient : HttpClient() {
         override fun cookieHandler(): Optional<CookieHandler> = Optional.empty()
         override fun connectTimeout(): Optional<Duration> = Optional.empty()

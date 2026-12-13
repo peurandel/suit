@@ -54,10 +54,11 @@ class SocialIffResolver(
         val sawHostile = (flags and FLAG_HOSTILE) != 0
 
         // Guild/mercenary/allied zone friendliness is independent of temporary party membership.
-        // H-04: If dual affiliation introduces a WAR conflict, withhold BOTH sameGuildOrMerc and ALLY protection
-        // so a double-agent serving warring guilds can never gain invincibility.
-        val effectiveSameGuildOrMerc = sameGuildOrMerc && !sawWar
-        val isAllied = !effectiveSameGuildOrMerc && sawAlly && !sawWar
+        // H-04 / BK-005: If dual affiliation introduces a WAR or HOSTILE conflict, withhold BOTH sameGuildOrMerc
+        // and ALLY protection so a double-agent serving conflicting guilds can never gain invincibility.
+        val hasHostileConflict = sawWar || sawHostile
+        val effectiveSameGuildOrMerc = sameGuildOrMerc && !hasHostileConflict
+        val isAllied = !effectiveSameGuildOrMerc && sawAlly && !hasHostileConflict
         val guildZoneFriendly = effectiveSameGuildOrMerc || isAllied
 
         // Priority 1: Same party / squad (even across different or hostile guilds)
@@ -97,7 +98,7 @@ class SocialIffResolver(
 
     /**
      * Returns true if [playerUuid] (via own guild OR any active mercenary employer guild) is the same guild
-     * or `ALLY` with [guildId], without any `WAR` conflict across affiliated guilds (`BUG-08`).
+     * or `ALLY` with [guildId], without any `WAR` or `HOSTILE` conflict across affiliated guilds (`BUG-08`, `BK-005`).
      */
     fun isFriendlyToGuild(playerUuid: UUID, guildId: UUID, now: Instant = Instant.now()): Boolean {
         val socialSnapshot = snapshotCache.snapshot()
@@ -105,14 +106,14 @@ class SocialIffResolver(
         val ownGuild = socialSnapshot.guildIdOf(playerUuid)
         if (ownGuild != null) {
             flags = flags or compareGuildPair(socialSnapshot, ownGuild, guildId)
-            if ((flags and FLAG_WAR) != 0) return false
+            if ((flags and (FLAG_WAR or FLAG_HOSTILE)) != 0) return false
         }
         val mercs = socialSnapshot.mercenaryExpiresByUser[playerUuid]
         if (mercs != null) {
             for ((employerGuildId, expiresAt) in mercs) {
                 if (now.isBefore(expiresAt)) {
                     flags = flags or compareGuildPair(socialSnapshot, employerGuildId, guildId)
-                    if ((flags and FLAG_WAR) != 0) return false
+                    if ((flags and (FLAG_WAR or FLAG_HOSTILE)) != 0) return false
                 }
             }
         }

@@ -544,6 +544,65 @@ class OpsPostgresIntegrationTest {
         }
     }
 
+    @Test
+    fun `NEW-005 and BK-004 prevent moderator from sanctioning or revoking equal or higher staff and strip mod access on ban`() = runBlocking {
+        SuitAuthzEngine.registerCoreNamespaces()
+        OpsModule.registerZanzibarNamespaces()
+        SuitAuthzEngine.validateSchemasFailClosed()
+
+        openOpsDb("suit_ops_rank").use { handle ->
+            val ownerUuid = UUID.randomUUID()
+            val adminUuid = UUID.randomUUID()
+            val mod1Uuid = UUID.randomUUID()
+            val mod2Uuid = UUID.randomUUID()
+
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_owner", AuthzSubject.user(ownerUuid)),
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(adminUuid)),
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_moderator", AuthzSubject.user(mod1Uuid)),
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_moderator", AuthzSubject.user(mod2Uuid)),
+                        TupleMutation.Upsert(AuthzObject("command", "suit.ops.sanction"), "execute", AuthzSubject.user(mod1Uuid))
+                    ),
+                    null,
+                    "rank setup"
+                )
+            }
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+            val svc = OpsSanctionService(handle)
+
+            // 1. Moderator cannot sanction equal (mod2) or higher (admin / owner) staff
+            assertFalse(svc.issueSanction(mod1Uuid, mod2Uuid, SanctionType.SYSTEM_BAN, Duration.ofMinutes(10), "peer").success)
+            assertFalse(svc.issueSanction(mod1Uuid, adminUuid, SanctionType.SYSTEM_BAN, Duration.ofMinutes(10), "coup").success)
+            assertFalse(svc.issueSanction(mod1Uuid, ownerUuid, SanctionType.SYSTEM_BAN, Duration.ofMinutes(10), "coup").success)
+
+            // 2. Admin cannot sanction owner, CAN SYSTEM_BAN mod1 -> strips mod1 staff_moderator & command execute
+            assertFalse(svc.issueSanction(adminUuid, ownerUuid, SanctionType.SYSTEM_BAN, Duration.ofMinutes(10), "admin vs owner").success)
+            val banMod1 = svc.issueSanction(adminUuid, mod1Uuid, SanctionType.SYSTEM_BAN, Duration.ofHours(1), "rogue mod")
+            assertTrue(banMod1.success, banMod1.message)
+            assertFalse(SuitAuthzEngine.check(AuthzSubject.user(mod1Uuid), "server", "global", "staff_moderator"))
+            assertFalse(SuitAuthzEngine.checkCommand(mod1Uuid, "suit.ops.sanction"))
+            assertEquals(1, SuitAuthzEngine.rawStaffRank(mod1Uuid))
+
+            // 3. Console can sanction admin; mod2 CANNOT revoke admin's sanction even though admin is currently banned
+            val banAdmin = svc.issueSanction(null, adminUuid, SanctionType.SYSTEM_BAN, Duration.ofMinutes(30), "console lockdown", bypassAuthCheckForConsole = true)
+            assertTrue(banAdmin.success, banAdmin.message)
+            assertFalse(SuitAuthzEngine.check(AuthzSubject.user(adminUuid), "server", "global", "staff_admin"))
+            assertEquals(2, SuitAuthzEngine.rawStaffRank(adminUuid))
+
+            val modRevokeAdmin = svc.revokeSanction(mod2Uuid, banAdmin.data!!.sanctionId, "unauthorized unban")
+            assertFalse(modRevokeAdmin.success)
+
+            // Console bypass and higher rank (owner) can revoke
+            val ownerRevokeAdmin = svc.revokeSanction(ownerUuid, banAdmin.data.sanctionId, "owner restored")
+            assertTrue(ownerRevokeAdmin.success, ownerRevokeAdmin.message)
+            assertTrue(SuitAuthzEngine.check(AuthzSubject.user(adminUuid), "server", "global", "staff_admin"))
+        }
+    }
+
     private suspend fun readEventState(handle: DatabaseHandle, eventId: UUID): Pair<String, Long> =
         handle.readOnlyJdbc { conn ->
             conn.prepareStatement("SELECT status, refunded_coins FROM ops_scheduled_events WHERE event_id = ?").use { st ->

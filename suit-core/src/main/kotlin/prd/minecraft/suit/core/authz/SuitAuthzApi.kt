@@ -21,13 +21,21 @@ object SuitAuthzEngine {
     fun registerCoreNamespaces() {
         registry.register {
             namespace("mothership") {
-                relation("council_member") { set(thisUserset()) }
-                relation("judiciary") { set(union(thisUserset(), computed("council_member"))) }
+                relation("council_member") {
+                    set(exclusion(thisUserset(), fixed("server", "global", "banned")))
+                }
+                relation("judiciary") {
+                    set(exclusion(union(thisUserset(), computed("council_member")), fixed("server", "global", "banned")))
+                }
             }
             namespace("server") {
                 relation("staff_owner") { set(thisUserset()) }
-                relation("staff_admin") { set(union(thisUserset(), computed("staff_owner"))) }
-                relation("staff_moderator") { set(union(thisUserset(), computed("staff_admin"))) }
+                relation("staff_admin") {
+                    set(union(computed("staff_owner"), exclusion(thisUserset(), computed("banned"))))
+                }
+                relation("staff_moderator") {
+                    set(union(computed("staff_admin"), exclusion(thisUserset(), computed("banned"))))
+                }
                 relation("key_figure") { set(thisUserset()) }
                 relation("banned") { set(thisUserset()) }
                 relation("muted") { set(thisUserset()) }
@@ -48,9 +56,39 @@ object SuitAuthzEngine {
             }
             namespace("command") {
                 relation("execute") {
-                    set(union(thisUserset(), fixed("server", "global", "staff_admin")))
+                    set(
+                        union(
+                            fixed("server", "global", "staff_owner"),
+                            exclusion(
+                                union(thisUserset(), fixed("server", "global", "staff_admin")),
+                                fixed("server", "global", "banned")
+                            )
+                        )
+                    )
                 }
             }
+        }
+    }
+
+    /**
+     * Returns raw `server:global` staff tier ignoring `banned` exclusion (`NEW-005`),
+     * preventing a moderator from sanctioning or revoking a sanctioned admin/owner.
+     * Returns `3 = staff_owner`, `2 = staff_admin`, `1 = staff_moderator`, `0 = non-staff`.
+     */
+    fun rawStaffRank(userUuid: UUID, now: Instant = Instant.now()): Int {
+        val snap = snapshotCache.snapshot()
+        val subj = AuthzSubject.user(userUuid)
+        fun hasDirect(relation: String): Boolean = snap.tuplesFor("server", "global", relation).any { t ->
+            t.isActiveAt(now) &&
+                t.subjectNamespace == subj.namespace &&
+                t.subjectId == subj.id &&
+                t.subjectRelation == subj.relation
+        }
+        return when {
+            hasDirect("staff_owner") -> 3
+            hasDirect("staff_admin") -> 2
+            hasDirect("staff_moderator") -> 1
+            else -> 0
         }
     }
 
@@ -110,9 +148,9 @@ object SuitAuthzEngine {
         objectId: String,
         relation: String,
         minZookie: Zookie = Zookie.ZERO,
-        now: Instant = Instant.now()
+        now: Instant = Instant.now(),
+        handle: DatabaseHandle? = DatabaseManager.handleOrNull()
     ): Boolean {
-        val handle = DatabaseManager.handleOrNull()
         val snap = if (handle != null) {
             val latestSeq = handle.readOnlyJdbc { conn ->
                 conn.prepareStatement("SELECT COALESCE(MAX(zookie_seq), 0) FROM authz_changelog").use { st ->

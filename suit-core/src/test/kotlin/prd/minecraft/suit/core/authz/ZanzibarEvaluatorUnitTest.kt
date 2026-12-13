@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import prd.minecraft.suit.core.command.SuitCorePermCommand
 import java.time.Instant
 import java.util.UUID
 
@@ -154,5 +155,93 @@ class ZanzibarEvaluatorUnitTest {
         assertTrue(cache.publishLoaded(ZanzibarSnapshot(Zookie(1L), emptyList()), versionAtStart = 2L, schemaKey = "schema_b"))
         assertEquals(1L, cache.snapshot().zookie.seq)
         assertFalse(cache.isDirty())
+    }
+
+    @Test
+    fun `BK-004 server_global banned immediately strips subordinate staff, council, judiciary, event_host, and command execute while owner stays immune`() {
+        SuitAuthzEngine.registry.clearForTest()
+        SuitAuthzEngine.registerCoreNamespaces()
+        SuitAuthzEngine.validateSchemasFailClosed()
+
+        val owner = UUID.randomUUID()
+        val admin = UUID.randomUUID()
+        val mod = UUID.randomUUID()
+        val councilJudge = UUID.randomUUID()
+        val eventHost = UUID.randomUUID()
+
+        SuitAuthzEngine.snapshotCache.replaceForTest(
+            listOf(
+                AuthzTuple("server", "global", "staff_owner", "user", owner.toString()),
+                AuthzTuple("server", "global", "banned", "user", owner.toString()),
+                AuthzTuple("server", "global", "staff_admin", "user", admin.toString()),
+                AuthzTuple("server", "global", "banned", "user", admin.toString()),
+                AuthzTuple("command", "suit.zone.delete", "execute", "user", admin.toString()),
+                AuthzTuple("server", "global", "staff_moderator", "user", mod.toString()),
+                AuthzTuple("server", "global", "banned", "user", mod.toString()),
+                AuthzTuple("command", "suit.ops.sanction", "execute", "user", mod.toString()),
+                AuthzTuple("mothership", "main", "council_member", "user", councilJudge.toString()),
+                AuthzTuple("mothership", "main", "judiciary", "user", councilJudge.toString()),
+                AuthzTuple("server", "global", "banned", "user", councilJudge.toString()),
+                AuthzTuple("server", "global", "event_host", "user", eventHost.toString()),
+                AuthzTuple("server", "global", "banned", "user", eventHost.toString())
+            ),
+            Zookie(20L)
+        )
+
+        // staff_owner stays immune against lockout
+        assertTrue(SuitAuthzEngine.check(AuthzSubject.user(owner), "server", "global", "staff_owner"))
+        assertTrue(SuitAuthzEngine.check(AuthzSubject.user(owner), "server", "global", "staff_admin"))
+        assertTrue(SuitAuthzEngine.check(AuthzSubject.user(owner), "server", "global", "staff_moderator"))
+        assertTrue(SuitAuthzEngine.checkCommand(owner, "suit.ops.perm"))
+
+        // Subordinate roles & direct command nodes are revoked immediately when server:global#banned is present
+        assertFalse(SuitAuthzEngine.check(AuthzSubject.user(admin), "server", "global", "staff_admin"))
+        assertFalse(SuitAuthzEngine.check(AuthzSubject.user(admin), "server", "global", "staff_moderator"))
+        assertFalse(SuitAuthzEngine.checkCommand(admin, "suit.zone.delete"))
+        assertFalse(SuitAuthzEngine.check(AuthzSubject.user(mod), "server", "global", "staff_moderator"))
+        assertFalse(SuitAuthzEngine.checkCommand(mod, "suit.ops.sanction"))
+        assertFalse(SuitAuthzEngine.check(AuthzSubject.user(councilJudge), "mothership", "main", "council_member"))
+        assertFalse(SuitAuthzEngine.check(AuthzSubject.user(councilJudge), "mothership", "main", "judiciary"))
+        assertFalse(SuitAuthzEngine.check(AuthzSubject.user(eventHost), "server", "global", "event_host"))
+    }
+
+    @Test
+    fun `NEW-005 rawStaffRank ignores banned exclusion and SuitCorePermCommand enforces server staff hierarchy`() {
+        val t0 = Instant.parse("2026-12-13T01:00:00Z")
+        val owner = UUID.randomUUID()
+        val admin = UUID.randomUUID()
+        val mod = UUID.randomUUID()
+        val plain = UUID.randomUUID()
+
+        SuitAuthzEngine.snapshotCache.replaceForTest(
+            listOf(
+                AuthzTuple("server", "global", "staff_owner", "user", owner.toString()),
+                AuthzTuple("server", "global", "staff_admin", "user", admin.toString()),
+                AuthzTuple("server", "global", "banned", "user", admin.toString()),
+                AuthzTuple("server", "global", "staff_moderator", "user", mod.toString())
+            ),
+            Zookie(25L)
+        )
+
+        assertEquals(3, SuitAuthzEngine.rawStaffRank(owner, t0))
+        assertEquals(2, SuitAuthzEngine.rawStaffRank(admin, t0))
+        assertEquals(1, SuitAuthzEngine.rawStaffRank(mod, t0))
+        assertEquals(0, SuitAuthzEngine.rawStaffRank(plain, t0))
+
+        val global = AuthzObject("server", "global")
+        // Moderator cannot mutate staff_moderator / staff_admin / staff_owner
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 1, global, "staff_moderator"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 1, global, "staff_admin"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 1, global, "staff_owner"))
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 1, AuthzObject("command", "suit.zone.tp"), "execute"))
+
+        // Admin can mutate staff_moderator/staff_admin, NOT staff_owner
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 2, global, "staff_moderator"))
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 2, global, "staff_admin"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "staff_owner"))
+
+        // Owner & console can mutate all roles
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 3, global, "staff_owner"))
+        assertTrue(SuitCorePermCommand.canMutateTuple(true, 0, global, "staff_owner"))
     }
 }

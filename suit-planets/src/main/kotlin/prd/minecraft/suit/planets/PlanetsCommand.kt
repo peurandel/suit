@@ -16,6 +16,7 @@ import net.minecraft.world.item.Items
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.command.CommandCooldownThrottle
 import prd.minecraft.suit.core.command.HelpTopic
 import prd.minecraft.suit.core.command.MenuEntry
 import prd.minecraft.suit.core.command.SuitCommandAuthz
@@ -30,6 +31,17 @@ import kotlin.math.roundToInt
  */
 object PlanetsCommand {
     private val logger = LoggerFactory.getLogger(PlanetsCommand::class.java)
+    internal val cooldown = CommandCooldownThrottle(cooldownMs = 1_000L)
+
+    private fun tryAcquirePlayerCooldown(source: CommandSourceStack): Boolean {
+        val player = source.player ?: return true
+        val wait = cooldown.tryAcquire(player.uuid)
+        if (wait > 0L) {
+            source.sendFailure(Component.literal("[행성 보안] 잠시 후 다시 시도하세요."))
+            return false
+        }
+        return true
+    }
 
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         dispatcher.register(
@@ -210,6 +222,7 @@ object PlanetsCommand {
 
     private fun setSafetyPinCmd(source: CommandSourceStack, enabled: Boolean): Int {
         if (!requireOrbitalSecurityEnabled(source)) return 0
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -230,6 +243,7 @@ object PlanetsCommand {
 
     private fun payFineCmd(source: CommandSourceStack, recoverMilli: Int): Int {
         if (!requireOrbitalSecurityEnabled(source)) return 0
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -250,6 +264,7 @@ object PlanetsCommand {
 
     private fun enlistCmd(source: CommandSourceStack): Int {
         if (!requireOrbitalSecurityEnabled(source)) return 0
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -270,6 +285,7 @@ object PlanetsCommand {
 
     private fun desertCmd(source: CommandSourceStack): Int {
         if (!requireOrbitalSecurityEnabled(source)) return 0
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -295,6 +311,7 @@ object PlanetsCommand {
 
     private fun openDiplomacyCmd(source: CommandSourceStack, fallback: Boolean): Int {
         if (!requireOrbitalSecurityEnabled(source)) return 0
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -320,6 +337,7 @@ object PlanetsCommand {
 
     private fun payAmnestyCmd(source: CommandSourceStack, rawId: String): Int {
         if (!requireOrbitalSecurityEnabled(source)) return 0
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: return 0
         val dealId = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
             source.sendFailure(Component.literal("[의회 외교] 올바른 계약 UUID가 아닙니다."))
@@ -344,6 +362,7 @@ object PlanetsCommand {
 
     private fun completeAmnestyCmd(source: CommandSourceStack, rawId: String): Int {
         if (!requireOrbitalSecurityEnabled(source)) return 0
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: return 0
         val dealId = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
             source.sendFailure(Component.literal("[의회 외교] 올바른 계약 UUID가 아닙니다."))
@@ -367,6 +386,7 @@ object PlanetsCommand {
     }
 
     private fun cataclysmStatusCmd(source: CommandSourceStack): Int {
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val player = source.player
         val server = source.server
@@ -390,6 +410,7 @@ object PlanetsCommand {
 
     private fun contributeCataclysmCmd(source: CommandSourceStack, coins: Long): Int {
         if (!requireOrbitalSecurityEnabled(source)) return 0
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: return 0
         val handle = DatabaseManager.handleOrNull() ?: return 0
         val server = source.server
@@ -410,6 +431,7 @@ object PlanetsCommand {
 
     private fun selectRouteCmd(source: CommandSourceStack, routeKey: String): Int {
         if (!requireOrbitalSecurityEnabled(source)) return 0
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: run {
             source.sendFailure(Component.literal("[대격변] 관리자 권한으로만 공격 루트를 설정할 수 있습니다."))
             return 0

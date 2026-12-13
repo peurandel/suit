@@ -18,6 +18,7 @@ import net.minecraft.world.inventory.MenuType
 import net.minecraft.world.item.Items
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.command.CommandCooldownThrottle
 import prd.minecraft.suit.core.command.HelpTopic
 import prd.minecraft.suit.core.command.MenuEntry
 import prd.minecraft.suit.core.command.SuitCommandAuthz
@@ -37,6 +38,17 @@ import kotlin.math.roundToInt
 object MothershipCommand {
     private val logger = LoggerFactory.getLogger(MothershipCommand::class.java)
     private val mapper = ObjectMapper()
+    internal val cooldown = CommandCooldownThrottle(cooldownMs = 1_000L)
+
+    private fun tryAcquirePlayerCooldown(source: CommandSourceStack): Boolean {
+        val player = source.player ?: return true
+        val wait = cooldown.tryAcquire(player.uuid)
+        if (wait > 0L) {
+            source.sendFailure(Component.literal("[Hub 의회] 잠시 후 다시 시도하세요."))
+            return false
+        }
+        return true
+    }
 
     fun register(context: SuitModuleContext) {
         SuitCommandRegistry.setHubRootExecutor { src ->
@@ -145,7 +157,7 @@ object MothershipCommand {
                         .then(
                             Commands.literal("amnesty")
                                 .then(
-                                    Commands.argument("targetUuid", StringArgumentType.word())
+                                    Commands.argument("target", StringArgumentType.word())
                                         .then(
                                             Commands.argument("coins", LongArgumentType.longArg(0L))
                                                 .then(
@@ -155,14 +167,21 @@ object MothershipCommand {
                                                                 .then(
                                                                     Commands.argument("title", StringArgumentType.greedyString())
                                                                         .executes { ctx ->
-                                                                            val target = StringArgumentType.getString(ctx, "targetUuid")
+                                                                            val rawTarget = StringArgumentType.getString(ctx, "target")
+                                                                            val resolved = SuitCommandAuthz.resolvePlayerUuid(ctx.source, rawTarget)
+                                                                            if (resolved == null) {
+                                                                                ctx.source.sendFailure(
+                                                                                    Component.literal("[Hub 의회] 대상 플레이어를 찾을 수 없거나 올바른 UUID가 아닙니다: $rawTarget")
+                                                                                )
+                                                                                return@executes 0
+                                                                            }
                                                                             val coins = LongArgumentType.getLong(ctx, "coins")
                                                                             val probH = IntegerArgumentType.getInteger(ctx, "probationHours")
                                                                             val hours = IntegerArgumentType.getInteger(ctx, "hours")
                                                                             val title = StringArgumentType.getString(ctx, "title")
                                                                             val payload = mapper.writeValueAsString(
                                                                                 mapOf(
-                                                                                    "targetUserUuid" to target,
+                                                                                    "targetUserUuid" to resolved.toString(),
                                                                                     "indemnityCoins" to coins,
                                                                                     "probationHours" to probH
                                                                                 )
@@ -246,6 +265,7 @@ object MothershipCommand {
     }
 
     private fun listProposalsCmd(source: CommandSourceStack, rawStatus: String?): Int {
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val handle = DatabaseManager.handleOrNull() ?: run {
             source.sendFailure(Component.literal("[Hub 의회] DB가 초기화되지 않았습니다."))
             return 0
@@ -281,6 +301,7 @@ object MothershipCommand {
     }
 
     private fun viewProposalCmd(source: CommandSourceStack, rawId: String): Int {
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
             source.sendFailure(Component.literal("[Hub 의회] 올바른 UUID가 아닙니다: $rawId"))
             return 0
@@ -323,6 +344,7 @@ object MothershipCommand {
         hours: Int,
         title: String
     ): Int {
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: run {
             source.sendFailure(Component.literal("[Hub 의회] 인증된 발의자만 안건을 등록할 수 있습니다."))
             return 0
@@ -372,6 +394,7 @@ object MothershipCommand {
     }
 
     private fun voteCmd(source: CommandSourceStack, rawId: String, rawChoice: String): Int {
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: run {
             source.sendFailure(Component.literal("[Hub 의회] 투표는 인증된 플레이어만 참여할 수 있습니다."))
             return 0
@@ -415,6 +438,7 @@ object MothershipCommand {
     }
 
     private fun finalizeCmd(source: CommandSourceStack, rawId: String): Int {
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
         val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
             source.sendFailure(Component.literal("[Hub 의회] 올바른 UUID가 아닙니다: $rawId"))
@@ -443,6 +467,7 @@ object MothershipCommand {
     }
 
     private fun executeCmd(source: CommandSourceStack, rawId: String): Int {
+        if (!tryAcquirePlayerCooldown(source)) return 0
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
         val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
             source.sendFailure(Component.literal("[Hub 의회] 올바른 UUID가 아닙니다: $rawId"))
