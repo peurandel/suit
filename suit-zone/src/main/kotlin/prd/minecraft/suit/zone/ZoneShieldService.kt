@@ -618,14 +618,9 @@ internal class ZoneShieldService(
                 if (currentBalance < coinCost) {
                     return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("잔고가 부족합니다 (필요: ${coinCost} 코인, 보유: ${currentBalance} 코인).") to 0L
                 }
-                jdbc.prepareStatement("UPDATE users SET balance = balance - ? WHERE uuid = ? AND balance >= ?").use { stmt ->
-                    stmt.setLong(1, coinCost)
-                    stmt.setObject(2, actorUuid)
-                    stmt.setLong(3, coinCost)
-                    val debited = stmt.executeUpdate()
-                    if (debited == 0) {
-                        return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("잔고 차감에 실패했습니다.") to 0L
-                    }
+                val debited = SuitEconomyApi.tryDebitLocked(jdbc, actorUuid, coinCost)
+                if (debited == null) {
+                    return@dbQuery ZoneActionResult.fail<ShieldRechargeResult>("잔고 차감에 실패했습니다.") to 0L
                 }
             }
 

@@ -223,7 +223,7 @@ class ZanzibarSnapshotCache {
         loadedVersion.set(v)
     }
 
-    fun clearForTest() {
+    fun clear() {
         ref.set(ZanzibarSnapshot.EMPTY)
         requestedVersion.set(0L)
         loadedVersion.set(0L)

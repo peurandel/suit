@@ -18,5 +18,5 @@ loom {
 
 dependencies {
     // Zero external Discord/JDA/Netty dependencies: pure Java 25 HttpClient + :suit-core Jackson JiJ (ADR-021)
-    api(project(":suit-core"))
+    implementation(project(":suit-core"))
 }

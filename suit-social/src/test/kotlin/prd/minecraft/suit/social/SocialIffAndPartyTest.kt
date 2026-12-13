@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import prd.minecraft.suit.thread.ServerSessionGuard
@@ -280,5 +281,72 @@ class SocialIffAndPartyTest {
         val resolver = SocialIffResolver(PartyManager(clock = clock), cache)
         assertTrue(resolver.isFriendlyToGuild(allyMerc, targetGuild, now))
         assertFalse(resolver.isFriendlyToGuild(warringPriorMerc, targetGuild, now))
+    }
+
+    @Test
+    fun `onPlayerReconnect evicts expired members at or after deadline without sweep while keeping active grace windows`() {
+        val clock = MutableClock(Instant.parse("2026-12-06T07:00:00Z"))
+        val manager = PartyManager(reconnectGrace = Duration.ofSeconds(30), clock = clock)
+        val p1 = UUID.randomUUID()
+        val p2 = UUID.randomUUID()
+        val p3 = UUID.randomUUID()
+        val p4 = UUID.randomUUID()
+
+        val party1 = manager.createParty(p1).data!!
+        assertTrue(manager.invite(p1, p2).success)
+        assertTrue(manager.acceptInvite(p2, party1.partyId).success)
+
+        // Exact boundary (now == deadline): reconnect without pruneExpiredDisconnects must evict p1 and promote p2.
+        manager.onPlayerDisconnect(p1)
+        clock.advance(Duration.ofSeconds(30))
+        manager.onPlayerReconnect(p1)
+        assertNull(manager.partyOf(p1))
+        val updatedParty = requireNotNull(manager.partyOf(p2))
+        assertEquals(p2, updatedParty.leaderUuid)
+        assertEquals(setOf(p2), updatedParty.members)
+
+        // Past deadline for sole remaining member: reconnect disbands the party cleanly.
+        manager.onPlayerDisconnect(p2)
+        clock.advance(Duration.ofSeconds(31))
+        manager.onPlayerReconnect(p2)
+        assertNull(manager.partyOf(p2))
+        assertTrue(manager.snapshot().partiesById.isEmpty())
+
+        // Strictly before deadline: reconnect preserves membership even after original deadline elapses later.
+        val party2 = manager.createParty(p3).data!!
+        assertTrue(manager.invite(p3, p4).success)
+        assertTrue(manager.acceptInvite(p4, party2.partyId).success)
+        manager.onPlayerDisconnect(p4)
+        clock.advance(Duration.ofSeconds(29))
+        manager.onPlayerReconnect(p4)
+        clock.advance(Duration.ofSeconds(10))
+        assertTrue(manager.pruneExpiredDisconnects().isEmpty())
+        assertEquals(setOf(p3, p4), manager.partyOf(p4)?.members)
+    }
+
+    @Test
+    fun `PartySnapshot and PartyState collections are unmodifiable across all member counts`() {
+        val manager = PartyManager()
+        val p1 = UUID.randomUUID()
+        val p2 = UUID.randomUUID()
+
+        val created = manager.createParty(p1).data!!
+        assertTrue(manager.invite(p1, p2).success)
+        val joined = manager.acceptInvite(p2, created.partyId).data!!
+        val snap = manager.snapshot()
+
+        assertEquals(2, joined.members.size)
+        @Suppress("UNCHECKED_CAST")
+        assertThrows(UnsupportedOperationException::class.java) {
+            (joined.members as MutableSet<UUID>).add(UUID.randomUUID())
+        }
+        @Suppress("UNCHECKED_CAST")
+        assertThrows(UnsupportedOperationException::class.java) {
+            (snap.partiesById as MutableMap<UUID, PartyState>).clear()
+        }
+        @Suppress("UNCHECKED_CAST")
+        assertThrows(UnsupportedOperationException::class.java) {
+            (snap.partyIdByMember as MutableMap<UUID, UUID>).clear()
+        }
     }
 }

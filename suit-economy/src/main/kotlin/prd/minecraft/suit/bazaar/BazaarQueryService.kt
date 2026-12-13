@@ -1,5 +1,6 @@
 package prd.minecraft.suit.bazaar
 
+import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.jdbcConnection
 import java.util.UUID
@@ -47,7 +48,7 @@ internal class BazaarQueryService(
         val conn = jdbcConnection()
         val current = sqlSupport.lockUserBalance(conn, userUuid)
         val updated = Math.addExact(current, amount)
-        sqlSupport.updateUserBalance(conn, userUuid, updated)
+        SuitEconomyApi.creditLocked(conn, userUuid, amount) ?: error("User not found: $userUuid")
         updated
     }
 

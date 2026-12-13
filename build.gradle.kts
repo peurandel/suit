@@ -123,6 +123,7 @@ val verifyModuleJars = tasks.register("verifyModuleJars") {
 
     val distDirProvider = modulesDistributionDir
     val expectedModules = productionModuleNames
+    val expectedInternalVersion = "=$modVersion"
 
     doLast {
         val distDir = distDirProvider.get().asFile
@@ -176,7 +177,7 @@ val verifyModuleJars = tasks.register("verifyModuleJars") {
                 val serviceEntry = zip.getEntry("META-INF/services/prd.minecraft.suit.core.module.SuitModuleBootstrap")
                     ?: throw GradleException("${jarFile.name}: missing META-INF/services/prd.minecraft.suit.core.module.SuitModuleBootstrap")
                 val serviceClasses = zip.getInputStream(serviceEntry).bufferedReader().readLines()
-                    .map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+                    .map { it.substringBefore('#').trim() }.filter { it.isNotEmpty() }
                 if (serviceClasses.isEmpty()) {
                     throw GradleException("${jarFile.name}: empty SuitModuleBootstrap ServiceLoader file")
                 }
@@ -214,7 +215,7 @@ val verifyModuleJars = tasks.register("verifyModuleJars") {
                 }
 
                 // 5. Enforce 3-tier DAG module dependency rules across all 15 standalone modules in fabric.mod.json
-                val allowedInternalDeps: Map<String, Set<String>> = mapOf(
+                val expectedInternalDeps: Map<String, Set<String>> = mapOf(
                     "suit-core" to emptySet(),
                     "suit-social" to setOf("suit-core"),
                     "suit-zone" to setOf("suit-core", "suit-social"),
@@ -222,7 +223,7 @@ val verifyModuleJars = tasks.register("verifyModuleJars") {
                     "suit-economy" to setOf("suit-core"),
                     "suit-storage" to setOf("suit-core"),
                     "suit-vessel-core" to setOf("suit-core", "suit-social", "suit-zone"),
-                    "suit-mothership" to setOf("suit-core", "suit-social", "suit-zone", "suit-vessel-core"),
+                    "suit-mothership" to setOf("suit-core", "suit-zone", "suit-vessel-core"),
                     "suit-research" to setOf("suit-core", "suit-mothership"),
                     "suit-news-quest" to setOf("suit-core"),
                     "suit-ops" to setOf("suit-core"),
@@ -232,15 +233,29 @@ val verifyModuleJars = tasks.register("verifyModuleJars") {
                     "suit-planets" to setOf("suit-core", "suit-social", "suit-zone", "suit-vessel-core", "suit-mothership")
                 )
                 @Suppress("UNCHECKED_CAST")
-                val depends = (modJson["depends"] as? Map<String, Any?>)?.keys ?: emptySet()
-                val internalDepends = depends.filter { it in expectedModules }.toSet()
-                val allowed = allowedInternalDeps[modName]
+                val dependsMap = (modJson["depends"] as? Map<String, Any?>) ?: emptyMap()
+                val internalDepends = dependsMap.keys.filter { it in expectedModules }.toSet()
+                val expected = expectedInternalDeps[modName]
                     ?: throw GradleException("${jarFile.name}: no DAG dependency rule registered for '$modName'")
-                val forbidden = internalDepends - allowed
+                val forbidden = internalDepends - expected
                 if (forbidden.isNotEmpty()) {
                     throw GradleException(
-                        "${jarFile.name}: forbidden internal dependency(ies) $forbidden (allowed=$allowed, actual=$internalDepends)"
+                        "${jarFile.name}: forbidden internal dependency(ies) $forbidden (expected=$expected, actual=$internalDepends)"
                     )
+                }
+                val missing = expected - internalDepends
+                if (missing.isNotEmpty()) {
+                    throw GradleException(
+                        "${jarFile.name}: missing required internal dependency(ies) $missing (expected=$expected, actual=$internalDepends)"
+                    )
+                }
+                for (dep in internalDepends) {
+                    val ver = dependsMap[dep] as? String
+                    if (ver != expectedInternalVersion) {
+                        throw GradleException(
+                            "${jarFile.name}: internal dependency '$dep' must pin version '$expectedInternalVersion', got '$ver'"
+                        )
+                    }
                 }
 
                 // 6. Track all .class files and packages to guarantee ZERO duplicate classes and ZERO split packages

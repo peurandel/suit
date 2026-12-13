@@ -49,7 +49,7 @@ class DiscordIntegrationTest {
 
     @AfterEach
     fun tearDown() {
-        SuitAuthzEngine.snapshotCache.clearForTest()
+        SuitAuthzEngine.snapshotCache.clear()
         SuitAuthzEngine.registry.clearForTest()
         SuitAuthzEngine.registerCoreNamespaces()
         val base = DatabaseConfig.fromTestEnv() ?: return

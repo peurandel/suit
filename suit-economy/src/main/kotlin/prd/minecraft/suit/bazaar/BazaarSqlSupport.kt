@@ -27,15 +27,6 @@ internal class BazaarSqlSupport(
     fun lockUserBalance(conn: Connection, userUuid: UUID): Long =
         SuitEconomyApi.lockBalanceForNoKeyUpdate(conn, userUuid) ?: error("User not found: $userUuid")
 
-    fun updateUserBalance(conn: Connection, userUuid: UUID, newBalance: Long) {
-        require(newBalance >= 0L) { "balance cannot be negative" }
-        conn.prepareStatement("UPDATE users SET balance = ? WHERE uuid = ?").use { stmt ->
-            stmt.setLong(1, newBalance)
-            stmt.setObject(2, userUuid)
-            stmt.executeUpdate()
-        }
-    }
-
     fun insertOrder(
         conn: Connection,
         ownerUuid: UUID,

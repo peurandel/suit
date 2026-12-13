@@ -36,7 +36,7 @@ class ZanzibarPostgresIntegrationTest {
 
     @AfterEach
     fun cleanup() {
-        SuitAuthzEngine.snapshotCache.clearForTest()
+        SuitAuthzEngine.snapshotCache.clear()
         SuitAuthzEngine.registry.clearForTest()
         SuitAuthzEngine.registerCoreNamespaces()
     }
