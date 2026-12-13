@@ -52,6 +52,8 @@ import prd.minecraft.suit.exosuit.SuitService
 import prd.minecraft.suit.exosuit.SuitSlotLimits
 import prd.minecraft.suit.exosuit.WorkbenchCommitPlan
 import prd.minecraft.suit.exosuit.WorkbenchInsertResult
+import prd.minecraft.suit.exosuit.armoryDefaultTuningFeeCoins
+import prd.minecraft.suit.exosuit.armoryRequireZone
 import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap

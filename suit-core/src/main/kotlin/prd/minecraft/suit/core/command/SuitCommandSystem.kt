@@ -429,18 +429,8 @@ object OpsConfirmRegistry {
     }
 }
 
-enum class ShaderStrength(val displayName: String) {
-    FULL("전체"),
-    LOW("약하게"),
-    OFF("끄기");
-
-    fun next(): ShaderStrength = entries[(ordinal + 1) % entries.size]
-}
-
 data class PlayerUiSettings(
-    val recoilKick: Boolean = true,
-    val shaderStrength: ShaderStrength = ShaderStrength.FULL,
-    val miniSidebar: Boolean = true
+    val recoilKick: Boolean = true
 )
 
 /**
@@ -665,17 +655,6 @@ object SuitCommandRegistry {
                     .then(Commands.literal("on").executes { ctx -> setRecoil(ctx.source.playerOrException, true) })
                     .then(Commands.literal("off").executes { ctx -> setRecoil(ctx.source.playerOrException, false) })
             )
-            then(
-                Commands.literal("shader")
-                    .then(Commands.literal("full").executes { ctx -> setShader(ctx.source.playerOrException, ShaderStrength.FULL) })
-                    .then(Commands.literal("low").executes { ctx -> setShader(ctx.source.playerOrException, ShaderStrength.LOW) })
-                    .then(Commands.literal("off").executes { ctx -> setShader(ctx.source.playerOrException, ShaderStrength.OFF) })
-            )
-            then(
-                Commands.literal("sidebar")
-                    .then(Commands.literal("on").executes { ctx -> setSidebar(ctx.source.playerOrException, true) })
-                    .then(Commands.literal("off").executes { ctx -> setSidebar(ctx.source.playerOrException, false) })
-            )
         }
 
         // 3. /help [topic] — replace vanilla HelpCommand so clickable topic cards route cleanly
@@ -790,7 +769,7 @@ object SuitCommandRegistry {
             MenuEntry(
                 id = "settings",
                 label = "개인 설정 (/settings)",
-                description = "카메라 반동 킥 · 셰이더/사이드바 (준비 중)",
+                description = "카메라 반동 킥 설정",
                 icon = { Items.COMPARATOR },
                 order = 90,
                 onClick = { player -> SuitSettingsGui.open(player) }
@@ -803,7 +782,7 @@ object SuitCommandRegistry {
                 summary = "장착된 모든 모듈을 GUI로 빠르게 여는 통합 허브입니다.",
                 examples = listOf(
                     "/menu" to "통합 메인 메뉴 열기 (별칭: /m)",
-                    "/settings" to "개인 화면/반동 설정 열기 (별칭: /opt)",
+                    "/settings" to "개인 반동 설정 열기 (별칭: /opt)",
                     "/balance" to "내 코인 잔고 조회 (별칭: /bal)"
                 ),
                 tier = HelpTier.PLAYER
@@ -842,22 +821,6 @@ object SuitCommandRegistry {
         player.sendSystemMessage(
             Component.literal("[Settings] 카메라 반동 킥: ${if (enabled) "켜짐" else "꺼짐"} (서버 집탄/스프레이는 동일 유지)")
                 .withStyle(ChatFormatting.AQUA)
-        )
-        return 1
-    }
-
-    private fun setShader(player: ServerPlayer, strength: ShaderStrength): Int {
-        PlayerSettingsStore.update(player.uuid) { it.copy(shaderStrength = strength) }
-        player.sendSystemMessage(
-            Component.literal("[Settings] 셰이더 강도: ${strength.displayName} (후속 연출 어댑터 연동 예정)").withStyle(ChatFormatting.AQUA)
-        )
-        return 1
-    }
-
-    private fun setSidebar(player: ServerPlayer, enabled: Boolean): Int {
-        PlayerSettingsStore.update(player.uuid) { it.copy(miniSidebar = enabled) }
-        player.sendSystemMessage(
-            Component.literal("[Settings] 미니 사이드바: ${if (enabled) "켜짐" else "꺼짐"} (후속 HUD 연동 예정)").withStyle(ChatFormatting.AQUA)
         )
         return 1
     }
@@ -965,34 +928,12 @@ class SuitSettingsGui private constructor(
     private fun render() {
         val s = PlayerSettingsStore.get(viewer.uuid)
         setSlot(
-            11,
+            13,
             GuiElementBuilder(if (s.recoilKick) Items.EMERALD else Items.COAL)
                 .setName(Component.literal("카메라 반동 킥: ${if (s.recoilKick) "ON" else "OFF"}").withStyle(ChatFormatting.AQUA))
                 .addLoreLine(Component.literal("멀미 완화용 화면 흔들림 토글 (서버 집탄은 동일)").withStyle(ChatFormatting.GRAY))
                 .setCallback(Runnable {
                     PlayerSettingsStore.update(viewer.uuid) { it.copy(recoilKick = !it.recoilKick) }
-                    render()
-                })
-                .build()
-        )
-        setSlot(
-            13,
-            GuiElementBuilder(Items.SPYGLASS)
-                .setName(Component.literal("셰이더 강도 (준비 중): ${s.shaderStrength.displayName}").withStyle(ChatFormatting.GOLD))
-                .addLoreLine(Component.literal("클릭하여 FULL → LOW → OFF 순환 (후속 연동 예정)").withStyle(ChatFormatting.GRAY))
-                .setCallback(Runnable {
-                    PlayerSettingsStore.update(viewer.uuid) { it.copy(shaderStrength = it.shaderStrength.next()) }
-                    render()
-                })
-                .build()
-        )
-        setSlot(
-            15,
-            GuiElementBuilder(if (s.miniSidebar) Items.MAP else Items.PAPER)
-                .setName(Component.literal("미니 사이드바 (준비 중): ${if (s.miniSidebar) "ON" else "OFF"}").withStyle(ChatFormatting.GREEN))
-                .addLoreLine(Component.literal("우측 요약 정보 표시 토글 (후속 연동 예정)").withStyle(ChatFormatting.GRAY))
-                .setCallback(Runnable {
-                    PlayerSettingsStore.update(viewer.uuid) { it.copy(miniSidebar = !it.miniSidebar) }
                     render()
                 })
                 .build()

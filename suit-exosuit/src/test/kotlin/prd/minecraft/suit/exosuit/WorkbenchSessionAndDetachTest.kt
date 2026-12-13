@@ -223,7 +223,7 @@ class WorkbenchSessionAndDetachTest {
         // V6 default dynamic parameter safety gates
         val defaults = DynamicParameterRegistry.snapshot()
         assertFalse(defaults.legacyDirectBuyEnabled)
-        assertFalse(defaults.safezoneProtectBlocks)
+        assertFalse(defaults.booleanOr("mothership.safezone.protect_blocks", false))
     }
 
     @Test

@@ -32,7 +32,6 @@ import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.SuitModuleRegistry
 import prd.minecraft.suit.core.module.getCapabilities
 import prd.minecraft.suit.core.module.getCapability
-import prd.minecraft.suit.core.permission.SuitOwnershipApi
 import prd.minecraft.suit.core.permission.SuitPermissionApi
 import prd.minecraft.suit.core.persistence.StaleDeliveryAuditor
 import prd.minecraft.suit.core.registry.SuitContentRegistry
@@ -163,12 +162,11 @@ class ModularJarArchitectureIntegrationTest {
         val sortedZone = zoneReg.registerAll(zoneSubset)
         assertEquals(listOf("suit-core", "suit-social", "suit-zone"), sortedZone.map { it.moduleId })
 
-        // Verify optional ZoneSuitEnforcementHook is absent (no exosuit loaded), while permission & ownership SPIs are bound.
+        // Verify optional ZoneSuitEnforcementHook is absent (no exosuit loaded), while permission SPI is bound.
         SocialModuleBootstrap().onInitialize(zoneCtx)
         ZoneModuleBootstrap().onInitialize(zoneCtx)
         assertNull(zoneCtx.capabilities.getCapability<ZoneSuitEnforcementHook>())
         assertNotNull(zoneCtx.capabilities.getCapability<SuitPermissionApi>())
-        assertNotNull(zoneCtx.capabilities.getCapability<SuitOwnershipApi>())
 
         // Core CombatTagTracker operates independently of suit-exosuit.
         val fighter = UUID.randomUUID()
@@ -198,7 +196,6 @@ class ModularJarArchitectureIntegrationTest {
         ResearchModuleBootstrap().onInitialize(fullCtx)
         PlanetsModuleBootstrap().onInitialize(fullCtx)
         assertNotNull(fullCtx.capabilities.getCapability<SuitPermissionApi>())
-        assertNotNull(fullCtx.capabilities.getCapability<SuitOwnershipApi>())
         assertNotNull(fullCtx.capabilities.getCapability<prd.minecraft.suit.core.persistence.PlanetarySecurityPolicyPort>())
         assertNotNull(fullCtx.capabilities.getCapability<prd.minecraft.suit.core.persistence.CouncilDecreeExecutionPort>())
         assertNotNull(fullCtx.capabilities.getCapability<prd.minecraft.suit.core.persistence.CouncilOpsReviewPort>())
@@ -235,7 +232,7 @@ class ModularJarArchitectureIntegrationTest {
             val userId = UUID.randomUUID()
             UserRepository(handle).upsertOnJoin(userId, "SubsetPlayer")
             val snap = DynamicParameterRegistry.loadFromDatabase(handle)
-            assertTrue(snap.safezone.radius > 0.0)
+            assertTrue(snap.doubleOr("mothership.safezone.radius", -1.0) > 0.0)
         }
 
         // Phase B: Later drop in `suit-economy.jar` + `suit-exosuit.jar` on the SAME existing schema!

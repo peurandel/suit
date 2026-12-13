@@ -6,7 +6,6 @@ import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.registerCapability
-import prd.minecraft.suit.core.persistence.StaleDeliveryAdminPort
 import prd.minecraft.suit.core.persistence.StaleDeliveryAuditor
 import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
@@ -61,10 +60,6 @@ class StorageModuleBootstrap : SuitModuleBootstrap {
             ): List<StaleDeliveryEntry> = StorageService(handle)
                 .findStaleDeliveries(staleThresholdMinutes)
                 .map { StaleDeliveryEntry(domainName, StorageModule.formatStaleSummary(it)) }
-        })
-
-        context.capabilities.registerCapability<StaleDeliveryAdminPort>(object : StaleDeliveryAdminPort {
-            override val domainName: String = "storage-delivery"
 
             override suspend fun resolveStale(
                 handle: DatabaseHandle,

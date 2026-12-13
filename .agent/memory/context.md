@@ -36,7 +36,12 @@
     - `:suit-social` `PartyManager.onPlayerReconnect` 만료 즉시 퇴출 + `PartyState.members`/`PartySnapshot` 불변 컬렉션 래핑(단위 회귀 테스트 2건 추가)
     - `:suit-economy`(`BazaarSqlSupport.updateUserBalance` 삭제 + 6개 호출부)·`:suit-zone`(`ZoneShieldService`)의 `users.balance` 직접 `UPDATE` 제거 및 `SuitEconomyApi` 일원화 (`suit-core` 외 `users` 쓰기 0건)
     - 프로덕션 종료 경로 `*ForTest()` 호출 제거 (`ZanzibarSnapshotCache.clear()`, `OpsCircuitBreakerRegistry.reset()`)
-- **작업 브랜치**: `fix/pr1-boundary-and-hardening` (기반: `origin/develop` @ `c33bff9`)
+  - **PR 2 데드 코드·중복 SPI·코어 도메인 누수 제거 (`2026-12-12`, `refactor/pr2-dead-code-and-core-leakage`, 기반 `fix/pr1-boundary-and-hardening` @ `9710d1a`)**:
+    - 미사용 `SuitOwnershipApi` · `SuitAuthzApi` 인터페이스/`CapabilityRegistry` 등록/미호출 `checkAtLeast` · `CancellableServerEvent`/`ignoreCancelled` · 미사용 헬퍼(`CapabilityRegistry.unregister`, `DatabaseManager.connect`) 제거
+    - `StaleDeliveryAuditor` + `StaleDeliveryAdminPort`를 단일 `StaleDeliveryAuditor` SPI(기본 fail-closed `resolveStale`)로 통합 (`economy`/`storage`/`exosuit`/`ops`)
+    - `:suit-core` `DynamicParameterRegistry.SystemParameterSnapshot`에서 단일 모듈 전용 설정(`BazaarPricingConfig` → `:suit-economy`, `MothershipSafezoneConfig`/`safezoneProtectBlocks` → `:suit-mothership`, `shieldCoinPerHp` → `:suit-zone`, Exosuit 8개 파라미터 → `:suit-exosuit`) 분리 및 20 TPS 틱 루프 파싱 호이스팅
+    - 미연동 `/settings` 플레이스홀더(`ShaderStrength`·`shaderStrength`·`miniSidebar` GUI 슬롯/서브커맨드) 제거 (`ColdStartMarketMaker`는 `INV-MM-001` 보류 유지)
+- **작업 브랜치**: `refactor/pr2-dead-code-and-core-leakage` (기반: `fix/pr1-boundary-and-hardening` @ `9710d1a` / `origin/develop` @ `c33bff9`)
 - **다음 구현 대상**:
   - **`ADR-024` 후속 심화**: `:suit-economy`/`storage` 거래·Cargo 제재 훅, 공범 수리/버프·고보안 전리품 절도 실시간 게임 이벤트 리스너, `:suit-robotics` AI 슈트 실체화(`OrbitalEnforcementPort` 교체)
   - **`ADR-023` 후속 항목**: 디자인 언어 백엔드(`SuitTelemetryApi` 중재기·`SuitPostEffectAdapter`), `:suit-industry`(모선 단독 소유 우선), 신규 유저 오리진(비대칭 출발선) 상세 설계
@@ -47,7 +52,7 @@
 - **데이터·UI**: PostgreSQL 16 + 순수 JDBC `SuitTransaction`(`ADR-025`, `READ COMMITTED`, pre-commit `40001` 한정 재시도 · 중첩 가드) + Flyway `11.20.3` (모듈별 독립 `flyway_history_<domain>` **15종** · **34개 마이그레이션 + 34개 롤백 SQL** + `LegacyFlywayMigrationBridge`) + HikariCP `6.2.1` + Polymer `0.18.7+26.3` + sgui `2.2.1+26.3` + `fabric-permissions-api` `0.7.2` (`:suit-core` JiJ **10개** 공유 런타임 JAR 번들 & `verifyCoreJarInJar` 양방향 검증)
 - **로컬 테스트 & CI 환경**: 격리 PostgreSQL 16 (`SUIT_TEST_DB_*` 전용, 클라우드 자동 구성 `scripts/setup-cloud-env.sh`) + GitHub Actions CI (`.github/workflows/ci.yml`: Java 25 + PostgreSQL 16 + `skipped == 0` 강제 + Headless Server GameTest `runGameTest`)
 - **멀티모듈 구성 (15개 독립 Fabric JAR + 테스트 전용 1모듈 — `ADR-017 ~ ADR-025`, 0 Split Packages, 29 Mixins, 8 fail-closed PROD 모듈)**:
-  - **`:suit-core`** (Core JAR, fail-closed): `SuitCoreRuntime`, 7대 API + `OrbitalSecuritySpi` 7포트 + `SuitAuthzApi`/`SuitAuthzEngine`(Zanzibar ReBAC) + `SuitCommandRegistry`/`SuitCommandAuthz`/`OpsConfirmRegistry` + `ResearchGate` + `SuitMetricsRegistry`, `DynamicParameterRegistry`(배치 TX 갱신 포함), `CoreCombatTagMixin` (**1 Mixin**), `core V1~V2`
+  - **`:suit-core`** (Core JAR, fail-closed): `SuitCoreRuntime`, 7대 API + `OrbitalSecuritySpi` 7포트 + `SuitAuthzEngine`(Zanzibar ReBAC) + `SuitCommandRegistry`/`SuitCommandAuthz`/`OpsConfirmRegistry` + `ResearchGate` + `SuitMetricsRegistry`, `DynamicParameterRegistry`(배치 TX 갱신 포함), `CoreCombatTagMixin` (**1 Mixin**), `core V1~V2`
   - **`:suit-social`** (Service JAR, fail-closed): `SocialModuleBootstrap`(`ExternalRelationResolver("guild")`, `GuildMembershipHistoryPort`), `social V1~V4`(`guild_membership_history`), `SocialService` + 4종 분리, `PartyManager`, `SocialSnapshotCache`, O(1) `SocialIffResolver`, `SocialCommand`(`/guild`·`/party`·`/friend`)
   - **`:suit-zone`** (Service JAR, fail-closed): `ZoneModuleBootstrap`(`ExternalRelationResolver("zone")`), `zone V1~V2`, `ZoneService` + 4종 분리, `ZoneEnforcementController`(안전핀·범죄·고보안 응징 SPI 연결), `ZoneSnapshotCache`, `ZoneShieldCombatEngine`, **20종 `Zone*Mixin`**
   - **`:suit-combat`** (Service JAR, fail-closed): `CombatModuleBootstrap`, `combat V1~V2`, `CombatDefinitionRegistry`, `VirtualProjectileEngine`, `WeaponStateMachine`, `LagCompensationBuffer`, `CombatResolutionPipeline`, `CombatWorldRuntime`, `SfCombatItems`, `CombatCommand`, **2 Mixins**
@@ -63,14 +68,14 @@
   - **`:suit-planets`** (Feature JAR, fail-closed, **신규 15번째 JAR**): `PlanetsModuleBootstrap`(`planets V1`, 10테이블 + `planets.*` `DEV_DEBUG` 시드), `PlanetSecuritySnapshotCache`, `PlanetarySecurityEvaluator`, `PlanetRegistryService`, `SecurityStandingService`(4대 속죄 + 조직적 길드 연좌), `CataclysmService`(비스케줄 조건 달성 + 운영자 선언형), `OrbitalEnforcementRuntime`(20 TPS 상한 2단계 응징), `PlanetsCouncilDecreeAdapter`(`extractLockUserUuids`), `PlanetsCommand`(`/planet` · `/security` · `/cataclysm`)
   - **`:suit-integration-tests`** (Test-Only): `IsolatedPostgresSchema` + 15모듈 크로스모듈 통합·동시성(`OrbitalSecurityAndCouncilPostgresIntegrationTest` 포함) + `ModularJarArchitectureIntegrationTest`(34 마이그레이션/롤백 UP→DOWN→RE-UP) + `EngineMicroBenchmarkTest` + Headless Server GameTest(`SuitMixinRegressionGameTest`, **29종 Mixin 전수 감사**, 정적 **15 `@GameTest`**)
 
-## 최근 검증 상태 (`2026-12-12` `fix/pr1-boundary-and-hardening`)
+## 최근 검증 상태 (`2026-12-12` `refactor/pr2-dead-code-and-core-leakage`)
 - **코드베이스 규모 (`code_map.py summary`, `15+1` 모듈)**:
-  - 프로덕션 **15 JAR** (`226` main 파일, **`70,462` main LOC**) + `:suit-integration-tests` · 테스트 **`85`개 파일** · **`68` SQL**(`15`도메인 **`34` 마이그레이션 + `34` 롤백**)
+  - 프로덕션 **15 JAR** (`226` main 파일, **`70,228` main LOC**) + `:suit-integration-tests` · 테스트 **`85`개 파일** · **`68` SQL**(`15`도메인 **`34` 마이그레이션 + `34` 롤백**)
   - **Mixin · JiJ · fail-closed**: **29종 Mixin** · `:suit-core` **10개 JiJ JAR** · **8개 PROD fail-closed 모듈**
 - **전체 통합 검증 통과 (`./gradlew test build assembleModules verifyModuleJars` — `runGameTest`·`verifyCoreJarInJar`·`verifyModuleJars` 포함, 격리 PG16 `SUIT_TEST_DB_*` 전용)**:
-  - **JUnit**: **16개 모듈 `82`스위트 `376/376` 통과 (`0 failed, 0 errors, 0 skipped`)** (`SocialIffAndPartyTest` 재접속 만료·불변 컬렉션 회귀 테스트 2건 추가)
-  - **Headless Server GameTest (`runGameTest`)**: **`16/16` 통과** — `=${version}` 고정 `fabric.mod.json` 15모듈·29 Mixin 로드 검증
-  - **패키징·스키마·툴링**: `verifyCoreJarInJar` **10개 중첩 JiJ JAR** · `verifyModuleJars` **15개 독립 JAR (`1,442` 클래스, `40` 고유 패키지, `0` split packages, 필수·금지 의존성·버전·`#` 주석 검증 통과)** · `34 마이그레이션 + 34 롤백 UP → DOWN → RE-UP` 통과 · Suit Studio Python **`13/13` 통과** · `suit-core` 외 `users` 쓰기 **0건** · 프로덕션 `*ForTest()` 호출 **0건**
+  - **JUnit**: **16개 모듈 `82`스위트 `376/376` 통과 (`0 failed, 0 errors, 0 skipped`, `static_@Test=376`)**
+  - **Headless Server GameTest (`runGameTest`)**: **`16/16` 통과** (`8.020 s` — 15모듈·29 Mixin 로드 검증)
+  - **패키징·스키마·툴링**: `verifyCoreJarInJar` **10개 중첩 JiJ JAR** · `verifyModuleJars` **15개 독립 JAR (`1,435` 클래스, `40` 고유 패키지, `0` split packages, 필수·금지 의존성·버전·`#` 주석 검증 통과)** · `34 마이그레이션 + 34 롤백 UP → DOWN → RE-UP` 통과
 - **불변조건**: [invariants.md](../invariants.md) 기준 **65/65 `VERIFIED`** (`INV-MSH-002`, `INV-SEC-001 ~ 004` 편입 검증 완료) · 감사 기록 [2026-12-06-full-codebase-audit.md](../audit/2026-12-06-full-codebase-audit.md) (`#1~#20` RESOLVED) · [2026-12-05-full-codebase-audit.md](../audit/2026-12-05-full-codebase-audit.md) (69/69)
 
 ## 활성 계획·스펙 인덱스

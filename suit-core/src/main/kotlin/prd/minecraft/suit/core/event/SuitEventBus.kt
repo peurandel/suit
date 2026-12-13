@@ -16,13 +16,6 @@ import java.util.concurrent.CopyOnWriteArrayList
 interface ServerSyncEvent
 
 /**
- * Synchronous server-thread event that listeners may cancel.
- */
-interface CancellableServerEvent : ServerSyncEvent {
-    var isCancelled: Boolean
-}
-
-/**
  * Marker interface for post-commit asynchronous domain events dispatched on IO (`INV-THR-001`).
  */
 interface DomainAsyncEvent
@@ -81,7 +74,6 @@ class SuitEventBus(
 
     private data class SyncSubscription(
         val priority: Int,
-        val ignoreCancelled: Boolean,
         val handler: (ServerSyncEvent) -> Unit
     )
 
@@ -92,31 +84,26 @@ class SuitEventBus(
     fun <T : ServerSyncEvent> subscribeSync(
         eventType: Class<T>,
         priority: Int = 0,
-        ignoreCancelled: Boolean = false,
         handler: (T) -> Unit
     ) {
         val list = syncListeners.computeIfAbsent(eventType) { CopyOnWriteArrayList() }
         synchronized(list) {
-            list.add(SyncSubscription(priority, ignoreCancelled) { event -> handler(event as T) })
+            list.add(SyncSubscription(priority) { event -> handler(event as T) })
             list.sortWith(compareBy { it.priority })
         }
     }
 
     inline fun <reified T : ServerSyncEvent> subscribeSync(
         priority: Int = 0,
-        ignoreCancelled: Boolean = false,
         noinline handler: (T) -> Unit
-    ) = subscribeSync(T::class.java, priority, ignoreCancelled, handler)
+    ) = subscribeSync(T::class.java, priority, handler)
 
     /**
-     * Dispatches [event] in ascending priority order; listeners subscribed with `ignoreCancelled = true`
-     * are skipped once a [CancellableServerEvent] is cancelled (default `false` preserves audit/monitoring observers).
+     * Dispatches [event] in ascending priority order on the server thread.
      */
     fun <T : ServerSyncEvent> postSync(event: T): T {
         val listeners = syncListeners[event.javaClass] ?: return event
-        val cancellable = event as? CancellableServerEvent
         for (sub in listeners) {
-            if (sub.ignoreCancelled && cancellable?.isCancelled == true) continue
             try {
                 sub.handler(event)
             } catch (ex: Error) {

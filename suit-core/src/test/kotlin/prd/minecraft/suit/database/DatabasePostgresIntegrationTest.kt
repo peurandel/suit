@@ -75,7 +75,7 @@ class DatabasePostgresIntegrationTest {
 
         // Verify per-module flyway_history_core table exists and DynamicParameterRegistry loads core seeds cleanly
         val snapshot = DynamicParameterRegistry.loadFromDatabase(db)
-        assertEquals(64.0, snapshot.safezone.radius)
+        assertEquals(64.0, snapshot.doubleOr("mothership.safezone.radius", -1.0))
         assertEquals("64.0", snapshot.rawValueOrNull("mothership.safezone.radius"))
 
         val historyExists = db.dbQuery {
@@ -171,7 +171,7 @@ class DatabasePostgresIntegrationTest {
                 }
             }
             val snap = DynamicParameterRegistry.loadFromDatabase(rbHandle)
-            assertEquals(64.0, snap.safezone.radius)
+            assertEquals(64.0, snap.doubleOr("mothership.safezone.radius", -1.0))
         } finally {
             rbHandle.close()
             DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->

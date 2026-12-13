@@ -44,7 +44,7 @@ object MothershipCommand {
             if (player != null) {
                 openHubGui(player, context)
             } else {
-                val cfg = prd.minecraft.suit.config.DynamicParameterRegistry.snapshot().safezone
+                val cfg = prd.minecraft.suit.config.DynamicParameterRegistry.snapshot().mothershipSafezone
                 src.sendSuccess(
                     { Component.literal("[Hub] 모선 안전구역: ${cfg.dimensionId} (${cfg.centerX}, ${cfg.centerZ}) r=${cfg.radius}").withStyle(ChatFormatting.AQUA) },
                     false
@@ -490,7 +490,7 @@ object MothershipCommand {
 
     private fun openHubGui(player: ServerPlayer, context: SuitModuleContext) {
         SuitGuiApi.prepareGuiOpen(player, "suit_mothership_hub")
-        val cfg = prd.minecraft.suit.config.DynamicParameterRegistry.snapshot().safezone
+        val cfg = prd.minecraft.suit.config.DynamicParameterRegistry.snapshot().mothershipSafezone
         val mounts = context.capabilities.getAll(MothershipHubService::class.java)
             .flatMap { it.mountedServices().values }
         val gui = object : SimpleGui(MenuType.GENERIC_9x3, player, false) {

@@ -6,7 +6,6 @@ import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.module.CapabilityRegistry
 import prd.minecraft.suit.core.module.getCapabilities
-import prd.minecraft.suit.core.persistence.StaleDeliveryAdminPort
 import prd.minecraft.suit.core.persistence.StaleDeliveryAuditor
 import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
@@ -53,7 +52,7 @@ class OpsStaleRecoveryService(
         if (reason.isEmpty() || reason.length > 255) {
             return StaleResolutionOutcome(false, "수동 복구 사유를 1~255자로 입력해야 합니다 (INV-CNC-005).")
         }
-        val port = capabilities.getCapabilities<StaleDeliveryAdminPort>()
+        val port = capabilities.getCapabilities<StaleDeliveryAuditor>()
             .firstOrNull { it.domainName.equals(domain.trim(), ignoreCase = true) }
             ?: return StaleResolutionOutcome(false, "도메인 '$domain'의 수동 복구 어댑터가 등록되어 있지 않습니다.")
 

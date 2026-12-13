@@ -100,7 +100,7 @@ data class AuthzTuple(
 }
 
 /**
- * Transactional tuple mutation applied atomically via `SuitAuthzApi.writeTuplesInTx`.
+ * Transactional tuple mutation applied atomically via `SuitAuthzEngine.writeTuplesInTx`.
  */
 sealed interface TupleMutation {
     val namespace: String
@@ -150,7 +150,7 @@ sealed interface TupleMutation {
 }
 
 /**
- * Diagnostic evaluation tree returned by `SuitAuthzApi.explain`.
+ * Diagnostic evaluation tree returned by `SuitAuthzEngine.explain`.
  */
 data class AuthzExplainNode(
     val rule: String,

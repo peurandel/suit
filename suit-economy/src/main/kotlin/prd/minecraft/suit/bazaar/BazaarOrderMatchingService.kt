@@ -1,6 +1,5 @@
 package prd.minecraft.suit.bazaar
 
-import prd.minecraft.suit.config.BazaarPricingConfig
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.economy.SuitEconomyApi

@@ -1,7 +1,5 @@
 package prd.minecraft.suit.bazaar
 
-import prd.minecraft.suit.config.BazaarPricingConfig
-
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 
 import kotlinx.coroutines.Dispatchers
