@@ -32,7 +32,12 @@ object SuitInputGui {
         require(maxLength >= 1) { "maxLength must be >= 1" }
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return SuitInputParseResult.Cancelled
-        if (trimmed.any { it.code < 0x20 || it.code == 0x7F || it == '§' }) {
+        if (trimmed.any { ch ->
+                ch == '§' ||
+                    Character.isISOControl(ch) ||
+                    Character.getType(ch) == Character.FORMAT.toInt()
+            }
+        ) {
             return SuitInputParseResult.Invalid("제어 문자나 색상 코드(§)는 입력할 수 없습니다.")
         }
         if (trimmed.length > maxLength) {
@@ -79,12 +84,14 @@ object SuitInputGui {
         player: ServerPlayer,
         promptLines: List<String>,
         maxLength: Int = 32,
+        onTickGuard: (() -> Boolean)? = null,
         onSubmit: (String) -> Unit,
         onCancel: () -> Unit = {}
     ): Boolean = openPrompt(
         player = player,
         hintLines = promptLines,
         parser = { raw -> parseTextInput(raw, maxLength) },
+        onTickGuard = onTickGuard,
         onSubmit = onSubmit,
         onCancel = onCancel
     )
@@ -95,6 +102,7 @@ object SuitInputGui {
         min: Int = 1,
         max: Int = Int.MAX_VALUE,
         extraHint: String? = null,
+        onTickGuard: (() -> Boolean)? = null,
         onSubmit: (Int) -> Unit,
         onCancel: () -> Unit = {}
     ): Boolean {
@@ -107,6 +115,7 @@ object SuitInputGui {
             player = player,
             hintLines = hints,
             parser = { raw -> parsePositiveInt(raw, label, min, max) },
+            onTickGuard = onTickGuard,
             onSubmit = onSubmit,
             onCancel = onCancel
         )
@@ -118,6 +127,7 @@ object SuitInputGui {
         min: Long = 1L,
         max: Long = Long.MAX_VALUE,
         extraHint: String? = null,
+        onTickGuard: (() -> Boolean)? = null,
         onSubmit: (Long) -> Unit,
         onCancel: () -> Unit = {}
     ): Boolean {
@@ -130,6 +140,7 @@ object SuitInputGui {
             player = player,
             hintLines = hints,
             parser = { raw -> parsePositiveLong(raw, label, min, max) },
+            onTickGuard = onTickGuard,
             onSubmit = onSubmit,
             onCancel = onCancel
         )
@@ -149,10 +160,11 @@ object SuitInputGui {
         player: ServerPlayer,
         hintLines: List<String>,
         parser: (String) -> SuitInputParseResult<T>,
+        onTickGuard: (() -> Boolean)?,
         onSubmit: (T) -> Unit,
         onCancel: () -> Unit
     ): Boolean {
-        if (SuitCoreRuntime.isShuttingDown || !ServerSessionGuard.isLivePlayer(player)) {
+        if (SuitCoreRuntime.isShuttingDown || !ServerSessionGuard.isLivePlayer(player) || player.isSpectator) {
             return false
         }
         val playerUuid = player.uuid
@@ -160,7 +172,7 @@ object SuitInputGui {
         SuitGuiApi.prepareGuiOpen(player, "suit_input_sign")
 
         val gui = object : SignGui(player) {
-            private var settled = false
+            private val closeTracker = SuitSignCloseTracker()
 
             init {
                 setSignType(Blocks.OAK_SIGN)
@@ -172,9 +184,26 @@ object SuitInputGui {
                 }
             }
 
+            override fun setLineInternal(index: Int, text: Component) {
+                // sgui invokes setLineInternal only from SignUpdate packet before close(true) -> doCloseContainer(onRemoved) -> onManualClose.
+                closeTracker.markSignUpdateReceived()
+                super.setLineInternal(index, text)
+            }
+
+            override fun onTick() {
+                if (SuitCoreRuntime.isShuttingDown ||
+                    !ServerSessionGuard.isLivePlayer(player) ||
+                    player.isSpectator ||
+                    (onTickGuard != null && !onTickGuard())
+                ) {
+                    close(false)
+                    return
+                }
+                super.onTick()
+            }
+
             override fun onManualClose() {
-                if (!settled) {
-                    settled = true
+                if (closeTracker.tryConsumeManualClose()) {
                     val rawLine = getLine(0).string
                     val parsed = parser(rawLine)
                     ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { livePlayer ->
@@ -195,8 +224,7 @@ object SuitInputGui {
             }
 
             override fun onRemoved() {
-                if (!settled) {
-                    settled = true
+                if (closeTracker.tryConsumeRemovedAsCancel()) {
                     ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) {
                         if (!SuitCoreRuntime.isShuttingDown) {
                             onCancel()
@@ -207,5 +235,28 @@ object SuitInputGui {
             }
         }
         return gui.open()
+    }
+}
+
+internal class SuitSignCloseTracker {
+    var receivedSignSubmit: Boolean = false
+        private set
+    var settled: Boolean = false
+        private set
+
+    fun markSignUpdateReceived() {
+        receivedSignSubmit = true
+    }
+
+    fun tryConsumeManualClose(): Boolean {
+        if (settled) return false
+        settled = true
+        return true
+    }
+
+    fun tryConsumeRemovedAsCancel(): Boolean {
+        if (receivedSignSubmit || settled) return false
+        settled = true
+        return true
     }
 }

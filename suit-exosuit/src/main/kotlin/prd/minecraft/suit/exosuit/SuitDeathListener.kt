@@ -110,6 +110,25 @@ object SuitDeathListener {
         return DeathSalvagePlan(armorSnbts = armorMap, recoverableParts = parts)
     }
 
+    fun filterVanishingArmor(
+        plan: DeathSalvagePlan,
+        lookup: HolderLookup.Provider?
+    ): Pair<DeathSalvagePlan, Int> {
+        if (plan.armorSnbts.isEmpty()) return plan to 0
+        var vanishedCount = 0
+        val kept = LinkedHashMap<EquipmentSlot, String>(plan.armorSnbts.size)
+        for ((slot, snbt) in plan.armorSnbts) {
+            val decoded = SuitArmorSnapshot.decodeStack(snbt, lookup)
+            if (!decoded.isEmpty && EnchantmentHelper.has(decoded, EnchantmentEffectComponents.PREVENT_EQUIPMENT_DROP)) {
+                vanishedCount++
+                continue
+            }
+            kept[slot] = snbt
+        }
+        if (vanishedCount == 0) return plan to 0
+        return plan.copy(armorSnbts = kept) to vanishedCount
+    }
+
     /**
      * Converts [DeathSalvagePlan] into live Minecraft [ItemStack] drops on the server thread.
      */
@@ -351,7 +370,12 @@ object SuitDeathListener {
 
         // 2. Capture deterministic salvage plan on server thread before async DB confirmation (C-4)
         val dropRate = DynamicParameterRegistry.snapshot().deathPartDropRate
-        val salvagePlan = computeSalvagePlan(carrier = carrier, partDropRate = dropRate)
+        val rawSalvagePlan = computeSalvagePlan(carrier = carrier, partDropRate = dropRate)
+        val (salvagePlan, preVanishedCount) = if (!keepInventory) {
+            filterVanishingArmor(rawSalvagePlan, deathLevel.registryAccess())
+        } else {
+            rawSalvagePlan to 0
+        }
 
         launchDbConfirmedSalvage(
             suitUuid = suitUuid,
@@ -424,9 +448,10 @@ object SuitDeathListener {
                     deathLevel.addFreshEntity(itemEntity)
                     droppedSalvageCount++
                 }
+                val totalVanishedCount = preVanishedCount + vanishedCount
                 SuitCoreRuntime.logger.info(
                     "Suit permadeath confirmed & salvage spawned: suitUuid={}, owner={}, cause={}, salvageDropped={}, vanished={}",
-                    suitUuid, playerUuid, cause, droppedSalvageCount, vanishedCount
+                    suitUuid, playerUuid, cause, droppedSalvageCount, totalVanishedCount
                 )
                 server.playerList.getPlayer(playerUuid)?.sendSystemMessage(
                     Component.literal(

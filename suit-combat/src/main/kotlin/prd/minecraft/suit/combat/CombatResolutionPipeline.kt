@@ -297,7 +297,7 @@ class CombatResolutionPipeline(
             if (!zoneDecision.allowed) {
                 if (triggerEntityId == target.entityId) detonationSuppressed = true
                 if (zoneDecision.reason == "shield_absorbed" && zoneDecision.zone != null) {
-                    if (!shieldAbsorbedOnce) {
+                    if (!shieldAbsorbedOnce && canProjectileDamageShield(projectile, zoneDecision.zone!!, now)) {
                         val baseShieldDmg = if (projectile.ammo.isExplosive) {
                             maxOf(projectile.ammo.effectivePelletDamage, projectile.ammo.explosionDamage)
                         } else {
@@ -324,6 +324,8 @@ class CombatResolutionPipeline(
                                 shieldAbsorbed = true
                             )
                         }
+                    } else if (!canProjectileDamageShield(projectile, zoneDecision.zone!!, now)) {
+                        shieldAbsorbedOnce = true
                     }
                     finalProjectile = finalProjectile.copy(active = false)
                     break
@@ -450,16 +452,20 @@ class CombatResolutionPipeline(
                 )
                 if (!zDec.allowed) {
                     if (zDec.reason == "shield_absorbed" && zDec.zone != null && !shieldAbsorbedOnce) {
-                        val sImp = shieldEngine.absorbHostileHit(
-                            targetZone = zDec.zone!!,
-                            rawDamage = det.baseExplosionDamage,
-                            kind = projectile.ammo.shieldDamageKind,
-                            evaluator = zoneEvaluator,
-                            now = now
-                        )
-                        if (sImp.absorbed) {
+                        if (canProjectileDamageShield(projectile, zDec.zone!!, now)) {
+                            val sImp = shieldEngine.absorbHostileHit(
+                                targetZone = zDec.zone!!,
+                                rawDamage = det.baseExplosionDamage,
+                                kind = projectile.ammo.shieldDamageKind,
+                                evaluator = zoneEvaluator,
+                                now = now
+                            )
+                            if (sImp.absorbed) {
+                                shieldAbsorbedOnce = true
+                                outcomes.add(HitOutcome.AbsorbedByShield(sImp.zone ?: zDec.zone!!, sImp))
+                            }
+                        } else {
                             shieldAbsorbedOnce = true
-                            outcomes.add(HitOutcome.AbsorbedByShield(sImp.zone ?: zDec.zone!!, sImp))
                         }
                     } else if (zDec.reason != "shield_absorbed") {
                         outcomes.add(HitOutcome.BlockedByZone(t.entityId, zDec.zone, zDec.reason))
@@ -508,16 +514,25 @@ class CombatResolutionPipeline(
             val shieldDmg = baseShieldDmg *
                 projectile.falloff.multiplierAt(hitDistMeters) *
                 scaleAtShield
-            val impact = shieldEngine.absorbHostileHit(
-                targetZone = shieldZone,
-                rawDamage = shieldDmg,
-                kind = projectile.ammo.shieldDamageKind,
-                evaluator = zoneEvaluator,
-                now = now
-            )
-            if (impact.absorbed) {
+            if (canProjectileDamageShield(projectile, shieldZone, now)) {
+                val impact = shieldEngine.absorbHostileHit(
+                    targetZone = shieldZone,
+                    rawDamage = shieldDmg,
+                    kind = projectile.ammo.shieldDamageKind,
+                    evaluator = zoneEvaluator,
+                    now = now
+                )
+                if (impact.absorbed) {
+                    shieldAbsorbedOnce = true
+                    outcomes.add(HitOutcome.AbsorbedByShield(impact.zone ?: shieldZone, impact))
+                    finalProjectile = finalProjectile.copy(
+                        position = entryPos,
+                        distanceTraveled = hitDistMeters,
+                        active = false
+                    )
+                }
+            } else {
                 shieldAbsorbedOnce = true
-                outcomes.add(HitOutcome.AbsorbedByShield(impact.zone ?: shieldZone, impact))
                 finalProjectile = finalProjectile.copy(
                     position = entryPos,
                     distanceTraveled = hitDistMeters,
@@ -622,6 +637,27 @@ class CombatResolutionPipeline(
             }
         }
         return if (bestZone != null && bestPos != null) Triple(bestT, bestZone, bestPos) else null
+    }
+
+    private fun canProjectileDamageShield(
+        projectile: VirtualProjectileEngine.VirtualProjectile,
+        shieldZone: ZoneRecord,
+        now: Instant
+    ): Boolean {
+        if (zoneEvaluator.isFriendlyToShieldRoot(projectile.shooterUuid, shieldZone, now)) {
+            return false
+        }
+        if (zoneEvaluator.isOriginInProtectedSafezone(
+                projectile.dimensionId,
+                projectile.origin.x,
+                projectile.origin.y,
+                projectile.origin.z,
+                now
+            )
+        ) {
+            return false
+        }
+        return true
     }
 
     private fun findFineZoneEntryT(

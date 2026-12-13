@@ -110,6 +110,7 @@ class SuitArmoryGui internal constructor(
     private var pendingSwapSlot: Int? = null
 
     init {
+        setLockPlayerInventory(true)
         title = Component.literal("Suit 무기고 (필수 3골격 · 통합 핫바 1~8)")
         renderWorkbench()
     }
@@ -131,19 +132,29 @@ class SuitArmoryGui internal constructor(
         }
     }
 
-    override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean {
+    override fun click(index: Int, type: ClickType, action: ContainerInput): Boolean {
         if (!session.escrow.isEditable) return false
-        if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return false
+        if (!isStationContextValid(viewer, stationPos, stationLevelKey)) {
+            close()
+            return false
+        }
+        val zoneAccess = prd.minecraft.suit.core.gui.SuitGuiApi.reevaluateContainerAccess(viewer)
+        if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED) {
+            close()
+            return false
+        }
+        if (index < 0) return true
+        if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return true
         if (index >= 54) {
-            if (prd.minecraft.suit.core.gui.SuitGuiApi.isWithdrawOnlySession(viewer.uuid)) {
+            if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY) {
                 viewer.sendOverlayMessage(
                     Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
                 )
-                return false
+                return true
             }
-            val invSlot = mapScreenPlayerSlotToInventoryIndex(index) ?: return false
+            val invSlot = mapScreenPlayerSlotToInventoryIndex(index) ?: return true
             val stack = viewer.inventory.getItem(invSlot)
-            if (stack.isEmpty) return false
+            if (stack.isEmpty) return true
             val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(viewer)
             when (val res = session.autoInsertFromPlayerItem(stack, heldKeys)) {
                 is WorkbenchInsertResult.Accepted -> {
@@ -157,9 +168,9 @@ class SuitArmoryGui internal constructor(
                     viewer.sendOverlayMessage(Component.literal("[Armory] ${res.reason}").withStyle(ChatFormatting.RED))
                 }
             }
-            return false
+            return true
         }
-        return super.onAnyClick(index, type, action)
+        return super.click(index, type, action)
     }
 
     override fun onManualClose() {
@@ -719,7 +730,9 @@ class SuitArmoryGui internal constructor(
             }
             openGuis.remove(viewer.uuid, view)
             val stationBe = resolveStationBlockEntity(viewer, view.stationLevelKey, view.stationPos)
+            val canPersistWorkspace = !isDeathHook
             if (stationBe != null &&
+                canPersistWorkspace &&
                 !view.isExplicitCancel &&
                 session.escrow.isEditable &&
                 stationBe.editorLock.isHeldBy(viewer.uuid, view.lockToken)

@@ -256,6 +256,7 @@ object SuitCombatModeController {
             return true
         }
 
+        player.stopUsingItem()
         activeCombatPlayers.add(player.uuid)
         sendVirtualHotbar(player, carrier)
         val activeCount = carrier.loadout.installedActiveSlotParts().size
@@ -331,6 +332,18 @@ object SuitCombatModeController {
     }
 
     private fun handleUnequipAction(player: ServerPlayer, chestStack: ItemStack, carrier: SuitCarrierData) {
+        if (!player.isCreative &&
+            net.minecraft.world.item.enchantment.EnchantmentHelper.has(
+                chestStack,
+                net.minecraft.world.item.enchantment.EnchantmentEffectComponents.PREVENT_ARMOR_CHANGE
+            )
+        ) {
+            player.sendOverlayMessage(
+                Component.literal("[Suit] 귀속 저주가 부여된 슈트는 직접 해제할 수 없습니다.").withStyle(ChatFormatting.RED)
+            )
+            sendSingleVirtualHotbarSlot(player, carrier, player.inventory.selectedSlot)
+            return
+        }
         if (!SuitDeploymentController.checkEquipOrUnequipForPlayer(player, carrier, notify = true)) {
             sendSingleVirtualHotbarSlot(player, carrier, player.inventory.selectedSlot)
             return

@@ -33,6 +33,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-024 | 모선 궤도 보안 등급(`1.0~0.0`/무법지대 3~4권역 압축) · 개인 보안 등급(`-20.0~+5.0`) · 자생적 밀수 경제 · 속죄 4트랙 · 시즌 말 대격변 사전 공작 (`Phase 4` 절충형 2단계 정합 기준선) | Accepted & Implemented (기본 틀 — `planets.orbital_security_enabled=false` 기본 격리) | 본 문서 하단 |
 | ADR-025 | Exposed ORM 제거 → `:suit-core` 순수 JDBC `SuitTransaction` (`READ COMMITTED`, pre-commit `40001` 한정 재시도 · 중첩 가드) | Accepted & Implemented | 본 문서 하단 |
 | ADR-026 | Mixin 현대화(`@Redirect` 0 · `HelpCommandMixin` · Option-B `14 Java + 15 legacy Kotlin`) · `javap` 베이스라인 · 동일 Primary R/W 벌크헤드 · 단일 JVM 캐시 정합성 · 6대 서킷 브레이커 배선 & 관측성 | Accepted & Implemented (`15 JARs`, `393/393`, `20/20 GameTest`, `65/65 INV`) | 본 문서 하단 |
+| ADR-027 | 비대체 경매장(`BIN`+`AUCTION`, `COUNCIL` 가변 수수료·상한) · 모선 국고(`mothership_treasury`) 수수료 통합(바자 무손실 스윕) · 슈트 럭셔리/트렌드 전시장 & Phase 2 BPO/BPC 건축 홀로그램 탐방장(`0`-Mixin) · 운영/수령함 3종 | Accepted & Implemented (Phase 1 — Phase 2 `:suit-construction` Deferred) | 본 문서 하단 |
 
 ---
 
@@ -316,3 +317,16 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
   - `M-06`: `M-04`(`HelpCommandMixin`)로 대체됨.
   - `A-03` 단순 동기 Redis `EphemeralStatePort`: 서버 스레드 블로킹 I/O로 `INV-THR-001` 위반. 의미별 분리 유지(`PlayerSettingsStore`는 PG 영속, `inFlightPlayers`·`SingleBlockEditorLock`은 청크/노드 로컬).
   - `A-07` PG 16 월별 파티셔닝: `bazaar_settlements.trade_id` FK 및 `authz_changelog` `MAX(zookie_seq)`(`INV-AUTHZ-002`)와 충돌하며 `pg_partman` 미설치.
+
+---
+
+## ADR-027: 비대체 경매장 · 슈트/건축 전시장 · 모선 국고 수수료 통합 · 운영/수령함 3종
+
+- **상태**: 1단계 채택 및 구현 완료 (`Accepted & Implemented (Phase 1)` — `2026-12-13`, `feature/auction-showroom-and-ops` @ Phase 1 `W1`–`W6`; `Phase 2` `:suit-construction` 16번째 JAR / BPO·BPC·외부 탐방장은 명시적 유예, [auction_showroom_and_ops_spec.md](../specs/auction_showroom_and_ops_spec.md), [auction_showroom_and_ops_plan.md](../plans/auction_showroom_and_ops_plan.md))
+  - Phase 1 검증 요약: `economy V3` + `mothership V5` (`36` 마이그레이션 + `36` 롤백 `UP→DOWN→RE-UP`), `15 JAR / 1,635 classes / 44 packages / 0 split`, `424/424` JUnit (`91` 스위트, `0 skipped`), `207/207` `fastUnitTest` (`46` 스위트), `22/22` GameTest (`8.835s`), `29 Mixins` 불변(`0` 신규 Mixin)
+- **배경**: 바자(`:suit-economy`)는 대체 가능한 원자재에 한정되며, 슈트·코어·파츠·SF 무장·청사진 등 비대체 자산을 거래할 경매장과 GUI 외 물리 전시 공간이 필요하다. 또한 하이픽셀형 실전 운영 보안(경제 이상치 Discord 경보, 원장 감사, 통합 수령함)을 기존 PG16/Outbox 인프라 위에 과잉 차폐 없이 통합하고, 바자·경매장 수수료를 모선 공공 국고(`mothership_treasury`)로 일원화한다. *(중복 `suit_uuid` 런타임 차단: [`ActiveSuitOwnershipTracker`](../../suit-exosuit/src/main/kotlin/prd/minecraft/suit/exosuit/SuitWornStateRegistry.kt) 기구현)*
+- **결정**:
+  1. **2단계 도입**:
+     - **1단계 (`W1`–`W6` 구현·검증 완료)**: 운영/UX 3종(5분 `readOnlyJdbc` + 60분 중복 억제 **경보 전용** Discord 이상치 감시, `/ops audit <player>`, `UnifiedClaimPort` `/claim` + `/menu` 연동), 7대 서킷 브레이커 `GATE_AUCTION_TRADING`(`0` 마이그레이션), 바자(`bazaar_trades.treasury_swept` + `bazaar_treasury_sweeps` `FOR UPDATE SKIP LOCKED` 무손실 커서 스윕) + 경매장(`MothershipTreasuryPort` 직접 입금) **모선 국고 귀속 일원화**, `BIN`+`AUCTION`(스나이핑 방지 연장·잡템/저주/암호화/16 KiB NBT 차단·`COUNCIL` 조정 가능 수수료/상한/기간) `economy V3`, 모선 슈트 럭셔리 경매 부스 + 자동 트렌드/추천 메타 부스(`SLB1:` 가져오기 & 파츠 시세 조회, `mothership V5`).
+     - **2단계 (`:suit-construction` 16번째 독립 JAR — Deferred)**: 원작자 마스터 BPO 보유 + 재복사 불가 BPC 에디션(`construction V1`), 모선 외부 `SAFE_HARBOR`/`ADMIN_PUBLIC` 공용 패드 위 **정화 실블록 틱 배치** 기반 "홀로그램" 탐방장(대량 엔티티 랙 방지, `:suit-zone` 20 Mixin으로 기반암 수준 무파괴 강제).
+  2. **0-Mixin · 전역 락 DAG 유지**: 전 영역 신규 Mixin `0`건(`ADR-026` 29종 유지)으로 설계하고, 입찰 상회 시에도 `lockUsersCanonical(UUID 오름차순)` → `mothership_treasury` → `auction_listings` 단조 DAG로 `40P01` 데드락을 배제한다.

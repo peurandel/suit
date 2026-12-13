@@ -22,6 +22,8 @@ import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.EconomyAnomalyAlert
+import prd.minecraft.suit.core.persistence.OpsEconomyAnomalySink
 import prd.minecraft.suit.core.persistence.StaleDeliveryAlertSink
 import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
 import prd.minecraft.suit.database.DatabaseHandle
@@ -305,6 +307,30 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
         context.capabilities.registerCapability<StaleDeliveryAlertSink>(
             createStaleDeliveryAlertSink(alertChannelId, staleAlertDeduplicator, mapper = alertMapper)
         )
+        context.capabilities.registerCapability<OpsEconomyAnomalySink>(object : OpsEconomyAnomalySink {
+            override suspend fun onAnomaliesDetected(alerts: List<EconomyAnomalyAlert>) {
+                val channel = alertChannelId ?: return
+                val handle = DatabaseManager.handleOrNull() ?: return
+                if (alerts.isEmpty()) return
+                val body = buildString {
+                    append("[ECONOMY ANOMALY] 경제 이상 징후 ${alerts.size}건 탐지 (경보 전용 — 자동 제재 없음):")
+                    for (alert in alerts) {
+                        append("\n- [${alert.severity}/${alert.ruleId}] ${alert.summary}")
+                        if (alert.details.isNotBlank()) {
+                            append(" (${alert.details.take(180)})")
+                        }
+                    }
+                }.take(1900)
+                val payload = alertMapper.writeValueAsString(mapOf("content" to body))
+                DiscordOutboxWorker.enqueue(
+                    db = handle,
+                    routeBucket = "channel-msg:$channel",
+                    httpMethod = "POST",
+                    endpointPath = "/channels/$channel/messages",
+                    payloadJson = payload
+                )
+            }
+        })
         context.events.subscribeAsync<prd.minecraft.suit.core.event.CouncilProposalAwaitingOpsReviewEvent> { ev ->
             val channel = alertChannelId ?: return@subscribeAsync
             val handle = DatabaseManager.handleOrNull() ?: return@subscribeAsync

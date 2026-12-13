@@ -20,6 +20,7 @@ interface OpsCircuitBreakerGate {
         const val GATE_QUEST_PUBLISH = "QUEST_PUBLISH"
         const val GATE_STORAGE_WITHDRAW = "STORAGE_WITHDRAW"
         const val GATE_EVENT_SCHEDULER = "EVENT_SCHEDULER"
+        const val GATE_AUCTION_TRADING = "AUCTION_TRADING"
 
         val ALL_GATES: List<String> = listOf(
             GATE_BAZAAR_TRADING,
@@ -27,7 +28,8 @@ interface OpsCircuitBreakerGate {
             GATE_ARMORY_COMMIT,
             GATE_QUEST_PUBLISH,
             GATE_STORAGE_WITHDRAW,
-            GATE_EVENT_SCHEDULER
+            GATE_EVENT_SCHEDULER,
+            GATE_AUCTION_TRADING
         )
 
         fun isTrippedGlobal(gateKey: String): Boolean =

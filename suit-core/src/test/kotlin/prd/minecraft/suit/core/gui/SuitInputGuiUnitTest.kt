@@ -18,6 +18,22 @@ class SuitInputGuiUnitTest {
         assertTrue(SuitInputGui.parseTextInput("12345678901234567", 16) is SuitInputParseResult.Invalid)
         assertTrue(SuitInputGui.parseTextInput("bad§color", 16) is SuitInputParseResult.Invalid)
         assertTrue(SuitInputGui.parseTextInput("bad\u0000null", 16) is SuitInputParseResult.Invalid)
+        assertTrue(SuitInputGui.parseTextInput("bad\u007Fdel", 16) is SuitInputParseResult.Invalid)
+        assertTrue(SuitInputGui.parseTextInput("bad\u202Ebidi", 16) is SuitInputParseResult.Invalid)
+        assertTrue(SuitInputGui.parseTextInput("bad\u200Bzw", 16) is SuitInputParseResult.Invalid)
+    }
+
+    @Test
+    fun `SuitSignCloseTracker distinguishes sgui submit-then-remove from unsubmitted cancel`() {
+        val submitTracker = SuitSignCloseTracker()
+        submitTracker.markSignUpdateReceived()
+        assertFalse(submitTracker.tryConsumeRemovedAsCancel(), "onRemoved after submit must not fire onCancel")
+        assertTrue(submitTracker.tryConsumeManualClose(), "onManualClose after submit must settle once")
+        assertFalse(submitTracker.tryConsumeManualClose(), "duplicate close must be idempotent")
+
+        val cancelTracker = SuitSignCloseTracker()
+        assertTrue(cancelTracker.tryConsumeRemovedAsCancel(), "unsubmitted onRemoved must fire onCancel once")
+        assertFalse(cancelTracker.tryConsumeManualClose(), "subsequent onManualClose must not double-fire")
     }
 
     @Test

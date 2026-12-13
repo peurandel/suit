@@ -177,6 +177,12 @@ object MothershipCommand {
                                                                             }
                                                                             val coins = LongArgumentType.getLong(ctx, "coins")
                                                                             val probH = IntegerArgumentType.getInteger(ctx, "probationHours")
+                                                                            if (coins == 0L && probH == 0) {
+                                                                                ctx.source.sendFailure(
+                                                                                    Component.literal("[Hub 의회] indemnityCoins와 probationHours가 모두 0일 수 없습니다.")
+                                                                                )
+                                                                                return@executes 0
+                                                                            }
                                                                             val hours = IntegerArgumentType.getInteger(ctx, "hours")
                                                                             val title = StringArgumentType.getString(ctx, "title")
                                                                             val payload = mapper.writeValueAsString(
@@ -235,6 +241,107 @@ object MothershipCommand {
                     )
                     1
                 }
+        }
+        SuitCommandRegistry.registerHubBranch {
+            Commands.literal("showroom")
+                .executes { ctx -> openShowroomCommand(ctx.source, trendMode = false) }
+                .then(
+                    Commands.literal("trend")
+                        .executes { ctx -> openShowroomCommand(ctx.source, trendMode = true) }
+                )
+        }
+        SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("showroom")
+                .requires { SuitCommandAuthz.isAdmin(it) || SuitCommandAuthz.isCouncil(it) }
+                .then(
+                    Commands.literal("slot")
+                        .then(
+                            Commands.literal("set")
+                                .then(
+                                    Commands.argument("slotIndex", IntegerArgumentType.integer(1, 32))
+                                        .then(
+                                            Commands.argument("zoneKind", StringArgumentType.word())
+                                                .executes { ctx ->
+                                                    upsertShowroomSlotCmd(
+                                                        ctx.source,
+                                                        IntegerArgumentType.getInteger(ctx, "slotIndex"),
+                                                        StringArgumentType.getString(ctx, "zoneKind")
+                                                    )
+                                                }
+                                        )
+                                )
+                        )
+                        .then(
+                            Commands.literal("remove")
+                                .then(
+                                    Commands.argument("slotIndex", IntegerArgumentType.integer(1, 32))
+                                        .executes { ctx ->
+                                            removeShowroomSlotCmd(
+                                                ctx.source,
+                                                IntegerArgumentType.getInteger(ctx, "slotIndex")
+                                            )
+                                        }
+                                )
+                        )
+                        .then(
+                            Commands.literal("list")
+                                .executes { ctx -> listShowroomSlotsCmd(ctx.source) }
+                        )
+                )
+                .then(
+                    Commands.literal("curate")
+                        .then(
+                            Commands.literal("add")
+                                .then(
+                                    Commands.argument("title", StringArgumentType.string())
+                                        .then(
+                                            Commands.argument("loadoutCode", StringArgumentType.string())
+                                                .executes { ctx ->
+                                                    addShowroomCuratedCmd(
+                                                        ctx.source,
+                                                        StringArgumentType.getString(ctx, "title"),
+                                                        StringArgumentType.getString(ctx, "loadoutCode"),
+                                                        ""
+                                                    )
+                                                }
+                                                .then(
+                                                    Commands.argument("note", StringArgumentType.greedyString())
+                                                        .executes { ctx ->
+                                                            addShowroomCuratedCmd(
+                                                                ctx.source,
+                                                                StringArgumentType.getString(ctx, "title"),
+                                                                StringArgumentType.getString(ctx, "loadoutCode"),
+                                                                StringArgumentType.getString(ctx, "note")
+                                                            )
+                                                        }
+                                                )
+                                        )
+                                )
+                        )
+                        .then(
+                            Commands.literal("remove")
+                                .then(
+                                    Commands.argument("curatedId", LongArgumentType.longArg(1L))
+                                        .executes { ctx ->
+                                            removeShowroomCuratedCmd(
+                                                ctx.source,
+                                                LongArgumentType.getLong(ctx, "curatedId")
+                                            )
+                                        }
+                                )
+                        )
+                )
+                .then(
+                    Commands.literal("refresh")
+                        .executes { ctx ->
+                            MothershipSuitShowroomRuntime.requestSync(ctx.source.server)
+                            ctx.source.sendSuccess(
+                                { Component.literal("[Ops 전시장] 전시장 부스 동기화 및 로테이션을 요청했습니다.").withStyle(ChatFormatting.GREEN) },
+                                false
+                            )
+                            1
+                        }
+                )
         }
         SuitCommandRegistry.registerMenuEntry(
             MenuEntry(
@@ -360,6 +467,12 @@ object MothershipCommand {
         val player = source.player
         val server = source.server
         val closesAt = Instant.now().plus(Duration.ofHours(hours.toLong()))
+        val paramSnap = prd.minecraft.suit.config.DynamicParameterRegistry.snapshot()
+        val quorumVotes = if (!paramSnap.booleanOr("planets.orbital_security_enabled", false) || SuitCommandAuthz.isAdmin(source)) {
+            1
+        } else {
+            paramSnap.intOr("mothership.council.default_quorum", 3).coerceAtLeast(1)
+        }
         SuitCoreRuntime.ioScope.launch {
             try {
                 val res = MothershipService(handle).createTypedProposal(
@@ -367,7 +480,7 @@ object MothershipCommand {
                     proposalType = type,
                     title = title,
                     description = title,
-                    quorumVotes = 1,
+                    quorumVotes = quorumVotes,
                     closesAt = closesAt,
                     payloadJson = payloadJson
                 )
@@ -529,7 +642,7 @@ object MothershipCommand {
                         .addLoreLine(Component.literal("중심: (${cfg.centerX.toInt()}, ${cfg.centerZ.toInt()}) 반경 ${cfg.radius.toInt()}m").withStyle(ChatFormatting.GRAY))
                         .build()
                 )
-                for ((idx, m) in mounts.take(9).withIndex()) {
+                for ((idx, m) in mounts.take(18).withIndex()) {
                     setSlot(
                         9 + idx,
                         GuiElementBuilder(Items.LODESTONE)
@@ -549,5 +662,183 @@ object MothershipCommand {
             }
         }
         gui.open()
+    }
+
+    private fun openShowroomCommand(source: CommandSourceStack, trendMode: Boolean): Int {
+        if (!tryAcquirePlayerCooldown(source)) return 0
+        val player = source.player
+        if (player != null) {
+            if (trendMode) {
+                MothershipSuitShowroomRuntime.openCuratedBrowserGui(player)
+                return 1
+            }
+            val showcasePort = SuitCoreRuntime.capabilities
+                .getOrNull(prd.minecraft.suit.core.persistence.AuctionShowcaseProviderPort::class.java)
+            if (showcasePort != null) {
+                showcasePort.openShowroomBrowserGui(player)
+                return 1
+            }
+            MothershipSuitShowroomRuntime.openCuratedBrowserGui(player)
+            return 1
+        }
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val server = source.server
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val svc = MothershipShowroomService(handle)
+                val slots = svc.listEnabledSlots()
+                val curated = svc.listActiveCurated()
+                val msg = "[Hub 전시장] 활성 부스=${slots.size}개 | 큐레이션/명예 슈트=${curated.size}종"
+                sendAsyncFeedback(server, source, null, msg, ChatFormatting.GOLD)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to summarize showroom from console", ex)
+            }
+        }
+        return 1
+    }
+
+    private fun upsertShowroomSlotCmd(source: CommandSourceStack, slotIndex: Int, rawZoneKind: String): Int {
+        val player = source.playerOrException
+        val zoneKind = ShowroomZoneKind.entries.firstOrNull { it.name.equals(rawZoneKind.trim(), ignoreCase = true) }
+            ?: run {
+                source.sendFailure(Component.literal("[Ops 전시장] 구역 유형은 LUXURY 또는 CURATED 여야 합니다: $rawZoneKind"))
+                return 0
+            }
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val dimId = player.level().dimension().identifier().toString()
+        val x = player.x
+        val y = player.y
+        val z = player.z
+        val yaw = player.yRot
+        val actorUuid = player.uuid
+        val server = source.server
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val saved = MothershipShowroomService(handle).upsertSlot(
+                    slotIndex = slotIndex,
+                    dimensionId = dimId,
+                    posX = x,
+                    posY = y,
+                    posZ = z,
+                    yaw = yaw,
+                    zoneKind = zoneKind,
+                    actorUuid = actorUuid,
+                    enabled = true
+                )
+                MothershipSuitShowroomRuntime.requestSync(server)
+                sendAsyncFeedback(
+                    server, source, player,
+                    "[Ops 전시장] 부스 #${saved.slotIndex} (${saved.zoneKind}) 등록 완료: $dimId (${x.toInt()}, ${y.toInt()}, ${z.toInt()})",
+                    ChatFormatting.GREEN
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to upsert showroom slot #{}", slotIndex, ex)
+                sendAsyncFeedback(server, source, player, "[Ops 전시장] 부스 등록 실패: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun removeShowroomSlotCmd(source: CommandSourceStack, slotIndex: Int): Int {
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val player = source.player
+        val server = source.server
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val removed = MothershipShowroomService(handle).removeSlot(slotIndex)
+                if (removed) MothershipSuitShowroomRuntime.requestSync(server)
+                val msg = if (removed) "[Ops 전시장] 부스 #$slotIndex 제거 완료." else "[Ops 전시장] 부스 #$slotIndex 를 찾을 수 없습니다."
+                sendAsyncFeedback(server, source, player, msg, if (removed) ChatFormatting.YELLOW else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to remove showroom slot #{}", slotIndex, ex)
+                sendAsyncFeedback(server, source, player, "[Ops 전시장] 부스 제거 실패: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun listShowroomSlotsCmd(source: CommandSourceStack): Int {
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val player = source.player
+        val server = source.server
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val slots = MothershipShowroomService(handle).listAllSlots()
+                val msg = buildString {
+                    append("[Ops 전시장] 부스 목록 (${slots.size}개)")
+                    for (s in slots) {
+                        append("\n - #${s.slotIndex} [${s.zoneKind}] enabled=${s.enabled} @ ${s.dimensionId} (${s.posX.toInt()}, ${s.posY.toInt()}, ${s.posZ.toInt()})")
+                    }
+                }
+                sendAsyncFeedback(server, source, player, msg, ChatFormatting.AQUA)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to list showroom slots", ex)
+            }
+        }
+        return 1
+    }
+
+    private fun addShowroomCuratedCmd(
+        source: CommandSourceStack,
+        title: String,
+        loadoutCode: String,
+        note: String
+    ): Int {
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source)
+        val player = source.player
+        val server = source.server
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val saved = MothershipShowroomService(handle).addCurated(
+                    title = title,
+                    curatorNote = note,
+                    suitLoadoutCode = loadoutCode,
+                    cosmeticHintJson = "{}",
+                    displayOrder = 100,
+                    actorUuid = actorUuid
+                )
+                MothershipSuitShowroomRuntime.requestSync(server)
+                sendAsyncFeedback(
+                    server, source, player,
+                    "[Ops 전시장] 큐레이션 슈트 #${saved.curatedId} '${saved.title}' 등록 완료.",
+                    ChatFormatting.GREEN
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to add showroom curated entry", ex)
+                sendAsyncFeedback(server, source, player, "[Ops 전시장] 큐레이션 등록 실패: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun removeShowroomCuratedCmd(source: CommandSourceStack, curatedId: Long): Int {
+        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val player = source.player
+        val server = source.server
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val removed = MothershipShowroomService(handle).deactivateCurated(curatedId)
+                if (removed) MothershipSuitShowroomRuntime.requestSync(server)
+                val msg = if (removed) "[Ops 전시장] 큐레이션 #$curatedId 비활성화 완료." else "[Ops 전시장] 활성 큐레이션 #$curatedId 가 없습니다."
+                sendAsyncFeedback(server, source, player, msg, if (removed) ChatFormatting.YELLOW else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                logger.error("Failed to remove showroom curated #{}", curatedId, ex)
+                sendAsyncFeedback(server, source, player, "[Ops 전시장] 큐레이션 제거 실패: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
     }
 }

@@ -67,6 +67,8 @@ interface MothershipTreasuryPort {
  */
 interface EventEscrowBudgetPort {
     suspend fun escrowedBudgetForEvent(eventId: UUID): Long?
+
+    fun isEventActiveForCampaignInConnection(conn: Connection, eventId: UUID): Boolean = true
 }
 
 data class CampaignSettlementSummary(
@@ -84,4 +86,6 @@ interface EventQuestCampaignPort {
     suspend fun activateEventCampaigns(eventId: UUID): Int
 
     suspend fun settleEventCampaigns(eventId: UUID): CampaignSettlementSummary
+
+    fun cancelEventCampaignsInConnection(conn: Connection, eventId: UUID): Int = 0
 }

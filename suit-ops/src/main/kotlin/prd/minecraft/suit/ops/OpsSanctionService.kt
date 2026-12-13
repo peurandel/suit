@@ -1,5 +1,6 @@
 package prd.minecraft.suit.ops
 
+import net.minecraft.network.chat.Component
 import prd.minecraft.suit.core.authz.AuthzObject
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
@@ -140,6 +141,15 @@ class OpsSanctionService(
         }
         if (result.success) {
             SuitAuthzEngine.snapshotCache.refreshFromDatabase(db)
+            if (type == SanctionType.SYSTEM_BAN) {
+                OpsRuntime.activeServer?.let { srv ->
+                    srv.execute {
+                        srv.playerList.getPlayer(targetUuid)?.connection?.disconnect(
+                            Component.literal("[Ops] 제재(SYSTEM_BAN)로 서버 접속이 종료되었습니다: $reason")
+                        )
+                    }
+                }
+            }
         }
         return result
     }

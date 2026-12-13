@@ -67,6 +67,7 @@ import java.util.UUID
 import prd.minecraft.suit.bazaar.claimAllAvailableCoinSettlements
 import prd.minecraft.suit.bazaar.creditBalance
 import prd.minecraft.suit.bazaar.instantBuy
+import prd.minecraft.suit.bazaar.instantSell
 import prd.minecraft.suit.bazaar.placeBuyOrder
 import prd.minecraft.suit.bazaar.placeSellOrder
 import prd.minecraft.suit.bazaar.registerItem
@@ -580,6 +581,178 @@ class CrossModuleUserLockDeadlockPostgresIntegrationTest {
 
                 val expectedTreasuryBalance = treasuryBeforeRace + fineSpent + amnestySpent + treasuryNetDelta
                 assertEquals(expectedTreasuryBalance, treasury.balance(), "Mothership treasury conservation violated under Planets/Treasury contention")
+            }
+        } finally {
+            DynamicParameterRegistry.resetToDefaults()
+        }
+    }
+
+    @Test
+    fun `INV-AUC-001 INV-AUC-004 Auction house, BazaarTreasurySweep, and real MothershipTreasury serialize with zero 40P01 deadlocks and exact coin conservation`() = runBlocking {
+        val specs = listOf(
+            CoreModuleBootstrap.MIGRATION_SPEC,
+            EconomyModule.MIGRATION_SPEC,
+            VesselCoreModule.MIGRATION_SPEC,
+            MothershipModule.MIGRATION_SPEC
+        )
+        try {
+            IsolatedPostgresSchema.openOrSkip("suit_auc_ms_dag", migrationSpecs = specs, maxPoolSize = 16).use { env ->
+                val db = env.handle
+                DynamicParameterRegistry.loadFromDatabase(db)
+                val caps = CapabilityRegistry()
+                val treasury = MothershipTreasuryService(db)
+                caps.registerCapability<MothershipTreasuryPort>(treasury)
+
+                val users = UserRepository(db)
+                val seller = UUID.randomUUID()
+                val bidderA = UUID.randomUUID()
+                val bidderB = UUID.randomUUID()
+                val buyer = UUID.randomUUID()
+                users.upsertOnJoin(seller, "AucDagSeller")
+                users.upsertOnJoin(bidderA, "AucDagBidA")
+                users.upsertOnJoin(bidderB, "AucDagBidB")
+                users.upsertOnJoin(buyer, "AucDagBuyer")
+
+                val bazaar = BazaarService(db, prd.minecraft.suit.bazaar.BazaarPricingConfig(tradeTaxRate = 0.02))
+                bazaar.registerItem("minecraft:netherite_ingot", "네더라이트 주괴", "METALS")
+                listOf(seller, bidderA, bidderB, buyer).forEach { bazaar.creditBalance(it, 1_000_000L) }
+
+                // Seed 3 Bazaar trades (10_000 each -> 200 tax each = 600 total) and claim settlements cleanly before Auction wave
+                bazaar.placeBuyOrder(bidderA, "minecraft:netherite_ingot", 30, 1_000L)
+                bazaar.instantSell(seller, "minecraft:netherite_ingot", 10, 1_000L)
+                bazaar.instantSell(seller, "minecraft:netherite_ingot", 10, 1_000L)
+                bazaar.instantSell(seller, "minecraft:netherite_ingot", 10, 1_000L)
+                bazaar.claimAllAvailableCoinSettlements(seller)
+                bazaar.claimAllAvailableCoinSettlements(bidderA)
+
+                val auction = prd.minecraft.suit.auction.AuctionService(
+                    db = db,
+                    capabilities = caps,
+                    isSanctionedChecker = { false },
+                    circuitBreakerTrippedChecker = { false to null }
+                )
+                val sweeper = prd.minecraft.suit.bazaar.BazaarTreasurySweepService(db, caps)
+
+                fun mkReq(
+                    owner: UUID,
+                    mode: prd.minecraft.suit.auction.AuctionListingMode,
+                    start: Long,
+                    bin: Long?,
+                    requestShowroom: Boolean = start >= 50_000L,
+                    duration: prd.minecraft.suit.auction.AuctionDurationBucket = prd.minecraft.suit.auction.AuctionDurationBucket.H24
+                ) = prd.minecraft.suit.auction.AuctionListRequest(
+                    sellerUuid = owner,
+                    idempotencyKey = UUID.randomUUID(),
+                    category = prd.minecraft.suit.auction.AuctionCategory.SUIT,
+                    listingMode = mode,
+                    itemId = "suit:exosuit_carrier",
+                    itemCount = 1,
+                    itemDisplayName = "DAG 아크 슈트",
+                    itemPayloadBytes = """{id:"suit:exosuit_carrier",count:1}""".toByteArray(),
+                    startingPrice = start,
+                    binPrice = bin,
+                    duration = duration,
+                    requestShowroom = requestShowroom
+                )
+
+                // Listing #1: AUCTION (24h) for concurrent placeBid race; Listing #2: BIN (24h) for buyNow; Listing #3: expiring AUCTION (12h)
+                val t0 = Instant.parse("2026-12-01T00:00:00Z")
+                val bidRes = auction.listItem(mkReq(seller, prd.minecraft.suit.auction.AuctionListingMode.AUCTION, 1_000L, null, requestShowroom = false), nowOverride = t0)
+                assertTrue(bidRes.success, bidRes.message)
+                val bidListing = bidRes.data!!
+                val binRes = auction.listItem(mkReq(seller, prd.minecraft.suit.auction.AuctionListingMode.BIN, 60_000L, 60_000L, requestShowroom = true), nowOverride = t0)
+                assertTrue(binRes.success, binRes.message)
+                val binListing = binRes.data!!
+                val expRes = auction.listItem(
+                    mkReq(
+                        seller,
+                        prd.minecraft.suit.auction.AuctionListingMode.AUCTION,
+                        50_000L,
+                        null,
+                        requestShowroom = true,
+                        duration = prd.minecraft.suit.auction.AuctionDurationBucket.H12
+                    ),
+                    nowOverride = t0
+                )
+                assertTrue(expRes.success, expRes.message)
+                val expListing = expRes.data!!
+                assertTrue(auction.placeBid(expListing.listingId, bidderB, 50_000L, nowOverride = t0.plusSeconds(10)).success)
+
+                val totalCoinsBeforeWave = listOf(seller, bidderA, bidderB, buyer).sumOf { users.findByUuid(it)!!.balance } +
+                    treasury.balance() + 50_000L // 50_000 held in expListing active bid escrow
+
+                val barrier = CompletableDeferred<Unit>()
+                val directDepositTotal = coroutineScope {
+                    val bidJobs = listOf(2_000L, 4_000L, 6_000L, 8_000L).mapIndexed { idx, amt ->
+                        val who = if (idx % 2 == 0) bidderA else bidderB
+                        async(Dispatchers.IO) {
+                            barrier.await()
+                            auction.placeBid(bidListing.listingId, who, amt, nowOverride = t0.plusSeconds(30))
+                        }
+                    }
+                    val buyJob = async(Dispatchers.IO) {
+                        barrier.await()
+                        auction.buyNow(binListing.listingId, buyer, nowOverride = t0.plusSeconds(30))
+                    }
+                    val listJob = async(Dispatchers.IO) {
+                        barrier.await()
+                        auction.listItem(mkReq(seller, prd.minecraft.suit.auction.AuctionListingMode.BIN, 55_000L, 55_000L), nowOverride = t0.plusSeconds(30))
+                    }
+                    val expireJob = async(Dispatchers.IO) {
+                        barrier.await()
+                        auction.expireDueListings(batchSize = 20, nowOverride = expListing.expiresAt.plusSeconds(1))
+                    }
+                    val sweepJobs = (1..4).map {
+                        async(Dispatchers.IO) {
+                            barrier.await()
+                            sweeper.sweepOnce(10)
+                        }
+                    }
+                    val treasuryJobs = (1..3).map { idx ->
+                        async<Long>(Dispatchers.IO) {
+                            barrier.await()
+                            treasury.deposit("COUNCIL_GRANT", 1_000L, seller, null, "auc dag #$idx")
+                            1_000L
+                        }
+                    }
+
+                    barrier.complete(Unit)
+                    bidJobs.awaitAll()
+                    val buyRes = buyJob.await()
+                    assertTrue(buyRes.success, buyRes.message)
+                    val listRes = listJob.await()
+                    assertTrue(listRes.success, listRes.message)
+                    expireJob.await()
+                    sweepJobs.awaitAll()
+                    treasuryJobs.awaitAll().sum()
+                }
+
+                // Drain any remainder sweep & verify exact 600 coins swept (zero missed trades)
+                while (sweeper.sweepOnce(100).tradesSwept > 0) {}
+                val sweptRowCoins = db.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT total_swept_coins FROM bazaar_treasury_sweeps WHERE sweep_id = 'BAZAAR_MAIN'").use { st ->
+                        st.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+                    }
+                }
+                assertEquals(600L, sweptRowCoins, "All 3 Bazaar trades (200 * 3 = 600) must be swept cleanly")
+
+                val userBalancesAfter = listOf(seller, bidderA, bidderB, buyer).sumOf { users.findByUuid(it)!!.balance }
+                val activeBidEscrowAfter = db.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT COALESCE(SUM(highest_bid), 0) FROM auction_listings WHERE status = 'ACTIVE' AND highest_bid IS NOT NULL").use { st ->
+                        st.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+                    }
+                }
+                val unclaimedAuctionCoins = db.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT COALESCE(SUM(coin_amount), 0) FROM auction_deliveries WHERE kind = 'COIN' AND status = 'AVAILABLE'").use { st ->
+                        st.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
+                    }
+                }
+                val totalAfterWave = userBalancesAfter + activeBidEscrowAfter + unclaimedAuctionCoins + treasury.balance()
+                assertEquals(
+                    totalCoinsBeforeWave + directDepositTotal + sweptRowCoins,
+                    totalAfterWave,
+                    "Global coin conservation violated across Auction + BazaarSweep + MothershipTreasury contention"
+                )
             }
         } finally {
             DynamicParameterRegistry.resetToDefaults()

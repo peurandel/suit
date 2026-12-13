@@ -50,6 +50,7 @@ class StorageModuleBootstrap : SuitModuleBootstrap {
     }
 
     override fun onInitialize(context: SuitModuleContext) {
+        registerStorageCrossModuleBridges(context.capabilities)
         NbtStorageGui.register()
         context.capabilities.registerCapability<StaleDeliveryAuditor>(object : StaleDeliveryAuditor {
             override val domainName: String = "storage-delivery"
@@ -94,5 +95,6 @@ class StorageModuleBootstrap : SuitModuleBootstrap {
 
     override fun onServerStoppingBeforeDrain(server: net.minecraft.server.MinecraftServer, context: SuitModuleContext) {
         NbtStorageGui.closeAllOnShutdown()
+        StorageDeliveryClaimer.clearForShutdown()
     }
 }

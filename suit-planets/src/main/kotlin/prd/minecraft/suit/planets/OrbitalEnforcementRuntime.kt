@@ -127,7 +127,9 @@ class OrbitalEnforcementRuntime(
     fun tickServerPulse(server: MinecraftServer) {
         val nowMs = clockMs()
         val transitioned = advanceSessions(nowMs)
+        val transitionedUuids = HashSet<UUID>(transitioned.size)
         for (s in transitioned) {
+            transitionedUuids.add(s.targetUuid)
             val player = server.playerList.getPlayer(s.targetUuid) ?: continue
             if (!player.isAlive || player.isSpectator) {
                 sessions.remove(s.targetUuid)
@@ -155,6 +157,7 @@ class OrbitalEnforcementRuntime(
 
         // Sustained Stage 1 AI Suit fire pressure every 1 second until target falls or Stage 2 triggers
         for ((uuid, s) in sessions) {
+            if (uuid in transitionedUuids) continue
             if (s.stage != InterceptionStage.STAGE1_AI_SUIT) continue
             val player = server.playerList.getPlayer(uuid) ?: continue
             if (!player.isAlive || player.isSpectator) {

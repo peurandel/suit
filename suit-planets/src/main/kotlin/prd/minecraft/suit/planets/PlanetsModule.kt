@@ -114,6 +114,9 @@ class PlanetsCouncilDecreeAdapter(
                 if (coins < 0L || probH < 0) {
                     return false to "indemnityCoins와 probationHours는 0 이상이어야 합니다."
                 }
+                if (coins == 0L && probH == 0) {
+                    return false to "indemnityCoins와 probationHours가 모두 0일 수 없습니다."
+                }
                 true to ""
             }
             "AMEND_SECURITY_LAW" -> {

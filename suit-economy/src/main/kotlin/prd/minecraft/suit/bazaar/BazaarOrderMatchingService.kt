@@ -11,12 +11,22 @@ import java.util.UUID
 /**
  * Limit order placement, instant buy/sell matching, and order cancellation extensions for [BazaarService].
  */
-private fun enforceTradingAllowed(actorUuid: UUID) {
+internal fun isBazaarSanctioned(actorUuid: UUID): Boolean {
+    val subj = AuthzSubject.user(actorUuid)
+    return SuitAuthzEngine.check(subj, "server", "global", "banned") ||
+        SuitAuthzEngine.check(subj, "server", "global", "trade_frozen")
+}
+
+internal fun enforceTradingAllowed(actorUuid: UUID) {
     if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_BAZAAR_TRADING)) {
         val reason = OpsCircuitBreakerGate.reasonGlobal(OpsCircuitBreakerGate.GATE_BAZAAR_TRADING).orEmpty()
         throw IllegalStateException("바자 거래가 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}")
     }
-    if (SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "trade_frozen")) {
+    val subj = AuthzSubject.user(actorUuid)
+    if (SuitAuthzEngine.check(subj, "server", "global", "banned")) {
+        throw IllegalStateException("제재(SYSTEM_BAN) 상태에서는 바자를 이용할 수 없습니다.")
+    }
+    if (SuitAuthzEngine.check(subj, "server", "global", "trade_frozen")) {
         throw IllegalStateException("거래 동결(TRADE_FREEZE) 제재 상태에서는 바자 거래를 이용할 수 없습니다.")
     }
 }
@@ -145,6 +155,7 @@ suspend fun BazaarService.instantBuy(
     val fillTime = clock.instant()
     var stoppedByBalance = false
     var lastBatchOrder: BazaarOrderRecord? = null
+    var scannedBatches = 0
 
     while (remainingToBuy > 0 && !stoppedByBalance) {
         val orders = sqlSupport.lockActiveOrders(
@@ -161,9 +172,14 @@ suspend fun BazaarService.instantBuy(
         lastBatchOrder = orders.last()
 
         var batchFilled = 0
+        var skippedSanctioned = 0
         val pendingFills = ArrayList<BazaarSqlSupport.PendingOrderFill>(orders.size)
         for (order in orders) {
             if (remainingToBuy <= 0) break
+            if (isBazaarSanctioned(order.ownerUuid)) {
+                skippedSanctioned++
+                continue
+            }
             val orderRemaining = order.remainingAmount
             if (orderRemaining <= 0) continue
 
@@ -230,7 +246,8 @@ suspend fun BazaarService.instantBuy(
             trades.addAll(batchTrades)
             sqlSupport.batchInsertCoinSettlements(conn, pendingFills, batchTrades, fillTime)
         }
-        if (batchFilled == 0) break
+        scannedBatches++
+        if (batchFilled == 0 && (skippedSanctioned == 0 || orders.size < BazaarService.ORDER_MATCH_BATCH_SIZE || scannedBatches >= 32)) break
     }
 
     if (totalSpent > 0L) {
@@ -317,6 +334,7 @@ suspend fun BazaarService.instantSell(
     val trades = mutableListOf<BazaarTradeRecord>()
     val fillTime = clock.instant()
     var lastBatchOrder: BazaarOrderRecord? = null
+    var scannedBatches = 0
 
     while (remainingToSell > 0) {
         val orders = sqlSupport.lockActiveOrders(
@@ -333,9 +351,14 @@ suspend fun BazaarService.instantSell(
         lastBatchOrder = orders.last()
 
         var batchFilled = 0
+        var skippedSanctioned = 0
         val pendingFills = ArrayList<BazaarSqlSupport.PendingOrderFill>(orders.size)
         for (order in orders) {
             if (remainingToSell <= 0) break
+            if (isBazaarSanctioned(order.ownerUuid)) {
+                skippedSanctioned++
+                continue
+            }
             val orderRemaining = order.remainingAmount
             if (orderRemaining <= 0) continue
 
@@ -377,7 +400,8 @@ suspend fun BazaarService.instantSell(
             trades.addAll(batchTrades)
             sqlSupport.batchInsertItemSettlements(conn, itemId, pendingFills, batchTrades, fillTime)
         }
-        if (batchFilled == 0) break
+        scannedBatches++
+        if (batchFilled == 0 && (skippedSanctioned == 0 || orders.size < BazaarService.ORDER_MATCH_BATCH_SIZE || scannedBatches >= 32)) break
     }
 
     if (totalEarned > 0L) {
@@ -455,7 +479,9 @@ suspend fun BazaarService.findCommittedSellOperation(
  * via FOR UPDATE on the exact order row (INV-CNC-001, INV-CNC-004, INV-CONS-002, INV-CONS-003).
  * Returns null if the order does not exist, belongs to another user, or is no longer ACTIVE.
  */
-suspend fun BazaarService.cancelOrder(ownerUuid: UUID, orderId: Long): CancelOrderResult? = db.dbQuery {
+suspend fun BazaarService.cancelOrder(ownerUuid: UUID, orderId: Long): CancelOrderResult? {
+    enforceTradingAllowed(ownerUuid)
+    return db.dbQuery {
     val conn = jdbcConnection()
     val sql = """
         SELECT id, owner_uuid, item_id, side, unit_price, initial_amount, filled_amount, status, created_at, updated_at
@@ -517,5 +543,6 @@ suspend fun BazaarService.cancelOrder(ownerUuid: UUID, orderId: Long): CancelOrd
             )
             CancelOrderResult(order.id, OrderSide.SELL, remaining, 0L, settlementId)
         }
+    }
     }
 }

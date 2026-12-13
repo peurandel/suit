@@ -22,8 +22,17 @@ object SuitGuiApi {
      */
     interface SuitSguiBlockContainer
 
+    enum class ZoneContainerAccessState {
+        ALLOW_FULL,
+        WITHDRAW_ONLY,
+        DENY_CLOSED
+    }
+
     interface ZoneContainerAccessPort {
         fun isWithdrawOnly(playerUuid: UUID): Boolean
+
+        fun reevaluateOpenContainer(player: ServerPlayer): ZoneContainerAccessState =
+            if (isWithdrawOnly(player.uuid)) ZoneContainerAccessState.WITHDRAW_ONLY else ZoneContainerAccessState.ALLOW_FULL
     }
 
     @Volatile
@@ -31,6 +40,9 @@ object SuitGuiApi {
 
     fun isWithdrawOnlySession(playerUuid: UUID): Boolean =
         zoneContainerAccessPort?.isWithdrawOnly(playerUuid) == true
+
+    fun reevaluateContainerAccess(player: ServerPlayer): ZoneContainerAccessState =
+        zoneContainerAccessPort?.reevaluateOpenContainer(player) ?: ZoneContainerAccessState.ALLOW_FULL
 
     /**
      * Dispatches [GuiBeforeOpenEvent] synchronously on the server thread before opening any sgui screen

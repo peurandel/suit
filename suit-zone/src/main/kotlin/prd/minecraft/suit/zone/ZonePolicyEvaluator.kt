@@ -76,6 +76,21 @@ class ZonePolicyEvaluator(
         snapshotCache.snapshot()
             .zonesAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
 
+    fun isOriginInProtectedSafezone(
+        dimensionId: String,
+        x: Double,
+        y: Double,
+        z: Double,
+        now: Instant = Instant.now()
+    ): Boolean {
+        val snapshot = snapshotCache.snapshot()
+        val primary = snapshot.primaryZoneAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
+            ?: return false
+        val state = effectiveOperationalState(primary, snapshot, now)
+        return (state == ZoneOperationalState.SAFE_HARBOR || state == ZoneOperationalState.RESTRICTED) &&
+            !resolveFlag(primary, ZoneFlag.PVP_DAMAGE, snapshot)
+    }
+
     private fun statePrecedence(state: ZoneOperationalState): Int = when (state) {
         ZoneOperationalState.BREACHED -> 4
         ZoneOperationalState.SHIELD_ENGAGED -> 3

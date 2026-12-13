@@ -84,6 +84,15 @@ object BazaarCoordinator {
         actionLabel: String,
         onComplete: () -> Unit
     ): Boolean {
+        try {
+            enforceTradingAllowed(playerUuid)
+        } catch (ex: IllegalStateException) {
+            runOnValidatedPlayer(server, playerUuid, player) {
+                player.sendSystemMessage(Component.literal("[Bazaar] ${ex.message ?: "거래가 일시적으로 제한되었습니다."}"))
+                onComplete()
+            }
+            return false
+        }
         val activeItem = try {
             BazaarReadGuard.isActiveItemCached(service, itemId)
         } catch (ex: CancellationException) {
@@ -150,6 +159,7 @@ object BazaarCoordinator {
     }
 
     internal fun formatSafeOrderError(ex: Exception): String = when (ex) {
+        is IllegalStateException -> ex.message ?: "거래가 일시적으로 제한되었습니다."
         is ArithmeticException -> "총 금액이 허용 범위를 초과했습니다."
         is IllegalArgumentException -> when {
             ex.message?.contains("Active order limit") == true ->

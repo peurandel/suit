@@ -31,6 +31,16 @@ object SuitMixinHooks {
         if (!oldStack.isEmpty && oldStack !== newStack) {
             clearAuthorizedWearerIfActive(oldStack)
         }
+        if (!newStack.isEmpty && newStack !== oldStack && ExosuitCarrierItem.isActiveSuitStack(newStack)) {
+            val carrier = SuitCarrierCodec.readActiveFromStack(newStack)
+            if (carrier != null &&
+                carrier.cipher.isEncrypted &&
+                carrier.authorizedWearerUuid != owner.uuid &&
+                CipherKeyAuthorization.canOperateSuit(carrier.cipher, CipherKeyAuthorization.collectHeldKeyUuids(owner))
+            ) {
+                SuitCarrierCodec.setAuthorizedWearerUuid(newStack, owner.uuid)
+            }
+        }
     }
 
     @JvmStatic
@@ -67,7 +77,10 @@ object SuitMixinHooks {
                 ServerboundPlayerActionPacket.Action.DROP_ITEM,
                 ServerboundPlayerActionPacket.Action.DROP_ALL_ITEMS,
                 ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND,
-                ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK -> {
+                ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK,
+                ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK,
+                ServerboundPlayerActionPacket.Action.RELEASE_USE_ITEM,
+                ServerboundPlayerActionPacket.Action.STAB -> {
                     SuitCombatModeController.reprojectVirtualHotbar(player)
                     true
                 }
@@ -90,8 +103,12 @@ object SuitMixinHooks {
 
     @JvmStatic
     fun handleUseItemOn(player: ServerPlayer, hand: InteractionHand): Boolean {
+        val currentTick = player.level().server.tickCount
+        if (SuitCombatModeController.shouldSuppressSameTickUseItem(player.uuid, currentTick)) {
+            return true
+        }
         if (!SuitCombatModeController.isInCombatMode(player.uuid)) return false
-        return handleCombatRightClickPacket(player, hand, player.level().server.tickCount)
+        return handleCombatRightClickPacket(player, hand, currentTick)
     }
 
     @JvmStatic

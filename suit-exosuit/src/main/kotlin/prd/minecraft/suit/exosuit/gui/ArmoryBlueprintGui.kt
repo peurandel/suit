@@ -58,6 +58,7 @@ class ArmoryBlueprintGui internal constructor(
     private var loadGeneration: Long = 0L
 
     init {
+        setLockPlayerInventory(true)
         title = Component.literal("무기고 — 설계 청사진 (공식 3 · 내 저장 18 · 공유)")
         renderBlueprints()
     }
@@ -83,29 +84,39 @@ class ArmoryBlueprintGui internal constructor(
         }
     }
 
-    override fun onAnyClick(index: Int, type: ClickType, action: ContainerInput): Boolean {
+    override fun click(index: Int, type: ClickType, action: ContainerInput): Boolean {
         if (!session.escrow.isEditable) return false
-        if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return false
+        if (!SuitArmoryGui.isStationContextValid(viewer, stationPos, stationLevelKey)) {
+            close()
+            return false
+        }
+        val zoneAccess = prd.minecraft.suit.core.gui.SuitGuiApi.reevaluateContainerAccess(viewer)
+        if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED) {
+            close()
+            return false
+        }
+        if (index < 0) return true
+        if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return true
         if (index >= 54) {
-            val invSlot = SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(index) ?: return false
+            val invSlot = SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(index) ?: return true
             val stack = viewer.inventory.getItem(invSlot)
-            val paperPayload = SuitLoadoutBlueprintCodec.readPaperStack(stack) ?: return false
+            val paperPayload = SuitLoadoutBlueprintCodec.readPaperStack(stack) ?: return true
             if (type.isRight) {
                 savePayloadToDbAsync(paperPayload.name, paperPayload, reopenAfter = false)
             } else {
-                if (prd.minecraft.suit.core.gui.SuitGuiApi.isWithdrawOnlySession(viewer.uuid)) {
+                if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY) {
                     viewer.sendOverlayMessage(
                         Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
                     )
-                    return false
+                    return true
                 }
                 val report = session.applyBlueprintPayloadFromInventory(paperPayload, viewer.inventory)
                 notifyAutoPlaceReport(paperPayload.name, report)
                 renderBlueprints()
             }
-            return false
+            return true
         }
-        return super.onAnyClick(index, type, action)
+        return super.click(index, type, action)
     }
 
     override fun onManualClose() {
@@ -238,6 +249,7 @@ class ArmoryBlueprintGui internal constructor(
                             pendingDeleteId = null
                             sendSavedBlueprintShareMessage(viewer, record)
                         } else if (clickType.isRight) {
+                            if (!session.escrow.isEditable) return@setCallback
                             if (pendingDeleteId == record.blueprintUuid) {
                                 pendingDeleteId = null
                                 deleteBlueprintAsync(record)
@@ -250,6 +262,17 @@ class ArmoryBlueprintGui internal constructor(
                                 pendingDeleteId = null
                                 renderBlueprints()
                             } else if (session.escrow.isEditable) {
+                                val zoneAccess = prd.minecraft.suit.core.gui.SuitGuiApi.reevaluateContainerAccess(viewer)
+                                if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED) {
+                                    close()
+                                    return@setCallback
+                                }
+                                if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY) {
+                                    viewer.sendOverlayMessage(
+                                        Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
+                                    )
+                                    return@setCallback
+                                }
                                 val report = session.applyBlueprintPayloadFromInventory(record.payload, viewer.inventory)
                                 notifyAutoPlaceReport(record.name, report)
                                 renderBlueprints()
@@ -294,10 +317,14 @@ class ArmoryBlueprintGui internal constructor(
                         promptLines = listOf("^^^^^^^^^^^^^^^", "청사진 이름 (1~16자)", "빈칸 완료 시 취소"),
                         maxLength = 16,
                         onSubmit = { enteredName ->
+                            if (!session.escrow.isEditable) return@promptText
                             val payload = session.exportCurrentBlueprintPayload(enteredName)
                             savePayloadToDbAsync(enteredName, payload, reopenAfter = true)
                         },
-                        onCancel = { reopenBlueprintGui() }
+                        onCancel = { reopenBlueprintGui() },
+                        onTickGuard = {
+                            SuitArmoryGui.isStationContextValid(viewer, stationPos, stationLevelKey) && session.escrow.isEditable
+                        }
                     )
                     if (!opened) {
                         session.finishSubGuiSwitch()
@@ -379,6 +406,17 @@ class ArmoryBlueprintGui internal constructor(
         appendChecklistLore(builder, payload)
         builder.setCallback(Runnable {
             if (session.escrow.isEditable) {
+                val zoneAccess = prd.minecraft.suit.core.gui.SuitGuiApi.reevaluateContainerAccess(viewer)
+                if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED) {
+                    close()
+                    return@Runnable
+                }
+                if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY) {
+                    viewer.sendOverlayMessage(
+                        Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
+                    )
+                    return@Runnable
+                }
                 val report = session.applyPresetFromInventory(preset, viewer.inventory)
                 notifyAutoPlaceReport(preset.displayName, report)
                 renderBlueprints()
