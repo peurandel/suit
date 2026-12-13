@@ -12,6 +12,13 @@
       "invokeCount": 9
     },
     {
+      "targetClass": "net.minecraft.server.commands.MsgCommand",
+      "methodName": "sendMessage",
+      "descriptor": "(Lnet/minecraft/commands/CommandSourceStack;Ljava/util/Collection;Lnet/minecraft/network/chat/PlayerChatMessage;)V",
+      "sha256": "104efc6e5a5f22be4f82716109c15aa73973032a426f3831dc74d91b3d29a977",
+      "invokeCount": 13
+    },
+    {
       "targetClass": "net.minecraft.server.level.ServerPlayer",
       "methodName": "die",
       "descriptor": "(Lnet/minecraft/world/damagesource/DamageSource;)V",

@@ -121,6 +121,9 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
 
     override fun onServerStarted(server: MinecraftServer, context: SuitModuleContext) {
         StaleDeliveryMonitor.start()
+        prd.minecraft.suit.core.chat.ChatAuditRuntime.start(
+            prd.minecraft.suit.core.chat.ChatAuditRuntime.resolveLogPath(server.serverDirectory)
+        )
     }
 
     override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {
@@ -128,6 +131,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
     }
 
     override fun onServerStoppingAfterDrain(server: MinecraftServer, context: SuitModuleContext) {
+        prd.minecraft.suit.core.chat.ChatAuditRuntime.stop()
         CombatTagTracker.clearAll()
         prd.minecraft.suit.core.command.OpsConfirmRegistry.clear()
         prd.minecraft.suit.core.command.PlayerSettingsStore.clear()
