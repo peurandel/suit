@@ -144,4 +144,59 @@ class ZoneBoundaryGuardUnitTest {
         assertEquals(1L, cache.snapshot().version)
         assertSame(original.bansByZone, cache.snapshot().bansByZone)
     }
+
+    @Test
+    fun `allowSpongeAbsorb candidate lookup includes chunk-indexed AABB zones alongside dimension zones deduplicated`() {
+        val dimZone = ZoneRecord(
+            zoneId = UUID.randomUUID(),
+            zoneKey = "dim_overworld",
+            displayName = "Overworld",
+            zoneType = ZoneType.DIMENSION,
+            subzoneRole = null,
+            parentZoneId = null,
+            ownerGuildId = null,
+            ownerUserUuid = null,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Dimension,
+            priority = 0,
+            operationalState = ZoneOperationalState.SAFE_HARBOR,
+            stateReason = null,
+            stateExpiresAt = null,
+            trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0,
+            evictionPoint = null
+        )
+        val outpost = ZoneRecord(
+            zoneId = UUID.randomUUID(),
+            zoneKey = "outpost_a",
+            displayName = "Outpost A",
+            zoneType = ZoneType.GUILD_OUTPOST,
+            subzoneRole = null,
+            parentZoneId = dimZone.zoneId,
+            ownerGuildId = UUID.randomUUID(),
+            ownerUserUuid = null,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 60, 0, 40, 90, 40),
+            priority = 10,
+            operationalState = ZoneOperationalState.SAFE_HARBOR,
+            stateReason = null,
+            stateExpiresAt = null,
+            trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0,
+            evictionPoint = null
+        )
+        val snapshot = ZoneSnapshot.buildFromRecords(zones = listOf(dimZone, outpost))
+        val candidates = ZoneBoundaryGuard.findSpongeCandidateZones(
+            snapshot = snapshot,
+            dimId = "minecraft:overworld",
+            minBx = -6,
+            maxBx = 6,
+            minBz = -6,
+            maxBz = 6
+        )
+        val ids = candidates.map { it.zoneId }
+        assertEquals(2, ids.size, "Expected both DIMENSION and overlapping AABB outpost deduplicated")
+        assertTrue(dimZone.zoneId in ids)
+        assertTrue(outpost.zoneId in ids)
+    }
 }

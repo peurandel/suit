@@ -7,7 +7,9 @@ import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.core.module.CapabilityRegistry
+import prd.minecraft.suit.core.module.getCapabilities
 import prd.minecraft.suit.core.module.getCapability
+import prd.minecraft.suit.core.persistence.AuctionOwnershipTransferPort
 import prd.minecraft.suit.core.persistence.MothershipTreasuryPort
 import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
@@ -45,6 +47,10 @@ class AuctionService(
     private sealed interface RetryOutcome<out T> {
         data class Done<T>(val result: AuctionActionResult<T>) : RetryOutcome<T>
         data object Retry : RetryOutcome<Nothing>
+    }
+
+    internal fun enforceTradingAllowed(actorUuid: UUID) {
+        checkTradingAllowed(actorUuid)?.let { throw IllegalStateException(it) }
     }
 
     private fun checkTradingAllowed(actorUuid: UUID): String? {
@@ -115,7 +121,7 @@ class AuctionService(
         val listingFee = cfg.computeListingFee(basePrice, request.duration)
         var showroomFee = 0L
         if (request.requestShowroom) {
-            if (request.category != AuctionCategory.SUIT && request.category != AuctionCategory.BUILDING_BPC) {
+            if (request.category != AuctionCategory.SUIT) {
                 return AuctionActionResult.fail("럭셔리 전시장은 슈트(SUIT) 매물만 등록할 수 있습니다.")
             }
             if (basePrice < cfg.showroomSuitMinPrice) {
@@ -415,11 +421,18 @@ class AuctionService(
                 }
 
                 val binPrice = listing.binPrice
-                val afterDebit = SuitEconomyApi.tryDebitLocked(conn, buyerUuid, binPrice)
-                    ?: return@dbQuery RetryOutcome.Done(AuctionActionResult.fail("잔고가 부족합니다 (즉시구매가: $binPrice 코인)."))
-                check(afterDebit >= 0L)
+                val sameHighestBidder = listing.highestBidderUuid == buyerUuid && listing.highestBid != null && listing.highestBid > 0L
+                val delta = if (sameHighestBidder) binPrice - listing.highestBid else binPrice
+                if (delta > 0L) {
+                    val afterDebit = SuitEconomyApi.tryDebitLocked(conn, buyerUuid, delta)
+                        ?: return@dbQuery RetryOutcome.Done(AuctionActionResult.fail("잔고가 부족합니다 (즉시구매 필요 코인: $delta 코인)."))
+                    check(afterDebit >= 0L)
+                } else if (delta < 0L) {
+                    SuitEconomyApi.creditLocked(conn, buyerUuid, -delta)
+                        ?: error("Missing buyer account $buyerUuid")
+                }
 
-                if (listing.highestBidderUuid != null && listing.highestBid != null && listing.highestBid > 0L) {
+                if (!sameHighestBidder && listing.highestBidderUuid != null && listing.highestBid != null && listing.highestBid > 0L) {
                     SuitEconomyApi.creditLocked(conn, listing.highestBidderUuid, listing.highestBid)
                         ?: error("Missing previous highest bidder ${listing.highestBidderUuid}")
                 }
@@ -484,6 +497,17 @@ class AuctionService(
                     payloadBytes = listing.itemPayloadBytes,
                     createdAt = now
                 )
+                for (port in capabilities.getCapabilities<AuctionOwnershipTransferPort>()) {
+                    port.onItemSoldInConnection(
+                        conn = conn,
+                        category = listing.category.name,
+                        itemId = listing.itemId,
+                        specSummaryJson = listing.specSummaryJson,
+                        sellerUuid = listing.sellerUuid,
+                        buyerUuid = buyerUuid,
+                        listingId = listingId
+                    )
+                }
                 RetryOutcome.Done(AuctionActionResult.ok(settled, "경매 #$listingId 즉시구매 완료 (${binPrice} 코인) — `/claim`에서 수령하세요."))
             }
             when (step) {
@@ -492,6 +516,69 @@ class AuctionService(
             }
         }
         return AuctionActionResult.fail("동시 경합이 집중되어 잠시 후 다시 시도하세요.")
+    }
+
+    suspend fun persistFallbackCancelReturn(
+        request: AuctionListRequest,
+        fallbackIdempotencyKey: UUID,
+        nowOverride: Instant? = null
+    ): Long {
+        val safeCategory = if (request.category == AuctionCategory.ALL) AuctionCategory.MISC else request.category
+        val safeStart = request.startingPrice.coerceAtLeast(1L)
+        val safeBin = when (request.listingMode) {
+            AuctionListingMode.AUCTION -> null
+            AuctionListingMode.BIN -> (request.binPrice ?: safeStart).coerceAtLeast(1L)
+            AuctionListingMode.BOTH -> (request.binPrice ?: (safeStart + 1L)).coerceAtLeast(safeStart + 1L)
+        }
+        val safeDisplayName = request.itemDisplayName.ifBlank { request.itemId }.take(160)
+        val safeReq = request.copy(
+            idempotencyKey = fallbackIdempotencyKey,
+            category = safeCategory,
+            itemDisplayName = safeDisplayName,
+            startingPrice = safeStart,
+            binPrice = safeBin,
+            requestShowroom = false
+        )
+        return db.dbQuery {
+            val conn = jdbcConnection()
+            val now = nowOverride ?: conn.fetchDbNow()
+            SuitEconomyApi.ensureUserRow(conn, safeReq.sellerUuid)
+            SuitEconomyApi.lockUserForNoKeyUpdate(conn, safeReq.sellerUuid)
+            val existing = AuctionSqlSupport.findByIdempotencyTx(conn, safeReq.sellerUuid, fallbackIdempotencyKey)
+            if (existing != null) {
+                val existingDeliveryId = conn.prepareStatement(
+                    "SELECT delivery_id FROM auction_deliveries WHERE listing_id = ? AND owner_uuid = ? ORDER BY delivery_id ASC LIMIT 1"
+                ).use { st ->
+                    st.setLong(1, existing.listingId)
+                    st.setObject(2, safeReq.sellerUuid)
+                    st.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else null }
+                }
+                if (existingDeliveryId != null) return@dbQuery existingDeliveryId
+            }
+            val cancelled = AuctionSqlSupport.insertListingTx(
+                conn = conn,
+                req = safeReq,
+                effectiveStartingPrice = safeStart,
+                listingFeePaid = 0L,
+                showroomPromoted = false,
+                showroomFeePaid = 0L,
+                createdAt = now,
+                expiresAt = now,
+                status = AuctionListingStatus.CANCELLED,
+                settledAt = now
+            )
+            AuctionSqlSupport.insertItemDeliveryTx(
+                conn = conn,
+                ownerUuid = safeReq.sellerUuid,
+                listingId = cancelled.listingId,
+                reason = AuctionDeliveryReason.AUCTION_CANCEL_RETURN,
+                itemId = safeReq.itemId,
+                itemCount = safeReq.itemCount,
+                itemDisplayName = safeReq.itemDisplayName,
+                payloadBytes = safeReq.itemPayloadBytes,
+                createdAt = now
+            ).deliveryId
+        }
     }
 
     suspend fun cancelListing(
@@ -656,6 +743,17 @@ class AuctionService(
                         payloadBytes = listing.itemPayloadBytes,
                         createdAt = now
                     )
+                    for (port in capabilities.getCapabilities<AuctionOwnershipTransferPort>()) {
+                        port.onItemSoldInConnection(
+                            conn = conn,
+                            category = listing.category.name,
+                            itemId = listing.itemId,
+                            specSummaryJson = listing.specSummaryJson,
+                            sellerUuid = listing.sellerUuid,
+                            buyerUuid = listing.highestBidderUuid,
+                            listingId = listing.listingId
+                        )
+                    }
                 } else {
                     conn.prepareStatement(
                         "UPDATE auction_listings SET status = 'EXPIRED', settled_at = ? WHERE listing_id = ? AND status = 'ACTIVE'"

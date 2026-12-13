@@ -33,6 +33,8 @@ object SuitGuiApi {
 
         fun reevaluateOpenContainer(player: ServerPlayer): ZoneContainerAccessState =
             if (isWithdrawOnly(player.uuid)) ZoneContainerAccessState.WITHDRAW_ONLY else ZoneContainerAccessState.ALLOW_FULL
+
+        fun reattachBlockContainer(player: ServerPlayer, pos: net.minecraft.core.BlockPos): Unit = Unit
     }
 
     @Volatile
@@ -43,6 +45,10 @@ object SuitGuiApi {
 
     fun reevaluateContainerAccess(player: ServerPlayer): ZoneContainerAccessState =
         zoneContainerAccessPort?.reevaluateOpenContainer(player) ?: ZoneContainerAccessState.ALLOW_FULL
+
+    fun reattachBlockContainer(player: ServerPlayer, pos: net.minecraft.core.BlockPos) {
+        zoneContainerAccessPort?.reattachBlockContainer(player, pos)
+    }
 
     /**
      * Dispatches [GuiBeforeOpenEvent] synchronously on the server thread before opening any sgui screen

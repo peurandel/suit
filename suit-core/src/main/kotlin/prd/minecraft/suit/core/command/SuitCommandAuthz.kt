@@ -48,15 +48,11 @@ object SuitCommandAuthz {
     fun isOwner(source: CommandSourceStack): Boolean {
         if (isConsoleBootstrap(source)) return true
         val uuid = source.player?.uuid ?: return false
-        return checkFabricOrZanzibar(source, "suit.owner") {
-            SuitAuthzEngine.check(AuthzSubject.user(uuid), "server", "global", "staff_owner")
-        }
+        return SuitAuthzEngine.check(AuthzSubject.user(uuid), "server", "global", "staff_owner")
     }
 
     fun isOwner(player: ServerPlayer): Boolean =
-        checkFabricOrZanzibar(player, "suit.owner") {
-            SuitAuthzEngine.check(AuthzSubject.user(player.uuid), "server", "global", "staff_owner")
-        }
+        SuitAuthzEngine.check(AuthzSubject.user(player.uuid), "server", "global", "staff_owner")
 
     fun isAdmin(source: CommandSourceStack): Boolean {
         if (isConsoleBootstrap(source)) return true

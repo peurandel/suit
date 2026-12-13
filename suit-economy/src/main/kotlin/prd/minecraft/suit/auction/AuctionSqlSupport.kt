@@ -31,7 +31,7 @@ internal object AuctionSqlSupport {
 
     fun countRecent24hForSellerTx(conn: Connection, sellerUuid: UUID, cutoff: Instant): Int =
         conn.prepareStatement(
-            "SELECT COUNT(*) FROM auction_listings WHERE seller_uuid = ? AND created_at >= ?"
+            "SELECT COUNT(*) FROM auction_listings WHERE seller_uuid = ? AND created_at >= ? AND NOT (status = 'CANCELLED' AND expires_at = created_at)"
         ).use { st ->
             st.setObject(1, sellerUuid)
             st.setTimestamp(2, Timestamp.from(cutoff))
@@ -70,7 +70,9 @@ internal object AuctionSqlSupport {
         showroomPromoted: Boolean,
         showroomFeePaid: Long,
         createdAt: Instant,
-        expiresAt: Instant
+        expiresAt: Instant,
+        status: AuctionListingStatus = AuctionListingStatus.ACTIVE,
+        settledAt: Instant? = null
     ): AuctionListingRecord = conn.prepareStatement(
         """
         INSERT INTO auction_listings (
@@ -80,7 +82,7 @@ internal object AuctionSqlSupport {
             showroom_promoted, showroom_fee_paid,
             starting_price, bin_price, highest_bid, highest_bidder_uuid, bid_count,
             listing_fee_paid, sales_tax_paid, duration_hours, extended_seconds,
-            status, expires_at, created_at
+            status, expires_at, created_at, settled_at
         ) VALUES (
             ?, ?, ?, ?,
             ?, ?, ?, ?,
@@ -88,7 +90,7 @@ internal object AuctionSqlSupport {
             ?, ?,
             ?, ?, NULL, NULL, 0,
             ?, 0, ?, 0,
-            'ACTIVE', ?, ?
+            ?, ?, ?, ?
         )
         RETURNING *
         """.trimIndent()
@@ -111,8 +113,10 @@ internal object AuctionSqlSupport {
         if (req.binPrice != null) st.setLong(16, req.binPrice) else st.setNull(16, Types.BIGINT)
         st.setLong(17, listingFeePaid)
         st.setShort(18, req.duration.hours.toShort())
-        st.setTimestamp(19, Timestamp.from(expiresAt))
-        st.setTimestamp(20, Timestamp.from(createdAt))
+        st.setString(19, status.name)
+        st.setTimestamp(20, Timestamp.from(expiresAt))
+        st.setTimestamp(21, Timestamp.from(createdAt))
+        if (settledAt != null) st.setTimestamp(22, Timestamp.from(settledAt)) else st.setNull(22, Types.TIMESTAMP_WITH_TIMEZONE)
         st.executeQuery().use { rs ->
             check(rs.next())
             rs.toAuctionListingRecord()

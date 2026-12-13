@@ -468,6 +468,54 @@ class EventSchedulerAndCampaignPostgresConcurrencyTest {
                 }
             }
             assertEquals(0, activeCount)
+
+            // SETTLING event is inactive for new campaign creation
+            val settlingEv = scheduler.scheduleEvent(
+                host, EventHostTier.KEY_FIGURE, "Settling Check Event", "desc",
+                escrowedCoins = 500L, startsAt = now.minusSeconds(60), endsAt = now.plusSeconds(360)
+            ).data!!.eventId
+            handle.dbQuery {
+                connection.prepareStatement(
+                    "UPDATE ops_scheduled_events SET status = 'SETTLING' WHERE event_id = ?"
+                ).use { st ->
+                    st.setObject(1, settlingEv)
+                    st.executeUpdate()
+                }
+            }
+            val activeForCampaign = handle.readOnlyJdbc { conn ->
+                OpsEventSchedulerService.isEventActiveForCampaignInTx(conn, settlingEv)
+            }
+            assertFalse(activeForCampaign, "SETTLING event must reject late campaign attachments")
+
+            // INDIVIDUAL quest contract fails closed in recordContribution & settleCampaign without mutating status or escrow
+            val contractSvc = QuestContractService(handle)
+            val soloRes = contractSvc.publishEscrowedContract(
+                issuerType = QuestIssuerType.PLAYER,
+                issuerUuid = host,
+                title = "Solo Stone Contract",
+                objectiveType = QuestObjectiveType.MINING,
+                objectiveTarget = "minecraft:stone",
+                targetAmount = 10L,
+                rewardCoins = 500L
+            )
+            assertTrue(soloRes.success, soloRes.message)
+            val soloId = soloRes.data!!.contractId
+
+            val contribRes = campaigns.recordContribution(soloId, host, 5L)
+            assertFalse(contribRes.first, "INDIVIDUAL contract must reject recordContribution")
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { campaigns.settleCampaign(soloId) }
+            }
+            val (soloStatus, soloRemaining) = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement(
+                    "SELECT status, remaining_escrow_coins FROM quest_contracts WHERE contract_id = ?"
+                ).use { st ->
+                    st.setObject(1, soloId)
+                    st.executeQuery().use { rs -> rs.next(); rs.getString(1) to rs.getLong(2) }
+                }
+            }
+            assertEquals("OPEN", soloStatus)
+            assertEquals(500L, soloRemaining)
         }
     }
 }

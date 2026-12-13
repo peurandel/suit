@@ -105,25 +105,30 @@ class OpsEconomyAnomalyMonitor(
             return emptyList()
         }
 
-        val dueAlerts = filterDueWithCooldown(detected, nowMs)
+        val dueAlerts = selectDueAlerts(detected, nowMs)
         if (dueAlerts.isEmpty()) {
             return emptyList()
         }
 
         val sinks = capabilities.getCapabilities<OpsEconomyAnomalySink>()
+        var anySucceeded = false
         for (sink in sinks) {
             try {
                 sink.onAnomaliesDetected(dueAlerts)
+                anySucceeded = true
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
                 logger.error("OpsEconomyAnomalySink {} failed", sink.javaClass.name, ex)
             }
         }
+        if (anySucceeded) {
+            recordAlerted(dueAlerts, nowMs)
+        }
         return dueAlerts
     }
 
-    private fun filterDueWithCooldown(alerts: List<EconomyAnomalyAlert>, nowMs: Long): List<EconomyAnomalyAlert> {
+    private fun selectDueAlerts(alerts: List<EconomyAnomalyAlert>, nowMs: Long): List<EconomyAnomalyAlert> {
         // Evict stale entries older than 2x cooldown to keep memory strictly bounded.
         val staleCutoff = nowMs - (dedupCooldownMs * 2L)
         lastAlertedAtMs.entries.removeIf { it.value < staleCutoff }
@@ -135,11 +140,16 @@ class OpsEconomyAnomalyMonitor(
             val prev = lastAlertedAtMs[alert.alertKey]
             val elapsed = if (prev == null) Long.MAX_VALUE else (nowMs - prev)
             if (prev == null || elapsed < 0L || elapsed >= dedupCooldownMs) {
-                lastAlertedAtMs[alert.alertKey] = nowMs
                 due.add(alert)
             }
         }
         return due
+    }
+
+    private fun recordAlerted(alerts: List<EconomyAnomalyAlert>, nowMs: Long) {
+        for (alert in alerts) {
+            lastAlertedAtMs[alert.alertKey] = nowMs
+        }
     }
 
     private suspend fun detectSystemFaucetSpike(

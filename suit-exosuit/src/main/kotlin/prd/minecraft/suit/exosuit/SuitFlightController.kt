@@ -30,9 +30,11 @@ object SuitFlightController {
     @Volatile
     private var activeServer: MinecraftServer? = null
     private val lastSneakAirTrigger = ConcurrentHashMap<UUID, Long>()
+    private val prevJumpInput = ConcurrentHashMap<UUID, Boolean>()
 
     private val onPlayerEvicted: (UUID) -> Unit = { playerUuid ->
         lastSneakAirTrigger.remove(playerUuid)
+        prevJumpInput.remove(playerUuid)
     }
 
     /**
@@ -184,6 +186,7 @@ object SuitFlightController {
         activeServer = null
         SuitWornStateRegistry.clearAll()
         lastSneakAirTrigger.clear()
+        prevJumpInput.clear()
         CombatTagTracker.clearAll()
         SuitWeaponController.clearAllState()
         SuitCombatModeController.clearAll()
@@ -313,7 +316,10 @@ object SuitFlightController {
                 SuitWornStateRegistry.syncArmorScale(player, carrier.loadout?.scaleModifier ?: 1.0)
 
                 val monoMs = CombatTagTracker.monotonicMillis()
-                if (player.isShiftKeyDown && !player.onGround() && player.deltaMovement.y > 0.25) {
+                val jumpNow = player.lastClientInput.jump()
+                val jumpPrev = prevJumpInput.put(player.uuid, jumpNow) ?: false
+                val jumpRisingEdge = jumpNow && !jumpPrev
+                if (player.isShiftKeyDown && !player.onGround() && jumpRisingEdge) {
                     val lastTrigger = lastSneakAirTrigger[player.uuid] ?: Long.MIN_VALUE
                     if (lastTrigger == Long.MIN_VALUE || (monoMs - lastTrigger) >= sneakCooldownMs) {
                         tryTriggerImpulse(player, nowMs, bypassCooldown = false)
@@ -554,6 +560,7 @@ object SuitFlightController {
     private fun evictPlayer(playerUuid: UUID) {
         SuitWornStateRegistry.evictPlayer(playerUuid)
         lastSneakAirTrigger.remove(playerUuid)
+        prevJumpInput.remove(playerUuid)
     }
 
     private fun resolveWornCarrier(

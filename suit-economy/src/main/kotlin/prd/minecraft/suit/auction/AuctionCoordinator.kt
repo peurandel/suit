@@ -137,6 +137,19 @@ object AuctionCoordinator {
                     return@launch
                 }
 
+                try {
+                    service.enforceTradingAllowed(playerUuid)
+                } catch (ex: IllegalStateException) {
+                    notifyPlayer(
+                        server,
+                        playerUuid,
+                        player,
+                        "[Auction] ${ex.message ?: "경매 거래가 일시적으로 제한되었습니다."}",
+                        ChatFormatting.RED
+                    ) { onComplete() }
+                    return@launch
+                }
+
                 // Atomically verify & take held item on server thread before PostgreSQL commit.
                 val (sessionOk, tookItem) = awaitOnValidatedSession(
                     server = server,
@@ -208,7 +221,7 @@ object AuctionCoordinator {
                             ) { onComplete() }
                         }
                         ListErrorProbeOutcome.ConfirmedRolledBack -> {
-                            returnEscrowedStackSafely(server, player, playerUuid, capturedCopy, "DB 오류로 롤백되어 아이템을 반환했습니다.") {
+                            returnEscrowedStackSafely(server, service, req, player, playerUuid, capturedCopy, "DB 오류로 롤백되어 아이템을 반환했습니다.") {
                                 onComplete()
                             }
                         }
@@ -234,7 +247,7 @@ object AuctionCoordinator {
                         ChatFormatting.GREEN
                     ) { onComplete() }
                 } else {
-                    returnEscrowedStackSafely(server, player, playerUuid, capturedCopy, result.message) {
+                    returnEscrowedStackSafely(server, service, req, player, playerUuid, capturedCopy, result.message) {
                         onComplete()
                     }
                 }
@@ -246,6 +259,8 @@ object AuctionCoordinator {
 
     private suspend fun returnEscrowedStackSafely(
         server: MinecraftServer,
+        service: AuctionService,
+        request: AuctionListRequest,
         player: ServerPlayer,
         playerUuid: UUID,
         stackCopy: ItemStack,
@@ -257,22 +272,66 @@ object AuctionCoordinator {
             playerUuid = playerUuid,
             expectedPlayer = player,
             onValidSession = { live ->
-                val res = InventoryDelivery.insertUpTo(live.inventory, stackCopy, stackCopy.count)
-                live.inventoryMenu.broadcastChanges()
-                live.sendSystemMessage(
-                    Component.literal("[Auction] 등록 실패($reason)${if (res.remainder == 0) " — 아이템을 인벤토리로 반환했습니다." else " — 인벤토리 부족!"}")
-                        .withStyle(ChatFormatting.YELLOW)
-                )
-                onDone()
-                res.remainder == 0
+                if (!InventoryDelivery.canFitAll(live.inventory, stackCopy, stackCopy.count)) {
+                    false
+                } else {
+                    val res = InventoryDelivery.insertUpTo(live.inventory, stackCopy, stackCopy.count)
+                    live.inventoryMenu.broadcastChanges()
+                    if (res.remainder == 0) {
+                        live.sendSystemMessage(
+                            Component.literal("[Auction] 등록 실패($reason) — 아이템을 인벤토리로 반환했습니다.")
+                                .withStyle(ChatFormatting.YELLOW)
+                        )
+                        onDone()
+                        true
+                    } else {
+                        false
+                    }
+                }
             },
             onInvalidSession = { false }
         )
         if (!valid || !insertedAll) {
-            SuitCoreRuntime.logger.error(
-                "CRITICAL: Failed to return rolled-back auction listing item (player={}, item={}, validSession={}, insertedAll={}, reason={})",
-                playerUuid, BuiltInRegistries.ITEM.getKey(stackCopy.item), valid, insertedAll, reason
-            )
+            val fallbackDeliveryId = try {
+                service.persistFallbackCancelReturn(request, UUID.randomUUID())
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error(
+                    "CRITICAL: Failed to return OR persist fallback auction listing item (player={}, item={}, validSession={}, insertedAll={}, reason={})",
+                    playerUuid, BuiltInRegistries.ITEM.getKey(stackCopy.item), valid, insertedAll, reason, ex
+                )
+                null
+            }
+            if (fallbackDeliveryId != null) {
+                SuitCoreRuntime.logger.warn(
+                    "Persisted fallback auction delivery #{} for {} after listing failure ({})",
+                    fallbackDeliveryId, playerUuid, reason
+                )
+                if (valid) {
+                    notifyPlayer(
+                        server,
+                        playerUuid,
+                        player,
+                        "[Auction] 등록 실패($reason) — 인벤토리가 가득 차 '/claim' 정산함(#$fallbackDeliveryId)으로 안전 보관했습니다.",
+                        ChatFormatting.YELLOW
+                    ) { onDone() }
+                } else {
+                    runCatching { server.execute { onDone() } }
+                }
+            } else {
+                if (valid) {
+                    notifyPlayer(
+                        server,
+                        playerUuid,
+                        player,
+                        "[Auction] 등록 실패($reason) 중 인벤토리 반환에 실패했습니다. 관리자에게 문의하세요.",
+                        ChatFormatting.RED
+                    ) { onDone() }
+                } else {
+                    runCatching { server.execute { onDone() } }
+                }
+            }
         }
     }
 
@@ -497,6 +556,8 @@ object AuctionCoordinator {
                 }
             } catch (ce: CancellationException) {
                 throw ce
+            } catch (ex: IllegalStateException) {
+                notifyPlayer(server, playerUuid, player, "[Auction] ${ex.message ?: "경매 정산 수령이 일시적으로 제한되었습니다."}", ChatFormatting.RED) { onComplete() }
             } catch (ex: Exception) {
                 SuitCoreRuntime.logger.error("claimAllAuctionDeliveries failed for {}", playerUuid, ex)
                 notifyPlayer(server, playerUuid, player, "[Auction] 경매 정산 수령 중 오류가 발생했습니다.", ChatFormatting.RED) { onComplete() }
@@ -517,14 +578,17 @@ object AuctionCoordinator {
         color: ChatFormatting,
         onDone: () -> Unit
     ) {
-        ServerSessionGuard.runOnValidatedSession(
+        ServerSessionGuard.runWithSessionCheck(
             runtime = ServerSessionGuard.minecraftRuntime(server),
             playerUuid = playerUuid,
-            expectedSession = expectedPlayer
-        ) { live ->
-            if (message != null) {
-                live.sendSystemMessage(Component.literal(message).withStyle(color))
-            }
+            expectedSession = expectedPlayer,
+            onValidSession = { live ->
+                if (message != null) {
+                    live.sendSystemMessage(Component.literal(message).withStyle(color))
+                }
+            },
+            onInvalidSession = {}
+        ) { _, _ ->
             onDone()
         }
     }

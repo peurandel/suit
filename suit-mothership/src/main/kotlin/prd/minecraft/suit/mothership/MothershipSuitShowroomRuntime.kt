@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback
 import net.fabricmc.fabric.api.event.player.UseEntityCallback
 import net.minecraft.ChatFormatting
+import net.minecraft.core.BlockPos
 import net.minecraft.core.component.DataComponents
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.core.registries.Registries
@@ -75,11 +76,14 @@ object MothershipSuitShowroomRuntime {
 
     private data class SpawnedBoothRef(
         val entityUuid: UUID,
-        val dimensionKey: ResourceKey<Level>
+        val dimensionKey: ResourceKey<Level>,
+        val blockPos: BlockPos,
+        val pos: Vec3
     )
 
     // Accessed on server thread ONLY
     private val spawnedBoothsBySlot = LinkedHashMap<Int, SpawnedBoothRef>()
+    private val pendingDespawnRefs = LinkedHashMap<UUID, SpawnedBoothRef>()
     private val latestTargetsBySlot = ConcurrentHashMap<Int, ShowroomDisplayTarget>()
     private var tickAccumulator = 0
 
@@ -119,6 +123,9 @@ object MothershipSuitShowroomRuntime {
             tickAccumulator++
             if (tickAccumulator < 20) return@register
             tickAccumulator = 0
+            if (pendingDespawnRefs.isNotEmpty()) {
+                sweepLoadedPendingDespawns(server)
+            }
             maybeTriggerSync(server)
         }
     }
@@ -135,9 +142,13 @@ object MothershipSuitShowroomRuntime {
         runCatching {
             if (server.isSameThread) {
                 despawnAllOnServerThread(server)
+                pendingDespawnRefs.clear()
             } else {
                 server.execute {
-                    runCatching { despawnAllOnServerThread(server) }
+                    runCatching {
+                        despawnAllOnServerThread(server)
+                        pendingDespawnRefs.clear()
+                    }
                 }
             }
         }
@@ -172,9 +183,9 @@ object MothershipSuitShowroomRuntime {
         SuitCoreRuntime.ioScope.launch {
             try {
                 if (!cfg.enabled) {
-                    latestTargetsBySlot.clear()
                     server.execute {
                         if (activeServerRef.get() === server && !SuitCoreRuntime.isShuttingDown) {
+                            latestTargetsBySlot.clear()
                             despawnAllOnServerThread(server)
                         }
                     }
@@ -184,9 +195,9 @@ object MothershipSuitShowroomRuntime {
                 val showroomSvc = MothershipShowroomService(handle)
                 val slots = showroomSvc.listEnabledSlots(limit = cfg.maxSlots)
                 if (slots.isEmpty()) {
-                    latestTargetsBySlot.clear()
                     server.execute {
                         if (activeServerRef.get() === server && !SuitCoreRuntime.isShuttingDown) {
+                            latestTargetsBySlot.clear()
                             despawnAllOnServerThread(server)
                         }
                     }
@@ -206,10 +217,6 @@ object MothershipSuitShowroomRuntime {
                     rotationStep = step,
                     maxSlots = cfg.maxSlots
                 )
-                latestTargetsBySlot.clear()
-                for (a in assignments) {
-                    latestTargetsBySlot[a.slot.slotIndex] = a.target
-                }
 
                 server.execute {
                     if (activeServerRef.get() === server && !SuitCoreRuntime.isShuttingDown) {
@@ -226,28 +233,62 @@ object MothershipSuitShowroomRuntime {
         }
     }
 
+    private fun sweepShowroomStandsNear(level: ServerLevel, pos: Vec3) {
+        val sweepBox = net.minecraft.world.phys.AABB(
+            pos.x - 1.5, pos.y - 1.5, pos.z - 1.5,
+            pos.x + 1.5, pos.y + 1.5, pos.z + 1.5
+        )
+        for (old in level.getEntitiesOfClass(ArmorStand::class.java, sweepBox)) {
+            val tags = old.entityTags()
+            if (tags.contains(SHOWROOM_ENTITY_TAG) && !tags.contains(SHOWROOM_TEST_TAG)) {
+                despawnBoothSafely(old)
+            }
+        }
+    }
+
+    private fun sweepLoadedPendingDespawns(server: MinecraftServer) {
+        val it = pendingDespawnRefs.entries.iterator()
+        while (it.hasNext()) {
+            val ref = it.next().value
+            val level = server.getLevel(ref.dimensionKey)
+            if (level == null) {
+                it.remove()
+                continue
+            }
+            if (!level.isLoaded(ref.blockPos)) {
+                continue
+            }
+            val entity = level.getEntity(ref.entityUuid)
+            if (entity is ArmorStand) {
+                despawnBoothSafely(entity)
+            } else {
+                sweepShowroomStandsNear(level, ref.pos)
+            }
+            it.remove()
+        }
+    }
+
     private fun applyAssignmentsOnServerThread(
         server: MinecraftServer,
         assignments: List<ShowroomDisplayAssignment>
     ) {
         despawnAllOnServerThread(server)
+        latestTargetsBySlot.clear()
+        for (a in assignments) {
+            latestTargetsBySlot[a.slot.slotIndex] = a.target
+        }
         for (assignment in assignments) {
             val slot = assignment.slot
             val dimIdentifier = runCatching { Identifier.parse(slot.dimensionId) }.getOrNull() ?: continue
             val dimKey = ResourceKey.create(Registries.DIMENSION, dimIdentifier)
             val level = server.getLevel(dimKey) ?: continue
             val pos = Vec3(slot.posX, slot.posY, slot.posZ)
-
-            val sweepBox = net.minecraft.world.phys.AABB(
-                pos.x - 1.5, pos.y - 1.5, pos.z - 1.5,
-                pos.x + 1.5, pos.y + 1.5, pos.z + 1.5
-            )
-            for (old in level.getEntitiesOfClass(ArmorStand::class.java, sweepBox)) {
-                val tags = old.entityTags()
-                if (tags.contains(SHOWROOM_ENTITY_TAG) && !tags.contains(SHOWROOM_TEST_TAG)) {
-                    despawnBoothSafely(old)
-                }
+            val blockPos = BlockPos.containing(pos)
+            if (!level.isLoaded(blockPos)) {
+                continue
             }
+
+            sweepShowroomStandsNear(level, pos)
 
             val (title, hintJson, targetTag) = when (val t = assignment.target) {
                 is ShowroomDisplayTarget.LuxuryAuction -> {
@@ -270,7 +311,7 @@ object MothershipSuitShowroomRuntime {
                 extraTags = listOf(targetTag)
             )
             if (level.addFreshEntity(stand)) {
-                spawnedBoothsBySlot[slot.slotIndex] = SpawnedBoothRef(stand.uuid, dimKey)
+                spawnedBoothsBySlot[slot.slotIndex] = SpawnedBoothRef(stand.uuid, dimKey, blockPos, pos)
             } else {
                 despawnBoothSafely(stand)
             }
@@ -280,12 +321,19 @@ object MothershipSuitShowroomRuntime {
     private fun despawnAllOnServerThread(server: MinecraftServer) {
         for (ref in spawnedBoothsBySlot.values) {
             val level = server.getLevel(ref.dimensionKey) ?: continue
+            if (!level.isLoaded(ref.blockPos)) {
+                pendingDespawnRefs[ref.entityUuid] = ref
+                continue
+            }
             val entity = level.getEntity(ref.entityUuid)
             if (entity is ArmorStand) {
                 despawnBoothSafely(entity)
+            } else {
+                sweepShowroomStandsNear(level, ref.pos)
             }
         }
         spawnedBoothsBySlot.clear()
+        sweepLoadedPendingDespawns(server)
     }
 
     fun despawnBoothSafely(stand: ArmorStand) {

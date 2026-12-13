@@ -1163,6 +1163,7 @@ object SuitWeaponController {
                 val vel = player.deltaMovement
                 player.setDeltaMovement(vel.x * 0.5, 0.0, vel.z * 0.5)
                 player.needsSync = true
+                player.syncVelocity = true
                 player.sendOverlayMessage(Component.literal("[${part.displayName}] 정밀 자세 유지 활성화 (${ticks / 20}초)").withStyle(ChatFormatting.AQUA))
             }
 

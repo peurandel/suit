@@ -123,13 +123,22 @@ class DiscordOpsCommandDispatcher(
                     return DiscordCommandOutcome(false, "잘못된 targetUuid 형식입니다.", mcUuid)
                 }
                 val type = args["type"] ?: return DiscordCommandOutcome(false, "type이 필요합니다.", mcUuid)
-                val minutes = args["minutes"]?.toLongOrNull() ?: 0L
+                val rawMinutes = args["minutes"]?.trim()
+                val duration = if (rawMinutes.isNullOrEmpty()) {
+                    null
+                } else {
+                    val minutes = rawMinutes.toLongOrNull()
+                    if (minutes == null || minutes <= 0L) {
+                        return DiscordCommandOutcome(false, "minutes는 1 이상의 정수여야 합니다.", mcUuid)
+                    }
+                    Duration.ofMinutes(minutes)
+                }
                 val reason = args["reason"] ?: "discord /suitops sanction"
                 val (ok, msg) = ops.issueSanction(
                     actorUuid = mcUuid,
                     targetUuid = targetUuid,
                     sanctionType = type,
-                    duration = if (minutes > 0L) Duration.ofMinutes(minutes) else null,
+                    duration = duration,
                     reason = formatAuditReason(reason, discordUserId)
                 )
                 DiscordCommandOutcome(ok, msg, mcUuid)

@@ -278,7 +278,8 @@ internal fun createStaleDeliveryAlertSink(
         if (due.isEmpty()) return
         val payload = mapper.writeValueAsString(
             mapOf(
-                "content" to "[ALERT] Stale DELIVERING detected in `$domain` (>=${thresholdMinutes}m): ${due.size} new/reminder (${entries.size} total)".take(1900)
+                "content" to "[ALERT] Stale DELIVERING detected in `$domain` (>=${thresholdMinutes}m): ${due.size} new/reminder (${entries.size} total)".take(1900),
+                "allowed_mentions" to mapOf("parse" to emptyList<String>())
             )
         )
         DiscordOutboxWorker.enqueue(
@@ -321,7 +322,12 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
                         }
                     }
                 }.take(1900)
-                val payload = alertMapper.writeValueAsString(mapOf("content" to body))
+                val payload = alertMapper.writeValueAsString(
+                    mapOf(
+                        "content" to body,
+                        "allowed_mentions" to mapOf("parse" to emptyList<String>())
+                    )
+                )
                 DiscordOutboxWorker.enqueue(
                     db = handle,
                     routeBucket = "channel-msg:$channel",
@@ -336,7 +342,8 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
             val handle = DatabaseManager.handleOrNull() ?: return@subscribeAsync
             val payload = alertMapper.writeValueAsString(
                 mapOf(
-                    "content" to "[COUNCIL REVIEW] 보안 법률 개정 가결 (`${ev.proposalId}`): **${ev.title}**\nPayload: `${ev.payloadJson.take(1200)}`\n인게임 `/ops council pending`으로 검토 후 수동 반영하세요.".take(1900)
+                    "content" to "[COUNCIL REVIEW] 보안 법률 개정 가결 (`${ev.proposalId}`): **${ev.title}**\nPayload: `${ev.payloadJson.take(1200)}`\n인게임 `/ops council pending`으로 검토 후 수동 반영하세요.".take(1900),
+                    "allowed_mentions" to mapOf("parse" to emptyList<String>())
                 )
             )
             DiscordOutboxWorker.enqueue(
@@ -352,7 +359,8 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
             val handle = DatabaseManager.handleOrNull() ?: return@subscribeAsync
             val payload = alertMapper.writeValueAsString(
                 mapOf(
-                    "content" to "[CATACLYSM ELIGIBLE] 대격변 발동 조건 충족 (`${ev.seasonKey}`): ${ev.satisfiedCriteriaSummary}\n운영자 선언 대기: `/ops cataclysm declare <reason>`".take(1900)
+                    "content" to "[CATACLYSM ELIGIBLE] 대격변 발동 조건 충족 (`${ev.seasonKey}`): ${ev.satisfiedCriteriaSummary}\n운영자 선언 대기: `/ops cataclysm declare <reason>`".take(1900),
+                    "allowed_mentions" to mapOf("parse" to emptyList<String>())
                 )
             )
             DiscordOutboxWorker.enqueue(

@@ -206,6 +206,9 @@ class QuestCampaignService(
                 }
             } ?: return@dbQuery false to "캠페인 계약을 찾을 수 없습니다."
 
+            if (row.mode == CampaignMode.INDIVIDUAL) {
+                return@dbQuery false to "INDIVIDUAL 계약은 캠페인 기여 대상이 아닙니다."
+            }
             if (row.status != "OPEN") {
                 return@dbQuery false to "현재 기여할 수 없는 상태입니다 (${row.status})."
             }
@@ -268,7 +271,7 @@ class QuestCampaignService(
                 """
                 UPDATE quest_contracts
                 SET status = 'COMPLETED', updated_at = NOW()
-                WHERE contract_id = ? AND status IN ('OPEN', 'LOCKED_STAGE') AND remaining_escrow_coins > 0
+                WHERE contract_id = ? AND status IN ('OPEN', 'LOCKED_STAGE') AND remaining_escrow_coins > 0 AND campaign_mode <> 'INDIVIDUAL'
                 """.trimIndent()
             ).use { st ->
                 st.setObject(1, contractId)
@@ -321,6 +324,10 @@ class QuestCampaignService(
                             rs.getString("rank_payouts_json")
                         )
                     }
+                }
+
+                if (row.mode == CampaignMode.INDIVIDUAL) {
+                    throw IllegalArgumentException("INDIVIDUAL contract $contractId cannot be settled via settleCampaign")
                 }
 
                 if (row.remainingEscrow == 0L || row.status == "CANCELLED" || row.status == "EXPIRED") {

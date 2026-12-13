@@ -2,6 +2,7 @@ package prd.minecraft.suit.mothership
 
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.config.SystemParameterSnapshot
+import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.core.persistence.ShowcaseAuctionEntry
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.jdbcConnection
@@ -103,6 +104,9 @@ class MothershipShowroomService(private val db: DatabaseHandle) {
         val cleanDim = dimensionId.trim().ifBlank { "minecraft:overworld" }.take(128)
         return db.dbQuery {
             val conn = jdbcConnection()
+            if (actorUuid != null) {
+                SuitEconomyApi.ensureUserRow(conn, actorUuid)
+            }
             conn.prepareStatement(
                 """
                 INSERT INTO mothership_showroom_slots (
@@ -183,7 +187,11 @@ class MothershipShowroomService(private val db: DatabaseHandle) {
         require(cleanCode.isNotEmpty()) { "슈트 청사진 코드(SLB1:)는 비어 있을 수 없습니다." }
         val cleanHint = cosmeticHintJson.trim().ifBlank { "{}" }
         return db.dbQuery {
-            jdbcConnection().prepareStatement(
+            val conn = jdbcConnection()
+            if (actorUuid != null) {
+                SuitEconomyApi.ensureUserRow(conn, actorUuid)
+            }
+            conn.prepareStatement(
                 """
                 INSERT INTO mothership_showroom_curated (
                     title, curator_note, suit_loadout_code, cosmetic_hint_json, display_order, active, created_by_uuid, created_at, updated_at

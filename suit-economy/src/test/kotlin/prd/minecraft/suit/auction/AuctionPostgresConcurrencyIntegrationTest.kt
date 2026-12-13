@@ -431,6 +431,49 @@ class AuctionPostgresConcurrencyIntegrationTest {
             assertTrue(auction.finishItemDelivery(deliveryId, token, delivered = true))
             assertFalse(auction.finishItemDelivery(deliveryId, token, delivered = true))
             assertFalse(auction.resolveStaleDelivery(deliveryId, StaleResolutionAction.REOPEN_AVAILABLE, 0L))
+
+            // 4. Showroom restricts BUILDING_BPC; BOTH highest-bidder buyNow settles net delta; fallback cancel-return skips 24h cap
+            val bpcShowroom = auction.listItem(
+                newReq(snipeSeller, AuctionListingMode.BIN, 100_000L, 100_000L, category = AuctionCategory.BUILDING_BPC, showroom = true)
+            )
+            assertFalse(bpcShowroom.success, "BUILDING_BPC must be rejected for Luxury Showroom")
+
+            val netSeller = UUID.randomUUID()
+            val netBuyer = UUID.randomUUID()
+            users.upsertOnJoin(netSeller, "NetS")
+            users.upsertOnJoin(netBuyer, "NetB")
+            bazaar.creditBalance(netSeller, 1_000L)
+            bazaar.creditBalance(netBuyer, 10_000L)
+            val netListing = auction.listItem(newReq(netSeller, AuctionListingMode.BOTH, 1_000L, 5_000L)).data!!
+            assertEquals(900L, users.findByUuid(netSeller)!!.balance)
+            assertTrue(auction.placeBid(netListing.listingId, netBuyer, 2_000L).success)
+            assertEquals(8_000L, users.findByUuid(netBuyer)!!.balance)
+            val netBuyRes = auction.buyNow(netListing.listingId, netBuyer)
+            assertTrue(netBuyRes.success, netBuyRes.message)
+            assertEquals(5_000L, users.findByUuid(netBuyer)!!.balance, "Existing highest bidder must pay net delta (5000 - 2000 = 3000)")
+            val netTax = DynamicParameterRegistry.snapshot().auctionConfig.computeSalesTax(5_000L)
+            val (coinsClaimed, coinAmount) = auction.claimAllCoinDeliveries(netSeller)
+            assertEquals(1, coinsClaimed)
+            assertEquals(5_000L - netTax, coinAmount)
+            assertEquals(900L + 5_000L - netTax, users.findByUuid(netSeller)!!.balance)
+
+            val fallbackSeller = UUID.randomUUID()
+            users.upsertOnJoin(fallbackSeller, "FallbackS")
+            bazaar.creditBalance(fallbackSeller, 50_000L)
+            val fbDeliveryId = auction.persistFallbackCancelReturn(
+                newReq(fallbackSeller, AuctionListingMode.BIN, 1_000L, 1_000L),
+                UUID.randomUUID()
+            )
+            assertTrue(fbDeliveryId > 0L)
+            val fbDeliveries = auction.listAvailableItemDeliveries(fallbackSeller)
+            assertEquals(1, fbDeliveries.size)
+            assertEquals(AuctionDeliveryReason.AUCTION_CANCEL_RETURN, fbDeliveries.single().reason)
+            for (i in 1..20) {
+                val r = auction.listItem(newReq(fallbackSeller, AuctionListingMode.BIN, 1_000L, 1_000L))
+                assertTrue(r.success, "Fallback cancel-return row must not consume 24h cap (at $i/20): ${r.message}")
+                assertTrue(auction.cancelListing(r.data!!.listingId, fallbackSeller).success)
+            }
+            assertFalse(auction.listItem(newReq(fallbackSeller, AuctionListingMode.BIN, 1_000L, 1_000L)).success)
         }
     }
 }

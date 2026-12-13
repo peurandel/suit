@@ -185,4 +185,27 @@ class BazaarSettlementDeliveryUnitTest {
             }
         }
     }
+
+    @Test
+    fun `executeItemClaimBatches aborts cleanly with reserveFailed=true when reserveBatch fails`() = runBlocking {
+        val owner = UUID.randomUUID()
+        val records = listOf(itemSettlement(1L, owner, "minecraft:diamond", 4))
+
+        val summary = BazaarSettlementDelivery.executeItemClaimBatches(
+            playerUuid = owner,
+            itemSettlements = records,
+            isShuttingDown = { false },
+            checkZeroCapacityItems = { true to emptySet() },
+            reserveBatch = { throw IllegalStateException("TRADE_FREEZE 활성") },
+            insertBatch = { error("insertBatch must not be invoked when reserveBatch fails") },
+            finishBatch = { error("finishBatch must not be invoked when reserveBatch fails") }
+        )
+
+        assertTrue(summary.reserveFailed)
+        assertEquals("TRADE_FREEZE 활성", summary.reserveFailureReason)
+        assertEquals(0, summary.itemClaimsCompleted)
+        val msg = BazaarSettlementDelivery.formatClaimAllOutcomeMessage(1, 250L, summary)
+        assertFalse(msg.contains("정산 일괄 수령 완료"))
+        assertTrue(msg.contains("중단되었습니다") && msg.contains("TRADE_FREEZE 활성"))
+    }
 }

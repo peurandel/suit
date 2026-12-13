@@ -468,7 +468,7 @@ object MothershipCommand {
         val server = source.server
         val closesAt = Instant.now().plus(Duration.ofHours(hours.toLong()))
         val paramSnap = prd.minecraft.suit.config.DynamicParameterRegistry.snapshot()
-        val quorumVotes = if (!paramSnap.booleanOr("planets.orbital_security_enabled", false) || SuitCommandAuthz.isAdmin(source)) {
+        val quorumVotes = if (SuitCommandAuthz.isAdmin(source)) {
             1
         } else {
             paramSnap.intOr("mothership.council.default_quorum", 3).coerceAtLeast(1)

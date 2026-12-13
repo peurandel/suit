@@ -231,4 +231,28 @@ class PlanetarySecurityPolicyUnitTest {
             prd.minecraft.suit.config.DynamicParameterRegistry.resetToDefaults()
         }
     }
+
+    @Test
+    fun `INV-SEC-004 OrbitalEnforcementRuntime matches target dimension strictly and retains sessions until expiry`() {
+        var now = 10_000L
+        val law = SecurityLawConfig(
+            orbitalSecurityEnabled = true,
+            highSecDelay10Ms = 1_000L,
+            highSecDelay05Ms = 10_000L,
+            maxConcurrentInterceptions = 4
+        )
+        val runtime = OrbitalEnforcementRuntime(lawProvider = { law }, clockMs = { now })
+        val offender = UUID.randomUUID()
+        assertTrue(runtime.dispatchHighSecInterception(offender, "suit:high_alpha", 0.0, 64.0, 0.0, 1_000, "gank"))
+
+        assertTrue(runtime.isPlayerInTargetDimension("suit:high_alpha", "suit:high_alpha"))
+        assertFalse(runtime.isPlayerInTargetDimension("suit:high_alpha", "minecraft:overworld"))
+        assertFalse(runtime.isPlayerInTargetDimension("suit:high_alpha", "minecraft:the_nether"))
+
+        now += 1_000L
+        runtime.advanceSessions(now)
+        assertEquals(InterceptionStage.STAGE1_AI_SUIT, runtime.sessionOf(offender)?.stage)
+        // Session stays retained prior to full stage expiration (not wiped on disconnect)
+        assertEquals(1, runtime.activeInterceptionCount())
+    }
 }

@@ -99,6 +99,10 @@ class AuctionListingCreateGui private constructor(
                             binPrice = if (curBin <= startPrice) startPrice + cfg.minStartPrice else curBin
                         }
                     }
+                    val nextBase = if (mode == AuctionListingMode.BIN) (binPrice ?: cfg.minStartPrice) else startPrice
+                    if (nextBase < cfg.showroomSuitMinPrice) {
+                        requestShowroom = false
+                    }
                     render()
                 })
                 .build()
@@ -125,6 +129,9 @@ class AuctionListingCreateGui private constructor(
                             },
                             onCancel = {
                                 openWithState(viewer, heldItemSnapshot, mode, startPrice, binPrice, duration, requestShowroom)
+                            },
+                            onTickGuard = {
+                                SuitGuiApi.reevaluateContainerAccess(viewer) == SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL
                             }
                         )
                     })
@@ -151,6 +158,9 @@ class AuctionListingCreateGui private constructor(
                             },
                             onCancel = {
                                 openWithState(viewer, heldItemSnapshot, mode, startPrice, binPrice, duration, requestShowroom)
+                            },
+                            onTickGuard = {
+                                SuitGuiApi.reevaluateContainerAccess(viewer) == SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL
                             }
                         )
                     })
@@ -250,8 +260,15 @@ class AuctionListingCreateGui private constructor(
             showroom: Boolean
         ) {
             if (SuitCoreRuntime.isShuttingDown || !ServerSessionGuard.isLivePlayer(player)) return
+            if (SuitGuiApi.reevaluateContainerAccess(player) != SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL) {
+                player.sendSystemMessage(Component.literal("[Auction] 현재 보안 구역 상태에서는 경매를 등록할 수 없습니다.").withStyle(ChatFormatting.RED))
+                return
+            }
+            val cfg: AuctionConfigSnapshot = DynamicParameterRegistry.snapshot().auctionConfig
+            val basePrice = if (mode == AuctionListingMode.BIN) (binPrice ?: cfg.minStartPrice) else startPrice
+            val effectiveShowroom = showroom && basePrice >= cfg.showroomSuitMinPrice
             SuitGuiApi.prepareGuiOpen(player, "suit_auction_create")
-            AuctionListingCreateGui(player, snapshot, mode, startPrice, binPrice, duration, showroom).open()
+            AuctionListingCreateGui(player, snapshot, mode, startPrice, binPrice, duration, effectiveShowroom).open()
         }
     }
 }

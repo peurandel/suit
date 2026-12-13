@@ -17,6 +17,7 @@ import prd.minecraft.suit.IsolatedPostgresSchema
 import prd.minecraft.suit.MutableClock
 import prd.minecraft.suit.bazaar.BazaarPricingConfig
 import prd.minecraft.suit.bazaar.BazaarService
+import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
@@ -295,5 +296,76 @@ class SuitPostgresConcurrencyIntegrationTest {
             val destroyed = requireNotNull(suits.getSuit(suit.suitUuid))
             assertEquals(SuitStatus.DESTROYED, destroyed.status)
             assertEquals("fall", destroyed.destructionCause)
+        }
+
+    @Test
+    fun `INV-AUC-001 suit auction buyNow atomically transfers suit owner_uuid and appends DELIVERED suit_event`() =
+        runBlocking {
+            IsolatedPostgresSchema.openOrSkip("suit_auc_xfer").use { schema ->
+                val db = schema.handle
+                prd.minecraft.suit.config.DynamicParameterRegistry.loadFromDatabase(db)
+
+                val caps = prd.minecraft.suit.core.module.CapabilityRegistry()
+                val ctx = object : prd.minecraft.suit.core.module.SuitModuleContext {
+                    override val registry = prd.minecraft.suit.core.module.SuitModuleRegistry()
+                    override val capabilities = caps
+                    override val events = prd.minecraft.suit.core.event.SuitEventBus {
+                        prd.minecraft.suit.core.SuitCoreRuntime.ioScope
+                    }
+                    override val content = prd.minecraft.suit.core.registry.SuitContentRegistry()
+                }
+                ExosuitModuleBootstrap().onInitialize(ctx)
+                caps.registerCapability<prd.minecraft.suit.core.persistence.MothershipTreasuryPort>(
+                    prd.minecraft.suit.mothership.MothershipTreasuryService(db)
+                )
+
+                val users = UserRepository(db)
+                val bazaar = BazaarService(db)
+                val suits = SuitService(db)
+                val auction = prd.minecraft.suit.auction.AuctionService(
+                    db = db,
+                    capabilities = caps,
+                    isSanctionedChecker = { false },
+                    circuitBreakerTrippedChecker = { false to null }
+                )
+
+                val seller = UUID.randomUUID()
+                val buyer = UUID.randomUUID()
+                users.upsertOnJoin(seller, "SuitSeller")
+                users.upsertOnJoin(buyer, "SuitBuyer")
+                bazaar.creditBalance(seller, 50_000L)
+                bazaar.creditBalance(buyer, 50_000L)
+
+                val suit = requireNotNull(suits.purchaseSuit(seller, SuitMk1Spec.DEFAULT))
+                val res = requireNotNull(suits.reserveSuitDelivery(seller, suit.suitUuid))
+                assertTrue(suits.finishSuitDelivery(suit.suitUuid, res.deliveryToken, delivered = true))
+
+                val listOutcome = auction.listItem(
+                    prd.minecraft.suit.auction.AuctionListRequest(
+                        sellerUuid = seller,
+                        idempotencyKey = UUID.randomUUID(),
+                        category = prd.minecraft.suit.auction.AuctionCategory.SUIT,
+                        listingMode = prd.minecraft.suit.auction.AuctionListingMode.BIN,
+                        itemId = "suit:exosuit_carrier",
+                        itemCount = 1,
+                        itemDisplayName = "판매용 Mk.1",
+                        itemPayloadBytes = """{id:"suit:exosuit_carrier",count:1}""".toByteArray(),
+                        specSummaryJson = """{"suitUuid":"${suit.suitUuid}"}""",
+                        startingPrice = 10_000L,
+                        binPrice = 10_000L,
+                        duration = prd.minecraft.suit.auction.AuctionDurationBucket.H12
+                    )
+                )
+                assertTrue(listOutcome.success, listOutcome.message)
+
+                val buyOutcome = auction.buyNow(listOutcome.data!!.listingId, buyer)
+                assertTrue(buyOutcome.success, buyOutcome.message)
+
+                val transferred = requireNotNull(suits.getSuit(suit.suitUuid))
+                assertEquals(buyer, transferred.ownerUuid)
+                val events = suits.listEventsForSuit(suit.suitUuid)
+                assertEquals(SuitEventType.DELIVERED, events.last().eventType)
+                assertEquals(buyer, events.last().actorUuid)
+            }
         }
 }

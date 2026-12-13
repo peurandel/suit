@@ -1,6 +1,8 @@
 package prd.minecraft.suit.ops
 
+import kotlinx.coroutines.CancellationException
 import net.minecraft.network.chat.Component
+import org.slf4j.LoggerFactory
 import prd.minecraft.suit.core.authz.AuthzObject
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
@@ -25,6 +27,74 @@ import java.util.UUID
 class OpsSanctionService(
     private val db: DatabaseHandle
 ) {
+    private val logger = LoggerFactory.getLogger(OpsSanctionService::class.java)
+
+    private fun reconcileSanctionTupleInTx(
+        jdbc: java.sql.Connection,
+        targetUuid: UUID,
+        type: SanctionType,
+        actorUuid: UUID?,
+        reason: String,
+        additionalExpiresAt: Instant?,
+        includeAdditional: Boolean
+    ): Long {
+        val ns = type.zanzibarNamespace ?: return 0L
+        val objId = type.zanzibarObjectId ?: return 0L
+        val relation = type.zanzibarRelation ?: return 0L
+
+        var hasPermanent = includeAdditional && additionalExpiresAt == null
+        var maxExpiresAt: Instant? = if (includeAdditional && additionalExpiresAt != null) additionalExpiresAt else null
+        jdbc.prepareStatement(
+            """
+            SELECT expires_at
+            FROM ops_sanctions
+            WHERE target_uuid = ? AND sanction_type = ? AND status = 'ACTIVE'
+              AND (expires_at IS NULL OR expires_at > NOW())
+            """.trimIndent()
+        ).use { st ->
+            st.setObject(1, targetUuid)
+            st.setString(2, type.name)
+            st.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val exp = rs.getTimestamp("expires_at")?.toInstant()
+                    if (exp == null) {
+                        hasPermanent = true
+                    } else if (!hasPermanent && (maxExpiresAt == null || exp.isAfter(maxExpiresAt))) {
+                        maxExpiresAt = exp
+                    }
+                }
+            }
+        }
+        val obj = AuthzObject(ns, objId)
+        val subj = AuthzSubject.user(targetUuid)
+        return if (hasPermanent || maxExpiresAt != null) {
+            SuitAuthzEngine.writeTuplesInConnection(
+                jdbc,
+                listOf(TupleMutation.Upsert(obj, relation, subj, if (hasPermanent) null else maxExpiresAt)),
+                actorUuid,
+                reason
+            ).seq
+        } else {
+            SuitAuthzEngine.writeTuplesInConnection(
+                jdbc,
+                listOf(TupleMutation.Delete(obj, relation, subj)),
+                actorUuid,
+                reason
+            ).seq
+        }
+    }
+
+    private suspend fun refreshAuthzBestEffort() {
+        try {
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(db)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (ex: Exception) {
+            SuitAuthzEngine.markDirty()
+            logger.warn("Authz snapshot refresh after sanction mutation failed; marked dirty for retry", ex)
+        }
+    }
+
     fun canOperateTrack(actorUuid: UUID, track: SanctionTrack): Boolean {
         val subj = AuthzSubject.user(actorUuid)
         return when (track) {
@@ -83,23 +153,15 @@ class OpsSanctionService(
             val expiresAt = duration?.let { now.plus(it) }
             val sanctionId = UUID.randomUUID()
 
-            val zookieSeq = if (type.zanzibarNamespace != null && type.zanzibarObjectId != null && type.zanzibarRelation != null) {
-                SuitAuthzEngine.writeTuplesInConnection(
-                    jdbc,
-                    listOf(
-                        TupleMutation.Upsert(
-                            AuthzObject(type.zanzibarNamespace, type.zanzibarObjectId),
-                            type.zanzibarRelation,
-                            AuthzSubject.user(targetUuid),
-                            expiresAt
-                        )
-                    ),
-                    issuerUuid,
-                    "sanction ${type.name}: $reason"
-                ).seq
-            } else {
-                0L
-            }
+            val zookieSeq = reconcileSanctionTupleInTx(
+                jdbc = jdbc,
+                targetUuid = targetUuid,
+                type = type,
+                actorUuid = issuerUuid,
+                reason = "sanction ${type.name}: $reason",
+                additionalExpiresAt = expiresAt,
+                includeAdditional = true
+            )
 
             jdbc.prepareStatement(
                 """
@@ -140,7 +202,7 @@ class OpsSanctionService(
             )
         }
         if (result.success) {
-            SuitAuthzEngine.snapshotCache.refreshFromDatabase(db)
+            refreshAuthzBestEffort()
             if (type == SanctionType.SYSTEM_BAN) {
                 OpsRuntime.activeServer?.let { srv ->
                     srv.execute {
@@ -219,52 +281,19 @@ class OpsSanctionService(
 
             // Recompute remaining active sanctions of the same type for targetUuid before clearing Zanzibar tuple
             val type = pre.type
-            if (type.zanzibarNamespace != null && type.zanzibarObjectId != null && type.zanzibarRelation != null) {
-                var hasPermanent = false
-                var maxExpiresAt: Instant? = null
-                jdbc.prepareStatement(
-                    """
-                    SELECT expires_at
-                    FROM ops_sanctions
-                    WHERE target_uuid = ? AND sanction_type = ? AND status = 'ACTIVE'
-                      AND (expires_at IS NULL OR expires_at > NOW())
-                    """.trimIndent()
-                ).use { st ->
-                    st.setObject(1, pre.targetUuid)
-                    st.setString(2, type.name)
-                    st.executeQuery().use { rs ->
-                        while (rs.next()) {
-                            val exp = rs.getTimestamp("expires_at")?.toInstant()
-                            if (exp == null) {
-                                hasPermanent = true
-                            } else if (maxExpiresAt == null || exp.isAfter(maxExpiresAt)) {
-                                maxExpiresAt = exp
-                            }
-                        }
-                    }
-                }
-                val obj = AuthzObject(type.zanzibarNamespace, type.zanzibarObjectId)
-                val subj = AuthzSubject.user(pre.targetUuid)
-                if (hasPermanent || maxExpiresAt != null) {
-                    SuitAuthzEngine.writeTuplesInConnection(
-                        jdbc,
-                        listOf(TupleMutation.Upsert(obj, type.zanzibarRelation, subj, if (hasPermanent) null else maxExpiresAt)),
-                        actorUuid,
-                        "reconcile remaining sanction ${type.name}"
-                    )
-                } else {
-                    SuitAuthzEngine.writeTuplesInConnection(
-                        jdbc,
-                        listOf(TupleMutation.Delete(obj, type.zanzibarRelation, subj)),
-                        actorUuid,
-                        "revoke sanction ${type.name}: $reason"
-                    )
-                }
-            }
+            reconcileSanctionTupleInTx(
+                jdbc = jdbc,
+                targetUuid = pre.targetUuid,
+                type = type,
+                actorUuid = actorUuid,
+                reason = "revoke sanction ${type.name}: $reason",
+                additionalExpiresAt = null,
+                includeAdditional = false
+            )
             OpsActionResult.ok("제재(${type.name})를 해제했습니다.")
         }
         if (result.success) {
-            SuitAuthzEngine.snapshotCache.refreshFromDatabase(db)
+            refreshAuthzBestEffort()
         }
         return result
     }

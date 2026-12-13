@@ -90,6 +90,16 @@ object CorePlayerJoinListener {
             }
         }
 
+        ServerMessageEvents.ALLOW_COMMAND_MESSAGE.register { _, source, _ ->
+            val sender = source.player
+            if (sender != null && SuitAuthzEngine.check(AuthzSubject.user(sender.uuid), "server", "global", "muted")) {
+                sender.sendSystemMessage(Component.literal("[Suit] 채팅 제한(CHAT_MUTE) 상태에서는 채팅을 보낼 수 없습니다."))
+                false
+            } else {
+                true
+            }
+        }
+
         // L-4 / INV-MOD-001: Clear PvP combat tag on confirmed death in suit-core so suit-zone works without suit-exosuit.
         net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AFTER_DEATH.register { entity, _ ->
             if (entity is net.minecraft.server.level.ServerPlayer) {

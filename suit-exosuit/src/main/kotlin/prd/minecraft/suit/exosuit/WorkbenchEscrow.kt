@@ -27,7 +27,8 @@ data class EscrowedSlot(
     val fromExistingSuit: Boolean,
     val originalPartDef: SuitPartDefinition? = null,
     val partDef: SuitPartDefinition? = originalPartDef,
-    val deliveryEntry: ArmoryDeliveryItemEntry? = null
+    val deliveryEntry: ArmoryDeliveryItemEntry? = null,
+    val originalSlotIndex: Int? = null
 )
 
 data class EscrowDrainResult(

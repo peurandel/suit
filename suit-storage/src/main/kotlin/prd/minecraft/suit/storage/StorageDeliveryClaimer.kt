@@ -57,7 +57,7 @@ object StorageDeliveryClaimer {
                         """
                         SELECT *
                         FROM storage_deliveries
-                        WHERE actor_uuid = ? AND status = 'AVAILABLE'
+                        WHERE actor_uuid = ? AND status = 'AVAILABLE' AND resource_kind = 'ITEM_STACK'
                         ORDER BY created_at ASC, delivery_id ASC
                         LIMIT 200
                         """.trimIndent()
@@ -128,9 +128,13 @@ object StorageDeliveryClaimer {
                     var lastErr: Exception? = null
                     for (attempt in 1..3) {
                         try {
-                            service.finishDelivery(res.deliveryId, res.deliveryToken, insertedQty)
-                            ackOk = true
-                            lastErr = null
+                            val completion = service.finishDelivery(res.deliveryId, res.deliveryToken, insertedQty)
+                            if (completion != null) {
+                                ackOk = true
+                                lastErr = null
+                            } else {
+                                lastErr = IllegalStateException("finishDelivery returned null for ${res.deliveryId}")
+                            }
                             break
                         } catch (ce: CancellationException) {
                             throw ce
@@ -154,8 +158,8 @@ object StorageDeliveryClaimer {
                     } else {
                         deferredEntries++
                     }
-                    if (insertedQty < res.quantity || !stillValid) {
-                        sessionValid = stillValid
+                    if (!stillValid) {
+                        sessionValid = false
                         deferredEntries += (rows.size - index - 1)
                         break
                     }
@@ -208,8 +212,15 @@ object StorageDeliveryClaimer {
         color: ChatFormatting,
         onComplete: () -> Unit
     ) {
-        ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, expected) { live ->
-            live.sendSystemMessage(Component.literal(msg).withStyle(color))
+        ServerSessionGuard.runWithSessionCheck(
+            runtime = ServerSessionGuard.minecraftRuntime(server),
+            playerUuid = playerUuid,
+            expectedSession = expected,
+            onValidSession = { live ->
+                live.sendSystemMessage(Component.literal(msg).withStyle(color))
+            },
+            onInvalidSession = {}
+        ) { _, _ ->
             onComplete()
         }
     }

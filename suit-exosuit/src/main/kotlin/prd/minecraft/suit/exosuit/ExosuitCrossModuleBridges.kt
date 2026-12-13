@@ -1,5 +1,6 @@
 package prd.minecraft.suit.exosuit
 
+import com.google.gson.JsonParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
@@ -9,6 +10,7 @@ import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.module.CapabilityRegistry
 import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.persistence.AuctionItemInspectorPort
+import prd.minecraft.suit.core.persistence.AuctionOwnershipTransferPort
 import prd.minecraft.suit.core.persistence.OpsAuditContributorPort
 import prd.minecraft.suit.core.persistence.OpsAuditSection
 import prd.minecraft.suit.core.persistence.SuitLoadoutImportPort
@@ -27,6 +29,42 @@ import java.util.UUID
  */
 internal fun registerExosuitCrossModuleBridges(capabilities: CapabilityRegistry) {
     capabilities.registerCapability<AuctionItemInspectorPort>(ExosuitAuctionInspector())
+
+    capabilities.registerCapability<AuctionOwnershipTransferPort>(object : AuctionOwnershipTransferPort {
+        override fun onItemSoldInConnection(
+            conn: java.sql.Connection,
+            category: String,
+            itemId: String,
+            specSummaryJson: String,
+            sellerUuid: UUID,
+            buyerUuid: UUID,
+            listingId: Long
+        ) {
+            if (category != "SUIT" || itemId != "suit:exosuit_carrier") return
+            val rawSuitUuid = runCatching {
+                JsonParser.parseString(specSummaryJson).asJsonObject.get("suitUuid")?.asString
+            }.getOrNull() ?: return
+            val suitUuid = runCatching { UUID.fromString(rawSuitUuid) }.getOrNull() ?: return
+
+            val updated = conn.prepareStatement(
+                "UPDATE suits SET owner_uuid = ? WHERE suit_uuid = ? AND status = 'ACTIVE'"
+            ).use { st ->
+                st.setObject(1, buyerUuid)
+                st.setObject(2, suitUuid)
+                st.executeUpdate()
+            }
+            if (updated > 0) {
+                conn.prepareStatement(
+                    "INSERT INTO suit_events (suit_uuid, actor_uuid, event_type, detail) VALUES (?, ?, 'DELIVERED', ?)"
+                ).use { st ->
+                    st.setObject(1, suitUuid)
+                    st.setObject(2, buyerUuid)
+                    st.setString(3, "Auction #$listingId ownership transfer ($sellerUuid -> $buyerUuid)")
+                    st.executeUpdate()
+                }
+            }
+        }
+    })
 
     capabilities.registerCapability<UnifiedClaimPort>(object : UnifiedClaimPort {
         override val domainId: String = "exosuit"

@@ -77,6 +77,10 @@ services:
       SUIT_DB_SLOW_QUERY_MS: "${SUIT_DB_SLOW_QUERY_MS:-500}"
       # Loopback-only Prometheus metrics endpoint (127.0.0.1:${SUIT_METRICS_PORT}/metrics, unset=disabled)
       SUIT_METRICS_PORT: ${SUIT_METRICS_PORT:-}
+      # Exosuit propulsion/hover requires server allow-flight=true (`INV-SEC-004` / vanilla anti-cheat)
+      ALLOW_FLIGHT: "TRUE"
+      SUIT_DISCORD_BOT_TOKEN: ${SUIT_DISCORD_BOT_TOKEN:-}
+      SUIT_DISCORD_STAFF_ALERT_CHANNEL_ID: ${SUIT_DISCORD_STAFF_ALERT_CHANNEL_ID:-}
     volumes:
       - mc_data:/data
       - ../build/distributions/modules:/suit-modules:ro

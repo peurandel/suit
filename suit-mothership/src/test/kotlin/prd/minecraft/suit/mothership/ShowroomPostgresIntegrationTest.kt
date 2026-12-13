@@ -136,6 +136,13 @@ class ShowroomPostgresIntegrationTest {
             treasury.deposit("AUCTION_TAX", 1_000L, curator, UUID.randomUUID(), "Sales tax")
             treasury.deposit("SHOWROOM_FEE", 2_500L, curator, UUID.randomUUID(), "Showroom fee")
             assertEquals(3_850L, treasury.balance())
+
+            // Unregistered actor UUID must auto-provision users row without FK violation
+            val unregisteredCurator = UUID.randomUUID()
+            val slot4 = showroom.upsertSlot(4, "minecraft:overworld", 22.5, 100.0, 20.5, 180.0f, ShowroomZoneKind.CURATED, unregisteredCurator)
+            assertEquals(4, slot4.slotIndex)
+            val c3 = showroom.addCurated("브랜드뉴 기체", "미등록 큐레이터", "SLB1:newactor", "{}", 30, unregisteredCurator)
+            assertTrue(showroom.listActiveCurated().any { it.curatedId == c3.curatedId })
         }
     }
 }

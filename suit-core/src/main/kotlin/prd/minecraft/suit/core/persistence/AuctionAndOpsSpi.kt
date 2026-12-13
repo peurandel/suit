@@ -155,3 +155,19 @@ interface OpsAnomalyDetectorPort {
 interface OpsEconomyAnomalySink {
     suspend fun onAnomaliesDetected(alerts: List<EconomyAnomalyAlert>)
 }
+
+/**
+ * Cross-module SPI implemented by feature modules (`:suit-exosuit`) to update domain ownership
+ * records inside the same PostgreSQL transaction when an auction listing settles (`INV-AUC-001`).
+ */
+interface AuctionOwnershipTransferPort {
+    fun onItemSoldInConnection(
+        conn: java.sql.Connection,
+        category: String,
+        itemId: String,
+        specSummaryJson: String,
+        sellerUuid: UUID,
+        buyerUuid: UUID,
+        listingId: Long
+    )
+}

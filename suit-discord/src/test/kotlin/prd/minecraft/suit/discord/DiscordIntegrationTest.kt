@@ -480,6 +480,52 @@ class DiscordIntegrationTest {
                 assertFalse(adminOutcome.allowed, "Banned admin must be rejected via injected dbHandleProvider checkFresh")
                 val ownerOutcome = dispatcher.dispatchOpsCommand(ownerDiscord, "status")
                 assertTrue(ownerOutcome.allowed, "staff_owner must remain immune against lockout")
+
+                // Unbanned owner dispatching sanction rejects invalid/non-positive minutes while preserving omitted duration=null
+                val seenDurations = mutableListOf<Duration?>()
+                val captureOps = object : OpsControlPlanePort by fakeOps {
+                    override suspend fun issueSanction(
+                        actorUuid: UUID,
+                        targetUuid: UUID,
+                        sanctionType: String,
+                        duration: Duration?,
+                        reason: String,
+                        evidenceRef: String?
+                    ): Pair<Boolean, String> {
+                        seenDurations.add(duration)
+                        return true to "ok"
+                    }
+                }
+                val captureDispatcher = DiscordOpsCommandDispatcher(
+                    linkSvc,
+                    dbHandleProvider = { handle },
+                    controlPlaneProvider = { captureOps }
+                )
+                val victim = UUID.randomUUID().toString()
+                assertFalse(captureDispatcher.dispatchOpsCommand(ownerDiscord, "sanction", mapOf("targetUuid" to victim, "type" to "CHAT_MUTE", "minutes" to "abc")).allowed)
+                assertFalse(captureDispatcher.dispatchOpsCommand(ownerDiscord, "sanction", mapOf("targetUuid" to victim, "type" to "CHAT_MUTE", "minutes" to "0")).allowed)
+                assertFalse(captureDispatcher.dispatchOpsCommand(ownerDiscord, "sanction", mapOf("targetUuid" to victim, "type" to "CHAT_MUTE", "minutes" to "-10")).allowed)
+                assertTrue(seenDurations.isEmpty(), "Invalid/non-positive minutes must not call issueSanction")
+                assertTrue(captureDispatcher.dispatchOpsCommand(ownerDiscord, "sanction", mapOf("targetUuid" to victim, "type" to "CHAT_MUTE")).allowed)
+                assertTrue(captureDispatcher.dispatchOpsCommand(ownerDiscord, "sanction", mapOf("targetUuid" to victim, "type" to "CHAT_MUTE", "minutes" to "15")).allowed)
+                assertEquals(listOf(null, Duration.ofMinutes(15)), seenDurations)
+
+                // Channel messages queued via DiscordRoleSyncService and stale sink include allowed_mentions.parse=[]
+                val outbox = DiscordOutboxWorker(handle, DiscordRestClient("unused", "http://127.0.0.1:1"))
+                val roleSync = DiscordRoleSyncService(handle, linkSvc, outbox)
+                val feedRowId = roleSync.enqueueChannelFeedMessage("alerts", "@everyone ping attempt")
+                val staleSink = createStaleDeliveryAlertSink("alerts", StaleDeliveryAlertDeduplicator(), handleProvider = { handle })
+                staleSink.onStaleDeliveriesDetected("bazaar-settlement", 5L, listOf(StaleDeliveryEntry("bazaar-settlement", "test")))
+                val payloads = handle.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT payload_json FROM discord_outbox WHERE id >= ? ORDER BY id ASC").use { st ->
+                        st.setLong(1, feedRowId)
+                        st.executeQuery().use { rs ->
+                            buildList { while (rs.next()) add(rs.getString(1)) }
+                        }
+                    }
+                }
+                assertEquals(2, payloads.size)
+                assertTrue(payloads.all { it.contains("\"allowed_mentions\":{\"parse\":[]}") }, "Channel messages must suppress mentions: $payloads")
             }
         }
     }

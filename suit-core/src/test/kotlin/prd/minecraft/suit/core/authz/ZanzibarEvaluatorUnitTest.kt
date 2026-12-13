@@ -235,13 +235,44 @@ class ZanzibarEvaluatorUnitTest {
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 1, global, "staff_owner"))
         assertTrue(SuitCorePermCommand.canMutateTuple(false, 1, AuthzObject("command", "suit.zone.tp"), "execute"))
 
-        // Admin can mutate staff_moderator/staff_admin, NOT staff_owner
+        // Admin can mutate staff_moderator, NOT staff_admin / staff_owner
         assertTrue(SuitCorePermCommand.canMutateTuple(false, 2, global, "staff_moderator"))
-        assertTrue(SuitCorePermCommand.canMutateTuple(false, 2, global, "staff_admin"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "staff_admin"))
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "staff_owner"))
+
+        // Admin cannot sanction same/higher-rank staff, nor grant/revoke high-privilege command nodes
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "banned", targetRank = 3))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "banned", targetRank = 2))
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 2, global, "banned", targetRank = 1))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.owner"), "execute"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.ops.admin"), "execute"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.ops.perm"), "execute"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.ops.*"), "execute"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.*"), "execute"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "*"), "execute"))
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.ops.sanction"), "execute"))
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 3, AuthzObject("command", "suit.ops.perm"), "execute"))
 
         // Owner & console can mutate all roles
         assertTrue(SuitCorePermCommand.canMutateTuple(false, 3, global, "staff_owner"))
         assertTrue(SuitCorePermCommand.canMutateTuple(true, 0, global, "staff_owner"))
+    }
+
+    @Test
+    fun `FabricPermissionsBridge maps suit owner nodes strictly to server global staff_owner`() {
+        val owner = UUID.randomUUID()
+        val impostor = UUID.randomUUID()
+        SuitAuthzEngine.snapshotCache.replaceForTest(
+            listOf(
+                AuthzTuple("server", "global", "staff_owner", "user", owner.toString()),
+                AuthzTuple("command", "suit.owner", "execute", "user", impostor.toString())
+            ),
+            Zookie(30L)
+        )
+
+        assertTrue(FabricPermissionsBridge.checkPermission(owner, "suit.owner"))
+        assertTrue(FabricPermissionsBridge.checkPermission(owner, "SUIT.OWNER.RELOAD"))
+        assertFalse(FabricPermissionsBridge.checkPermission(impostor, "suit.owner"))
+        assertFalse(FabricPermissionsBridge.checkPermission(impostor, "suit.owner.bypass"))
     }
 }

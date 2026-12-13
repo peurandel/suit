@@ -201,7 +201,7 @@ class AuctionHouseGui private constructor(
                     SuitInputGui.promptText(
                         player = viewer,
                         promptLines = listOf("^^^^^^^^^^^^^^^", "경매 물품 검색어", "빈칸 시 초기화"),
-                        maxLength = 32,
+                        maxLength = 15,
                         onSubmit = { query ->
                             openFor(viewer, category, modeFilter, sortOrder, query, mineOnly, showroomOnly, null)
                         },
@@ -392,13 +392,28 @@ class AuctionHouseGui private constructor(
         // Bid button
         if (isActive && !isSeller && rec.listingMode != AuctionListingMode.BIN) {
             val minNext = cfg.computeMinimumNextBid(rec)
+            val blockedByBin = rec.binPrice != null && minNext >= rec.binPrice
+            val canBidNow = canTradeHere && !blockedByBin
             setSlot(
                 29,
-                GuiElementBuilder(Items.GOLD_INGOT)
-                    .setName(Component.literal(if (canTradeHere) "입찰하기 (최소 $minNext 코인)" else "보안 구역 상태에서는 입찰 불가").withStyle(if (canTradeHere) ChatFormatting.GOLD else ChatFormatting.RED))
-                    .addLoreLine(Component.literal("최소 상회 금액: $minNext 코인").withStyle(ChatFormatting.GRAY))
+                GuiElementBuilder(if (blockedByBin) Items.BARRIER else Items.GOLD_INGOT)
+                    .setName(
+                        Component.literal(
+                            when {
+                                !canTradeHere -> "보안 구역 상태에서는 입찰 불가"
+                                blockedByBin -> "즉시구매가를 이용하세요 (입찰 상한 도달)"
+                                else -> "입찰하기 (최소 $minNext 코인)"
+                            }
+                        ).withStyle(if (canBidNow) ChatFormatting.GOLD else ChatFormatting.RED)
+                    )
+                    .addLoreLine(
+                        Component.literal(
+                            if (blockedByBin) "최소 상회 금액(${minNext})이 즉시구매가(${rec.binPrice}) 이상입니다."
+                            else "최소 상회 금액: $minNext 코인"
+                        ).withStyle(ChatFormatting.GRAY)
+                    )
                     .apply {
-                        if (canTradeHere) {
+                        if (canBidNow) {
                             glow()
                             setCallback(Runnable {
                                 val maxAllowed = (rec.binPrice?.minus(1L) ?: 1_000_000_000_000L).coerceAtLeast(minNext)
@@ -415,6 +430,9 @@ class AuctionHouseGui private constructor(
                                     },
                                     onCancel = {
                                         openFor(viewer, category, modeFilter, sortOrder, searchQuery, mineOnly, showroomOnly, rec.listingId)
+                                    },
+                                    onTickGuard = {
+                                        SuitGuiApi.reevaluateContainerAccess(viewer) == SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL
                                     }
                                 )
                             })

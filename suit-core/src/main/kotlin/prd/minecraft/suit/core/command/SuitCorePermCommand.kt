@@ -156,14 +156,34 @@ object SuitCorePermCommand {
         isConsole: Boolean,
         actorRank: Int,
         obj: AuthzObject,
-        relation: String
+        relation: String,
+        targetRank: Int = 0
     ): Boolean {
         if (isConsole) return true
         if (obj.namespace == "server" && obj.objectId == "global") {
             return when (relation) {
-                "staff_owner" -> actorRank >= 3
-                "staff_admin", "staff_moderator" -> actorRank >= 2
-                else -> true
+                "staff_owner", "staff_admin" -> actorRank >= 3
+                "staff_moderator" -> actorRank >= 2
+                "banned", "muted", "trade_frozen" -> actorRank >= 2 && (targetRank == 0 || actorRank > targetRank)
+                else -> actorRank >= 2
+            }
+        }
+        if (obj.namespace == "command") {
+            val node = obj.objectId.trim().lowercase()
+            if (node == "*" ||
+                node == "suit.*" ||
+                node == "suit.owner" ||
+                node.startsWith("suit.owner.") ||
+                node == "suit.ops.*" ||
+                node == "suit.ops.admin" ||
+                node.startsWith("suit.ops.admin.") ||
+                node == "suit.ops.perm" ||
+                node.startsWith("suit.ops.perm.")
+            ) {
+                return actorRank >= 3
+            }
+            if (node == "suit.ops" || node.startsWith("suit.ops.")) {
+                return actorRank >= 2
             }
         }
         return true
@@ -194,7 +214,12 @@ object SuitCorePermCommand {
         }
         val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
         val actorRank = source.player?.uuid?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
-        if (!canMutateTuple(isConsole, actorRank, obj, relation)) {
+        val targetRank = if (subject.namespace == "user") {
+            runCatching { UUID.fromString(subject.id) }.getOrNull()?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
+        } else {
+            0
+        }
+        if (!canMutateTuple(isConsole, actorRank, obj, relation, targetRank)) {
             source.sendFailure(Component.literal("[Authz] 해당 상위 권한($obj#$relation)을 변경할 수 있는 직급이 아닙니다."))
             return 0
         }
@@ -246,7 +271,12 @@ object SuitCorePermCommand {
         }
         val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
         val actorRank = source.player?.uuid?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
-        if (!canMutateTuple(isConsole, actorRank, obj, relation)) {
+        val targetRank = if (subject.namespace == "user") {
+            runCatching { UUID.fromString(subject.id) }.getOrNull()?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
+        } else {
+            0
+        }
+        if (!canMutateTuple(isConsole, actorRank, obj, relation, targetRank)) {
             source.sendFailure(Component.literal("[Authz] 해당 상위 권한($obj#$relation)을 변경할 수 있는 직급이 아닙니다."))
             return 0
         }

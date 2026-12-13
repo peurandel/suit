@@ -149,7 +149,12 @@ class DiscordRoleSyncService(
     }
 
     suspend fun enqueueChannelFeedMessage(channelId: String, content: String): Long {
-        val payload = mapper.writeValueAsString(mapOf("content" to content.take(1900)))
+        val payload = mapper.writeValueAsString(
+            mapOf(
+                "content" to content.take(1900),
+                "allowed_mentions" to mapOf("parse" to emptyList<String>())
+            )
+        )
         return outbox.enqueue(
             routeBucket = "channel-msg:$channelId",
             httpMethod = "POST",
