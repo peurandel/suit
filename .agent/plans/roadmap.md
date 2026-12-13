@@ -1,6 +1,6 @@
 # Suit Mod Roadmap & Tasks
 
-> 기준: Minecraft `26.3` (Unobfuscated, **전역 전 버전 동결**) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-024`)
+> 기준: Minecraft `26.3` (Unobfuscated, **전역 전 버전 동결**) + Java `25` + Kotlin `2.4.21` + PostgreSQL 16 + Flyway (`ADR-006 ~ ADR-026`)
 > 완료된 Phase의 상세 체크리스트와 검증 기록은 [phases.md](../history/phases.md)에 보관합니다.
 
 ## 완료된 단계 요약 (Archived in `.agent/history/phases.md`)
@@ -82,6 +82,8 @@
 - [x] **PR #36 코드 리뷰 하드닝 (`2026-12-12`, `fix/pr36-review-hardening`, `ADR-025`)**: `SuitTransaction`/`executeWithRetry` pre-commit `40001` 한정 재시도·`commit()` 이후 재시도 차단·`rolledBack` 커밋 생략·`ThreadLocal` 중첩 TX fail-fast·suppressed 보존, `dbQuery` 외부 `var` 변이 0건 정리, `CouncilDecreeExecutionPort.extractLockUserUuids` SPI + `Savepoint` 지연 집행 격리, `/ops cataclysm route` 2단계 확인·콘솔/RCON 지원·비활성 시 비관리자 궤도 보안 안건 제안 차단, `verifyCoreJarInJar` 불필요 JAR 차단, 단위·PG16·동시성 테스트 및 문서 정합화 — **JUnit `374/374` (`82`스위트, `0 skipped`), GameTest `16/16`, `15 JAR / 1,442 classes / 0 split`, `65/65 INV-* VERIFIED`**
   - [ ] *(후속 — 운영 결정)* `:suit-planets` CBT 배포 방식: `orbital_security_enabled=false`여도 PROD 프리로드 fail-closed(`failClosedInProdOnPreloadFailure=true`)로 기동을 막을 수 있으므로, CBT 배포본에서 JAR 제외 또는 fail-open 전환 여부 결정
   - [ ] *(후속 — P2)* Planets/Mothership/Discord 상태 변경 명령 스로틀, `payFineRecovery`/`payAmnestyIndemnity`의 `mothership_treasury` ↔ standings 잠금 순서 재검토, `checkFresh` 핸들 인자 정리, 원시 UUID 인자 명령(`ADR-023`) 정비
+- [x] **`ADR-026` Mixin · `javap` 베이스라인 · R/W 벌크헤드 · 캐시·운영 가드 하드닝 (`2026-12-12`, `feature/adr026-mixin-cache-hardening`, 기반 `origin/develop` @ `c3a758f` / PR #41)**: Thin-Shell 6종(`M-01`) · MixinExtras `@Redirect` `4→0`(`M-02`) · `javap` SHA-256 베이스라인 & [MIXIN_MANIFEST.md](../../MIXIN_MANIFEST.md)(`M-03`/`M-07`) · `HelpCommandMixin` Brigadier 리플렉션 제거(`M-04`) · Option-B 15-Kotlin allowlist & `verifyMixinConventions`(`M-05`) · `CoreCombatTagMixin`→`ServerLivingEntityEvents`(`M-09`) · `fastUnitTest` 192건(`M-10`) · 동일 Primary R/W 벌크헤드(`A-04`) · DB 관측성(`A-08`) · opt-in `scaleBenchmark`(`A-09`) · 6대 게이트 배선 & Stale 알림 60m 중복 억제(`A-10` 준비) · 단일 JVM 캐시 정합성 6건 — **JUnit `393/393` (`84` 스위트, `0 skipped`), `fastUnitTest` `192/192` (`42` 스위트), GameTest `20/20` (`7.394s`), `15 JAR / 1,456 classes / 0 split`, 신규 마이그레이션 `0`건 (`65/65 INV-* VERIFIED`)**
+  - [ ] *(유예/보류 — `ADR-026`)* `A-06` 바자 14d TTL(`economy V3` PR에 `BK-013`/`BK-041`과 합본) · `A-01` `LISTEN/NOTIFY`(3단계 멀티서버) · `A-02` 분할 선택 리프레시(구역 규모 확대 시) · `A-05` `ColdStartMarketMaker` 변동성 브레이커(스케줄러·CBT 실거래량 후) · `A-10` 자동 세이프모드 트립(자가 DoS 방지) · `M-08` Canary 봇(보류)
 - [ ] **`M5-4` Minecraft 최신 안정 버전(`27.x`) 1회 일괄 포팅**: `26.3` 동결 해제 후 `:suit-zone` 20종 Mixin 중 Fabric API 이벤트로 대체 가능한 지점을 선별 치환해 포팅 표면적을 줄이고 단일 일괄 업그레이드 수행, M2의 Headless GameTest 29종+ Mixin 회귀 스위트로 주입 지점 전수 검증
 
 ---

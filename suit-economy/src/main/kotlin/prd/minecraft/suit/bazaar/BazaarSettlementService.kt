@@ -1,6 +1,7 @@
 package prd.minecraft.suit.bazaar
 
 import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Timestamp
@@ -9,6 +10,13 @@ import java.util.UUID
 /**
  * Coin/item settlement reservation, completion, fallback, and stale-audit operations extensions for [BazaarService].
  */
+private fun enforceBazaarTradingOpen() {
+    if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_BAZAAR_TRADING)) {
+        val reason = OpsCircuitBreakerGate.reasonGlobal(OpsCircuitBreakerGate.GATE_BAZAAR_TRADING).orEmpty()
+        throw IllegalStateException("바자 거래가 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}")
+    }
+}
+
 /**
  * Atomically claims a single AVAILABLE COIN settlement for its owner following the global
  * lock order `users -> bazaar_settlements` (`AUD-40`, `INV-CNC-002`, `INV-CNC-004`, `INV-CNC-005`).
@@ -49,44 +57,47 @@ suspend fun BazaarService.claimCoinSettlement(ownerUuid: UUID, settlementId: Lon
  * Reserves a single AVAILABLE ITEM settlement by transitioning it to DELIVERING with a unique token.
  * Prevents concurrent or non-owner claims (INV-CNC-003, INV-CNC-004, INV-CNC-005).
  */
-suspend fun BazaarService.reserveItemSettlement(ownerUuid: UUID, settlementId: Long): ItemReservation? = db.dbQuery {
-    val conn = jdbcConnection()
-    val selectSql = """
-        SELECT item_id, item_amount
-        FROM bazaar_settlements
-        WHERE id = ? AND owner_uuid = ? AND kind = 'ITEM' AND status = 'AVAILABLE'
-        FOR UPDATE
-    """.trimIndent()
+suspend fun BazaarService.reserveItemSettlement(ownerUuid: UUID, settlementId: Long): ItemReservation? {
+    enforceBazaarTradingOpen()
+    return db.dbQuery {
+        val conn = jdbcConnection()
+        val selectSql = """
+            SELECT item_id, item_amount
+            FROM bazaar_settlements
+            WHERE id = ? AND owner_uuid = ? AND kind = 'ITEM' AND status = 'AVAILABLE'
+            FOR UPDATE
+        """.trimIndent()
 
-    val row = conn.prepareStatement(selectSql).use { stmt ->
-        stmt.setLong(1, settlementId)
-        stmt.setObject(2, ownerUuid)
-        stmt.executeQuery().use { rs ->
-            if (!rs.next()) null else rs.getString("item_id") to rs.getInt("item_amount")
+        val row = conn.prepareStatement(selectSql).use { stmt ->
+            stmt.setLong(1, settlementId)
+            stmt.setObject(2, ownerUuid)
+            stmt.executeQuery().use { rs ->
+                if (!rs.next()) null else rs.getString("item_id") to rs.getInt("item_amount")
+            }
+        } ?: return@dbQuery null
+
+        val token = UUID.randomUUID()
+        val now = Timestamp.from(clock.instant())
+        val updateSql = """
+            UPDATE bazaar_settlements
+            SET status = 'DELIVERING', delivery_token = ?, reserved_at = ?
+            WHERE id = ? AND status = 'AVAILABLE'
+        """.trimIndent()
+        conn.prepareStatement(updateSql).use { stmt ->
+            stmt.setObject(1, token)
+            stmt.setTimestamp(2, now)
+            stmt.setLong(3, settlementId)
+            if (stmt.executeUpdate() == 0) return@dbQuery null
         }
-    } ?: return@dbQuery null
 
-    val token = UUID.randomUUID()
-    val now = Timestamp.from(clock.instant())
-    val updateSql = """
-        UPDATE bazaar_settlements
-        SET status = 'DELIVERING', delivery_token = ?, reserved_at = ?
-        WHERE id = ? AND status = 'AVAILABLE'
-    """.trimIndent()
-    conn.prepareStatement(updateSql).use { stmt ->
-        stmt.setObject(1, token)
-        stmt.setTimestamp(2, now)
-        stmt.setLong(3, settlementId)
-        if (stmt.executeUpdate() == 0) return@dbQuery null
+        ItemReservation(
+            settlementId = settlementId,
+            ownerUuid = ownerUuid,
+            itemId = row.first,
+            itemAmount = row.second,
+            deliveryToken = token
+        )
     }
-
-    ItemReservation(
-        settlementId = settlementId,
-        ownerUuid = ownerUuid,
-        itemId = row.first,
-        itemAmount = row.second,
-        deliveryToken = token
-    )
 }
 
 /**
@@ -208,6 +219,7 @@ suspend fun BazaarService.reserveItemSettlementsBatch(
     ownerUuid: UUID,
     settlementIds: List<Long>
 ): List<ItemReservation> {
+    enforceBazaarTradingOpen()
     val uniqueIds = settlementIds.distinct()
     if (uniqueIds.isEmpty()) return emptyList()
     return db.dbQuery {

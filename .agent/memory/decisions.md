@@ -32,6 +32,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-023 | 차기 4대 통합 스펙 — SF 총기 물리 v2(3상태 각도 관통·도탄·HE 신관·링크탄), 바닐라+ 생활형 SF 디자인 언어 & MC `26.3` `/posteffect` & 프로토스 대형 모선, 3계층 명령어(`/ops`/`/suitdev`), 모선 우선 공장 로직 & `Cargo`(DB) vs `Storage`(NBT 셜커 회수) · `Armory` 영구 워크스페이스 | Accepted & Partially Implemented (PR #28/#29/#30 머지 완료 — 디자인/공장/오리진은 후속) | 본 문서 하단 |
 | ADR-024 | 모선 궤도 보안 등급(`1.0~0.0`/무법지대 3~4권역 압축) · 개인 보안 등급(`-20.0~+5.0`) · 자생적 밀수 경제 · 속죄 4트랙 · 시즌 말 대격변 사전 공작 (`Phase 4` 절충형 2단계 정합 기준선) | Accepted & Implemented (기본 틀 — `planets.orbital_security_enabled=false` 기본 격리) | 본 문서 하단 |
 | ADR-025 | Exposed ORM 제거 → `:suit-core` 순수 JDBC `SuitTransaction` (`READ COMMITTED`, pre-commit `40001` 한정 재시도 · 중첩 가드) | Accepted & Implemented | 본 문서 하단 |
+| ADR-026 | Mixin 현대화(`@Redirect` 0 · `HelpCommandMixin` · Option-B `14 Java + 15 legacy Kotlin`) · `javap` 베이스라인 · 동일 Primary R/W 벌크헤드 · 단일 JVM 캐시 정합성 · 6대 서킷 브레이커 배선 & 관측성 | Accepted & Implemented (`15 JARs`, `393/393`, `20/20 GameTest`, `65/65 INV`) | 본 문서 하단 |
 
 ---
 
@@ -281,3 +282,37 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
   - `SuitTransaction.jdbcConnection()` 확장으로 기존 호출부 시그니처를 유지하고, `exposed_version`·Exposed JiJ를 제거한다(JiJ `13 → 10`). `coreJarInJarLibs` 단일 목록이 `api`/`include`/`verifyCoreJarInJar`(누락 및 예기치 않은 JAR 양방향 실패)를 함께 구동한다.
   - **연관 경계 (`fix/pr36-review-hardening`)**: `dbQuery` 블록 외부 `var` 캡처·변이를 0건으로 제거해 재시도 시에도 상태 오염을 차단하고, `:suit-mothership` 의회 집행은 `CouncilDecreeExecutionPort.extractLockUserUuids` SPI로 도메인 독립 선잠금(`users` 무부호 정렬)과 `Savepoint` 기반 지연(`deferred`) 집행 격리를 강제하며, `/ops cataclysm route` 2단계 확인 및 비활성 시 비관리자 궤도 보안 의회 안건 제안 게이트를 추가했다.
 - **결과**: 런타임 의존성 3개 축소 + 트랜잭션 재시도/중첩/롤백 계약의 단위·PG16 통합 검증 확보(`SuitTransactionContractUnitTest`, `DatabasePostgresIntegrationTest`). 신규 SQL은 계속 `PreparedStatement` + 명시적 `FOR UPDATE`/`FOR NO KEY UPDATE`로 작성한다(`INV-CNC-*`, `INV-MOD-002`).
+
+---
+
+## ADR-026: Mixin 현대화 · `javap` 베이스라인 · 동일 Primary R/W 벌크헤드 · 단일 JVM 캐시 정합성 & 운영 관측성 (`feature/adr026-mixin-cache-hardening`)
+
+- **상태**: 채택 및 구현 완료 (`Accepted & Implemented` — `2026-12-12`, `feature/adr026-mixin-cache-hardening`, 기반 `origin/develop` @ `c3a758f` / PR #41; 신규 Flyway 마이그레이션 `0`건, JUnit `393/393`, `fastUnitTest` `192/192`, GameTest `20/20`, `15` 독립 JAR / `1,456` 클래스 / `40` 패키지 / `0` split)
+- **배경**: `M5-4`(MC `27.x` 일괄 포팅) 대비 29종 Mixin의 유지보수 표면적·`@Redirect` 모드 충돌·Brigadier private-field 리플렉션을 제거하고, `ADR-025` 순수 JDBC(`SuitTransaction`) 기반 위에서 단일 JVM 스냅샷 캐시 일관성·읽기 풀 격리·DB 장애 관측성·빠른 순수 단위 테스트(`fastUnitTest`) 및 대규모 스케일 벤치마크(`scaleBenchmark`)를 스키마 변경 없이 확보한다.
+- **결정 — 채택 (Adopted)**:
+  - **Mixin 현대화 (`M-01` ~ `M-05`, `M-07`, `M-09`)**:
+    - `M-01` Thin-Shell: 6종 Mixin의 도메인 로직을 외부 핸들러(`ZoneBoundaryGuard`, `SuitMixinHooks`)로 추출.
+    - `M-02` MixinExtras (`@Redirect` `4 → 0`): `@ModifyExpressionValue`×1(`ZoneExplosionMixin`), `@WrapOperation`×2(`ZoneFallingBlockMixin`·`ZoneWitherGriefMixin`), `@WrapWithCondition`×1(`ZoneLavaMixin`). `@Overwrite` `0`건 유지.
+    - `M-03` + `M-07` `javap` SHA-256 베이스라인 & 매니페스트: `scripts/mixin_manifest.py --check`로 [MIXIN_MANIFEST.md](../../MIXIN_MANIFEST.md)(`25` 타깃 클래스 · `45` 타깃 메서드 · `51` 인젝터) 및 `.agent/generated/vanilla_targets_baseline.json`(`15,207 B`, Mojang 소스·원시 바이트코드 **`0`바이트**)을 검증.
+    - `M-04` `HelpCommandMixin.java`: `HelpCommand.register` `HEAD` 취소로 바닐라 `/help`를 억제해 `SuitCommandSystem.kt`의 Brigadier `removeRootLiteral` 리플렉션(`setAccessible`/`isAccessible` `0`건)을 제거.
+    - `M-05` Option-B 축소 전용 allowlist & `verifyMixinConventions`: 신규/개정 Mixin은 Java를 강제하고 기존 Thin-Shell Kotlin Mixin **15개**만 축소 전용 allowlist로 동결(`14 Java + 15 legacy Kotlin = 29 Mixins`).
+    - `M-09` `CoreCombatTagMixin` 은퇴 → Fabric API 이벤트: `CoreModuleBootstrap.onInitialize`에서 `ServerLivingEntityEvents.AFTER_DAMAGE` + `AFTER_DEATH`를 `CombatTagTracker.onLiving{Damaged,Killed}`에 등록(사망 타격 시 죽은 피격자 재태그 방지).
+  - **테스트 루프 & 스케일 벤치마크 (`M-10`, `A-09`)**:
+    - `M-10` `fastUnitTest` & 순수 단위/행위 GameTest 분리: DB 미사용 순수 단위 루프(`42` 스위트 / `192/192` 테스트 / `0` skipped, `build/test-results/fastUnitTest/` 격리) 및 실월드 행위 GameTest 4종 추가(`19` 정적 `@GameTest` + `1` 바닐라 기본 = `20/20`, `7.394s`).
+    - `A-09` opt-in `scaleBenchmark`: `suit-integration-tests/src/scaleTest/kotlin`(`SnapshotScaleBenchmarkTest`, 기본 `./gradlew test` 및 RS-001 제외). 소규모 스모크(`zones=50, orders=100, guilds=10, items=50`) 기준 `seed=57.8ms | social cold=54.1ms warm=12.8ms heapDelta=0.05MB | zone cold=69.8ms warm=22.2ms heapDelta=0.13MB | bazaarSummary cold=10.9ms warm=2.8ms totalVol=5670` 검증 완료.
+  - **DB 벌크헤드 · 관측성 · 게이트 · 캐시 정합성 (`A-04`, `A-08`, `A-10` 준비)**:
+    - `A-04` 동일 Primary HikariCP R/W 벌크헤드: `ADR-025` 순수 JDBC `SuitTransaction`(`DatabaseHandle` 4-인자) 위에서 쓰기 풀(`suit-pg-pool`)과 동일 Primary 읽기 전용 풀(`suit-pg-read-pool`, `readOnlyRepeatableReadJdbc` — `REPEATABLE READ READ ONLY` + 중첩 TX 가드)을 분리. **명시적 `primaryRead` 분리 전 비동기 Read Replica 라우팅 금지**(인과/최신 읽기 훼손 방지).
+    - `A-08` 앱 계층 DB 관측성: `observeQuery`로 슬로우 쿼리·SQLSTATE `40P01`(데드락)·`57014`(타임아웃/취소) 메트릭 계측 및 종류별 60s 단조 쿨다운 `DbHealthAlertSink` SPI(알림 경로 SQL `0`건).
+    - `A-10` 준비: 6대 서킷 브레이커(`BAZAAR_TRADING`·`STORAGE_WITHDRAW`·`QUEST_PUBLISH`·`EVENT_SCHEDULER`·`ARMORY_COMMIT`·`VESSEL_WARP`) 배선 갭 보강(코인 수령·취소·`finish*`·`resolveStale*`·환불·진행 중 정산은 비차단 유지) + `DiscordModule` `StaleDeliveryAlertDeduplicator`(60m 재알림).
+    - **단일 JVM 캐시 정합성 6건**: ① `Zone` dirty reconcile `100t → 20t`, ② `ZoneSnapshotCache` `bansByZone` 참조 재사용(`copy(version = ...)`), ③ `OpsCircuitBreakerRegistry` `20t` reconcile(`reset()` 보존), ④ `ZanzibarSnapshotCache`(4회 드레인 + `zookie.seq` 역행 가드, `SuitAuthzEngine.writeTuples` 외부 `var` 비변이 + `clear()` 보존)·`CombatDefinitionRegistry`·`PlanetSecuritySnapshotCache` `REPEATABLE READ`(`readOnlyRepeatableReadJdbc`), ⑤ `BazaarReadGuard` 유계 네거티브 캐시(`30s` TTL / `4,096` 상한).
+- **유예 / 보류 (Deferred / Held)**:
+  - `M-08` Canary 봇 (명시적 보류).
+  - `A-01` PostgreSQL `LISTEN/NOTIFY` (`ADR-020` 3단계 멀티서버 스케일아웃 시점 도입).
+  - `A-02` 테이블 분할 선택적 리프레시 (구역 규모 확대 시 재검토).
+  - `A-05` `ColdStartMarketMaker` 변동성 브레이커 (스케줄러 배선 및 CBT 실거래량 확보 후 도입).
+  - `A-06` 바자 14일 TTL (별도 `economy V3` PR에 `BK-013`/`BK-041`과 합본).
+  - `A-10` 자동 세이프모드 트립 (`INV-CNC-005` 자가 DoS 루프 방지).
+- **기각 (Rejected)**:
+  - `M-06`: `M-04`(`HelpCommandMixin`)로 대체됨.
+  - `A-03` 단순 동기 Redis `EphemeralStatePort`: 서버 스레드 블로킹 I/O로 `INV-THR-001` 위반. 의미별 분리 유지(`PlayerSettingsStore`는 PG 영속, `inFlightPlayers`·`SingleBlockEditorLock`은 청크/노드 로컬).
+  - `A-07` PG 16 월별 파티셔닝: `bazaar_settlements.trade_id` FK 및 `authz_changelog` `MAX(zookie_seq)`(`INV-AUTHZ-002`)와 충돌하며 `pg_partman` 미설치.

@@ -7,6 +7,7 @@ import prd.minecraft.suit.core.module.getCapability
 import prd.minecraft.suit.core.persistence.CampaignSettlementSummary
 import prd.minecraft.suit.core.persistence.EventEscrowBudgetPort
 import prd.minecraft.suit.core.persistence.EventQuestCampaignPort
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.database.jdbcConnection
@@ -53,6 +54,10 @@ class QuestCampaignService(
         rankPayouts: List<Long> = emptyList(),
         initialStatus: String = if (campaignMode == CampaignMode.PHASED_CAMPAIGN && phaseIndex > 1) "LOCKED_STAGE" else "OPEN"
     ): UUID {
+        if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_QUEST_PUBLISH)) {
+            val reason = OpsCircuitBreakerGate.reasonGlobal(OpsCircuitBreakerGate.GATE_QUEST_PUBLISH).orEmpty()
+            throw IllegalStateException("퀘스트 계약 발행이 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}")
+        }
         require(campaignMode != CampaignMode.INDIVIDUAL) { "Use QuestContractService for INDIVIDUAL contracts" }
         require(targetAmount > 0L) { "targetAmount must be positive" }
         require(escrowedCoins > 0L) { "escrowedCoins must be positive" }

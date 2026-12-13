@@ -20,6 +20,13 @@ sealed class SuitTuneResult {
     data class InsufficientFunds(val required: Long, val currentBalance: Long) : SuitTuneResult()
 }
 
+internal fun enforceArmoryCommitOpen() {
+    if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_ARMORY_COMMIT)) {
+        val reason = OpsCircuitBreakerGate.reasonGlobal(OpsCircuitBreakerGate.GATE_ARMORY_COMMIT).orEmpty()
+        throw IllegalStateException("아머리 커밋이 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}")
+    }
+}
+
 /**
  * PostgreSQL-backed Exosuit Physical Core ledger, Armory assembly, re-tuning, and 3-step delivery service.
  *
@@ -48,20 +55,23 @@ class SuitArmoryService(
         buyerUuid: UUID,
         corePartId: String,
         priceOverride: Long? = null
-    ): SuitCoreRecord? = db.dbQuery {
-        val coreDef = requireNotNull(SuitPartRegistry.findCore(corePartId)) {
-            "Unknown active corePartId: $corePartId"
-        }
-        val price = priceOverride ?: coreDef.costCoins
-        require(price > 0L) { "Core purchase price must be positive" }
+    ): SuitCoreRecord? {
+        enforceArmoryCommitOpen()
+        return db.dbQuery {
+            val coreDef = requireNotNull(SuitPartRegistry.findCore(corePartId)) {
+                "Unknown active corePartId: $corePartId"
+            }
+            val price = priceOverride ?: coreDef.costCoins
+            require(price > 0L) { "Core purchase price must be positive" }
 
-        val conn = jdbc()
-        SuitEconomyApi.ensureUserRow(conn, buyerUuid)
-        if (SuitEconomyApi.tryDebitLocked(conn, buyerUuid, price) == null) {
-            return@dbQuery null
-        }
+            val conn = jdbc()
+            SuitEconomyApi.ensureUserRow(conn, buyerUuid)
+            if (SuitEconomyApi.tryDebitLocked(conn, buyerUuid, price) == null) {
+                return@dbQuery null
+            }
 
-        insertCoreRow(conn, buyerUuid, coreDef, price)
+            insertCoreRow(conn, buyerUuid, coreDef, price)
+        }
     }
 
     /**
@@ -73,70 +83,73 @@ class SuitArmoryService(
         corePartId: String,
         priceOverride: Long? = null,
         idempotencyKey: UUID? = null
-    ): CorePurchaseReservation? = db.dbQuery {
-        val coreDef = requireNotNull(SuitPartRegistry.findCore(corePartId)) {
-            "Unknown active corePartId: $corePartId"
-        }
-        val price = priceOverride ?: coreDef.costCoins
-        require(price > 0L) { "Core purchase price must be positive" }
+    ): CorePurchaseReservation? {
+        enforceArmoryCommitOpen()
+        return db.dbQuery {
+            val coreDef = requireNotNull(SuitPartRegistry.findCore(corePartId)) {
+                "Unknown active corePartId: $corePartId"
+            }
+            val price = priceOverride ?: coreDef.costCoins
+            require(price > 0L) { "Core purchase price must be positive" }
 
-        val conn = jdbc()
-        SuitEconomyApi.ensureUserRow(conn, buyerUuid)
-        if (idempotencyKey != null) {
-            SuitEconomyApi.lockUserForNoKeyUpdate(conn, buyerUuid)
-            val existing = findArmoryDeliveryByIdempotencyKey(conn, buyerUuid, idempotencyKey)
-            if (existing != null) {
-                val decodedPayload = existing.decodePayload()
-                val coreEntry = decodedPayload.items.firstOrNull() as? ArmoryDeliveryItemEntry.PhysicalCore
-                val existingCore = coreEntry?.let { entry ->
-                    conn.prepareStatement("SELECT * FROM suit_cores WHERE core_uuid = ?").use { stmt ->
-                        stmt.setObject(1, entry.coreUuid)
-                        stmt.executeQuery().use { rs -> if (rs.next()) rs.toCoreRecord() else null }
+            val conn = jdbc()
+            SuitEconomyApi.ensureUserRow(conn, buyerUuid)
+            if (idempotencyKey != null) {
+                SuitEconomyApi.lockUserForNoKeyUpdate(conn, buyerUuid)
+                val existing = findArmoryDeliveryByIdempotencyKey(conn, buyerUuid, idempotencyKey)
+                if (existing != null) {
+                    val decodedPayload = existing.decodePayload()
+                    val coreEntry = decodedPayload.items.firstOrNull() as? ArmoryDeliveryItemEntry.PhysicalCore
+                    val existingCore = coreEntry?.let { entry ->
+                        conn.prepareStatement("SELECT * FROM suit_cores WHERE core_uuid = ?").use { stmt ->
+                            stmt.setObject(1, entry.coreUuid)
+                            stmt.executeQuery().use { rs -> if (rs.next()) rs.toCoreRecord() else null }
+                        }
+                    }
+                    if (existingCore != null) {
+                        return@dbQuery CorePurchaseReservation(
+                            core = existingCore,
+                            delivery = ArmoryDeliveryReservation(
+                                deliveryId = existing.deliveryId,
+                                ownerUuid = existing.ownerUuid,
+                                suitUuid = existing.suitUuid,
+                                packageType = existing.packageType,
+                                payload = decodedPayload,
+                                deliveryToken = existing.deliveryToken ?: existing.deliveryId
+                            )
+                        )
                     }
                 }
-                if (existingCore != null) {
-                    return@dbQuery CorePurchaseReservation(
-                        core = existingCore,
-                        delivery = ArmoryDeliveryReservation(
-                            deliveryId = existing.deliveryId,
-                            ownerUuid = existing.ownerUuid,
-                            suitUuid = existing.suitUuid,
-                            packageType = existing.packageType,
-                            payload = decodedPayload,
-                            deliveryToken = existing.deliveryToken ?: existing.deliveryId
-                        )
-                    )
-                }
             }
-        }
-        if (SuitEconomyApi.tryDebitLocked(conn, buyerUuid, price) == null) {
-            return@dbQuery null
-        }
-        val core = insertCoreRow(conn, buyerUuid, coreDef, price)
-        val payload = ArmoryDeliveryPayload(
-            listOf(ArmoryDeliveryItemEntry.PhysicalCore(core.coreUuid, coreDef))
-        )
-        val delivery = insertArmoryDeliveryRow(
-            conn = conn,
-            ownerUuid = buyerUuid,
-            suitUuid = null,
-            packageType = ArmoryDeliveryPackageType.CORE_PURCHASE,
-            payload = payload,
-            initialStatus = SuitDeliveryStatus.DELIVERING,
-            idempotencyKey = idempotencyKey,
-            parentDeliveryId = null
-        )
-        CorePurchaseReservation(
-            core = core,
-            delivery = ArmoryDeliveryReservation(
-                deliveryId = delivery.deliveryId,
+            if (SuitEconomyApi.tryDebitLocked(conn, buyerUuid, price) == null) {
+                return@dbQuery null
+            }
+            val core = insertCoreRow(conn, buyerUuid, coreDef, price)
+            val payload = ArmoryDeliveryPayload(
+                listOf(ArmoryDeliveryItemEntry.PhysicalCore(core.coreUuid, coreDef))
+            )
+            val delivery = insertArmoryDeliveryRow(
+                conn = conn,
                 ownerUuid = buyerUuid,
                 suitUuid = null,
                 packageType = ArmoryDeliveryPackageType.CORE_PURCHASE,
                 payload = payload,
-                deliveryToken = requireNotNull(delivery.deliveryToken)
+                initialStatus = SuitDeliveryStatus.DELIVERING,
+                idempotencyKey = idempotencyKey,
+                parentDeliveryId = null
             )
-        )
+            CorePurchaseReservation(
+                core = core,
+                delivery = ArmoryDeliveryReservation(
+                    deliveryId = delivery.deliveryId,
+                    ownerUuid = buyerUuid,
+                    suitUuid = null,
+                    packageType = ArmoryDeliveryPackageType.CORE_PURCHASE,
+                    payload = payload,
+                    deliveryToken = requireNotNull(delivery.deliveryToken)
+                )
+            )
+        }
     }
 
     /**
@@ -219,13 +232,6 @@ class SuitArmoryService(
             idempotencyKey = idempotencyKey
         ) ?: return@dbQuery null
         AssembledSuitReservation(suit = pair.first, reservation = requireNotNull(pair.second))
-    }
-
-    private fun enforceArmoryCommitOpen() {
-        if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_ARMORY_COMMIT)) {
-            val reason = OpsCircuitBreakerGate.reasonGlobal(OpsCircuitBreakerGate.GATE_ARMORY_COMMIT).orEmpty()
-            throw IllegalStateException("아머리 커밋이 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}")
-        }
     }
 
     private fun assembleSuitCoreInternal(
@@ -619,54 +625,57 @@ class SuitArmoryService(
     suspend fun reserveArmoryDelivery(
         ownerUuid: UUID,
         deliveryId: UUID
-    ): ArmoryDeliveryReservation? = db.dbQuery {
-        val conn = jdbc()
-        val existing = conn.prepareStatement(
-            """
-            SELECT suit_uuid, package_type, payload_json
-            FROM armory_deliveries
-            WHERE delivery_id = ? AND owner_uuid = ? AND delivery_status = 'AVAILABLE'
-            FOR UPDATE
-            """.trimIndent()
-        ).use { stmt ->
-            stmt.setObject(1, deliveryId)
-            stmt.setObject(2, ownerUuid)
-            stmt.executeQuery().use { rs ->
-                if (!rs.next()) null
-                else Triple(
-                    rs.getObject("suit_uuid")?.let { it as UUID },
-                    ArmoryDeliveryPackageType.valueOf(rs.getString("package_type")),
-                    rs.getString("payload_json")
-                )
+    ): ArmoryDeliveryReservation? {
+        enforceArmoryCommitOpen()
+        return db.dbQuery {
+            val conn = jdbc()
+            val existing = conn.prepareStatement(
+                """
+                SELECT suit_uuid, package_type, payload_json
+                FROM armory_deliveries
+                WHERE delivery_id = ? AND owner_uuid = ? AND delivery_status = 'AVAILABLE'
+                FOR UPDATE
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setObject(1, deliveryId)
+                stmt.setObject(2, ownerUuid)
+                stmt.executeQuery().use { rs ->
+                    if (!rs.next()) null
+                    else Triple(
+                        rs.getObject("suit_uuid")?.let { it as UUID },
+                        ArmoryDeliveryPackageType.valueOf(rs.getString("package_type")),
+                        rs.getString("payload_json")
+                    )
+                }
+            } ?: return@dbQuery null
+
+            val token = UUID.randomUUID()
+            val now = Timestamp.from(clock.instant())
+            val updated = conn.prepareStatement(
+                """
+                UPDATE armory_deliveries
+                SET delivery_status = 'DELIVERING', delivery_token = ?, delivery_reserved_at = ?
+                WHERE delivery_id = ? AND owner_uuid = ? AND delivery_status = 'AVAILABLE'
+                """.trimIndent()
+            ).use { stmt ->
+                stmt.setObject(1, token)
+                stmt.setTimestamp(2, now)
+                stmt.setObject(3, deliveryId)
+                stmt.setObject(4, ownerUuid)
+                stmt.executeUpdate()
             }
-        } ?: return@dbQuery null
+            if (updated == 0) return@dbQuery null
 
-        val token = UUID.randomUUID()
-        val now = Timestamp.from(clock.instant())
-        val updated = conn.prepareStatement(
-            """
-            UPDATE armory_deliveries
-            SET delivery_status = 'DELIVERING', delivery_token = ?, delivery_reserved_at = ?
-            WHERE delivery_id = ? AND owner_uuid = ? AND delivery_status = 'AVAILABLE'
-            """.trimIndent()
-        ).use { stmt ->
-            stmt.setObject(1, token)
-            stmt.setTimestamp(2, now)
-            stmt.setObject(3, deliveryId)
-            stmt.setObject(4, ownerUuid)
-            stmt.executeUpdate()
+            val payload = ArmoryDeliveryPayload.fromJson(existing.third) ?: ArmoryDeliveryPayload(emptyList())
+            ArmoryDeliveryReservation(
+                deliveryId = deliveryId,
+                ownerUuid = ownerUuid,
+                suitUuid = existing.first,
+                packageType = existing.second,
+                payload = payload,
+                deliveryToken = token
+            )
         }
-        if (updated == 0) return@dbQuery null
-
-        val payload = ArmoryDeliveryPayload.fromJson(existing.third) ?: ArmoryDeliveryPayload(emptyList())
-        ArmoryDeliveryReservation(
-            deliveryId = deliveryId,
-            ownerUuid = ownerUuid,
-            suitUuid = existing.first,
-            packageType = existing.second,
-            payload = payload,
-            deliveryToken = token
-        )
     }
 
     /**

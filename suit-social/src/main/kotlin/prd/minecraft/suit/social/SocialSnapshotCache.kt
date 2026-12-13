@@ -5,7 +5,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.database.DatabaseHandle
-import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.time.Instant
 import java.util.Collections
@@ -193,8 +192,8 @@ class SocialSnapshotCache {
             }
             val versionAtStart = requestedVersion.get()
             refreshDbQueryCount.incrementAndGet()
-            val loaded = db.dbQuery {
-                loadSnapshotFromConnection(jdbcConnection())
+            val loaded = db.readOnlyRepeatableReadJdbc { conn ->
+                loadSnapshotFromConnection(conn)
             }
             val published = publishLoaded(loaded, versionAtStart)
             prd.minecraft.suit.core.persistence.SuitMetricsRegistry.recordSnapshotRefresh("social")
@@ -228,10 +227,7 @@ class SocialSnapshotCache {
         private val logger = LoggerFactory.getLogger(SocialSnapshotCache::class.java)
 
         internal fun loadSnapshotFromConnection(jdbc: Connection): SocialSnapshot {
-            // Guarantee point-in-time consistency across all 5 social tables in a single snapshot.
-            jdbc.createStatement().use { stmt ->
-                stmt.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            }
+            // Caller guarantees point-in-time REPEATABLE READ READ ONLY via DatabaseHandle.readOnlyRepeatableReadJdbc.
 
             val friends = HashMap<UUID, Set<UUID>>()
             jdbc.prepareStatement(

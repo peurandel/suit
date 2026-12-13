@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicLong
 object BazaarReadGuard {
     const val READ_COOLDOWN_MS: Long = 1_000L
     const val MARKET_SUMMARY_CACHE_TTL_MS: Long = 2_000L
+    const val NEGATIVE_ACTIVE_ITEM_TTL_MS: Long = 30_000L
+    const val MAX_ACTIVE_ITEM_CACHE_ENTRIES: Int = 4_096
 
     enum class ReadBucket {
         DEFAULT,
@@ -22,10 +24,11 @@ object BazaarReadGuard {
     }
 
     private data class BucketKey(val playerUuid: UUID, val bucket: ReadBucket)
+    private data class CachedActiveItem(val active: Boolean, val cachedAtMs: Long)
 
     private val lastReadMs = ConcurrentHashMap<BucketKey, Long>()
     private val inFlightReads = ConcurrentHashMap.newKeySet<BucketKey>()
-    private val activeItemCache = ConcurrentHashMap<String, Boolean>()
+    private val activeItemCache = ConcurrentHashMap<String, CachedActiveItem>()
 
     data class CachedMarketSnapshot(
         val entries: List<Pair<BazaarItemRecord, OrderBookSummary>>,
@@ -121,12 +124,45 @@ object BazaarReadGuard {
         }
     }
 
-    suspend fun isActiveItemCached(service: BazaarService, itemId: String): Boolean {
-        activeItemCache[itemId]?.let { return it }
-        val active = service.isActiveItem(itemId)
-        activeItemCache[itemId] = active
+    suspend fun isActiveItemCached(service: BazaarService, itemId: String): Boolean =
+        isActiveItemCached(itemId) { service.isActiveItem(itemId) }
+
+    internal suspend fun isActiveItemCached(
+        itemId: String,
+        nowProvider: () -> Long = ::monotonicMillis,
+        lookup: suspend (String) -> Boolean
+    ): Boolean {
+        val nowMs = nowProvider()
+        activeItemCache[itemId]?.let { cached ->
+            if (cached.active || (nowMs - cached.cachedAtMs) in 0L until NEGATIVE_ACTIVE_ITEM_TTL_MS) {
+                return cached.active
+            }
+            activeItemCache.remove(itemId, cached)
+        }
+        val active = lookup(itemId)
+        val storeNowMs = nowProvider()
+        evictActiveItemCacheIfFull(storeNowMs, insertingActive = active)
+        if (activeItemCache.size < MAX_ACTIVE_ITEM_CACHE_ENTRIES || activeItemCache.containsKey(itemId)) {
+            activeItemCache[itemId] = CachedActiveItem(active, storeNowMs)
+        }
         return active
     }
+
+    private fun evictActiveItemCacheIfFull(nowMs: Long, insertingActive: Boolean) {
+        if (activeItemCache.size < MAX_ACTIVE_ITEM_CACHE_ENTRIES) return
+        activeItemCache.entries.removeIf { (_, v) ->
+            !v.active && (nowMs - v.cachedAtMs) !in 0L until NEGATIVE_ACTIVE_ITEM_TTL_MS
+        }
+        if (activeItemCache.size >= MAX_ACTIVE_ITEM_CACHE_ENTRIES) {
+            // Drop all negative entries first so invalid item ID spam cannot evict active items.
+            activeItemCache.entries.removeIf { (_, v) -> !v.active }
+        }
+        if (insertingActive && activeItemCache.size >= MAX_ACTIVE_ITEM_CACHE_ENTRIES) {
+            activeItemCache.clear()
+        }
+    }
+
+    internal fun activeItemCacheSize(): Int = activeItemCache.size
 
     fun invalidateActiveItemCache(itemId: String? = null) {
         if (itemId == null) {

@@ -116,6 +116,10 @@ class CapabilityRegistry {
         }
     }
 
+    fun <T : Any> unregister(type: Class<T>, implementation: T) {
+        providers[type]?.removeIf { it === implementation }
+    }
+
     @Suppress("UNCHECKED_CAST")
     fun <T : Any> getOrNull(type: Class<T>): T? =
         providers[type]?.firstOrNull() as? T

@@ -132,6 +132,7 @@ object SuitAuthzEngine {
         return snap.check(subject, namespace, objectId, relation, registry, now)
     }
 
+    /** Callers must call `snapshotCache.refreshFromDatabase` or [markDirty] after the enclosing transaction commits. */
     fun writeTuplesInTx(
         jdbc: SuitTransaction,
         mutations: List<TupleMutation>,
@@ -175,6 +176,7 @@ object SuitAuthzEngine {
         }
     )
 
+    /** Callers must call `snapshotCache.refreshFromDatabase` or [markDirty] after the enclosing transaction commits. */
     fun writeTuplesInConnection(
         conn: Connection,
         mutations: List<TupleMutation>,
@@ -282,7 +284,6 @@ object SuitAuthzEngine {
                 }
             }
         }
-        snapshotCache.markDirty()
         return Zookie(zookieSeq)
     }
 
@@ -331,10 +332,23 @@ object SuitAuthzEngine {
     ): Zookie {
         val handle = DatabaseManager.handleOrNull()
             ?: error("DatabaseHandle is not initialized")
-        val zookie = handle.dbQuery {
-            writeTuplesInTx(this@dbQuery, mutations, actorUuid, reason)
+        val hasWrites = mutations.isNotEmpty()
+        val zookie = try {
+            handle.dbQuery {
+                writeTuplesInTx(this@dbQuery, mutations, actorUuid, reason)
+            }
+        } catch (ex: kotlinx.coroutines.CancellationException) {
+            if (hasWrites) snapshotCache.markDirty()
+            throw ex
         }
-        snapshotCache.refreshFromDatabase(handle)
+        if (hasWrites) {
+            try {
+                snapshotCache.refreshFromDatabase(handle)
+            } catch (ex: Throwable) {
+                snapshotCache.markDirty()
+                throw ex
+            }
+        }
         return zookie
     }
 

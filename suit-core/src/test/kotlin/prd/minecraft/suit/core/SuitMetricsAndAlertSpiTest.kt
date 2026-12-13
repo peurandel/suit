@@ -184,4 +184,83 @@ class SuitMetricsAndAlertSpiTest {
             db.close()
         }
     } }
+
+    @Test
+    fun `A-08 SuitJdbcSupport classifies 40P01 deadlock and 57014 query canceled across cause and nextException chains`() {
+        val deadlock = java.sql.SQLException("deadlock detected", "40P01")
+        val wrappedDeadlock = RuntimeException("outer", IllegalStateException("mid", deadlock))
+        assertTrue(prd.minecraft.suit.database.isPostgresDeadlock(deadlock))
+        assertTrue(prd.minecraft.suit.database.isPostgresDeadlock(wrappedDeadlock))
+        assertTrue(!prd.minecraft.suit.database.isPostgresQueryCanceled(deadlock))
+
+        val timeout = java.sql.SQLException("canceling statement due to statement timeout", "57014")
+        val batch = java.sql.SQLException("batch error", "00000").apply { setNextException(timeout) }
+        assertTrue(prd.minecraft.suit.database.isPostgresQueryCanceled(timeout))
+        assertTrue(prd.minecraft.suit.database.isPostgresQueryCanceled(batch))
+        assertTrue(!prd.minecraft.suit.database.isPostgresDeadlock(timeout))
+
+        val unique = java.sql.SQLException("duplicate key", "23505")
+        assertTrue(prd.minecraft.suit.database.isPostgresUniqueViolation(unique))
+        assertTrue(!prd.minecraft.suit.database.isPostgresDeadlock(unique))
+    }
+
+    @Test
+    fun `A-08 SuitMetricsRegistry counts slow queries, deadlocks, timeouts and throttles DbHealthAlertSink per kind`() {
+        SuitMetricsRegistry.resetForTest()
+        SuitCoreRuntime.capabilities.clear()
+        val observed = CopyOnWriteArrayList<Triple<prd.minecraft.suit.core.persistence.DbHealthEventKind, String, Long>>()
+        val failingSink = prd.minecraft.suit.core.persistence.DbHealthAlertSink { _, _, _, _, _ ->
+            throw IllegalStateException("simulated alert sink error")
+        }
+        val healthySink = prd.minecraft.suit.core.persistence.DbHealthAlertSink { kind, op, _, total, _ ->
+            observed += Triple(kind, op, total)
+        }
+        SuitMetricsRegistry.registerDbHealthAlertSink(failingSink)
+        SuitMetricsRegistry.registerDbHealthAlertSink(healthySink)
+        try {
+            // First slow query at t=0 fires immediately; subsequent hits within 60s increment counter but suppress alert.
+            assertEquals(1L, SuitMetricsRegistry.recordSlowQuery("dbQuery", elapsedMs = 750L, thresholdMs = 500L, nowMs = 0L))
+            assertEquals(2L, SuitMetricsRegistry.recordSlowQuery("dbQuery", elapsedMs = 900L, thresholdMs = 500L, nowMs = 59_999L))
+            assertEquals(1, observed.size)
+
+            // Independent cooldown for deadlock and timeout fires even while slow query is cooled down.
+            assertEquals(1L, SuitMetricsRegistry.recordDbDeadlock("dbQuery", elapsedMs = 45L, detail = "40P01", nowMs = 1_000L))
+            assertEquals(2L, SuitMetricsRegistry.recordDbDeadlock("dbQuery", elapsedMs = 50L, detail = "40P01", nowMs = 50_000L))
+            assertEquals(1L, SuitMetricsRegistry.recordDbTimeout("readOnlyJdbc", elapsedMs = 25_001L, detail = "57014", nowMs = 2_000L))
+            assertEquals(3, observed.size)
+
+            // After full 60s window, slow query alerts again with updated total count.
+            assertEquals(3L, SuitMetricsRegistry.recordSlowQuery("readOnlyRepeatableReadJdbc", elapsedMs = 620L, thresholdMs = 500L, nowMs = 60_000L))
+            assertEquals(4, observed.size)
+            assertEquals(Triple(prd.minecraft.suit.core.persistence.DbHealthEventKind.SLOW_QUERY, "readOnlyRepeatableReadJdbc", 3L), observed[3])
+
+            val snap = SuitMetricsRegistry.sample()
+            assertEquals(3L, snap.dbSlowQueriesTotal)
+            assertEquals(2L, snap.dbDeadlocksTotal)
+            assertEquals(1L, snap.dbTimeoutsTotal)
+
+            // CancellationException from DbHealthAlertSink propagates without being swallowed.
+            val cancellingSink = prd.minecraft.suit.core.persistence.DbHealthAlertSink { _, _, _, _, _ ->
+                throw CancellationException("cancel alert")
+            }
+            SuitMetricsRegistry.registerDbHealthAlertSink(cancellingSink)
+            assertThrows(CancellationException::class.java) {
+                SuitMetricsRegistry.recordDbTimeout("dbQuery", elapsedMs = 25_100L, nowMs = 62_000L)
+            }
+
+            // A-10 prep: StaleDeliveryEntry keeps 2-arg compatibility while exposing optional metadata.
+            val legacy = StaleDeliveryEntry("bazaar", "row#1")
+            assertNull(legacy.recordKey)
+            assertNull(legacy.reservedAt)
+            val now = java.time.Instant.parse("2026-12-08T00:00:00Z")
+            val enriched = StaleDeliveryEntry("bazaar", "row#2", recordKey = "settlement:2", reservedAt = now)
+            assertEquals("settlement:2", enriched.recordKey)
+            assertEquals(now, enriched.reservedAt)
+        } finally {
+            SuitMetricsRegistry.unregisterDbHealthAlertSink(failingSink)
+            SuitMetricsRegistry.unregisterDbHealthAlertSink(healthySink)
+            SuitCoreRuntime.capabilities.clear()
+            SuitMetricsRegistry.resetForTest()
+        }
+    }
 }

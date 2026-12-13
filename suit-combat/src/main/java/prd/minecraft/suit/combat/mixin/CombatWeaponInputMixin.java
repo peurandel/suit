@@ -7,7 +7,6 @@ import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
-import net.minecraft.world.InteractionHand;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -41,33 +40,11 @@ public abstract class CombatWeaponInputMixin {
         cancellable = true
     )
     private void suitCombatOnPlayerAction(ServerboundPlayerActionPacket packet, CallbackInfo ci) {
-        if (!CombatWorldRuntime.isHoldingSfWeapon(this.player)) {
-            return;
-        }
-        ServerboundPlayerActionPacket.Action action = packet.getAction();
-        if (action == ServerboundPlayerActionPacket.Action.SWAP_ITEM_WITH_OFFHAND) {
-            // Shift+F is reserved for Exosuit Combat Mode toggle
-            if (!this.player.isShiftKeyDown() && CombatWorldRuntime.onReloadKey(this.player)) {
-                this.player.inventoryMenu.sendAllDataToRemote();
-                ci.cancel();
-            }
-        } else if (action == ServerboundPlayerActionPacket.Action.DROP_ITEM) {
-            boolean handled = this.player.isShiftKeyDown()
-                ? CombatWorldRuntime.onCycleAmmoKey(this.player)
-                : CombatWorldRuntime.onCycleFireModeKey(this.player);
-            if (handled) {
-                this.player.inventoryMenu.sendAllDataToRemote();
-                ci.cancel();
-            }
-        } else if (action == ServerboundPlayerActionPacket.Action.DROP_ALL_ITEMS) {
-            // Prevent accidental hotbar gun drop; real dropping uses inventory window drag/drop
-            this.player.inventoryMenu.sendAllDataToRemote();
-            ci.cancel();
-        } else if (action == ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK) {
-            if (CombatWorldRuntime.onLeftClickAds(this.player)) {
+        if (CombatWorldRuntime.handlePlayerActionPacket(this.player, packet.getAction())) {
+            if (packet.getAction() == ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK) {
                 this.ackBlockChangesUpTo(packet.getSequence());
-                ci.cancel();
             }
+            ci.cancel();
         }
     }
 
@@ -81,7 +58,7 @@ public abstract class CombatWeaponInputMixin {
         cancellable = true
     )
     private void suitCombatOnPunch(ServerboundPunchPacket packet, CallbackInfo ci) {
-        if (CombatWorldRuntime.isHoldingSfWeapon(this.player) && CombatWorldRuntime.onLeftClickAds(this.player)) {
+        if (CombatWorldRuntime.handleLeftClickPacket(this.player)) {
             ci.cancel();
         }
     }
@@ -96,7 +73,7 @@ public abstract class CombatWeaponInputMixin {
         cancellable = true
     )
     private void suitCombatOnAttack(ServerboundAttackPacket packet, CallbackInfo ci) {
-        if (CombatWorldRuntime.isHoldingSfWeapon(this.player) && CombatWorldRuntime.onLeftClickAds(this.player)) {
+        if (CombatWorldRuntime.handleLeftClickPacket(this.player)) {
             ci.cancel();
         }
     }
@@ -111,15 +88,7 @@ public abstract class CombatWeaponInputMixin {
         cancellable = true
     )
     private void suitCombatOnUseItem(ServerboundUseItemPacket packet, CallbackInfo ci) {
-        if (!CombatWorldRuntime.isHoldingSfWeapon(this.player)) {
-            return;
-        }
-        if (packet.hand() != InteractionHand.MAIN_HAND) {
-            this.ackBlockChangesUpTo(packet.sequence());
-            ci.cancel();
-            return;
-        }
-        if (CombatWorldRuntime.onRightClickHold(this.player)) {
+        if (CombatWorldRuntime.handleUseItemPacket(this.player, packet.hand())) {
             this.ackBlockChangesUpTo(packet.sequence());
             ci.cancel();
         }
@@ -135,15 +104,7 @@ public abstract class CombatWeaponInputMixin {
         cancellable = true
     )
     private void suitCombatOnUseItemOn(ServerboundUseItemOnPacket packet, CallbackInfo ci) {
-        if (!CombatWorldRuntime.isHoldingSfWeapon(this.player)) {
-            return;
-        }
-        if (packet.hand() != InteractionHand.MAIN_HAND) {
-            this.ackBlockChangesUpTo(packet.sequence());
-            ci.cancel();
-            return;
-        }
-        if (CombatWorldRuntime.onRightClickHold(this.player)) {
+        if (CombatWorldRuntime.handleUseItemPacket(this.player, packet.hand())) {
             this.ackBlockChangesUpTo(packet.sequence());
             ci.cancel();
         }

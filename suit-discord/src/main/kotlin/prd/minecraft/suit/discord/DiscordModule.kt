@@ -15,6 +15,7 @@ import net.minecraft.server.MinecraftServer
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.combat.CombatTagTracker
 import prd.minecraft.suit.core.module.ModuleMigrationSpec
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
@@ -22,6 +23,7 @@ import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.persistence.StaleDeliveryAlertSink
 import prd.minecraft.suit.core.persistence.StaleDeliveryEntry
+import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.concurrent.atomic.AtomicReference
@@ -188,6 +190,91 @@ object DiscordCommand {
     }
 }
 
+internal class StaleDeliveryAlertDeduplicator(
+    private val remindIntervalMs: Long = REMIND_INTERVAL_MS,
+    private val nowProvider: () -> Long = CombatTagTracker::monotonicMillis
+) {
+    private val lastAlertedAtByDomain = HashMap<String, MutableMap<String, Long>>()
+
+    // shortcut: StaleDeliveryMonitor skips sink calls on empty sweeps, so a lone resolved key clears on next non-empty sweep or 60m TTL.
+    @Synchronized
+    fun selectDueEntries(domain: String, entries: List<StaleDeliveryEntry>): List<StaleDeliveryEntry> {
+        val nowMs = nowProvider()
+        if (entries.isEmpty()) {
+            lastAlertedAtByDomain.remove(domain)
+            return emptyList()
+        }
+        val seen = lastAlertedAtByDomain[domain]
+        val currentKeys = HashSet<String>(entries.size * 2)
+        val due = ArrayList<StaleDeliveryEntry>()
+        for (entry in entries) {
+            val key = entry.recordKey ?: entry.summary
+            if (!currentKeys.add(key)) continue
+            val last = seen?.get(key)
+            if (last == null || (nowMs - last) !in 0L until remindIntervalMs) {
+                due.add(entry)
+            }
+        }
+        if (seen != null) {
+            seen.keys.retainAll(currentKeys)
+            if (seen.isEmpty()) {
+                lastAlertedAtByDomain.remove(domain)
+            }
+        }
+        return due
+    }
+
+    @Synchronized
+    fun recordAlerted(domain: String, entries: List<StaleDeliveryEntry>) {
+        if (entries.isEmpty()) return
+        val nowMs = nowProvider()
+        val seen = lastAlertedAtByDomain.computeIfAbsent(domain) { HashMap() }
+        for (entry in entries) {
+            seen[entry.recordKey ?: entry.summary] = nowMs
+        }
+    }
+
+    @Synchronized
+    fun clear() {
+        lastAlertedAtByDomain.clear()
+    }
+
+    companion object {
+        const val REMIND_INTERVAL_MS: Long = 3_600_000L
+    }
+}
+
+internal fun createStaleDeliveryAlertSink(
+    alertChannelId: String?,
+    deduplicator: StaleDeliveryAlertDeduplicator = StaleDeliveryAlertDeduplicator(),
+    handleProvider: () -> DatabaseHandle? = DatabaseManager::handleOrNull,
+    mapper: ObjectMapper = ObjectMapper()
+): StaleDeliveryAlertSink = object : StaleDeliveryAlertSink {
+    override suspend fun onStaleDeliveriesDetected(
+        domain: String,
+        thresholdMinutes: Long,
+        entries: List<StaleDeliveryEntry>
+    ) {
+        val channel = alertChannelId ?: return
+        val handle = handleProvider() ?: return
+        val due = deduplicator.selectDueEntries(domain, entries)
+        if (due.isEmpty()) return
+        val payload = mapper.writeValueAsString(
+            mapOf(
+                "content" to "[ALERT] Stale DELIVERING detected in `$domain` (>=${thresholdMinutes}m): ${due.size} new/reminder (${entries.size} total)".take(1900)
+            )
+        )
+        DiscordOutboxWorker.enqueue(
+            db = handle,
+            routeBucket = "channel-msg:$channel",
+            httpMethod = "POST",
+            endpointPath = "/channels/$channel/messages",
+            payloadJson = payload
+        )
+        deduplicator.recordAlerted(domain, due)
+    }
+}
+
 class DiscordModuleBootstrap : SuitModuleBootstrap {
     override val moduleId: String = DiscordModule.MODULE_ID
     override val tier: ModuleTier = ModuleTier.SERVICE
@@ -195,29 +282,14 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
     override val migrationSpec: ModuleMigrationSpec = DiscordModule.MIGRATION_SPEC
     override val failClosedInProdOnPreloadFailure: Boolean = false
 
+    private val staleAlertDeduplicator = StaleDeliveryAlertDeduplicator()
+
     override fun onInitialize(context: SuitModuleContext) {
         val alertChannelId = System.getenv("SUIT_DISCORD_STAFF_ALERT_CHANNEL_ID")?.trim()?.takeIf { it.isNotEmpty() }
         val alertMapper = ObjectMapper()
-        context.capabilities.registerCapability<StaleDeliveryAlertSink>(object : StaleDeliveryAlertSink {
-            override suspend fun onStaleDeliveriesDetected(
-                domain: String,
-                thresholdMinutes: Long,
-                entries: List<StaleDeliveryEntry>
-            ) {
-                val channel = alertChannelId ?: return
-                val handle = DatabaseManager.handleOrNull() ?: return
-                val payload = alertMapper.writeValueAsString(
-                    mapOf("content" to "[ALERT] Stale DELIVERING detected in `$domain` (>=${thresholdMinutes}m): ${entries.size} row(s)".take(1900))
-                )
-                DiscordOutboxWorker.enqueue(
-                    db = handle,
-                    routeBucket = "channel-msg:$channel",
-                    httpMethod = "POST",
-                    endpointPath = "/channels/$channel/messages",
-                    payloadJson = payload
-                )
-            }
-        })
+        context.capabilities.registerCapability<StaleDeliveryAlertSink>(
+            createStaleDeliveryAlertSink(alertChannelId, staleAlertDeduplicator, mapper = alertMapper)
+        )
         context.events.subscribeAsync<prd.minecraft.suit.core.event.CouncilProposalAwaitingOpsReviewEvent> { ev ->
             val channel = alertChannelId ?: return@subscribeAsync
             val handle = DatabaseManager.handleOrNull() ?: return@subscribeAsync
@@ -292,5 +364,6 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
 
     override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {
         DiscordRuntime.stop()
+        staleAlertDeduplicator.clear()
     }
 }

@@ -156,55 +156,58 @@ class SuitService(
      * Reserves an ACTIVE suit in AVAILABLE delivery state by issuing a single delivery token
      * and transitioning AVAILABLE -> DELIVERING (INV-CNC-003, INV-CNC-004).
      */
-    suspend fun reserveSuitDelivery(ownerUuid: UUID, suitUuid: UUID): SuitDeliveryReservation? = db.dbQuery {
-        val conn = jdbc()
-        val selectSql = """
-            SELECT model_id, blueprint_revision, deployment_mode, sealed, tuning_count,
-                   baked_spec_json, loadout_json, armor_snapshot_json, display_name
-            FROM suits
-            WHERE suit_uuid = ? AND owner_uuid = ? AND status = 'ACTIVE' AND delivery_status = 'AVAILABLE'
-            FOR UPDATE
-        """.trimIndent()
-        val row = conn.prepareStatement(selectSql).use { stmt ->
-            stmt.setObject(1, suitUuid)
-            stmt.setObject(2, ownerUuid)
-            stmt.executeQuery().use { rs ->
-                if (!rs.next()) null else SuitDeliveryReservation(
-                    suitUuid = suitUuid,
-                    ownerUuid = ownerUuid,
-                    modelId = rs.getString("model_id"),
-                    blueprintRevision = rs.getInt("blueprint_revision"),
-                    deliveryToken = UUID.randomUUID(),
-                    deploymentMode = rs.getString("deployment_mode")
-                        ?.let { runCatching { SuitDeploymentMode.valueOf(it.uppercase()) }.getOrNull() }
-                        ?: SuitDeploymentMode.DIRECT_CHEST,
-                    sealed = rs.getBoolean("sealed"),
-                    tuningCount = rs.getInt("tuning_count"),
-                    bakedSpecJson = rs.getString("baked_spec_json"),
-                    loadoutJson = rs.getString("loadout_json"),
-                    armorSnapshotJson = rs.getString("armor_snapshot_json"),
-                    displayName = rs.getString("display_name")
-                )
+    suspend fun reserveSuitDelivery(ownerUuid: UUID, suitUuid: UUID): SuitDeliveryReservation? {
+        enforceArmoryCommitOpen()
+        return db.dbQuery {
+            val conn = jdbc()
+            val selectSql = """
+                SELECT model_id, blueprint_revision, deployment_mode, sealed, tuning_count,
+                       baked_spec_json, loadout_json, armor_snapshot_json, display_name
+                FROM suits
+                WHERE suit_uuid = ? AND owner_uuid = ? AND status = 'ACTIVE' AND delivery_status = 'AVAILABLE'
+                FOR UPDATE
+            """.trimIndent()
+            val row = conn.prepareStatement(selectSql).use { stmt ->
+                stmt.setObject(1, suitUuid)
+                stmt.setObject(2, ownerUuid)
+                stmt.executeQuery().use { rs ->
+                    if (!rs.next()) null else SuitDeliveryReservation(
+                        suitUuid = suitUuid,
+                        ownerUuid = ownerUuid,
+                        modelId = rs.getString("model_id"),
+                        blueprintRevision = rs.getInt("blueprint_revision"),
+                        deliveryToken = UUID.randomUUID(),
+                        deploymentMode = rs.getString("deployment_mode")
+                            ?.let { runCatching { SuitDeploymentMode.valueOf(it.uppercase()) }.getOrNull() }
+                            ?: SuitDeploymentMode.DIRECT_CHEST,
+                        sealed = rs.getBoolean("sealed"),
+                        tuningCount = rs.getInt("tuning_count"),
+                        bakedSpecJson = rs.getString("baked_spec_json"),
+                        loadoutJson = rs.getString("loadout_json"),
+                        armorSnapshotJson = rs.getString("armor_snapshot_json"),
+                        displayName = rs.getString("display_name")
+                    )
+                }
+            } ?: return@dbQuery null
+
+            val token = row.deliveryToken
+            val now = Timestamp.from(clock.instant())
+            val updateSql = """
+                UPDATE suits
+                SET delivery_status = 'DELIVERING', delivery_token = ?, delivery_reserved_at = ?
+                WHERE suit_uuid = ? AND owner_uuid = ? AND status = 'ACTIVE' AND delivery_status = 'AVAILABLE'
+            """.trimIndent()
+            val updated = conn.prepareStatement(updateSql).use { stmt ->
+                stmt.setObject(1, token)
+                stmt.setTimestamp(2, now)
+                stmt.setObject(3, suitUuid)
+                stmt.setObject(4, ownerUuid)
+                stmt.executeUpdate()
             }
-        } ?: return@dbQuery null
+            if (updated == 0) return@dbQuery null
 
-        val token = row.deliveryToken
-        val now = Timestamp.from(clock.instant())
-        val updateSql = """
-            UPDATE suits
-            SET delivery_status = 'DELIVERING', delivery_token = ?, delivery_reserved_at = ?
-            WHERE suit_uuid = ? AND owner_uuid = ? AND status = 'ACTIVE' AND delivery_status = 'AVAILABLE'
-        """.trimIndent()
-        val updated = conn.prepareStatement(updateSql).use { stmt ->
-            stmt.setObject(1, token)
-            stmt.setTimestamp(2, now)
-            stmt.setObject(3, suitUuid)
-            stmt.setObject(4, ownerUuid)
-            stmt.executeUpdate()
+            row
         }
-        if (updated == 0) return@dbQuery null
-
-        row
     }
 
     /**
