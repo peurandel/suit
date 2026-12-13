@@ -24,7 +24,7 @@
 
 - **Zero Split Packages & Fabric 네이티브 독립 JAR**: 프로덕션 **15개 독립 JAR**(Core 1 + Service 11 + Feature 3, PROD fail-closed **8모듈**: `core`/`social`/`zone`/`combat`/`research`/`ops`/`guild-ships`/`planets`)은 고유 `fabric.mod.json`(`entrypoints["suit:module"]`), `META-INF/services/prd.minecraft.suit.core.module.SuitModuleBootstrap`, 전용 패키지, 전용 Mixin JSON(**총 29종 Mixin**: `core` 1 · `zone` 20 · `combat` 2 · `storage` 1 · `exosuit` 5)을 소유하며, `:suit-economy`/`:suit-storage`/`:suit-news-quest`/`:suit-ops`/`:suit-discord`와 `:suit-exosuit`/`:suit-planets` 간 컴파일·런타임 의존성이 0건입니다(`INV-MOD-001`).
 - **모듈별 독립 Flyway 히스토리 (15도메인 · 34 마이그레이션 + 34 롤백)**: 각 DB 소유 모듈은 `db/migration/<domain>/` + `db/rollback/<domain>/` + 전용 `flyway_history_<domain>` 테이블을 독립 운영하며, 기존 레거시 `flyway_schema_history`(`V8.4`) DB는 `LegacyFlywayMigrationBridge`가 무손실 baseline 전환합니다(`INV-MOD-002`).
-- **3계층 Command System v2 (PR #30 + ADR-024)**: `:suit-core` `SuitCommandSystem.kt`(`SuitCommandRegistry`·`SuitCommandAuthz`·15초 2단계 `OpsConfirmRegistry`)이 유저(`/menu`·`/settings`·`/help`·`/planet`·`/security`·`/cataclysm` 등), 단일 운영(`/ops`[`/admin`]), 개발(`/suitdev`, `PROD` 기본 비활성) 3계층으로 15모듈을 통합합니다.
+- **3계층 Command System v2 (PR #30 + ADR-024)**: `:suit-core` `core.command`(`SuitCommandRegistry`·`SuitCommandAuthz`·15초 2단계 `OpsConfirmRegistry`·`SuitMenuGuis`)이 유저(`/menu`·`/settings`·`/help`·`/planet`·`/security`·`/cataclysm` 등), 단일 운영(`/ops`[`/admin`]), 개발(`/suitdev`, `PROD` 기본 비활성) 3계층으로 15모듈을 통합합니다.
 
 | 모듈 | 계층 | 상태 | 독립 Flyway (`flyway_history_*`) | Mixin | 핵심 파일 & 책임 |
 |---|---|---|---|---|---|

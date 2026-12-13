@@ -128,70 +128,6 @@ object BazaarCoordinator {
         return validSession && removed
     }
 
-    internal suspend fun handleSellCommitException(
-        server: MinecraftServer,
-        service: BazaarService,
-        player: ServerPlayer,
-        playerUuid: UUID,
-        itemId: String,
-        template: ItemStack,
-        quantity: Int,
-        idempotencyKey: UUID,
-        fallbackReason: SettlementReason,
-        opName: String,
-        failurePrefix: String,
-        indeterminateMessage: String,
-        ex: Exception,
-        onComplete: () -> Unit,
-        onAlreadyCommitted: suspend (CommittedSellOperation) -> Unit
-    ) {
-        when (val probe = probeSellErrorOutcome(service, playerUuid, idempotencyKey)) {
-            is SellErrorProbeOutcome.AlreadyCommitted -> onAlreadyCommitted(probe.committed)
-            SellErrorProbeOutcome.ConfirmedRolledBack -> {
-                SuitCoreRuntime.logger.error(
-                    "{} failed and confirmed rolled back for {} ({}, key={}); safely returning {} items",
-                    opName, playerUuid, itemId, idempotencyKey, quantity, ex
-                )
-                BazaarSettlementDelivery.deliverOrFallback(
-                    server = server,
-                    service = service,
-                    player = player,
-                    playerUuid = playerUuid,
-                    itemId = itemId,
-                    template = template,
-                    quantity = quantity,
-                    fallbackReason = fallbackReason,
-                    orderId = null,
-                    tradeId = null
-                ) { _, remainder, fallbackSaved ->
-                    val suffix = when {
-                        remainder <= 0 -> ""
-                        fallbackSaved -> " (정산함에 ${remainder}개 보관)"
-                        else -> " (경고: 미반환 ${remainder}개 정산함 저장 실패! 관리자에게 문의하세요)"
-                    }
-                    player.sendSystemMessage(
-                        Component.literal("[Bazaar] $failurePrefix(${formatSafeOrderError(ex)}): 아이템을 반환했습니다.$suffix")
-                    )
-                    onComplete()
-                }
-            }
-            is SellErrorProbeOutcome.IndeterminateDbUnreachable -> {
-                SuitCoreRuntime.logger.error(
-                    "CRITICAL: {} failed with indeterminate commit state (DB unreachable on probe) for {} (itemId={}, qty={}, key={}) — manual audit required; auto-refund suppressed to prevent duplication",
-                    opName, playerUuid, itemId, quantity, idempotencyKey, probe.probeError
-                )
-                runOnValidatedPlayer(server, playerUuid, player) {
-                    player.sendSystemMessage(
-                        Component.literal(
-                            "[Bazaar] $indeterminateMessage (추적키: ${idempotencyKey.toString().take(8)})"
-                        )
-                    )
-                    onComplete()
-                }
-            }
-        }
-    }
-
     fun serviceOrNull(): BazaarService? {
         val handle = DatabaseManager.handleOrNull() ?: return null
         return BazaarService(handle, pricingProvider = { DynamicParameterRegistry.snapshot().bazaarPricing })
@@ -224,55 +160,6 @@ object BazaarCoordinator {
         }
         else -> "일시적인 오류가 발생했습니다."
     }
-
-    fun instantBuy(
-        player: ServerPlayer,
-        rawItemId: String,
-        requestedQuantity: Int,
-        maxUnitPrice: Long? = null,
-        onComplete: () -> Unit = {}
-    ) = BazaarTradeFlow.instantBuy(player, rawItemId, requestedQuantity, maxUnitPrice, onComplete)
-
-    fun instantSell(
-        player: ServerPlayer,
-        rawItemId: String,
-        requestedQuantity: Int,
-        minUnitPrice: Long? = null,
-        onComplete: () -> Unit = {}
-    ) = BazaarTradeFlow.instantSell(player, rawItemId, requestedQuantity, minUnitPrice, onComplete)
-
-    fun placeBuyOrder(
-        player: ServerPlayer,
-        rawItemId: String,
-        quantity: Int,
-        unitPrice: Long,
-        onComplete: () -> Unit = {}
-    ) = BazaarOrderFlow.placeBuyOrder(player, rawItemId, quantity, unitPrice, onComplete)
-
-    fun placeSellOrder(
-        player: ServerPlayer,
-        rawItemId: String,
-        quantity: Int,
-        unitPrice: Long,
-        onComplete: () -> Unit = {}
-    ) = BazaarOrderFlow.placeSellOrder(player, rawItemId, quantity, unitPrice, onComplete)
-
-    fun cancelOrder(
-        player: ServerPlayer,
-        orderId: Long,
-        onComplete: () -> Unit = {}
-    ) = BazaarOrderFlow.cancelOrder(player, orderId, onComplete)
-
-    fun claimSingleSettlement(
-        player: ServerPlayer,
-        settlementId: Long,
-        onComplete: () -> Unit = {}
-    ) = BazaarSettlementDelivery.claimSingleSettlement(player, settlementId, onComplete)
-
-    fun claimAllSettlements(
-        player: ServerPlayer,
-        onComplete: () -> Unit = {}
-    ) = BazaarSettlementDelivery.claimAllSettlements(player, onComplete)
 
     fun runOnValidatedPlayer(
         server: MinecraftServer,
@@ -329,4 +216,3 @@ object BazaarCoordinator {
         return deferred.await()
     }
 }
-

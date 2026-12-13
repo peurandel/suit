@@ -24,6 +24,14 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicReference
+import prd.minecraft.suit.bazaar.creditBalance
+import prd.minecraft.suit.bazaar.getBalance
+import prd.minecraft.suit.bazaar.instantBuy
+import prd.minecraft.suit.bazaar.instantSell
+import prd.minecraft.suit.bazaar.listSettlementsForOwner
+import prd.minecraft.suit.bazaar.placeBuyOrder
+import prd.minecraft.suit.bazaar.placeSellOrder
+import prd.minecraft.suit.bazaar.registerItem
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SuitPostgresConcurrencyIntegrationTest {

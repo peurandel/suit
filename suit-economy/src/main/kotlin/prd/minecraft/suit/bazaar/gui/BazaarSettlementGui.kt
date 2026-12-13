@@ -18,6 +18,9 @@ import prd.minecraft.suit.bazaar.BazaarSettlementRecord
 import prd.minecraft.suit.bazaar.SettlementKind
 import prd.minecraft.suit.bazaar.SettlementStatus
 import prd.minecraft.suit.thread.ServerSessionGuard
+import prd.minecraft.suit.bazaar.claimAllSettlements
+import prd.minecraft.suit.bazaar.claimSingleSettlement
+import prd.minecraft.suit.bazaar.listSettlementsForInbox
 
 /**
  * Server-side sgui Settlement Inbox / Trade Log UI (`/bazaar history`).

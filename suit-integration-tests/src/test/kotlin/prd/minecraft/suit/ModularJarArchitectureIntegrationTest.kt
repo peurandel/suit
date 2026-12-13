@@ -67,6 +67,10 @@ import prd.minecraft.suit.zone.ZoneSuitEnforcementHook
 import java.sql.Connection
 import java.sql.DriverManager
 import java.util.UUID
+import prd.minecraft.suit.bazaar.creditBalance
+import prd.minecraft.suit.bazaar.listActiveOrdersForOwner
+import prd.minecraft.suit.bazaar.placeBuyOrder
+import prd.minecraft.suit.bazaar.registerItem
 
 /**
  * End-to-end modular JAR architecture invariant verification (`ADR-017`, `ADR-024`, `INV-MOD-001 ~ 003`):

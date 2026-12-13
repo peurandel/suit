@@ -15,6 +15,15 @@ import prd.minecraft.suit.bazaar.BazaarItemResolver
 import prd.minecraft.suit.bazaar.BazaarReadGuard
 import prd.minecraft.suit.bazaar.gui.BazaarMarketGui
 import prd.minecraft.suit.bazaar.gui.BazaarSettlementGui
+import prd.minecraft.suit.bazaar.cancelOrder
+import prd.minecraft.suit.bazaar.claimAllSettlements
+import prd.minecraft.suit.bazaar.claimSingleSettlement
+import prd.minecraft.suit.bazaar.instantBuy
+import prd.minecraft.suit.bazaar.instantSell
+import prd.minecraft.suit.bazaar.listActiveOrdersForOwner
+import prd.minecraft.suit.bazaar.placeBuyOrder
+import prd.minecraft.suit.bazaar.placeSellOrder
+import prd.minecraft.suit.bazaar.registerItem
 
 /**
  * `/bazaar` (`/bz`) player command tree + `/ops bazaar register` admin branch (`ADR-023`).

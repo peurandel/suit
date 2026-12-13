@@ -38,6 +38,20 @@ import prd.minecraft.suit.zone.ZoneType
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import prd.minecraft.suit.zone.banPlayer
+import prd.minecraft.suit.zone.configureShieldParams
+import prd.minecraft.suit.zone.createRootZone
+import prd.minecraft.suit.zone.createSubzone
+import prd.minecraft.suit.zone.deleteZone
+import prd.minecraft.suit.zone.grantLease
+import prd.minecraft.suit.zone.rechargeShieldBattery
+import prd.minecraft.suit.zone.removeAcl
+import prd.minecraft.suit.zone.revokeLease
+import prd.minecraft.suit.zone.scheduleShieldWindow
+import prd.minecraft.suit.zone.setAcl
+import prd.minecraft.suit.zone.setFlag
+import prd.minecraft.suit.zone.transitionOperationalState
+import prd.minecraft.suit.zone.unbanPlayer
 
 /**
  * Unified `/zone` command suite for players, guild `ZONE_MANAGE` officers, and server administrators (`ADR-016`).
