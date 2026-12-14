@@ -168,23 +168,22 @@ internal fun registerExosuitCrossModuleBridges(capabilities: CapabilityRegistry)
             }
         }
 
-        override fun resolveReferencedBazaarItems(loadoutCode: String): List<Pair<String, Int>> {
+        override fun resolveReferencedBazaarItems(loadoutCode: String): List<Pair<String, Int>> = emptyList()
+
+        override fun describeLoadoutParts(loadoutCode: String): List<Pair<String, Int>> {
             val payload = runCatching { SuitLoadoutBlueprintCodec.decode(loadoutCode) }.getOrNull() ?: return emptyList()
             val partIds = buildList {
                 payload.corePartId?.let { add(it) }
                 payload.armorPartId?.let { add(it) }
                 payload.propulsionPartId?.let { add(it) }
                 payload.framePartId?.let { add(it) }
-                addAll(payload.activeSlots.values)
+                addAll(payload.activeSlots.toSortedMap().values)
                 addAll(payload.softwarePartIds)
             }
             val counts = LinkedHashMap<String, Int>()
             for (partId in partIds) {
                 val def = SuitPartRegistry.findAnyPartIncludingRetired(partId) ?: continue
-                val key = def.projectionItemId.trim().lowercase()
-                if (key.isNotEmpty()) {
-                    counts[key] = (counts[key] ?: 0) + 1
-                }
+                counts[def.displayName] = (counts[def.displayName] ?: 0) + 1
             }
             return counts.entries.map { it.key to it.value }
         }

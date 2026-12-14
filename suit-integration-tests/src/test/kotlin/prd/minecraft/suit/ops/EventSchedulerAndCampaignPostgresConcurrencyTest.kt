@@ -19,6 +19,7 @@ import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.authz.TupleMutation
 import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.bazaar.BazaarService
 import prd.minecraft.suit.bazaar.EconomyModule
 import prd.minecraft.suit.mothership.MothershipModule
@@ -42,6 +43,7 @@ class EventSchedulerAndCampaignPostgresConcurrencyTest {
     @AfterEach
     fun tearDown() {
         OpsRuntime.resetForShutdown()
+        DynamicParameterRegistry.resetToDefaults()
         SuitAuthzEngine.snapshotCache.clear()
         SuitAuthzEngine.registry.clearForTest()
         SuitAuthzEngine.registerCoreNamespaces()
@@ -92,6 +94,21 @@ class EventSchedulerAndCampaignPostgresConcurrencyTest {
                 )
             }
             SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+            DynamicParameterRegistry.loadFromDatabase(handle)
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = "mothership.governance.master_mode",
+                newValue = "PER_SERVICE",
+                reason = "test setup: enable per-service governance for council treasury event",
+                allowedTiers = null
+            )
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = "mothership.governance.mode.treasury_events",
+                newValue = "COUNCIL",
+                reason = "test setup: enable council treasury events",
+                allowedTiers = null
+            )
 
             val treasury = MothershipTreasuryService(handle)
             lateinit var scheduler: OpsEventSchedulerService

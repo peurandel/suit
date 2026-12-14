@@ -75,4 +75,27 @@ class BazaarReadGuardTest {
         assertFalse(BazaarItemResolver.isFungibleBazaarItemId("suit:nbt_storage"))
         assertTrue(BazaarItemResolver.isFungibleBazaarItemId("minecraft:iron_ingot"))
     }
+
+    @Test
+    fun `M-09 BazaarReadGuard invalidateMarketCache forces fresh market snapshot fetch`() = runBlocking {
+        val nowMs = 10_000L
+        var fetches = 0
+        val fetcher: suspend () -> List<Pair<BazaarItemRecord, OrderBookSummary>> = {
+            fetches++
+            listOf(
+                BazaarItemRecord("minecraft:iron_ingot", "Iron Ingot", "METALS", true) to
+                    OrderBookSummary("minecraft:iron_ingot", 100L, 120L, fetches.toLong(), 0L)
+            )
+        }
+
+        val first = BazaarReadGuard.loadOrFetchMarketSnapshot(bypassCache = false, { nowMs }, fetcher)
+        val cached = BazaarReadGuard.loadOrFetchMarketSnapshot(bypassCache = false, { nowMs }, fetcher)
+        assertEquals(1, fetches)
+        assertEquals(first, cached)
+
+        BazaarReadGuard.invalidateMarketCache()
+        val afterInvalidate = BazaarReadGuard.loadOrFetchMarketSnapshot(bypassCache = false, { nowMs }, fetcher)
+        assertEquals(2, fetches)
+        assertEquals(2L, afterInvalidate.single().second.totalBuyVolume)
+    }
 }

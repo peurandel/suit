@@ -18,6 +18,8 @@ import net.minecraft.world.item.component.CustomData
 import net.minecraft.world.level.Level
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
+import prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
@@ -377,7 +379,10 @@ internal object SuitWornStateRegistry {
         val lastWarn = lastDuplicateWarnMs[player.uuid]
         if (lastWarn != null && (nowMs - lastWarn) in 0L until DUPLICATE_WARN_INTERVAL_MS) return
         lastDuplicateWarnMs[player.uuid] = nowMs
-        player.sendOverlayMessage(
+        SuitTelemetryApi.publishActionBar(
+            player,
+            HudChannelPriority.CRITICAL_ALERT,
+            2_500L,
             Component.literal("[$displayName] 중복 식별자(${suitUuid.toString().take(8)}) 감지: 가동 차단")
                 .withStyle(ChatFormatting.RED)
         )
@@ -396,8 +401,11 @@ internal object SuitWornStateRegistry {
         val lastWarn = lastUnregisteredWarnMs[player.uuid]
         if (lastWarn != null && (nowMs - lastWarn) in 0L until UNREGISTERED_WARN_INTERVAL_MS) return
         lastUnregisteredWarnMs[player.uuid] = nowMs
-        player.sendOverlayMessage(
-            Component.literal("[$displayName] 미등록 슈트 식별자(${suitUuid.toString().take(8)}): DB 검증 실패로 가동이 차단되었습니다.")
+        SuitTelemetryApi.publishActionBar(
+            player,
+            HudChannelPriority.CRITICAL_ALERT,
+            2_500L,
+            Component.literal("[$displayName] 미등록 슈트(${suitUuid.toString().take(8)}): 검증 실패로 가동이 차단되었습니다.")
                 .withStyle(ChatFormatting.RED)
         )
         SuitCoreRuntime.logger.warn(

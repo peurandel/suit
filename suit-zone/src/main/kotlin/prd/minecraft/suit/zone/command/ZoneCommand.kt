@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
+import net.minecraft.commands.SharedSuggestionProvider
 import net.minecraft.commands.arguments.EntityArgument
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
@@ -17,6 +18,10 @@ import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.command.CommandCooldownThrottle
+import prd.minecraft.suit.core.command.SuitCommandRegistry
+import prd.minecraft.suit.core.gui.SuitGuiApi
+import prd.minecraft.suit.core.gui.SuitGuiLayout
+import prd.minecraft.suit.core.gui.SuitUiSounds
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.social.SocialRuntime
 import prd.minecraft.suit.thread.ServerSessionGuard
@@ -61,12 +66,24 @@ import prd.minecraft.suit.zone.unbanPlayer
 object ZoneCommand {
     internal val cooldown = CommandCooldownThrottle(cooldownMs = 1_000L)
 
+    private fun suggestZoneKeys(builder: com.mojang.brigadier.suggestion.SuggestionsBuilder) =
+        SharedSuggestionProvider.suggest(
+            ZoneRuntime.snapshotCache.snapshot().zonesById.values.map { it.zoneKey }.sorted(),
+            builder
+        )
+
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         val root = Commands.literal("zone")
             .executes { ctx ->
                 openZoneGui(ctx.source.playerOrException)
                 1
             }
+            .then(
+                Commands.literal("help").executes { ctx ->
+                    SuitCommandRegistry.showHelpTopic(ctx.source, "zone")
+                    1
+                }
+            )
             .then(Commands.literal("info").executes { ctx -> handleInfo(ctx.source) })
             .then(Commands.literal("list").executes { ctx -> handleList(ctx.source) })
             .then(
@@ -81,6 +98,7 @@ object ZoneCommand {
                 Commands.literal("flag")
                     .then(
                         Commands.argument("key", StringArgumentType.word())
+                            .suggests { _, b -> suggestZoneKeys(b) }
                             .then(
                                 Commands.argument("flag", StringArgumentType.word())
                                     .then(
@@ -101,6 +119,7 @@ object ZoneCommand {
                 Commands.literal("acl")
                     .then(
                         Commands.argument("key", StringArgumentType.word())
+                            .suggests { _, b -> suggestZoneKeys(b) }
                             .then(
                                 Commands.argument("subjectType", StringArgumentType.word())
                                     .then(
@@ -141,6 +160,7 @@ object ZoneCommand {
                         Commands.literal("status")
                             .then(
                                 Commands.argument("key", StringArgumentType.word())
+                                    .suggests { _, b -> suggestZoneKeys(b) }
                                     .executes { ctx ->
                                         handleShieldStatus(ctx.source, StringArgumentType.getString(ctx, "key"))
                                     }
@@ -150,6 +170,7 @@ object ZoneCommand {
                         Commands.literal("recharge")
                             .then(
                                 Commands.argument("key", StringArgumentType.word())
+                                    .suggests { _, b -> suggestZoneKeys(b) }
                                     .then(
                                         Commands.argument("hp", LongArgumentType.longArg(1L, ZoneService.MAX_SHIELD_HP))
                                             .executes { ctx ->
@@ -163,7 +184,31 @@ object ZoneCommand {
                             )
                     )
                     .then(
+                        Commands.literal("schedule")
+                            .then(
+                                Commands.argument("key", StringArgumentType.word())
+                                    .suggests { _, b -> suggestZoneKeys(b) }
+                                    .then(
+                                        Commands.argument("spec", StringArgumentType.greedyString())
+                                            .suggests { _, b ->
+                                                SharedSuggestionProvider.suggest(
+                                                    listOf("daily 20:00 120", "weekdays 20:00 120", "weekend 14:00 180", "mon,wed,fri 21:00 120"),
+                                                    b
+                                                )
+                                            }
+                                            .executes { ctx ->
+                                                handleShieldScheduleSpec(
+                                                    ctx.source,
+                                                    StringArgumentType.getString(ctx, "key"),
+                                                    StringArgumentType.getString(ctx, "spec")
+                                                )
+                                            }
+                                    )
+                            )
+                    )
+                    .then(
                         Commands.argument("key", StringArgumentType.word())
+                            .suggests { _, b -> suggestZoneKeys(b) }
                             .then(
                                 Commands.argument("dayMask", IntegerArgumentType.integer(1, 127))
                                     .then(
@@ -190,6 +235,7 @@ object ZoneCommand {
                         Commands.literal("grant")
                             .then(
                                 Commands.argument("key", StringArgumentType.word())
+                                    .suggests { _, b -> suggestZoneKeys(b) }
                                     .then(
                                         Commands.argument("player", EntityArgument.player())
                                             .then(
@@ -236,6 +282,7 @@ object ZoneCommand {
                 Commands.literal("ban")
                     .then(
                         Commands.argument("key", StringArgumentType.word())
+                            .suggests { _, b -> suggestZoneKeys(b) }
                             .then(
                                 Commands.argument("player", EntityArgument.player())
                                     .executes { ctx ->
@@ -272,6 +319,7 @@ object ZoneCommand {
                 Commands.literal("unban")
                     .then(
                         Commands.argument("key", StringArgumentType.word())
+                            .suggests { _, b -> suggestZoneKeys(b) }
                             .then(
                                 Commands.argument("player", EntityArgument.player())
                                     .executes { ctx ->
@@ -286,6 +334,7 @@ object ZoneCommand {
                 Commands.literal("delete")
                     .then(
                         Commands.argument("key", StringArgumentType.word())
+                            .suggests { _, b -> suggestZoneKeys(b) }
                             .executes { ctx ->
                                 handleDelete(ctx.source, StringArgumentType.getString(ctx, "key"))
                             }
@@ -372,14 +421,15 @@ object ZoneCommand {
         prd.minecraft.suit.core.command.SuitCommandRegistry.registerHelpTopic(
             prd.minecraft.suit.core.command.HelpTopic(
                 topic = "zone",
-                title = "보호구역 & 실드 (/zone)",
-                summary = "구역 조회, 경계 시각화, 키워드 ACL(build|break|container|interact|all), 임대·실드 관리입니다.",
+                title = "보호구역 & 방어막 (/zone)",
+                summary = "현재 구역 조회, 3D 경계 시각화, 출입·건축 권한(ACL), 방어막 시간대 설정을 제공합니다.",
                 examples = listOf(
-                    "/zone" to "구역 요약 GUI 열기",
-                    "/zone info" to "현재 위치 보호구역 정보",
+                    "/zone" to "현재 위치 보호구역 요약 창 열기",
+                    "/zone help" to "보호구역 도움말 보기",
+                    "/zone info" to "현재 위치 보호구역 상세 정보",
                     "/zone view 30" to "30초간 구역 경계 파티클 표시",
-                    "/zone acl " to "ACL 설정: /zone acl <key> <type> <target> <build,break,container,interact|all>",
-                    "/zone shield status " to "구역 플라즈마 실드 상태"
+                    "/zone shield schedule " to "방어막 취약 시간 설정: /zone shield schedule <구역> <요일> <HH:MM> <분>",
+                    "/zone shield status " to "구역 플라즈마 방어막 상태 확인"
                 )
             )
         )
@@ -387,7 +437,7 @@ object ZoneCommand {
             prd.minecraft.suit.core.command.MenuEntry(
                 id = "zone",
                 label = "보호구역 (/zone)",
-                description = "현재 구역 상태 · 경계 보기 · 실드",
+                description = "현재 구역 상태 · 경계 보기 · 방어막",
                 icon = { net.minecraft.world.item.Items.SHIELD },
                 order = 30,
                 onClick = { p -> openZoneGui(p) }
@@ -395,22 +445,60 @@ object ZoneCommand {
         )
     }
 
+    private fun zoneTypeLabel(type: ZoneType): String = when (type) {
+        ZoneType.DIMENSION -> "차원 구역"
+        ZoneType.MOTHERSHIP -> "모선 구역"
+        ZoneType.ADMIN_PUBLIC -> "공용 안전구역"
+        ZoneType.GUILD_SHIP -> "길드 함선"
+        ZoneType.GUILD_OUTPOST -> "길드 전초기지"
+        ZoneType.GUILD_SUBZONE -> "길드 하위 구획"
+    }
+
+    private fun subzoneRoleLabel(role: SubzoneRole): String = when (role) {
+        SubzoneRole.GENERAL -> "일반 구획"
+        SubzoneRole.MODULE_BAY -> "모듈 베이"
+        SubzoneRole.VAULT -> "금고"
+        SubzoneRole.DOCK -> "도크"
+        SubzoneRole.CABIN -> "선실"
+    }
+
+    private fun operationalStateLabel(state: ZoneOperationalState): String = when (state) {
+        ZoneOperationalState.SAFE_HARBOR -> "안전 정박"
+        ZoneOperationalState.RESTRICTED -> "출입 제한"
+        ZoneOperationalState.SHIELD_ENGAGED -> "방어막 전개 중"
+        ZoneOperationalState.DUEL_COMBAT -> "결투 진행 중"
+        ZoneOperationalState.BREACHED -> "방어막 붕괴됨"
+    }
+
+    private fun allowLabel(allowed: Boolean): String = if (allowed) "허용" else "제한"
+
     private fun openZoneGui(player: ServerPlayer) {
-        prd.minecraft.suit.core.gui.SuitGuiApi.prepareGuiOpen(player, "suit_zone_overview")
+        SuitGuiApi.prepareGuiOpen(player, "suit_zone_overview")
         val dimId = player.level().dimension().identifier().toString()
         val snap = ZoneRuntime.snapshotCache.snapshot()
         val now = Instant.now()
         val here = ZoneRuntime.policyEvaluator.zonesAt(dimId, player.x, player.y, player.z)
         val gui = object : eu.pb4.sgui.api.gui.SimpleGui(net.minecraft.world.inventory.MenuType.GENERIC_9x3, player, false) {
             init {
+                setLockPlayerInventory(true)
                 title = Component.literal("보호구역 현황 (/zone)")
                 val primary = here.firstOrNull()
                 setSlot(
                     11,
                     eu.pb4.sgui.api.elements.GuiElementBuilder(net.minecraft.world.item.Items.COMPASS)
                         .setName(Component.literal(primary?.displayName ?: "야생 (미보호 구역)").withStyle(ChatFormatting.AQUA))
-                        .addLoreLine(Component.literal(if (primary != null) "상태: ${ZoneRuntime.policyEvaluator.effectiveOperationalState(primary, snap, now)}" else "모든 일반 행동 허용").withStyle(ChatFormatting.GRAY))
+                        .addLoreLine(
+                            Component.literal(
+                                if (primary != null) {
+                                    "상태: ${operationalStateLabel(ZoneRuntime.policyEvaluator.effectiveOperationalState(primary, snap, now))}"
+                                } else {
+                                    "모든 일반 행동 허용"
+                                }
+                            ).withStyle(ChatFormatting.GRAY)
+                        )
+                        .addLoreLine(Component.literal("클릭 시 상세 정보를 채팅에 표시합니다.").withStyle(ChatFormatting.DARK_GRAY))
                         .setCallback(Runnable {
+                            SuitUiSounds.playClick(player)
                             close()
                             handleInfo(player.createCommandSourceStack())
                         })
@@ -419,8 +507,10 @@ object ZoneCommand {
                 setSlot(
                     13,
                     eu.pb4.sgui.api.elements.GuiElementBuilder(net.minecraft.world.item.Items.GLOWSTONE_DUST)
-                        .setName(Component.literal("경계 파티클 보기 (30초)").withStyle(ChatFormatting.YELLOW))
+                        .setName(Component.literal("구역 경계 보기 (30초)").withStyle(ChatFormatting.YELLOW))
+                        .addLoreLine(Component.literal("클릭 시 구역 경계 파티클 표시를 켜거나 끕니다.").withStyle(ChatFormatting.GRAY))
                         .setCallback(Runnable {
+                            SuitUiSounds.playClick(player)
                             close()
                             handleView(player.createCommandSourceStack(), 30)
                         })
@@ -430,11 +520,20 @@ object ZoneCommand {
                     15,
                     eu.pb4.sgui.api.elements.GuiElementBuilder(net.minecraft.world.item.Items.PAPER)
                         .setName(Component.literal("전체 구역 목록 (${snap.zonesById.size}개)").withStyle(ChatFormatting.GREEN))
+                        .addLoreLine(Component.literal("현재 차원의 보호구역 목록을 출력합니다.").withStyle(ChatFormatting.GRAY))
                         .setCallback(Runnable {
+                            SuitUiSounds.playClick(player)
                             close()
                             handleList(player.createCommandSourceStack())
                         })
                         .build()
+                )
+                SuitGuiLayout.renderBottomBar(
+                    gui = this,
+                    onClose = {
+                        SuitUiSounds.playClick(player)
+                        close()
+                    }
                 )
             }
         }
@@ -448,16 +547,16 @@ object ZoneCommand {
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
         val zones = ZoneRuntime.policyEvaluator.zonesAt(dimId, player.x, player.y, player.z)
         if (zones.isEmpty()) {
-            player.sendSystemMessage(Component.literal("[Zone] 현재 위치는 미등록 무법지대(Wilderness)입니다.").withStyle(ChatFormatting.GRAY))
+            player.sendSystemMessage(Component.literal("[보호구역] 현재 위치는 미등록 야생 구역입니다.").withStyle(ChatFormatting.GRAY))
             return 1
         }
         player.sendSystemMessage(Component.literal("=== 현재 위치 보호구역 (${zones.size}계층) ===").withStyle(ChatFormatting.AQUA))
         for (zone in zones) {
             val state = ZoneRuntime.policyEvaluator.effectiveOperationalState(zone, snapshot, now)
-            val roleSuffix = zone.subzoneRole?.let { " / ${it.name}" } ?: ""
+            val roleSuffix = zone.subzoneRole?.let { " · ${subzoneRoleLabel(it)}" } ?: ""
             player.sendSystemMessage(
                 Component.literal(
-                    " - [${zone.zoneKey}] ${zone.displayName} (${zone.zoneType.name}$roleSuffix, prio=${zone.priority}, state=${state.name})"
+                    " - ${zone.displayName} [${zone.zoneKey}] (${zoneTypeLabel(zone.zoneType)}$roleSuffix, ${operationalStateLabel(state)})"
                 ).withStyle(ChatFormatting.WHITE)
             )
         }
@@ -466,7 +565,7 @@ object ZoneCommand {
         )
         player.sendSystemMessage(
             Component.literal(
-                "   슈트 정책: 비행=${suitPolicy.flightAllowed} | 전투모드=${suitPolicy.combatModeAllowed} | 무기고=${suitPolicy.armoryStationAllowed}"
+                "   슈트 정책: 비행 ${allowLabel(suitPolicy.flightAllowed)} | 전투모드 ${allowLabel(suitPolicy.combatModeAllowed)} | 무기고 ${allowLabel(suitPolicy.armoryStationAllowed)}"
             ).withStyle(ChatFormatting.YELLOW)
         )
         val primaryRoot = ZoneRuntime.shieldCombatEngine.resolveShieldRoot(zones.first(), snapshot)
@@ -475,11 +574,11 @@ object ZoneCommand {
             val liveHp = ZoneRuntime.shieldCombatEngine.currentHp(primaryRoot.zoneId)
             val maxHp = ZoneRuntime.shieldCombatEngine.maxHp(primaryRoot.zoneId).coerceAtLeast(1L)
             val pct = (liveHp * 100L / maxHp).coerceIn(0L, 100L)
-            val modeLabel = if (shield.shieldInvulnerable) "과충전 무적" else "$liveHp / $maxHp HP ($pct%)"
+            val modeLabel = if (shield.shieldInvulnerable) "과충전 무적" else "$liveHp / $maxHp ($pct%)"
             val effectiveWindow = prd.minecraft.suit.zone.ZoneShieldEvaluator.effectiveWindowAt(shield, now)
             player.sendSystemMessage(
                 Component.literal(
-                    "   플라즈마 방어막 [${primaryRoot.zoneKey}]: $modeLabel | 취약창 UTC ${formatMinuteUtc(effectiveWindow.startMinuteUtc)} (${effectiveWindow.durationMinutes}분)"
+                    "   플라즈마 방어막 [${primaryRoot.zoneKey}]: $modeLabel | 취약 시간대 UTC ${formatMinuteUtc(effectiveWindow.startMinuteUtc)} (${effectiveWindow.durationMinutes}분)"
                 ).withStyle(ChatFormatting.BLUE)
             )
         }
@@ -493,13 +592,13 @@ object ZoneCommand {
             .filter { it.dimensionId == dimId }
             .sortedByDescending { it.priority }
         if (zones.isEmpty()) {
-            player.sendSystemMessage(Component.literal("[Zone] 현재 차원($dimId)에 등록된 DB 구역이 없습니다.").withStyle(ChatFormatting.GRAY))
+            player.sendSystemMessage(Component.literal("[보호구역] 현재 차원에 등록된 구역이 없습니다.").withStyle(ChatFormatting.GRAY))
             return 1
         }
-        player.sendSystemMessage(Component.literal("=== $dimId 구역 목록 (${zones.size}) ===").withStyle(ChatFormatting.AQUA))
+        player.sendSystemMessage(Component.literal("=== 현재 차원 보호구역 목록 (${zones.size}개) ===").withStyle(ChatFormatting.AQUA))
         for (z in zones.take(25)) {
             player.sendSystemMessage(
-                Component.literal(" - ${z.zoneKey} (${z.zoneType.name}, prio=${z.priority}, state=${z.operationalState.name})")
+                Component.literal(" - ${z.displayName} [${z.zoneKey}] (${zoneTypeLabel(z.zoneType)}, ${operationalStateLabel(z.operationalState)})")
                     .withStyle(ChatFormatting.WHITE)
             )
         }
@@ -770,7 +869,7 @@ object ZoneCommand {
         val subjectType = runCatching { ZoneAclSubjectType.valueOf(rawSubjectType.uppercase()) }.getOrNull()
             ?: return failSync(player, "유효하지 않은 주체 유형입니다 (PLAYER, GUILD, PARTY_OF, ALLIED_GUILDS, EVERYONE).")
         if (subjectType == ZoneAclSubjectType.GUILD_ROLE) {
-            return failSync(player, "GUILD_ROLE ACL은 길드 역할 ID 지정이 필요하여 API/GUI로 관리합니다.")
+            return failSync(player, "길드 직책별 권한은 전용 길드 관리 창에서 설정할 수 있습니다.")
         }
 
         val isRemove = rawPermissions.equals("REMOVE", ignoreCase = true) || rawEffect.equals("REMOVE", ignoreCase = true)
@@ -907,6 +1006,77 @@ object ZoneCommand {
         }
     }
 
+    internal fun parseShieldDayMask(raw: String): Int? {
+        val trimmed = raw.trim().lowercase()
+        when (trimmed) {
+            "daily", "all", "everyday", "매일" -> return 127
+            "weekdays", "weekday", "평일" -> return 31 // Mon(1)+Tue(2)+Wed(4)+Thu(8)+Fri(16)
+            "weekend", "weekends", "주말" -> return 96 // Sat(32)+Sun(64)
+        }
+        trimmed.toIntOrNull()?.let { num ->
+            return if (num in 1..127) num else null
+        }
+        var mask = 0
+        for (token in trimmed.split(',')) {
+            val bit = when (token.trim()) {
+                "mon", "monday", "월" -> 1
+                "tue", "tuesday", "화" -> 2
+                "wed", "wednesday", "수" -> 4
+                "thu", "thursday", "목" -> 8
+                "fri", "friday", "금" -> 16
+                "sat", "saturday", "토" -> 32
+                "sun", "sunday", "일" -> 64
+                else -> return null
+            }
+            mask = mask or bit
+        }
+        return mask.takeIf { it in 1..127 }
+    }
+
+    internal fun parseShieldStartMinute(raw: String): Int? {
+        val trimmed = raw.trim()
+        trimmed.toIntOrNull()?.let { m ->
+            return if (m in 0..1439) m else null
+        }
+        val parts = trimmed.split(':')
+        if (parts.size != 2) return null
+        val hour = parts[0].toIntOrNull() ?: return null
+        val min = parts[1].toIntOrNull() ?: return null
+        if (hour !in 0..23 || min !in 0..59) return null
+        return hour * 60 + min
+    }
+
+    internal fun parseShieldScheduleSpec(rawSpec: String): Triple<Int, Int, Int>? {
+        val parts = rawSpec.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (parts.size != 3) return null
+        val dayMask = parseShieldDayMask(parts[0]) ?: return null
+        val startMinute = parseShieldStartMinute(parts[1]) ?: return null
+        val durationMinutes = parts[2].toIntOrNull()?.takeIf { it in 30..360 } ?: return null
+        return Triple(dayMask, startMinute, durationMinutes)
+    }
+
+    internal fun formatDayMask(mask: Int): String {
+        if (mask == 127) return "매일"
+        if (mask == 31) return "평일(월~금)"
+        if (mask == 96) return "주말(토·일)"
+        val labels = listOf(1 to "월", 2 to "화", 4 to "수", 8 to "목", 16 to "금", 32 to "토", 64 to "일")
+        return labels.filter { (bit, _) -> (mask and bit) != 0 }.joinToString(",") { it.second }.ifEmpty { "미설정" }
+    }
+
+    private fun handleShieldScheduleSpec(
+        source: CommandSourceStack,
+        key: String,
+        rawSpec: String
+    ): Int {
+        val player = source.playerOrException
+        val parsed = parseShieldScheduleSpec(rawSpec)
+            ?: return failSync(
+                player,
+                "방어막 일정 형식이 올바르지 않습니다. 예: /zone shield schedule $key daily 20:00 120 (기간 30~360분)"
+            )
+        return handleShield(source, key, parsed.first, parsed.second, parsed.third)
+    }
+
     private fun handleShieldStatus(source: CommandSourceStack, key: String): Int {
         val player = source.playerOrException
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
@@ -914,7 +1084,7 @@ object ZoneCommand {
             ?: return failSync(player, "구역 '$key'을(를) 찾을 수 없습니다.")
         val root = ZoneRuntime.shieldCombatEngine.resolveShieldRoot(zone, snapshot)
         val schedule = snapshot.shieldSchedulesByZone[root.zoneId]
-            ?: return failSync(player, "구역 '${root.zoneKey}'에는 프로토스 플라즈마 방어막 스케줄이 설정되지 않았습니다.")
+            ?: return failSync(player, "구역 '${root.zoneKey}'에는 플라즈마 방어막 일정이 설정되지 않았습니다.")
         val now = Instant.now()
         val state = ZoneRuntime.policyEvaluator.effectiveOperationalState(root, snapshot, now)
         val liveHp = ZoneRuntime.shieldCombatEngine.currentHp(root.zoneId)
@@ -923,38 +1093,40 @@ object ZoneCommand {
         val minReboot = ZoneShieldEvaluator.minRebootHp(schedule.shieldMaxHp)
 
         player.sendSystemMessage(
-            Component.literal("=== [${root.zoneKey}] 프로토스 플라즈마 방어막 상태 ===").withStyle(ChatFormatting.AQUA)
+            Component.literal("=== ${root.displayName} [${root.zoneKey}] 플라즈마 방어막 상태 ===").withStyle(ChatFormatting.AQUA)
         )
         player.sendSystemMessage(
             Component.literal(
-                " - 운용 상태: ${state.name} | 무적 모드: ${if (schedule.shieldInvulnerable) "ON (과충전)" else "OFF"}"
+                " - 운용 상태: ${operationalStateLabel(state)} | 무적 보호: ${if (schedule.shieldInvulnerable) "활성 (과충전)" else "비활성"}"
             ).withStyle(ChatFormatting.WHITE)
         )
         player.sendSystemMessage(
             Component.literal(
-                " - 실드 체력: $liveHp / ${schedule.shieldMaxHp} HP ($pct%) | 재가동 최소치: $minReboot HP (25%)"
+                " - 방어막 내구도: $liveHp / ${schedule.shieldMaxHp} ($pct%) | 재가동 최소 요구: $minReboot (25%)"
             ).withStyle(ChatFormatting.BLUE)
         )
         val lockedUntil = schedule.shieldRebootLockedUntil
         if (lockedUntil != null && now.isBefore(lockedUntil)) {
             val remSec = Duration.between(now, lockedUntil).seconds.coerceAtLeast(1L)
             player.sendSystemMessage(
-                Component.literal(" - 과부하 락아웃 남은 시간: ${remSec}초").withStyle(ChatFormatting.RED)
+                Component.literal(" - 과부하 재가동 대기: ${remSec}초 남음").withStyle(ChatFormatting.RED)
             )
         }
         val effectiveWindow = prd.minecraft.suit.zone.ZoneShieldEvaluator.effectiveWindowAt(schedule, now)
         player.sendSystemMessage(
             Component.literal(
-                " - 활성 취약 시간대: dayMask=${effectiveWindow.dayMask}, UTC ${formatMinuteUtc(effectiveWindow.startMinuteUtc)} (${effectiveWindow.durationMinutes}분)"
+                " - 취약 시간대: ${formatDayMask(effectiveWindow.dayMask)}, ${formatMinuteUtc(effectiveWindow.startMinuteUtc)} UTC (${effectiveWindow.durationMinutes}분간)"
             ).withStyle(ChatFormatting.YELLOW)
         )
         val pEff = schedule.pendingEffectiveAt
         val pStart = schedule.pendingStartMinuteUtc
         val pDur = schedule.pendingDurationMinutes
         if (pEff != null && now.isBefore(pEff) && pStart != null && pDur != null) {
+            val remainHrs = Duration.between(now, pEff).toHours().coerceAtLeast(1L)
+            val pDays = schedule.pendingDayMask?.let { formatDayMask(it) } ?: "유지"
             player.sendSystemMessage(
                 Component.literal(
-                    " - 예약 변경(48h 숙성): dayMask=${schedule.pendingDayMask}, UTC ${formatMinuteUtc(pStart)} (${pDur}분), 적용=$pEff"
+                    " - 예약된 시간대 변경: $pDays, ${formatMinuteUtc(pStart)} UTC (${pDur}분간) — 약 ${remainHrs}시간 후 적용"
                 ).withStyle(ChatFormatting.GRAY)
             )
         }

@@ -110,10 +110,26 @@ object SuitCommandAuthz {
     fun canAccessOpsRoot(source: CommandSourceStack): Boolean =
         isModerator(source) ||
             isCouncil(source) ||
-            isJudiciary(source) ||
+            (isJudiciary(source) &&
+                prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
+                    prd.minecraft.suit.config.MothershipGovernanceService.CIVIC_SANCTIONS
+                ) == prd.minecraft.suit.config.GovernanceMode.COUNCIL) ||
             canExecuteNode(source, "suit.ops.config") ||
             canExecuteNode(source, "suit.ops.config.admin") ||
             canExecuteNode(source, "suit.ops.perm")
+
+    fun suggestMatches(
+        builder: com.mojang.brigadier.suggestion.SuggestionsBuilder,
+        candidates: Iterable<String>
+    ): java.util.concurrent.CompletableFuture<com.mojang.brigadier.suggestion.Suggestions> {
+        val prefix = builder.remaining.lowercase()
+        for (candidate in candidates) {
+            if (prefix.isEmpty() || candidate.lowercase().startsWith(prefix)) {
+                builder.suggest(candidate)
+            }
+        }
+        return builder.buildFuture()
+    }
 
     fun isDevCommandsEnabled(
         prodMode: Boolean = SuitCoreRuntime.isProdMode,

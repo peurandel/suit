@@ -152,6 +152,8 @@ class DatabasePostgresIntegrationTest {
         val rbHandle = DatabaseHandle.connect(cfg.copy(schema = rollbackSchema), runMigrations = true)
         try {
             val cl = javaClass.classLoader
+            val v3RollbackSql = cl.getResourceAsStream("db/rollback/core/V3__rollback_governance_modes_and_player_settings.sql")!!
+                .bufferedReader().use { it.readText() }
             val v2RollbackSql = cl.getResourceAsStream("db/rollback/core/V2__rollback.sql")!!
                 .bufferedReader().use { it.readText() }
             val v1RollbackSql = cl.getResourceAsStream("db/rollback/core/V1__rollback_core_users_and_parameters.sql")!!
@@ -160,14 +162,18 @@ class DatabasePostgresIntegrationTest {
                 .bufferedReader().use { it.readText() }
             val v2ForwardSql = cl.getResourceAsStream("db/migration/core/V2__create_zanzibar_authz_tables.sql")!!
                 .bufferedReader().use { it.readText() }
+            val v3ForwardSql = cl.getResourceAsStream("db/migration/core/V3__governance_modes_and_player_settings.sql")!!
+                .bufferedReader().use { it.readText() }
 
             rbHandle.dbQuery {
                 val conn = connection
                 conn.createStatement().use { stmt ->
+                    stmt.execute(v3RollbackSql)
                     stmt.execute(v2RollbackSql)
                     stmt.execute(v1RollbackSql)
                     stmt.execute(v1ForwardSql)
                     stmt.execute(v2ForwardSql)
+                    stmt.execute(v3ForwardSql)
                 }
             }
             val snap = DynamicParameterRegistry.loadFromDatabase(rbHandle)
@@ -256,6 +262,44 @@ class DatabasePostgresIntegrationTest {
             }
         } finally {
             singlePool.close()
+        }
+    }
+
+    @Test
+    fun `M-03 PlayerSettingsStore loadFromDatabase ignores stale async DB reads across concurrent toggle and quit`() = runBlocking {
+        val db = requireNotNull(handle)
+        val repo = UserRepository(db)
+        val store = prd.minecraft.suit.core.command.PlayerSettingsStore
+        store.clear()
+        try {
+            val playerA = UUID.randomUUID()
+            repo.upsertOnJoin(playerA, "SettingsRaceA")
+            store.saveToDatabase(db, playerA, prd.minecraft.suit.core.command.PlayerUiSettings(recoilKick = false))
+
+            // Online load succeeds when no disconnect or local toggle occurred
+            store.onPlayerJoin(playerA)
+            val initial = store.loadFromDatabase(db, playerA)
+            assertFalse(initial.recoilKick)
+            assertFalse(store.get(playerA).recoilKick)
+
+            // Disconnect clears memory & bumps epoch; loadFromDatabase must not re-populate offline state
+            val playerB = UUID.randomUUID()
+            repo.upsertOnJoin(playerB, "SettingsQuitB")
+            store.saveToDatabase(db, playerB, prd.minecraft.suit.core.command.PlayerUiSettings(recoilKick = false))
+            store.onPlayerJoin(playerB)
+            store.onPlayerQuit(playerB)
+            store.loadFromDatabase(db, playerB)
+            assertTrue(store.get(playerB).recoilKick, "Offline player must not retain loaded non-default state")
+
+            // Concurrent toggle / quit+rejoin bumps epoch; stale expectedEpoch DB read must not overwrite newer local setting
+            val oldEpoch = store.onPlayerJoin(playerA)
+            store.onPlayerQuit(playerA)
+            store.onPlayerJoin(playerA)
+            store.update(playerA) { it.copy(recoilKick = true) }
+            store.loadFromDatabase(db, playerA, expectedEpoch = oldEpoch)
+            assertTrue(store.get(playerA).recoilKick, "Stale expectedEpoch load must not overwrite newer state")
+        } finally {
+            store.clear()
         }
     }
 }

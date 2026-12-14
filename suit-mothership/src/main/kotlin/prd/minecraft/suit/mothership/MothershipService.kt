@@ -3,6 +3,10 @@ package prd.minecraft.suit.mothership
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import prd.minecraft.suit.config.DynamicParameterRegistry
+import prd.minecraft.suit.config.GovernanceMode
+import prd.minecraft.suit.config.MothershipGovernanceRegistry
+import prd.minecraft.suit.config.MothershipGovernanceService
+import prd.minecraft.suit.config.ParameterAccessTier
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.authz.AuthzObject
 import prd.minecraft.suit.core.authz.AuthzSubject
@@ -16,6 +20,7 @@ import prd.minecraft.suit.core.module.CapabilityRegistry
 import prd.minecraft.suit.core.module.getCapability
 import prd.minecraft.suit.core.permission.SuitPermissionApi
 import prd.minecraft.suit.core.persistence.CouncilDecreeExecutionPort
+import prd.minecraft.suit.core.persistence.CouncilDecreeOutcome
 import prd.minecraft.suit.core.persistence.CouncilOpsReviewPort
 import prd.minecraft.suit.core.persistence.CouncilPendingReviewSummary
 import prd.minecraft.suit.database.DatabaseHandle
@@ -64,20 +69,23 @@ class MothershipService(
         title: String,
         description: String,
         quorumVotes: Int,
-        closesAt: Instant
+        closesAt: Instant,
+        isOperatorActor: Boolean = false
     ): MothershipActionResult<CouncilProposalRecord> = createTypedProposal(
         proposerUuid = proposerUuid,
         proposalType = CouncilProposalType.GENERAL,
         title = title,
         description = description,
         quorumVotes = quorumVotes,
-        closesAt = closesAt
+        closesAt = closesAt,
+        isOperatorActor = isOperatorActor
     )
 
     /**
-     * Creates a typed Council proposal with strict pre-validation and deterministic execution mode (`INV-MSH-002`):
-     * - `AMEND_SECURITY_LAW` ALWAYS enters `OPS_MANUAL_REVIEW` (never auto-enacts).
-     * - `MOVE_MOTHERSHIP`, `SET_PLANET_SECURITY`, `AMNESTY_DEAL`, `APPOINT_ROLE`, `TREASURY_EVENT` use `AUTO_ENACT`.
+     * Creates a typed Council proposal enforcing per-service Mothership governance modes (`ADR-028`, `INV-GOV-001`, `INV-MSH-002`):
+     * - `OPERATOR` blocks non-operator proposal creation for that service.
+     * - `SUPERVISED` sets `executionMode = OPS_MANUAL_REVIEW` (requires final admin sign-off after quorum).
+     * - `COUNCIL` sets `AUTO_ENACT` for typed decrees & `COUNCIL`-tier policy updates (`planets.law.*` always stays `OPS_MANUAL_REVIEW`).
      */
     suspend fun createTypedProposal(
         proposerUuid: UUID,
@@ -89,7 +97,8 @@ class MothershipService(
         payloadJson: String = "{}",
         targetUserUuid: UUID? = null,
         targetRole: String? = null,
-        roleTtlSeconds: Long? = null
+        roleTtlSeconds: Long? = null,
+        isOperatorActor: Boolean = false
     ): MothershipActionResult<CouncilProposalRecord> {
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank() || cleanTitle.length > 128) return MothershipActionResult.fail("안건 제목이 유효하지 않습니다.")
@@ -101,17 +110,56 @@ class MothershipService(
 
         val normalizedPayload = normalizeAndValidatePayload(proposalType, payloadJson, targetUserUuid, targetRole)
             ?: return MothershipActionResult.fail("안건 페이로드 JSON 형식이 유효하지 않습니다.")
-        val (payloadOk, payloadErr) = validateProposalSemantics(proposalType, normalizedPayload, targetUserUuid, targetRole)
+        val scope = resolveGovernanceScope(proposalType, normalizedPayload)
+        if (scope is GovernanceScopeResult.Invalid) {
+            return MothershipActionResult.fail(scope.message)
+        }
+
+        val snapshot = DynamicParameterRegistry.snapshot()
+        val executionMode = when (scope) {
+            is GovernanceScopeResult.Invalid -> return MothershipActionResult.fail(scope.message)
+            GovernanceScopeResult.General -> {
+                if (!isOperatorActor && !MothershipGovernanceRegistry.isAnyServiceOpenToCouncil(snapshot)) {
+                    return MothershipActionResult.fail("현재 모든 모선 서비스가 운영자 직할(OPERATOR) 모드이므로 일반 안건을 발의할 수 없습니다.")
+                }
+                CouncilExecutionMode.DECLARATIVE
+            }
+            is GovernanceScopeResult.Scoped -> {
+                val effectiveMode = MothershipGovernanceRegistry.effectiveMode(scope.service, snapshot)
+                if (!isOperatorActor && effectiveMode == GovernanceMode.OPERATOR) {
+                    return MothershipActionResult.fail(
+                        "'${scope.service.displayName}' 서비스는 현재 운영자 직할(OPERATOR) 모드입니다."
+                    )
+                }
+                when {
+                    scope.touchesOrbitalLaw -> CouncilExecutionMode.OPS_MANUAL_REVIEW
+                    effectiveMode == GovernanceMode.SUPERVISED -> CouncilExecutionMode.OPS_MANUAL_REVIEW
+                    proposalType == CouncilProposalType.AMEND_SECURITY_LAW && effectiveMode == GovernanceMode.OPERATOR ->
+                        CouncilExecutionMode.OPS_MANUAL_REVIEW
+                    else -> CouncilExecutionMode.AUTO_ENACT
+                }
+            }
+        }
+
+        val (payloadOk, payloadErr) = validateProposalSemantics(proposalType, normalizedPayload, targetUserUuid, targetRole, scope)
         if (!payloadOk) return MothershipActionResult.fail(payloadErr)
 
-        val executionMode = proposalType.defaultExecutionMode()
-        val record = db.dbQuery {
+        val txOutcome = db.dbQuery {
             val conn = jdbcConnection()
+            if (proposalType == CouncilProposalType.AMEND_SECURITY_LAW &&
+                scope is GovernanceScopeResult.Scoped &&
+                !scope.touchesOrbitalLaw
+            ) {
+                val paramCheck = validateCouncilPolicyParametersInTx(conn, normalizedPayload)
+                if (!paramCheck.first) {
+                    return@dbQuery MothershipActionResult.fail<CouncilProposalRecord>(paramCheck.second)
+                }
+            }
             SuitEconomyApi.ensureUserRow(conn, proposerUuid)
             if (targetUserUuid != null) SuitEconomyApi.ensureUserRow(conn, targetUserUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, proposerUuid)
 
-            conn.prepareStatement(
+            val inserted = conn.prepareStatement(
                 """
                 INSERT INTO mothership_council_proposals (
                     proposal_id, title, description, proposer_uuid, status, quorum_votes,
@@ -139,8 +187,9 @@ class MothershipService(
                     rs.toProposalRecord()
                 }
             }
+            MothershipActionResult.ok(inserted)
         }
-        return MothershipActionResult.ok(record)
+        return txOutcome
     }
 
     /**
@@ -234,10 +283,16 @@ class MothershipService(
 
             val totalVotes = proposal.yesVotes + proposal.noVotes
             val passed = totalVotes >= proposal.quorumVotes && proposal.yesVotes > proposal.noVotes
+            val liveScope = resolveGovernanceScope(proposal.proposalType, proposal.payloadJson)
+            val downgradedFromCouncil = passed &&
+                proposal.executionMode == CouncilExecutionMode.AUTO_ENACT &&
+                liveScope is GovernanceScopeResult.Scoped &&
+                MothershipGovernanceRegistry.effectiveMode(liveScope.service) != GovernanceMode.COUNCIL
             val finalStatus = when {
                 totalVotes < proposal.quorumVotes -> CouncilProposalStatus.EXPIRED
                 !passed -> CouncilProposalStatus.REJECTED
-                proposal.executionMode == CouncilExecutionMode.OPS_MANUAL_REVIEW -> CouncilProposalStatus.AWAITING_OPS_REVIEW
+                proposal.executionMode == CouncilExecutionMode.OPS_MANUAL_REVIEW || downgradedFromCouncil ->
+                    CouncilProposalStatus.AWAITING_OPS_REVIEW
                 else -> CouncilProposalStatus.PASSED
             }
 
@@ -281,10 +336,16 @@ class MothershipService(
                     passedAt = finalized.finalizedAt ?: Instant.now()
                 )
             )
-            return MothershipActionResult.ok(
-                finalized,
-                "가결됨 — 보안 법률 개정 안건은 운영자 검토 대기(AWAITING_OPS_REVIEW)로 등록되었으며 운영진에게 통지되었습니다."
-            )
+            val finalizedScope = resolveGovernanceScope(finalized.proposalType, finalized.payloadJson)
+            val reviewMessage = when {
+                finalizedScope is GovernanceScopeResult.Scoped && finalizedScope.touchesOrbitalLaw ->
+                    "가결됨 — 보안 법률 개정 안건은 운영자 검토 대기(AWAITING_OPS_REVIEW)로 등록되었으며 운영진에게 통지되었습니다."
+                finalized.executionMode == CouncilExecutionMode.AUTO_ENACT ->
+                    "가결됨 — 거버넌스 모드 전환에 따라 자동 집행 대신 운영자 검토 대기(AWAITING_OPS_REVIEW)로 등록되었습니다."
+                else ->
+                    "가결됨 — 감독(SUPERVISED) 거버넌스 정책에 따라 운영자 검토 대기(AWAITING_OPS_REVIEW)로 등록되었으며 운영진에게 통지되었습니다."
+            }
+            return MothershipActionResult.ok(finalized, reviewMessage)
         }
 
         if (shouldAutoEnact) {
@@ -325,13 +386,6 @@ class MothershipService(
         }
 
         val decreePort = capabilities.getCapability<CouncilDecreeExecutionPort>()
-        data class EnactTxOutcome(
-            val result: MothershipActionResult<CouncilProposalRecord>,
-            val refreshAuthzAfterCommit: Boolean = false,
-            val refreshSecurityAfterCommit: Boolean = false,
-            val orbitedChangedEvent: MothershipOrbitedPlanetChangedEvent? = null
-        )
-
         val txOutcome: EnactTxOutcome = db.dbQuery {
             val conn = jdbcConnection()
             // Global lock DAG step 1: users (canonical unsigned order BEFORE ensureUserRow & FOR NO KEY UPDATE, INV-CNC-002)
@@ -374,178 +428,145 @@ class MothershipService(
                 rollback()
                 return@dbQuery EnactTxOutcome(MothershipActionResult.fail("안건 상태가 변경되어 집행할 수 없습니다: ${proposal.status}"))
             }
-
-            when (proposal.proposalType) {
-                CouncilProposalType.MOVE_MOTHERSHIP -> {
-                    val payloadNode = parseJsonOrNull(proposal.payloadJson)
-                    if (payloadNode == null) {
-                        rollback()
-                        return@dbQuery EnactTxOutcome(MothershipActionResult.fail("MOVE_MOTHERSHIP 페이로드가 손상되었습니다."))
-                    }
-                    val targetPlanetKey = payloadNode.path("planetKey").asText("").trim()
-                    if (targetPlanetKey.isEmpty()) {
-                        rollback()
-                        return@dbQuery EnactTxOutcome(MothershipActionResult.fail("목적지 planetKey가 비어 있습니다."))
-                    }
-
-                    // Global lock DAG step 6: mothership_state (FOR UPDATE)
-                    val state = lockMothershipStateForUpdate(conn)
-                    val vesselUuid = state.mothershipVesselUuid ?: lockedVesselUuid
-                        ?: return@dbQuery EnactTxOutcome(recordDeferredOutcome(conn, proposalId, "모선 함선(mothership_vessel_uuid)이 아직 바인딩되지 않았습니다."))
-
-                    // Resolve destination planet coordinates without hardcoding (via :suit-planets SPI or payload coordinates)
-                    val target = decreePort?.resolvePlanetWarpTargetInTx(conn, targetPlanetKey)
-                    val destDim = target?.dimensionId
-                        ?: payloadNode.path("dimensionId").asText("").trim().takeIf { it.isNotEmpty() }
-                        ?: return@dbQuery EnactTxOutcome(recordDeferredOutcome(conn, proposalId, "등록되지 않은 행성입니다: $targetPlanetKey"))
-                    val destCoords = VesselCoordinates(
-                        dimensionId = destDim,
-                        x = target?.warpX ?: payloadNode.path("warpX").asDouble(0.0),
-                        y = target?.warpY ?: payloadNode.path("warpY").asDouble(192.0),
-                        z = target?.warpZ ?: payloadNode.path("warpZ").asDouble(0.0)
-                    )
-
-                    val warpRes = vesselService.executeWarpInConnection(
-                        conn = conn,
-                        actorUuid = actorUuid,
-                        vesselUuid = vesselUuid,
-                        destination = destCoords,
-                        nowOverride = nowOverride,
-                        isAuthorized = true
-                    )
-                    val warpData = warpRes.data
-                    if (!warpRes.success || warpData == null) {
-                        return@dbQuery EnactTxOutcome(recordDeferredOutcome(conn, proposalId, warpRes.message))
-                    }
-
-                    conn.prepareStatement(
-                        """
-                        UPDATE mothership_state
-                        SET orbited_planet_key = ?,
-                            orbited_dimension_id = ?,
-                            last_moved_proposal_id = ?,
-                            updated_at = NOW()
-                        WHERE state_id = 'MAIN'
-                        """.trimIndent()
-                    ).use { st ->
-                        st.setString(1, targetPlanetKey)
-                        st.setString(2, destDim)
-                        st.setObject(3, proposalId)
-                        st.executeUpdate()
-                    }
-
-                    val enacted = markProposalEnactedTx(
-                        conn,
-                        proposalId,
-                        "모선이 행성 [$targetPlanetKey]($destDim) 궤도로 이동했습니다 (연료 ${warpData.warpWave.fuelSpent} 소비)."
-                    )
-                    EnactTxOutcome(
-                        result = MothershipActionResult.ok(enacted, enacted.executionResult),
-                        refreshSecurityAfterCommit = true,
-                        orbitedChangedEvent = MothershipOrbitedPlanetChangedEvent(
-                            vesselUuid = vesselUuid,
-                            previousPlanetKey = state.orbitedPlanetKey,
-                            previousDimensionId = state.orbitedDimensionId,
-                            newPlanetKey = targetPlanetKey,
-                            newDimensionId = destDim,
-                            movedByProposalId = proposalId,
-                            occurredAt = nowOverride ?: Instant.now()
+            val liveScope = resolveGovernanceScope(proposal.proposalType, proposal.payloadJson)
+            if (liveScope is GovernanceScopeResult.Invalid) {
+                rollback()
+                return@dbQuery EnactTxOutcome(MothershipActionResult.fail(liveScope.message))
+            }
+            if (liveScope is GovernanceScopeResult.Scoped) {
+                val liveMode = MothershipGovernanceRegistry.effectiveMode(liveScope.service)
+                if (liveMode != GovernanceMode.COUNCIL) {
+                    rollback()
+                    return@dbQuery EnactTxOutcome(
+                        MothershipActionResult.fail(
+                            "'${liveScope.service.displayName}' 서비스의 현재 거버넌스 모드가 ${liveMode.name}이므로 의회 자동 집행을 실행할 수 없습니다."
                         )
                     )
                 }
-
-                CouncilProposalType.SET_PLANET_SECURITY,
-                CouncilProposalType.AMNESTY_DEAL -> {
-                    if (decreePort == null) {
-                        return@dbQuery EnactTxOutcome(recordDeferredOutcome(conn, proposalId, ":suit-planets 모듈이 로드되지 않아 집행을 보류합니다."))
-                    }
-                    // Isolate decree port writes with a Savepoint so deferred outcomes cannot leak partial rows.
-                    val decreeSavepoint = conn.setSavepoint("council_decree")
-                    val outcome = decreePort.executePassedDecreeInTx(
-                        conn = conn,
-                        proposalId = proposalId,
-                        proposalType = proposal.proposalType.name,
-                        payloadJson = proposal.payloadJson,
-                        actorUuid = actorUuid
-                    )
-                    if (!outcome.success) {
-                        return@dbQuery if (outcome.deferred) {
-                            conn.rollback(decreeSavepoint)
-                            conn.releaseSavepoint(decreeSavepoint)
-                            EnactTxOutcome(recordDeferredOutcome(conn, proposalId, outcome.message))
-                        } else {
-                            // Discard everything written in this transaction (including ensured rows or decree side effects).
-                            rollback()
-                            EnactTxOutcome(MothershipActionResult.fail(outcome.message))
-                        }
-                    }
-                    conn.releaseSavepoint(decreeSavepoint)
-                    val enacted = markProposalEnactedTx(conn, proposalId, outcome.message)
-                    EnactTxOutcome(
-                        result = MothershipActionResult.ok(enacted, outcome.message),
-                        refreshSecurityAfterCommit = true
-                    )
-                }
-
-                CouncilProposalType.APPOINT_ROLE -> {
-                    val targetUser = proposal.targetUserUuid
-                    if (targetUser == null) {
-                        rollback()
-                        return@dbQuery EnactTxOutcome(MothershipActionResult.fail("임명 대상 targetUserUuid가 없습니다."))
-                    }
-                    val roleRel = proposal.targetRole?.lowercase()
-                    if (roleRel == null) {
-                        rollback()
-                        return@dbQuery EnactTxOutcome(MothershipActionResult.fail("임명 역할 targetRole이 없습니다."))
-                    }
-                    val (ns, objId) = when (roleRel) {
-                        "key_figure" -> "server" to "global"
-                        "council_member", "judiciary" -> "mothership" to "main"
-                        else -> {
-                            rollback()
-                            return@dbQuery EnactTxOutcome(MothershipActionResult.fail("허용되지 않은 임명 역할입니다: $roleRel"))
-                        }
-                    }
-                    val expiresAt = proposal.roleTtlSeconds?.takeIf { it > 0L }?.let {
-                        (nowOverride ?: Instant.now()).plus(Duration.ofSeconds(it))
-                    }
-                    SuitAuthzEngine.writeTuplesInConnection(
-                        conn,
-                        listOf(TupleMutation.Upsert(AuthzObject(ns, objId), roleRel, AuthzSubject.user(targetUser), expiresAt)),
-                        actorUuid,
-                        "council appointment proposal $proposalId"
-                    )
-                    val enacted = markProposalEnactedTx(conn, proposalId, "$targetUser 에게 $ns:$objId#$roleRel 임명 완료")
-                    EnactTxOutcome(
-                        result = MothershipActionResult.ok(enacted, enacted.executionResult),
-                        refreshAuthzAfterCommit = true
-                    )
-                }
-
-                CouncilProposalType.TREASURY_EVENT -> {
-                    val enacted = markProposalEnactedTx(conn, proposalId, "국고 이벤트 안건 가결 확인 완료 (OpsEventScheduler에서 집행 가능)")
-                    EnactTxOutcome(MothershipActionResult.ok(enacted, enacted.executionResult))
-                }
-
-                CouncilProposalType.GENERAL,
-                CouncilProposalType.AMEND_SECURITY_LAW -> {
-                    rollback()
-                    EnactTxOutcome(MothershipActionResult.fail("자동 집행 대상이 아닌 안건 유형입니다: ${proposal.proposalType}"))
-                }
             }
+
+            executeProposalActionInTx(
+                proposal = proposal,
+                actorUuid = actorUuid,
+                effectivePayloadJson = proposal.payloadJson,
+                reason = "council proposal ${proposal.proposalId}",
+                isManualOpsReview = false,
+                lockedVesselUuid = lockedVesselUuid,
+                nowOverride = nowOverride,
+                decreePort = decreePort
+            )
         }
 
-        if (txOutcome.refreshAuthzAfterCommit) {
-            SuitAuthzEngine.snapshotCache.refreshFromDatabase(db)
-        }
-        if (txOutcome.refreshSecurityAfterCommit) {
-            decreePort?.refreshSecurityCachesAfterCommit()
-        }
-        txOutcome.orbitedChangedEvent?.let { events.postAsync(it) }
+        applyPostCommitSideEffects(txOutcome, decreePort)
         return txOutcome.result
     }
 
-    // ---- CouncilOpsReviewPort (Manual Review Queue for AMEND_SECURITY_LAW & Layer-1 Veto) ----
+    /**
+     * Direct operator Mothership orbital move bypassing the 1h+ Council vote (`OPERATOR` mode / emergency launch override, `INV-GOV-001`).
+     * Strictly follows global lock DAG: `users (FOR NO KEY UPDATE) -> vessels (FOR UPDATE) -> mothership_state (FOR UPDATE)`.
+     */
+    suspend fun operatorMoveMothership(
+        actorUuid: UUID,
+        planetKey: String,
+        reason: String,
+        nowOverride: Instant? = null
+    ): MothershipActionResult<MothershipStateRecord> {
+        val cleanKey = planetKey.trim().lowercase()
+        val cleanReason = reason.trim()
+        if (cleanKey.isEmpty()) return MothershipActionResult.fail("목적지 planetKey가 비어 있습니다.")
+        if (cleanReason.isEmpty()) return MothershipActionResult.fail("모선 이동 감사 사유(reason)는 필수입니다.")
+
+        val preVesselUuid = db.readOnlyJdbc { conn -> readMothershipVesselUuidTx(conn) }
+        val decreePort = capabilities.getCapability<CouncilDecreeExecutionPort>()
+        data class OpMoveOutcome(
+            val result: MothershipActionResult<MothershipStateRecord>,
+            val movedEvent: MothershipOrbitedPlanetChangedEvent? = null
+        )
+
+        val outcome: OpMoveOutcome = db.dbQuery {
+            val conn = jdbcConnection()
+            SuitEconomyApi.ensureUserRow(conn, actorUuid)
+            SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
+
+            val vid = preVesselUuid ?: readMothershipVesselUuidTx(conn)
+            if (vid != null) {
+                conn.prepareStatement("SELECT 1 FROM vessels WHERE vessel_uuid = ? FOR UPDATE").use { st ->
+                    st.setObject(1, vid)
+                    st.executeQuery().close()
+                }
+            }
+            val state = lockMothershipStateForUpdate(conn)
+            val vesselUuid = state.mothershipVesselUuid ?: vid ?: run {
+                rollback()
+                return@dbQuery OpMoveOutcome(MothershipActionResult.fail("모선 함선(mothership_vessel_uuid)이 아직 바인딩되지 않았습니다. /ops mothership bind-vessel로 먼저 연결하세요."))
+            }
+            val target = decreePort?.resolvePlanetWarpTargetInTx(conn, cleanKey) ?: run {
+                rollback()
+                return@dbQuery OpMoveOutcome(MothershipActionResult.fail("등록되지 않은 행성입니다: $cleanKey (/ops planet register로 먼저 등록하세요)"))
+            }
+            val destCoords = VesselCoordinates(
+                dimensionId = target.dimensionId,
+                x = target.warpX,
+                y = target.warpY,
+                z = target.warpZ
+            )
+            val warpRes = vesselService.executeWarpInConnection(
+                conn = conn,
+                actorUuid = actorUuid,
+                vesselUuid = vesselUuid,
+                destination = destCoords,
+                nowOverride = nowOverride,
+                isAuthorized = true
+            )
+            val warpData = warpRes.data
+            if (!warpRes.success || warpData == null) {
+                rollback()
+                return@dbQuery OpMoveOutcome(MothershipActionResult.fail(warpRes.message))
+            }
+
+            val updatedState = conn.prepareStatement(
+                """
+                UPDATE mothership_state
+                SET orbited_planet_key = ?,
+                    orbited_dimension_id = ?,
+                    last_moved_proposal_id = NULL,
+                    updated_at = NOW()
+                WHERE state_id = 'MAIN'
+                RETURNING *
+                """.trimIndent()
+            ).use { st ->
+                st.setString(1, cleanKey)
+                st.setString(2, target.dimensionId)
+                st.executeQuery().use { rs ->
+                    check(rs.next())
+                    rs.toMothershipStateRecord()
+                }
+            }
+            OpMoveOutcome(
+                result = MothershipActionResult.ok(
+                    updatedState,
+                    "운영 직할로 모선을 행성 [$cleanKey](${target.dimensionId}) 궤도로 이동했습니다 (연료 ${warpData.warpWave.fuelSpent} 소비, 사유: $cleanReason)."
+                ),
+                movedEvent = MothershipOrbitedPlanetChangedEvent(
+                    vesselUuid = vesselUuid,
+                    previousPlanetKey = state.orbitedPlanetKey,
+                    previousDimensionId = state.orbitedDimensionId,
+                    newPlanetKey = cleanKey,
+                    newDimensionId = target.dimensionId,
+                    movedByProposalId = null,
+                    occurredAt = nowOverride ?: Instant.now()
+                )
+            )
+        }
+
+        if (outcome.result.success) {
+            decreePort?.refreshSecurityCachesAfterCommit()
+            outcome.movedEvent?.let { events.postAsync(it) }
+        }
+        return outcome.result
+    }
+
+    // ---- CouncilOpsReviewPort (Manual Review Queue for SUPERVISED & AMEND_SECURITY_LAW & Layer-1 Veto) ----
 
     override suspend fun listPendingOpsReviews(): List<CouncilPendingReviewSummary> = db.readOnlyJdbc { conn ->
         conn.prepareStatement(
@@ -587,65 +608,89 @@ class MothershipService(
     ): Pair<Boolean, String> {
         val cleanReason = reason.trim()
         if (cleanReason.isEmpty()) return false to "운영자 검토 감사 사유(reason)는 필수입니다."
-        val decreePort = capabilities.getCapability<CouncilDecreeExecutionPort>()
-            ?: return false to ":suit-planets 모듈이 로드되지 않아 보안 법률 개정을 반영할 수 없습니다."
+        val precheck = db.readOnlyJdbc { conn ->
+            val p = findProposalTx(conn, proposalId)
+            val vesselUuid = readMothershipVesselUuidTx(conn)
+            p to vesselUuid
+        }
+        val initialProposal = precheck.first
+            ?: return false to "존재하지 않는 의회 안건입니다: $proposalId"
+        if (initialProposal.status != CouncilProposalStatus.AWAITING_OPS_REVIEW) {
+            return false to "운영자 검토 대기 상태(AWAITING_OPS_REVIEW)가 아닙니다: ${initialProposal.status}"
+        }
 
-        val (ok, msg) = db.dbQuery {
+        val effectivePayloadRaw = overridePayloadJson?.trim()?.takeIf { it.isNotEmpty() } ?: initialProposal.payloadJson
+        val effectivePayload = normalizeAndValidatePayload(
+            initialProposal.proposalType,
+            effectivePayloadRaw,
+            initialProposal.targetUserUuid,
+            initialProposal.targetRole
+        ) ?: return false to "반영할 페이로드 JSON이 유효하지 않습니다."
+        val scope = resolveGovernanceScope(initialProposal.proposalType, effectivePayload)
+        if (scope is GovernanceScopeResult.Invalid) {
+            return false to scope.message
+        }
+
+        val decreePort = capabilities.getCapability<CouncilDecreeExecutionPort>()
+        val requiresPlanetsPort = (scope is GovernanceScopeResult.Scoped && scope.touchesOrbitalLaw) ||
+            initialProposal.proposalType == CouncilProposalType.SET_PLANET_SECURITY ||
+            initialProposal.proposalType == CouncilProposalType.AMNESTY_DEAL
+        if (requiresPlanetsPort && decreePort == null) {
+            return false to ":suit-planets 모듈이 로드되지 않아 해당 안건을 반영할 수 없습니다."
+        }
+
+        val txOutcome: EnactTxOutcome = db.dbQuery {
             val conn = jdbcConnection()
-            SuitEconomyApi.ensureUserRow(conn, reviewerUuid)
-            SuitEconomyApi.lockUserForNoKeyUpdate(conn, reviewerUuid)
+            // Global lock DAG step 1: canonical users before vessels & proposal row
+            val usersToLock = buildList {
+                add(reviewerUuid)
+                initialProposal.targetUserUuid?.let { add(it) }
+                decreePort?.extractLockUserUuids(initialProposal.proposalType.name, effectivePayload)
+                    ?.let { addAll(it) }
+            }.distinct().sortedWith(Comparator { a, b -> compareUuidsUnsigned(a, b) })
+            for (u in usersToLock) {
+                SuitEconomyApi.ensureUserRow(conn, u)
+                SuitEconomyApi.lockUserForNoKeyUpdate(conn, u)
+            }
+
+            val lockedVesselUuid = if (initialProposal.proposalType == CouncilProposalType.MOVE_MOTHERSHIP) {
+                val vid = precheck.second ?: readMothershipVesselUuidTx(conn)
+                if (vid != null) {
+                    conn.prepareStatement("SELECT 1 FROM vessels WHERE vessel_uuid = ? FOR UPDATE").use { st ->
+                        st.setObject(1, vid)
+                        st.executeQuery().close()
+                    }
+                }
+                vid
+            } else {
+                null
+            }
 
             val proposal = lockProposalForUpdate(conn, proposalId)
-                ?: return@dbQuery false to "존재하지 않는 의회 안건입니다: $proposalId"
-            if (proposal.status != CouncilProposalStatus.AWAITING_OPS_REVIEW) {
-                return@dbQuery false to "운영자 검토 대기 상태(AWAITING_OPS_REVIEW)가 아닙니다: ${proposal.status}"
-            }
-
-            val effectivePayload = overridePayloadJson?.trim()?.takeIf { it.isNotEmpty() } ?: proposal.payloadJson
-            if (parseJsonOrNull(effectivePayload) == null) {
-                return@dbQuery false to "반영할 페이로드 JSON이 유효하지 않습니다."
-            }
-
-            val outcome = decreePort.applyReviewedSecurityLawInTx(
-                conn = conn,
-                proposalId = proposalId,
-                effectivePayloadJson = effectivePayload,
-                reviewerUuid = reviewerUuid,
-                reason = cleanReason
-            )
-            if (!outcome.success) {
+            if (proposal == null) {
                 rollback()
-                return@dbQuery false to outcome.message
+                return@dbQuery EnactTxOutcome(MothershipActionResult.fail("존재하지 않는 의회 안건입니다: $proposalId"))
+            }
+            if (proposal.status != CouncilProposalStatus.AWAITING_OPS_REVIEW) {
+                rollback()
+                return@dbQuery EnactTxOutcome(MothershipActionResult.fail("운영자 검토 대기 상태(AWAITING_OPS_REVIEW)가 아닙니다: ${proposal.status}"))
             }
 
-            conn.prepareStatement(
-                """
-                UPDATE mothership_council_proposals
-                SET status = 'ENACTED',
-                    payload_json = ?::jsonb,
-                    enacted_at = NOW(),
-                    reviewed_by = ?,
-                    reviewed_at = NOW(),
-                    review_note = ?,
-                    execution_result = ?
-                WHERE proposal_id = ? AND status = 'AWAITING_OPS_REVIEW'
-                """.trimIndent()
-            ).use { st ->
-                st.setString(1, effectivePayload)
-                st.setObject(2, reviewerUuid)
-                st.setString(3, cleanReason.take(512))
-                st.setString(4, outcome.message.take(512))
-                st.setObject(5, proposalId)
-                st.executeUpdate()
-            }
-            true to outcome.message
+            executeProposalActionInTx(
+                proposal = proposal,
+                actorUuid = reviewerUuid,
+                effectivePayloadJson = effectivePayload,
+                reason = cleanReason,
+                isManualOpsReview = true,
+                lockedVesselUuid = lockedVesselUuid,
+                nowOverride = null,
+                decreePort = decreePort
+            )
         }
 
-        if (ok) {
-            DynamicParameterRegistry.loadFromDatabase(db)
-            decreePort.refreshSecurityCachesAfterCommit()
-        }
-        return ok to msg
+        applyPostCommitSideEffects(txOutcome, decreePort)
+        val msg = txOutcome.result.message.ifBlank { txOutcome.result.data?.executionResult.orEmpty() }
+        return txOutcome.result.success to msg
     }
 
     override suspend fun vetoProposal(
@@ -896,6 +941,409 @@ class MothershipService(
         }
     }
 
+    private sealed interface GovernanceScopeResult {
+        data object General : GovernanceScopeResult
+        data class Scoped(
+            val service: MothershipGovernanceService,
+            val touchesOrbitalLaw: Boolean = false
+        ) : GovernanceScopeResult
+        data class Invalid(val message: String) : GovernanceScopeResult
+    }
+
+    private data class EnactTxOutcome(
+        val result: MothershipActionResult<CouncilProposalRecord>,
+        val refreshParamsAfterCommit: Boolean = false,
+        val refreshAuthzAfterCommit: Boolean = false,
+        val refreshSecurityAfterCommit: Boolean = false,
+        val orbitedChangedEvent: MothershipOrbitedPlanetChangedEvent? = null
+    )
+
+    private suspend fun applyPostCommitSideEffects(
+        txOutcome: EnactTxOutcome,
+        decreePort: CouncilDecreeExecutionPort?
+    ) {
+        if (txOutcome.refreshParamsAfterCommit) {
+            DynamicParameterRegistry.loadFromDatabase(db)
+        }
+        if (txOutcome.refreshAuthzAfterCommit) {
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(db)
+        }
+        if (txOutcome.refreshSecurityAfterCommit) {
+            decreePort?.refreshSecurityCachesAfterCommit()
+        }
+        txOutcome.orbitedChangedEvent?.let { events.postAsync(it) }
+    }
+
+    private fun prd.minecraft.suit.database.SuitTransaction.executeProposalActionInTx(
+        proposal: CouncilProposalRecord,
+        actorUuid: UUID,
+        effectivePayloadJson: String,
+        reason: String,
+        isManualOpsReview: Boolean,
+        lockedVesselUuid: UUID?,
+        nowOverride: Instant?,
+        decreePort: CouncilDecreeExecutionPort?
+    ): EnactTxOutcome {
+        val conn = connection
+        val proposalId = proposal.proposalId
+        fun recordOutcomeSuccess(
+            resultSummary: String,
+            refreshParams: Boolean = false,
+            refreshAuthz: Boolean = false,
+            refreshSecurity: Boolean = false,
+            movedEvent: MothershipOrbitedPlanetChangedEvent? = null
+        ): EnactTxOutcome {
+            val enacted = if (isManualOpsReview) {
+                markReviewedProposalEnactedTx(conn, proposalId, effectivePayloadJson, actorUuid, reason, resultSummary)
+            } else {
+                markProposalEnactedTx(conn, proposalId, resultSummary)
+            }
+            return EnactTxOutcome(
+                result = MothershipActionResult.ok(enacted, resultSummary),
+                refreshParamsAfterCommit = refreshParams,
+                refreshAuthzAfterCommit = refreshAuthz,
+                refreshSecurityAfterCommit = refreshSecurity,
+                orbitedChangedEvent = movedEvent
+            )
+        }
+
+        return when (proposal.proposalType) {
+            CouncilProposalType.MOVE_MOTHERSHIP -> {
+                val payloadNode = parseJsonOrNull(effectivePayloadJson) ?: run {
+                    rollback()
+                    return EnactTxOutcome(MothershipActionResult.fail("MOVE_MOTHERSHIP 페이로드가 손상되었습니다."))
+                }
+                val targetPlanetKey = payloadNode.path("planetKey").asText("").trim()
+                if (targetPlanetKey.isEmpty()) {
+                    rollback()
+                    return EnactTxOutcome(MothershipActionResult.fail("목적지 planetKey가 비어 있습니다."))
+                }
+
+                // Global lock DAG step 6: mothership_state (FOR UPDATE)
+                val state = lockMothershipStateForUpdate(conn)
+                val vesselUuid = state.mothershipVesselUuid ?: lockedVesselUuid ?: run {
+                    if (isManualOpsReview) {
+                        rollback()
+                        return EnactTxOutcome(MothershipActionResult.fail("모선 함선(mothership_vessel_uuid)이 아직 바인딩되지 않았습니다."))
+                    }
+                    return EnactTxOutcome(recordDeferredOutcome(conn, proposalId, "모선 함선(mothership_vessel_uuid)이 아직 바인딩되지 않았습니다."))
+                }
+
+                val target = decreePort?.resolvePlanetWarpTargetInTx(conn, targetPlanetKey)
+                val destDim = target?.dimensionId
+                    ?: payloadNode.path("dimensionId").asText("").trim().takeIf { it.isNotEmpty() }
+                    ?: run {
+                        if (isManualOpsReview) {
+                            rollback()
+                            return EnactTxOutcome(MothershipActionResult.fail("등록되지 않은 행성입니다: $targetPlanetKey"))
+                        }
+                        return EnactTxOutcome(recordDeferredOutcome(conn, proposalId, "등록되지 않은 행성입니다: $targetPlanetKey"))
+                    }
+                val destCoords = VesselCoordinates(
+                    dimensionId = destDim,
+                    x = target?.warpX ?: payloadNode.path("warpX").asDouble(0.0),
+                    y = target?.warpY ?: payloadNode.path("warpY").asDouble(192.0),
+                    z = target?.warpZ ?: payloadNode.path("warpZ").asDouble(0.0)
+                )
+
+                val warpRes = vesselService.executeWarpInConnection(
+                    conn = conn,
+                    actorUuid = actorUuid,
+                    vesselUuid = vesselUuid,
+                    destination = destCoords,
+                    nowOverride = nowOverride,
+                    isAuthorized = true
+                )
+                val warpData = warpRes.data
+                if (!warpRes.success || warpData == null) {
+                    if (isManualOpsReview) {
+                        rollback()
+                        return EnactTxOutcome(MothershipActionResult.fail(warpRes.message))
+                    }
+                    return EnactTxOutcome(recordDeferredOutcome(conn, proposalId, warpRes.message))
+                }
+
+                conn.prepareStatement(
+                    """
+                    UPDATE mothership_state
+                    SET orbited_planet_key = ?,
+                        orbited_dimension_id = ?,
+                        last_moved_proposal_id = ?,
+                        updated_at = NOW()
+                    WHERE state_id = 'MAIN'
+                    """.trimIndent()
+                ).use { st ->
+                    st.setString(1, targetPlanetKey)
+                    st.setString(2, destDim)
+                    st.setObject(3, proposalId)
+                    st.executeUpdate()
+                }
+
+                recordOutcomeSuccess(
+                    resultSummary = "모선이 행성 [$targetPlanetKey]($destDim) 궤도로 이동했습니다 (연료 ${warpData.warpWave.fuelSpent} 소비).",
+                    refreshSecurity = true,
+                    movedEvent = MothershipOrbitedPlanetChangedEvent(
+                        vesselUuid = vesselUuid,
+                        previousPlanetKey = state.orbitedPlanetKey,
+                        previousDimensionId = state.orbitedDimensionId,
+                        newPlanetKey = targetPlanetKey,
+                        newDimensionId = destDim,
+                        movedByProposalId = proposalId,
+                        occurredAt = nowOverride ?: Instant.now()
+                    )
+                )
+            }
+
+            CouncilProposalType.SET_PLANET_SECURITY,
+            CouncilProposalType.AMNESTY_DEAL -> {
+                if (decreePort == null) {
+                    if (isManualOpsReview) {
+                        rollback()
+                        return EnactTxOutcome(MothershipActionResult.fail(":suit-planets 모듈이 로드되지 않아 집행할 수 없습니다."))
+                    }
+                    return EnactTxOutcome(recordDeferredOutcome(conn, proposalId, ":suit-planets 모듈이 로드되지 않아 집행을 보류합니다."))
+                }
+                val decreeSavepoint = conn.setSavepoint("council_decree")
+                val outcome = decreePort.executePassedDecreeInTx(
+                    conn = conn,
+                    proposalId = proposalId,
+                    proposalType = proposal.proposalType.name,
+                    payloadJson = effectivePayloadJson,
+                    actorUuid = actorUuid
+                )
+                if (!outcome.success) {
+                    return if (outcome.deferred && !isManualOpsReview) {
+                        conn.rollback(decreeSavepoint)
+                        conn.releaseSavepoint(decreeSavepoint)
+                        EnactTxOutcome(recordDeferredOutcome(conn, proposalId, outcome.message))
+                    } else {
+                        rollback()
+                        EnactTxOutcome(MothershipActionResult.fail(outcome.message))
+                    }
+                }
+                conn.releaseSavepoint(decreeSavepoint)
+                recordOutcomeSuccess(resultSummary = outcome.message, refreshSecurity = true)
+            }
+
+            CouncilProposalType.APPOINT_ROLE -> {
+                val targetUser = proposal.targetUserUuid ?: run {
+                    rollback()
+                    return EnactTxOutcome(MothershipActionResult.fail("임명 대상 targetUserUuid가 없습니다."))
+                }
+                val roleRel = proposal.targetRole?.lowercase() ?: run {
+                    rollback()
+                    return EnactTxOutcome(MothershipActionResult.fail("임명 역할 targetRole이 없습니다."))
+                }
+                val (ns, objId) = when (roleRel) {
+                    "key_figure" -> "server" to "global"
+                    "council_member", "judiciary" -> "mothership" to "main"
+                    else -> {
+                        rollback()
+                        return EnactTxOutcome(MothershipActionResult.fail("허용되지 않은 임명 역할입니다: $roleRel"))
+                    }
+                }
+                val expiresAt = proposal.roleTtlSeconds?.takeIf { it > 0L }?.let {
+                    (nowOverride ?: Instant.now()).plus(Duration.ofSeconds(it))
+                }
+                SuitAuthzEngine.writeTuplesInConnection(
+                    conn,
+                    listOf(TupleMutation.Upsert(AuthzObject(ns, objId), roleRel, AuthzSubject.user(targetUser), expiresAt)),
+                    actorUuid,
+                    if (isManualOpsReview) "ops approved council appointment $proposalId: $reason" else "council appointment proposal $proposalId"
+                )
+                recordOutcomeSuccess(
+                    resultSummary = "$targetUser 에게 $ns:$objId#$roleRel 임명 완료",
+                    refreshAuthz = true
+                )
+            }
+
+            CouncilProposalType.TREASURY_EVENT -> {
+                recordOutcomeSuccess(
+                    resultSummary = if (isManualOpsReview) {
+                        "운영자 검토 승인 완료 — 국고 이벤트 안건 집행 승인"
+                    } else {
+                        "국고 이벤트 안건 가결 확인 완료 (OpsEventScheduler에서 집행 가능)"
+                    }
+                )
+            }
+
+            CouncilProposalType.AMEND_SECURITY_LAW -> {
+                val scope = resolveGovernanceScope(proposal.proposalType, effectivePayloadJson)
+                if (scope !is GovernanceScopeResult.Scoped) {
+                    rollback()
+                    val err = (scope as? GovernanceScopeResult.Invalid)?.message ?: "지원되지 않는 정책 안건 페이로드입니다."
+                    return EnactTxOutcome(MothershipActionResult.fail(err))
+                }
+                if (scope.touchesOrbitalLaw) {
+                    if (!isManualOpsReview) {
+                        rollback()
+                        return EnactTxOutcome(MothershipActionResult.fail("궤도 보안 법률 개정은 운영자 수동 검토(AWAITING_OPS_REVIEW)만 허용됩니다."))
+                    }
+                    if (decreePort == null) {
+                        rollback()
+                        return EnactTxOutcome(MothershipActionResult.fail(":suit-planets 모듈이 로드되지 않아 보안 법률 개정을 반영할 수 없습니다."))
+                    }
+                    val outcome = decreePort.applyReviewedSecurityLawInTx(
+                        conn = conn,
+                        proposalId = proposalId,
+                        effectivePayloadJson = effectivePayloadJson,
+                        reviewerUuid = actorUuid,
+                        reason = reason
+                    )
+                    if (!outcome.success) {
+                        rollback()
+                        return EnactTxOutcome(MothershipActionResult.fail(outcome.message))
+                    }
+                    return recordOutcomeSuccess(
+                        resultSummary = outcome.message,
+                        refreshParams = true,
+                        refreshSecurity = true
+                    )
+                }
+
+                // Pure COUNCIL-tier Mothership policy parameters (bazaar.*, auction.*, showroom.*, safezone.*, suit.*, zone.shield.*)
+                val node = parseJsonOrNull(effectivePayloadJson) ?: run {
+                    rollback()
+                    return EnactTxOutcome(MothershipActionResult.fail("정책 안건 페이로드 JSON 손상"))
+                }
+                val paramsNode = node.path("parameters")
+                if (!paramsNode.isObject || paramsNode.size() == 0) {
+                    rollback()
+                    return EnactTxOutcome(MothershipActionResult.fail("정책 변경 parameters가 비어 있습니다."))
+                }
+                val updates = LinkedHashMap<String, String>()
+                val fields = paramsNode.properties().iterator()
+                while (fields.hasNext()) {
+                    val (k, v) = fields.next()
+                    updates[k] = v.asText()
+                }
+                try {
+                    DynamicParameterRegistry.updateParametersBatchInConnection(
+                        conn = conn,
+                        updates = updates,
+                        actorUuid = actorUuid,
+                        reason = "council[$proposalId]: $reason",
+                        allowedTiers = setOf(ParameterAccessTier.COUNCIL)
+                    )
+                } catch (ex: IllegalArgumentException) {
+                    rollback()
+                    return EnactTxOutcome(MothershipActionResult.fail(ex.message ?: "정책 파라미터 검증 실패"))
+                }
+                val prefix = if (isManualOpsReview) "운영자 승인 완료" else "의회 자치 자동 집행"
+                recordOutcomeSuccess(
+                    resultSummary = "$prefix — ${scope.service.displayName} 설정 ${updates.size}건 반영",
+                    refreshParams = true
+                )
+            }
+
+            CouncilProposalType.GENERAL -> {
+                rollback()
+                EnactTxOutcome(MothershipActionResult.fail("자동 집행 대상이 아닌 안건 유형입니다: ${proposal.proposalType}"))
+            }
+        }
+    }
+
+    private fun resolveGovernanceScope(
+        proposalType: CouncilProposalType,
+        payloadJson: String
+    ): GovernanceScopeResult = when (proposalType) {
+        CouncilProposalType.GENERAL -> GovernanceScopeResult.General
+        CouncilProposalType.MOVE_MOTHERSHIP,
+        CouncilProposalType.SET_PLANET_SECURITY,
+        CouncilProposalType.AMNESTY_DEAL ->
+            GovernanceScopeResult.Scoped(MothershipGovernanceService.NAVIGATION_SECURITY)
+        CouncilProposalType.APPOINT_ROLE ->
+            GovernanceScopeResult.Scoped(MothershipGovernanceService.COUNCIL_APPOINTMENTS)
+        CouncilProposalType.TREASURY_EVENT ->
+            GovernanceScopeResult.Scoped(MothershipGovernanceService.TREASURY_EVENTS)
+        CouncilProposalType.AMEND_SECURITY_LAW -> {
+            val node = parseJsonOrNull(payloadJson)
+            if (node == null || !node.isObject) {
+                GovernanceScopeResult.Invalid("안건 페이로드 JSON 형식이 유효하지 않습니다.")
+            } else {
+                val paramsNode = node.path("parameters")
+                val tiersNode = node.path("indemnityTiers")
+                val hasParams = paramsNode.isObject && paramsNode.size() > 0
+                val hasTiers = tiersNode.isArray && tiersNode.size() > 0
+                if (!hasParams && !hasTiers) {
+                    GovernanceScopeResult.Invalid("정책 변경 안건은 parameters 또는 indemnityTiers 중 하나 이상을 포함해야 합니다.")
+                } else {
+                    val services = LinkedHashSet<MothershipGovernanceService>()
+                    var touchesOrbitalLaw = false
+                    if (hasTiers) {
+                        services.add(MothershipGovernanceService.NAVIGATION_SECURITY)
+                        touchesOrbitalLaw = true
+                    }
+                    var invalidKeyMsg: String? = null
+                    if (hasParams) {
+                        val fields = paramsNode.properties().iterator()
+                        while (fields.hasNext()) {
+                            val (k, _) = fields.next()
+                            val svc = MothershipGovernanceRegistry.serviceForParameterKey(k)
+                            if (svc == null) {
+                                invalidKeyMsg = "의회 안건으로 변경할 수 없는 설정 키입니다: $k"
+                                break
+                            }
+                            services.add(svc)
+                            if (k.startsWith("planets.law.")) {
+                                touchesOrbitalLaw = true
+                            }
+                        }
+                    }
+                    when {
+                        invalidKeyMsg != null -> GovernanceScopeResult.Invalid(invalidKeyMsg)
+                        services.size != 1 -> GovernanceScopeResult.Invalid(
+                            "하나의 안건에는 동일한 모선 서비스 소속 설정만 포함할 수 있습니다: ${services.joinToString { it.key }}"
+                        )
+                        else -> GovernanceScopeResult.Scoped(services.first(), touchesOrbitalLaw)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun validateCouncilPolicyParametersInTx(
+        conn: Connection,
+        payloadJson: String
+    ): Pair<Boolean, String> {
+        val node = parseJsonOrNull(payloadJson) ?: return false to "JSON 파싱 실패"
+        val paramsNode = node.path("parameters")
+        if (!paramsNode.isObject || paramsNode.size() == 0) {
+            return false to "정책 변경 parameters가 비어 있습니다."
+        }
+        val fields = paramsNode.properties().iterator()
+        while (fields.hasNext()) {
+            val (key, valNode) = fields.next()
+            val rawVal = valNode.asText()
+            val row = conn.prepareStatement(
+                "SELECT access_tier, value_type, min_value, max_value FROM system_parameters WHERE param_key = ?"
+            ).use { st ->
+                st.setString(1, key)
+                st.executeQuery().use { rs ->
+                    if (!rs.next()) null
+                    else Tuple4(
+                        rs.getString("access_tier"),
+                        rs.getString("value_type"),
+                        rs.getString("min_value"),
+                        rs.getString("max_value")
+                    )
+                }
+            } ?: return false to "등록되지 않은 설정 키입니다: $key"
+            if (row.first != ParameterAccessTier.COUNCIL.name) {
+                return false to "의회 정책 투표를 통해 변경할 수 없는 관리자 전용 설정입니다: $key"
+            }
+            val valueType = prd.minecraft.suit.config.ParameterValueType.valueOf(row.second)
+            try {
+                DynamicParameterRegistry.validateValueAgainstConstraints(key, valueType, rawVal, row.third, row.fourth)
+            } catch (ex: IllegalArgumentException) {
+                return false to (ex.message ?: "설정 값 범위 오류: $key")
+            }
+        }
+        return true to ""
+    }
+
+    private data class Tuple4<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
     private fun normalizeAndValidatePayload(
         proposalType: CouncilProposalType,
         rawPayload: String,
@@ -915,7 +1363,8 @@ class MothershipService(
         proposalType: CouncilProposalType,
         payloadJson: String,
         targetUserUuid: UUID?,
-        targetRole: String?
+        targetRole: String?,
+        scope: GovernanceScopeResult
     ): Pair<Boolean, String> {
         val node = parseJsonOrNull(payloadJson) ?: return false to "JSON 파싱 실패"
         return when (proposalType) {
@@ -934,11 +1383,16 @@ class MothershipService(
                 else true to ""
             }
             CouncilProposalType.SET_PLANET_SECURITY,
-            CouncilProposalType.AMNESTY_DEAL,
-            CouncilProposalType.AMEND_SECURITY_LAW -> {
+            CouncilProposalType.AMNESTY_DEAL -> {
                 val decreePort = capabilities.getCapability<CouncilDecreeExecutionPort>()
-                if (decreePort != null) {
-                    decreePort.validateProposalPayload(proposalType.name, payloadJson)
+                if (decreePort != null) decreePort.validateProposalPayload(proposalType.name, payloadJson)
+                else true to ""
+            }
+            CouncilProposalType.AMEND_SECURITY_LAW -> {
+                if (scope is GovernanceScopeResult.Scoped && scope.touchesOrbitalLaw) {
+                    val decreePort = capabilities.getCapability<CouncilDecreeExecutionPort>()
+                    if (decreePort != null) decreePort.validateProposalPayload(proposalType.name, payloadJson)
+                    else true to ""
                 } else {
                     true to ""
                 }
@@ -991,6 +1445,38 @@ class MothershipService(
     ).use { st ->
         st.setString(1, resultSummary.take(512))
         st.setObject(2, proposalId)
+        st.executeQuery().use { rs ->
+            check(rs.next())
+            rs.toProposalRecord()
+        }
+    }
+
+    private fun markReviewedProposalEnactedTx(
+        conn: Connection,
+        proposalId: UUID,
+        effectivePayloadJson: String,
+        reviewerUuid: UUID,
+        reviewNote: String,
+        resultSummary: String
+    ): CouncilProposalRecord = conn.prepareStatement(
+        """
+        UPDATE mothership_council_proposals
+        SET status = 'ENACTED',
+            payload_json = ?::jsonb,
+            enacted_at = NOW(),
+            reviewed_by = ?,
+            reviewed_at = NOW(),
+            review_note = ?,
+            execution_result = ?
+        WHERE proposal_id = ? AND status = 'AWAITING_OPS_REVIEW'
+        RETURNING *
+        """.trimIndent()
+    ).use { st ->
+        st.setString(1, effectivePayloadJson)
+        st.setObject(2, reviewerUuid)
+        st.setString(3, reviewNote.take(512))
+        st.setString(4, resultSummary.take(512))
+        st.setObject(5, proposalId)
         st.executeQuery().use { rs ->
             check(rs.next())
             rs.toProposalRecord()

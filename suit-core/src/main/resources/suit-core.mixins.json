@@ -4,8 +4,11 @@
   "package": "prd.minecraft.suit.core.mixin",
   "compatibilityLevel": "JAVA_25",
   "server": [
+    "BrigadierCommandNodeMixin",
     "HelpCommandMixin",
-    "MsgCommandMixin"
+    "MsgCommandMixin",
+    "TeamMsgCommandMixin",
+    "VanillaCommandRegistryMixin"
   ],
   "injectors": {
     "defaultRequire": 1

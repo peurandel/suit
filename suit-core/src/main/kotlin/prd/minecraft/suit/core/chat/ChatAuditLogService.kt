@@ -1,12 +1,15 @@
 package prd.minecraft.suit.core.chat
 
+import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.PlayerChatMessage
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.world.scores.PlayerTeam
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
+import prd.minecraft.suit.core.module.getCapability
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -92,7 +95,9 @@ class ChatAuditLogService(
     private val stopped = AtomicBoolean(false)
     private val writtenCounter = AtomicLong(0L)
     private val droppedCounter = AtomicLong(0L)
+    private val enqueueLock = Any()
     private val lifecycleLock = Any()
+    private val writeLock = Any()
     private var writerThread: Thread? = null
 
     fun writtenCount(): Long = writtenCounter.get()
@@ -112,25 +117,36 @@ class ChatAuditLogService(
     }
 
     fun enqueue(record: ChatAuditRecord): Boolean {
-        if (stopped.get()) return false
         val line = record.toJsonLine()
-        val accepted = queue.offer(line)
-        if (!accepted) {
-            droppedCounter.incrementAndGet()
+        synchronized(enqueueLock) {
+            if (stopped.get()) return false
+            val accepted = queue.offer(line)
+            if (!accepted) {
+                droppedCounter.incrementAndGet()
+            }
+            return accepted
         }
-        return accepted
     }
 
     fun stop(timeoutMs: Long = DEFAULT_STOP_TIMEOUT_MS) {
         val threadToJoin: Thread?
         synchronized(lifecycleLock) {
-            if (stopped.getAndSet(true)) return
-            running.set(false)
+            synchronized(enqueueLock) {
+                if (stopped.getAndSet(true)) return
+                running.set(false)
+            }
             threadToJoin = writerThread
             writerThread = null
         }
         if (threadToJoin != null) {
             runCatching { threadToJoin.join(timeoutMs.coerceAtLeast(100L)) }
+            if (threadToJoin.isAlive) {
+                SuitCoreRuntime.logger.warn(
+                    "ChatAuditLogService writer thread did not finish within {}ms; skipping caller-thread flush to preserve order",
+                    timeoutMs
+                )
+                return
+            }
         }
         flushBatch()
     }
@@ -162,22 +178,25 @@ class ChatAuditLogService(
 
     private fun writeLines(lines: List<String>) {
         if (lines.isEmpty()) return
-        try {
-            outputPath.parent?.let { Files.createDirectories(it) }
-            Files.newBufferedWriter(
-                outputPath,
-                StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.APPEND
-            ).use { writer ->
-                for (line in lines) {
-                    writer.write(line)
-                    writer.newLine()
+        synchronized(writeLock) {
+            try {
+                outputPath.parent?.let { Files.createDirectories(it) }
+                Files.newBufferedWriter(
+                    outputPath,
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND
+                ).use { writer ->
+                    for (line in lines) {
+                        writer.write(line)
+                        writer.newLine()
+                    }
                 }
+                writtenCounter.addAndGet(lines.size.toLong())
+            } catch (ex: IOException) {
+                droppedCounter.addAndGet(lines.size.toLong())
+                SuitCoreRuntime.logger.warn("Failed appending {} chat audit record(s) to {}", lines.size, outputPath, ex)
             }
-            writtenCounter.addAndGet(lines.size.toLong())
-        } catch (ex: IOException) {
-            SuitCoreRuntime.logger.warn("Failed appending {} chat audit record(s) to {}", lines.size, outputPath, ex)
         }
     }
 
@@ -204,7 +223,12 @@ object ChatAuditRuntime {
             return null
         }
         if (trimmed.isNotEmpty()) {
-            return Path.of(trimmed)
+            val custom = runCatching { Path.of(trimmed) }
+                .onFailure { ex ->
+                    SuitCoreRuntime.logger.warn("Invalid {}='{}'; falling back to default logs/suit-chat-events.jsonl", ENV_LOG_PATH, trimmed, ex)
+                }
+                .getOrNull()
+            if (custom != null) return custom
         }
         return serverDirectory.resolve("logs").resolve("suit-chat-events.jsonl")
     }
@@ -265,10 +289,84 @@ object ChatAuditRuntime {
         return if (sa <= sb) "whisper:$sa->$sb" else "whisper:$sb->$sa"
     }
 
+    fun filterWhisperTargetIds(
+        senderUuid: UUID?,
+        recipientUuids: Collection<UUID>,
+        filterPort: SocialWhisperFilterPort? = SuitCoreRuntime.capabilities.getCapability()
+    ): Set<UUID> {
+        if (senderUuid == null || filterPort == null) return recipientUuids.toCollection(LinkedHashSet())
+        return recipientUuids.filterTo(LinkedHashSet()) { targetUuid ->
+            targetUuid == senderUuid || !filterPort.isBlockedBy(targetUuid, senderUuid)
+        }
+    }
+
+    @JvmStatic
+    fun filterWhisperTargets(
+        source: CommandSourceStack,
+        targets: Collection<ServerPlayer>
+    ): Collection<ServerPlayer> {
+        val sender = source.player ?: return targets
+        val filterPort = SuitCoreRuntime.capabilities.getCapability<SocialWhisperFilterPort>() ?: return targets
+        val allowed = targets.filter { target ->
+            target.uuid == sender.uuid || !filterPort.isBlockedBy(target.uuid, sender.uuid)
+        }
+        if (allowed.isEmpty() && targets.isNotEmpty()) {
+            sender.sendSystemMessage(
+                Component.literal("[Suit] 차단된 대상에게는 귓속말을 보낼 수 없습니다.").withStyle(ChatFormatting.YELLOW)
+            )
+        }
+        return allowed
+    }
+
     /**
-     * Hooked from [prd.minecraft.suit.core.mixin.MsgCommandMixin] (`HEAD`, cancellable).
-     * Blocks `CHAT_MUTE` senders uniformly and logs every allowed `/msg`/`/tell`/`/w` whisper as `mc_whisper`.
+     * Wrapped from [prd.minecraft.suit.core.mixin.MsgCommandMixin] around {@link net.minecraft.server.commands.MsgCommand#sendMessage}.
+     * Enforces {@code CHAT_MUTE}, filters blocked recipients via [SocialWhisperFilterPort], and audits allowed recipients as `mc_whisper`.
      */
+    @JvmStatic
+    fun prepareVanillaWhisper(
+        source: CommandSourceStack,
+        targets: Collection<ServerPlayer>,
+        message: PlayerChatMessage
+    ): Collection<ServerPlayer> {
+        val sender = source.player
+        if (sender != null && isMuted(sender.uuid)) {
+            sender.sendSystemMessage(
+                Component.literal("[Suit] 현재 채팅 이용이 제한되어 귓속말을 보낼 수 없습니다.").withStyle(ChatFormatting.RED)
+            )
+            return emptyList()
+        }
+        val filtered = filterWhisperTargets(source, targets)
+        if (filtered.isEmpty()) return emptyList()
+        recordWhisperAudit(source, filtered, message)
+        return filtered
+    }
+
+    private fun recordWhisperAudit(
+        source: CommandSourceStack,
+        targets: Collection<ServerPlayer>,
+        message: PlayerChatMessage
+    ) {
+        val text = message.signedContent()
+        if (text.isBlank()) return
+        val sender = source.player
+        val senderName = sender?.scoreboardName ?: source.textName
+        for (target in targets) {
+            val channelId = if (sender != null) {
+                canonicalWhisperChannelId(sender.uuid, target.uuid)
+            } else {
+                "whisper:console->${target.uuid}"
+            }
+            record(
+                channelType = "mc_whisper",
+                channelId = channelId,
+                senderUuid = sender?.uuid,
+                senderName = senderName,
+                recipientUuid = target.uuid,
+                content = text
+            )
+        }
+    }
+
     @JvmStatic
     fun onVanillaWhisper(
         source: CommandSourceStack,
@@ -277,28 +375,52 @@ object ChatAuditRuntime {
     ): Boolean {
         val sender = source.player
         if (sender != null && isMuted(sender.uuid)) {
-            sender.sendSystemMessage(Component.literal("[Suit] 채팅 제한(CHAT_MUTE) 상태에서는 귓속말을 보낼 수 없습니다."))
+            sender.sendSystemMessage(
+                Component.literal("[Suit] 현재 채팅 이용이 제한되어 귓속말을 보낼 수 없습니다.").withStyle(ChatFormatting.RED)
+            )
+            return false
+        }
+        if (targets.isEmpty()) return false
+        recordWhisperAudit(source, targets, message)
+        return true
+    }
+
+    /**
+     * Hooked from [prd.minecraft.suit.core.mixin.TeamMsgCommandMixin] (`HEAD`, cancellable).
+     * Blocks `CHAT_MUTE` senders uniformly on hot-reloaded `/teammsg` (`/tm`) and emits `mc_teammsg` audit records (`H-07`).
+     */
+    @JvmStatic
+    fun onVanillaTeamMsg(
+        source: CommandSourceStack,
+        team: PlayerTeam,
+        targets: List<ServerPlayer>,
+        message: PlayerChatMessage
+    ): Boolean {
+        val sender = source.player
+        if (sender != null && isMuted(sender.uuid)) {
+            sender.sendSystemMessage(
+                Component.literal("[Suit] 현재 채팅 이용이 제한되어 팀 채팅을 보낼 수 없습니다.").withStyle(ChatFormatting.RED)
+            )
             return false
         }
         val text = message.signedContent()
         if (text.isNotBlank()) {
-            val senderName = sender?.scoreboardName ?: source.textName
-            for (target in targets) {
-                val channelId = if (sender != null) {
-                    canonicalWhisperChannelId(sender.uuid, target.uuid)
-                } else {
-                    "whisper:console->${target.uuid}"
-                }
-                record(
-                    channelType = "mc_whisper",
-                    channelId = channelId,
-                    senderUuid = sender?.uuid,
-                    senderName = senderName,
-                    recipientUuid = target.uuid,
-                    content = text
-                )
-            }
+            record(
+                channelType = "mc_teammsg",
+                channelId = "team:${team.name}",
+                senderUuid = sender?.uuid,
+                senderName = sender?.scoreboardName ?: source.textName,
+                recipientUuid = null,
+                content = text
+            )
         }
         return true
     }
+}
+
+/**
+ * Capability SPI implemented by `:suit-social` so vanilla `/msg` (`/tell`, `/w`) respects social block lists (`M-06`).
+ */
+interface SocialWhisperFilterPort {
+    fun isBlockedBy(recipientUuid: UUID, senderUuid: UUID): Boolean
 }

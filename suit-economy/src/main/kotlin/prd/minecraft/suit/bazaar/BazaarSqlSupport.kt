@@ -1,5 +1,6 @@
 package prd.minecraft.suit.bazaar
 
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.economy.SuitEconomyApi
 import java.sql.Connection
 import java.sql.ResultSet
@@ -7,6 +8,7 @@ import java.sql.Timestamp
 import java.sql.Types
 import java.time.Clock
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 
 /**
@@ -35,10 +37,13 @@ internal class BazaarSqlSupport(
         unitPrice: Long,
         quantity: Int
     ): BazaarOrderRecord {
-        val now = Timestamp.from(clock.instant())
+        val nowInstant = clock.instant()
+        val ttlDays = DynamicParameterRegistry.snapshot().intOr("bazaar.order_ttl_days", 14).coerceIn(1, 90)
+        val now = Timestamp.from(nowInstant)
+        val expiresAt = Timestamp.from(nowInstant.plus(ttlDays.toLong(), ChronoUnit.DAYS))
         val sql = """
-            INSERT INTO bazaar_orders (owner_uuid, item_id, side, unit_price, initial_amount, filled_amount, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 0, 'ACTIVE', ?, ?)
+            INSERT INTO bazaar_orders (owner_uuid, item_id, side, unit_price, initial_amount, filled_amount, status, created_at, updated_at, expires_at)
+            VALUES (?, ?, ?, ?, ?, 0, 'ACTIVE', ?, ?, ?)
             RETURNING *
         """.trimIndent()
         return conn.prepareStatement(sql).use { stmt ->
@@ -49,6 +54,7 @@ internal class BazaarSqlSupport(
             stmt.setInt(5, quantity)
             stmt.setTimestamp(6, now)
             stmt.setTimestamp(7, now)
+            stmt.setTimestamp(8, expiresAt)
             stmt.executeQuery().use { rs ->
                 check(rs.next()) { "Expected RETURNING row from bazaar_orders insert" }
                 rs.toOrderRecord()
@@ -636,7 +642,8 @@ internal fun ResultSet.toOrderRecord(): BazaarOrderRecord = BazaarOrderRecord(
     filledAmount = getInt("filled_amount"),
     status = OrderStatus.valueOf(getString("status")),
     createdAt = getTimestamp("created_at").toInstant(),
-    updatedAt = getTimestamp("updated_at").toInstant()
+    updatedAt = getTimestamp("updated_at").toInstant(),
+    expiresAt = runCatching { getTimestamp("expires_at")?.toInstant() }.getOrNull()
 )
 
 internal fun ResultSet.toTradeRecord(): BazaarTradeRecord = BazaarTradeRecord(

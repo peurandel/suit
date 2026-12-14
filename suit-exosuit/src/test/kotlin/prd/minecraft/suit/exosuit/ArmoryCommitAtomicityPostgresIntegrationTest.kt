@@ -24,6 +24,7 @@ import org.junit.jupiter.api.TestInstance
 import prd.minecraft.suit.core.inventory.InventoryDelivery
 import prd.minecraft.suit.core.inventory.SlotItemSpec
 import prd.minecraft.suit.core.inventory.SlotStack
+import prd.minecraft.suit.core.module.getCapabilities
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
@@ -869,21 +870,25 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         val rbHandle = DatabaseHandle.connect(cfg.copy(schema = rollbackSchema), runMigrations = true)
         try {
             val cl = Thread.currentThread().contextClassLoader
+            val rbV6 = requireNotNull(cl.getResourceAsStream("db/rollback/exosuit/V6__rollback_starter_core_grants.sql")).bufferedReader().use { it.readText() }
             val rbV5 = requireNotNull(cl.getResourceAsStream("db/rollback/exosuit/V5__rollback_loadout_blueprints_and_expand_slots.sql")).bufferedReader().use { it.readText() }
             val rbV4 = requireNotNull(cl.getResourceAsStream("db/rollback/exosuit/V4__rollback_phase3a2_nanoparticles_docks_and_utilities.sql")).bufferedReader().use { it.readText() }
             val rbV3 = requireNotNull(cl.getResourceAsStream("db/rollback/exosuit/V3__rollback_harden_armory_integrity_and_deliveries.sql")).bufferedReader().use { it.readText() }
             val fwV3 = requireNotNull(cl.getResourceAsStream("db/migration/exosuit/V3__harden_armory_integrity_and_deliveries.sql")).bufferedReader().use { it.readText() }
             val fwV4 = requireNotNull(cl.getResourceAsStream("db/migration/exosuit/V4__phase3a2_nanoparticles_docks_and_utilities.sql")).bufferedReader().use { it.readText() }
             val fwV5 = requireNotNull(cl.getResourceAsStream("db/migration/exosuit/V5__create_loadout_blueprints_and_expand_slots.sql")).bufferedReader().use { it.readText() }
+            val fwV6 = requireNotNull(cl.getResourceAsStream("db/migration/exosuit/V6__create_starter_core_grants.sql")).bufferedReader().use { it.readText() }
             rbHandle.dbQuery {
                 val conn = connection
                 conn.createStatement().use { stmt ->
+                    stmt.execute(rbV6)
                     stmt.execute(rbV5)
                     stmt.execute(rbV4)
                     stmt.execute(rbV3)
                     stmt.execute(fwV3)
                     stmt.execute(fwV4)
                     stmt.execute(fwV5)
+                    stmt.execute(fwV6)
                 }
             }
         } finally {
@@ -1174,5 +1179,122 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
                 stmt.executeUpdate()
             }
         }
+    }
+
+    @Test
+    fun `ADR-028 Q3b 8-way concurrent claimStarterCoreAndReserve wins strictly once, supports tier upgrade validator and research gate, assembles suit, and omits core from hub supply`() = runBlocking {
+        val db = requireNotNull(handle)
+        val users = UserRepository(db)
+        val armory = SuitArmoryService(db)
+        val claimant = UUID.randomUUID()
+        val admin = UUID.randomUUID()
+        users.upsertOnJoin(claimant, "StarterClaimant")
+        users.upsertOnJoin(admin, "StarterAdmin")
+
+        // Register module capabilities & custom string validator on isolated test registry
+        val caps = prd.minecraft.suit.core.module.CapabilityRegistry()
+        val testContext = object : prd.minecraft.suit.core.module.SuitModuleContext {
+            override val registry = prd.minecraft.suit.core.module.SuitModuleRegistry()
+            override val capabilities = caps
+            override val events = prd.minecraft.suit.core.event.SuitEventBus { ioScope }
+            override val content = prd.minecraft.suit.core.registry.SuitContentRegistry()
+        }
+        ExosuitModuleBootstrap().onInitialize(testContext)
+
+        // StarterSupplyProviderPort must omit suit_core_mk1 / any CORE offer (Q3)
+        val supplyOffers = caps.getCapabilities<prd.minecraft.suit.core.persistence.StarterSupplyProviderPort>()
+            .flatMap { it.listOffers() }
+        assertTrue(supplyOffers.none { it.id == "suit_core_mk1" || it.displayName.contains("코어") })
+
+        prd.minecraft.suit.config.DynamicParameterRegistry.loadFromDatabase(db)
+
+        // 1. 8-way concurrent claim race behind barrier with default_grants=1 -> strictly 1 winner
+        val barrier = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(8)
+        val outcomes = try {
+            val futures = (1..8).map {
+                pool.submit<StarterCoreClaimResult> {
+                    barrier.await()
+                    runBlocking { armory.claimStarterCoreAndReserve(claimant) }
+                }
+            }
+            barrier.countDown()
+            futures.map { it.get() }
+        } finally {
+            pool.shutdownNow()
+        }
+        val winners = outcomes.filterIsInstance<StarterCoreClaimResult.Reserved>()
+        val noGrants = outcomes.filterIsInstance<StarterCoreClaimResult.NoGrantsRemaining>()
+        assertEquals(1, winners.size, "Exactly 1 concurrent caller may claim the single starter grant")
+        assertEquals(7, noGrants.size)
+
+        val claimed = winners.single()
+        assertEquals(0L, claimed.core.purchasePrice)
+        assertEquals(SuitPartCatalog.CORE_STANDARD_MK1_ID, claimed.core.corePartId)
+        assertEquals(0, claimed.remainingAfter)
+        assertEquals(ArmoryDeliveryPackageType.STARTER_CORE_GRANT, claimed.delivery.packageType)
+
+        // Finish delivery so core enters AVAILABLE circulation & assemble a full suit with it (INV-CORE-ONCE)
+        assertNotNull(armory.finishArmoryDelivery(claimed.delivery.deliveryId, claimed.delivery.deliveryToken, deliveredEntries = 1))
+        val (_, plan) = buildNewAssemblyWorkbench(claimed.core)
+        val assembled = armory.assembleSuitFromCoreAndReserve(claimant, claimed.core.coreUuid, plan.assembly)
+        assertNotNull(assembled)
+        assertEquals(claimed.core.coreUuid, assembled!!.suit.coreUuid)
+
+        // 2. Grant additional allowance (+2) and verify OPS_GRANT audit row
+        val (remAfterGrant, totalAfterGrant) = armory.grantStarterCoreAllowance(claimant, 2, admin, "q3b_test_grant")
+        assertEquals(2, remAfterGrant)
+        assertEquals(3, totalAfterGrant)
+        val opsAuditCount = db.readOnlyJdbc { conn ->
+            conn.prepareStatement(
+                "SELECT COUNT(*) FROM suit_starter_core_grant_audit WHERE user_uuid = ? AND action = 'OPS_GRANT' AND delta = 2"
+            ).use { st ->
+                st.setObject(1, claimant)
+                st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+            }
+        }
+        assertEquals(1, opsAuditCount)
+
+        // 3. Custom validator rejects bogus part_id and accepts valid Tier-2 core ID, upgrading dispensed core
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                prd.minecraft.suit.config.DynamicParameterRegistry.updateParameter(
+                    db = db,
+                    paramKey = "suit.starter_core.part_id",
+                    newValue = "nonexistent_core_id",
+                    actorUuid = admin,
+                    reason = "invalid test",
+                    allowedTiers = setOf(prd.minecraft.suit.config.ParameterAccessTier.COUNCIL, prd.minecraft.suit.config.ParameterAccessTier.DEV_DEBUG)
+                )
+            }
+        }
+        prd.minecraft.suit.config.DynamicParameterRegistry.updateParameter(
+            db = db,
+            paramKey = "suit.starter_core.part_id",
+            newValue = SuitPartCatalog.CORE_CRYO_ENDOTHERMIC_ID,
+            actorUuid = admin,
+            reason = "tier upgrade test",
+            allowedTiers = setOf(prd.minecraft.suit.config.ParameterAccessTier.COUNCIL, prd.minecraft.suit.config.ParameterAccessTier.DEV_DEBUG)
+        )
+        prd.minecraft.suit.config.DynamicParameterRegistry.updateParameter(
+            db = db,
+            paramKey = "suit.starter_core.required_research_node",
+            newValue = "cryo_core_unlock",
+            actorUuid = admin,
+            reason = "research lock test",
+            allowedTiers = setOf(prd.minecraft.suit.config.ParameterAccessTier.COUNCIL, prd.minecraft.suit.config.ParameterAccessTier.DEV_DEBUG)
+        )
+
+        // Blocked while research node is locked
+        val lockedRes = armory.claimStarterCoreAndReserve(claimant, researchUnlockedChecker = { false })
+        assertTrue(lockedRes is StarterCoreClaimResult.ResearchLocked)
+        assertEquals(2, armory.getStarterCoreGrantStatus(claimant).remainingGrants)
+
+        // Unlocked dispenses upgraded Cryo core
+        val upgradedRes = armory.claimStarterCoreAndReserve(claimant, researchUnlockedChecker = { it == "cryo_core_unlock" })
+        assertTrue(upgradedRes is StarterCoreClaimResult.Reserved)
+        upgradedRes as StarterCoreClaimResult.Reserved
+        assertEquals(SuitPartCatalog.CORE_CRYO_ENDOTHERMIC_ID, upgradedRes.core.corePartId)
+        assertEquals(1, upgradedRes.remainingAfter)
     }
 }

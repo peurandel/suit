@@ -215,7 +215,7 @@ object OpsCommand {
                                             val reason = StringArgumentType.getString(ctx, "reason")
                                             OpsConfirmRegistry.promptConfirmation(
                                                 source = ctx.source,
-                                                summary = "의회 법률 개정 승인 반영: $pid",
+                                                summary = "의회 검토 안건 승인 반영: $pid",
                                                 reason = reason,
                                                 authorize = ::hasAdminOpsPermission
                                             ) { liveSrc ->
@@ -239,7 +239,7 @@ object OpsCommand {
                                                     val reason = StringArgumentType.getString(ctx, "reason")
                                                     OpsConfirmRegistry.promptConfirmation(
                                                         source = ctx.source,
-                                                        summary = "의회 법률 개정 수정 승인 반영: $pid",
+                                                        summary = "의회 검토 안건 수정 승인 반영: $pid",
                                                         reason = reason,
                                                         authorize = ::hasAdminOpsPermission
                                                     ) { liveSrc ->
@@ -457,6 +457,138 @@ object OpsCommand {
                         )
                 )
         }
+        SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("event")
+                .requires(::hasAdminOpsPermission)
+                .executes { ctx -> listEventsOpsCmd(ctx.source) }
+                .then(Commands.literal("list").executes { ctx -> listEventsOpsCmd(ctx.source) })
+                .then(
+                    Commands.literal("create")
+                        .then(
+                            Commands.argument("funding", StringArgumentType.word())
+                                .suggests { _, builder -> SuitCommandAuthz.suggestMatches(builder, listOf("system", "treasury")) }
+                                .then(
+                                    Commands.argument("escrowCoins", LongArgumentType.longArg(0L))
+                                        .then(
+                                            Commands.argument("durationHours", com.mojang.brigadier.arguments.IntegerArgumentType.integer(1, 720))
+                                                .then(
+                                                    Commands.argument("title", StringArgumentType.greedyString())
+                                                        .executes { ctx ->
+                                                            val funding = StringArgumentType.getString(ctx, "funding")
+                                                            val coins = LongArgumentType.getLong(ctx, "escrowCoins")
+                                                            val hours = com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "durationHours")
+                                                            val title = StringArgumentType.getString(ctx, "title")
+                                                            OpsConfirmRegistry.promptConfirmation(
+                                                                source = ctx.source,
+                                                                summary = "이벤트 생성 [$funding]: $title (예치=${coins}코인, ${hours}시간)",
+                                                                reason = "ops event create",
+                                                                authorize = ::hasAdminOpsPermission
+                                                            ) { liveSrc ->
+                                                                createEventOpsCmd(liveSrc, funding, coins, hours, title)
+                                                            }
+                                                        }
+                                                )
+                                        )
+                                )
+                        )
+                )
+                .then(
+                    Commands.literal("cancel")
+                        .then(
+                            Commands.argument("eventId", StringArgumentType.word())
+                                .then(
+                                    Commands.argument("reason", StringArgumentType.greedyString())
+                                        .executes { ctx ->
+                                            val eid = StringArgumentType.getString(ctx, "eventId")
+                                            val reason = StringArgumentType.getString(ctx, "reason")
+                                            OpsConfirmRegistry.promptConfirmation(
+                                                source = ctx.source,
+                                                summary = "이벤트 취소: $eid",
+                                                reason = reason,
+                                                authorize = ::hasAdminOpsPermission
+                                            ) { liveSrc ->
+                                                cancelEventOpsCmd(liveSrc, eid, reason.trim())
+                                            }
+                                        }
+                                )
+                        )
+                )
+        }
+        SuitCommandRegistry.registerOpsBranch {
+            Commands.literal("planet")
+                .requires(::hasAdminOpsPermission)
+                .executes { ctx -> listPlanetsOpsCmd(ctx.source) }
+                .then(Commands.literal("list").executes { ctx -> listPlanetsOpsCmd(ctx.source) })
+                .then(
+                    Commands.literal("register")
+                        .then(
+                            Commands.argument("planetKey", StringArgumentType.word())
+                                .then(
+                                    Commands.argument("dimensionId", StringArgumentType.string())
+                                        .then(
+                                            Commands.argument("resourceTier", StringArgumentType.word())
+                                                .suggests { _, builder ->
+                                                    SuitCommandAuthz.suggestMatches(builder, listOf("HUB", "LOW_TIER", "MID_TIER", "HIGH_TIER_CATALYST"))
+                                                }
+                                                .then(
+                                                    Commands.argument("baseMilli", com.mojang.brigadier.arguments.IntegerArgumentType.integer(-1_000, 1_000))
+                                                        .then(
+                                                            Commands.argument("minMilli", com.mojang.brigadier.arguments.IntegerArgumentType.integer(-1_000, 1_000))
+                                                                .then(
+                                                                    Commands.argument("maxMilli", com.mojang.brigadier.arguments.IntegerArgumentType.integer(-1_000, 1_000))
+                                                                        .then(
+                                                                            Commands.argument("displayName", StringArgumentType.greedyString())
+                                                                                .executes { ctx ->
+                                                                                    val key = StringArgumentType.getString(ctx, "planetKey")
+                                                                                    val dim = StringArgumentType.getString(ctx, "dimensionId")
+                                                                                    val tier = StringArgumentType.getString(ctx, "resourceTier")
+                                                                                    val baseM = com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "baseMilli")
+                                                                                    val minM = com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "minMilli")
+                                                                                    val maxM = com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "maxMilli")
+                                                                                    val name = StringArgumentType.getString(ctx, "displayName")
+                                                                                    OpsConfirmRegistry.promptConfirmation(
+                                                                                        source = ctx.source,
+                                                                                        summary = "행성 등록/갱신: $key ($dim, $tier, base=$baseM)",
+                                                                                        reason = "ops planet register",
+                                                                                        authorize = ::hasAdminOpsPermission
+                                                                                    ) { liveSrc ->
+                                                                                        registerPlanetOpsCmd(liveSrc, key, dim, tier, baseM, minM, maxM, name)
+                                                                                    }
+                                                                                }
+                                                                        )
+                                                                )
+                                                        )
+                                                )
+                                        )
+                                )
+                        )
+                )
+                .then(
+                    Commands.literal("set-security")
+                        .then(
+                            Commands.argument("planetKey", StringArgumentType.word())
+                                .then(
+                                    Commands.argument("baseMilli", com.mojang.brigadier.arguments.IntegerArgumentType.integer(-1_000, 1_000))
+                                        .then(
+                                            Commands.argument("reason", StringArgumentType.greedyString())
+                                                .executes { ctx ->
+                                                    val key = StringArgumentType.getString(ctx, "planetKey")
+                                                    val baseM = com.mojang.brigadier.arguments.IntegerArgumentType.getInteger(ctx, "baseMilli")
+                                                    val reason = StringArgumentType.getString(ctx, "reason")
+                                                    OpsConfirmRegistry.promptConfirmation(
+                                                        source = ctx.source,
+                                                        summary = "행성 보안 직접 조정: $key -> $baseM",
+                                                        reason = reason,
+                                                        authorize = ::hasAdminOpsPermission
+                                                    ) { liveSrc ->
+                                                        setPlanetSecurityOpsCmd(liveSrc, key, baseM, reason.trim())
+                                                    }
+                                                }
+                                        )
+                                )
+                        )
+                )
+        }
     }
 
     private fun openOpsDashboard(player: ServerPlayer) {
@@ -467,6 +599,7 @@ object OpsCommand {
         SuitGuiApi.prepareGuiOpen(player, "suit_ops_dashboard")
         val gui = object : SimpleGui(MenuType.GENERIC_9x3, player, false) {
             init {
+                setLockPlayerInventory(true)
                 title = Component.literal("Suit 운영 대시보드 (/ops)")
                 render()
             }
@@ -553,6 +686,30 @@ object OpsCommand {
                         .addLoreLine(Component.literal("차단 서킷: ${snap.values.count { it.isTripped }}개").withStyle(ChatFormatting.GRAY))
                         .build()
                 )
+                if (SuitCommandAuthz.isAdmin(player)) {
+                    val disabledCount = prd.minecraft.suit.core.command.VanillaCommandManager.currentDisabledNames().size
+                    val totalManaged = prd.minecraft.suit.core.command.VanillaCommandManager.ALL_COMMANDS.size
+                    setSlot(
+                        22,
+                        GuiElementBuilder(Items.COMMAND_BLOCK)
+                            .setName(Component.literal("바닐라 커맨드 메모리 관리 (/ops vanilla)").withStyle(ChatFormatting.GOLD))
+                            .addLoreLine(
+                                Component.literal("언로드됨: ${disabledCount}종 / 전체 ${totalManaged}종")
+                                    .withStyle(ChatFormatting.GRAY)
+                            )
+                            .addLoreLine(
+                                Component.literal("클릭 시 /me, /execute 등 핫로드·언로드 GUI를 엽니다.")
+                                    .withStyle(ChatFormatting.YELLOW)
+                            )
+                            .setCallback(Runnable {
+                                prd.minecraft.suit.core.gui.SuitUiSounds.playClick(player)
+                                prd.minecraft.suit.core.command.SuitVanillaCommand.openGui(player) {
+                                    openOpsDashboard(player)
+                                }
+                            })
+                            .build()
+                    )
+                }
             }
         }
         gui.open()
@@ -565,7 +722,11 @@ object OpsCommand {
         SuitCommandAuthz.isAdmin(source)
 
     private fun hasSanctionPermission(source: CommandSourceStack): Boolean =
-        SuitCommandAuthz.isModerator(source) || SuitCommandAuthz.isJudiciary(source)
+        SuitCommandAuthz.isModerator(source) ||
+            (SuitCommandAuthz.isJudiciary(source) &&
+                prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
+                    prd.minecraft.suit.config.MothershipGovernanceService.CIVIC_SANCTIONS
+                ) == prd.minecraft.suit.config.GovernanceMode.COUNCIL)
 
     private fun listCircuitBreakers(source: CommandSourceStack): Int {
         source.sendSuccess({ Component.literal("[Ops] 서킷 브레이커 현황:").withStyle(ChatFormatting.AQUA) }, false)
@@ -971,6 +1132,199 @@ object OpsCommand {
             } catch (ex: Exception) {
                 SuitCoreRuntime.logger.error("Failed to run /ops audit for {}", rawTarget, ex)
                 deliverOpsResult(source, caller, "[Ops Audit] 원장 감사 조회 중 오류가 발생했습니다.", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun listEventsOpsCmd(source: CommandSourceStack): Int {
+        val scheduler = OpsRuntime.eventSchedulerOrNull() ?: run {
+            source.sendFailure(Component.literal("[Ops Event] DB가 초기화되지 않았습니다."))
+            return 0
+        }
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val events = scheduler.listEvents(15)
+                val msg = buildString {
+                    append("[Ops Event] 예약/진행 이벤트 (${events.size}건)")
+                    if (events.isEmpty()) append(" — 없음")
+                    for (ev in events) {
+                        append("\n - ${ev.eventId} | [${ev.status}/${ev.fundingSource}] ${ev.title} (예치 ${String.format("%,d", ev.escrowedCoins)}코인)")
+                    }
+                }
+                deliverOpsResult(source, caller, msg, ChatFormatting.AQUA)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Event] 조회 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun createEventOpsCmd(
+        source: CommandSourceStack,
+        rawFunding: String,
+        escrowCoins: Long,
+        durationHours: Int,
+        rawTitle: String
+    ): Int {
+        val hostTier = when (rawFunding.trim().lowercase()) {
+            "system", "faucet", "system_admin" -> EventHostTier.SYSTEM_ADMIN
+            "treasury", "council" -> EventHostTier.COUNCIL
+            else -> {
+                source.sendFailure(Component.literal("[Ops Event] funding은 system 또는 treasury여야 합니다."))
+                return 0
+            }
+        }
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
+        val scheduler = OpsRuntime.eventSchedulerOrNull() ?: run {
+            source.sendFailure(Component.literal("[Ops Event] DB가 초기화되지 않았습니다."))
+            return 0
+        }
+        val caller = source.player
+        val now = java.time.Instant.now()
+        val endsAt = now.plus(Duration.ofHours(durationHours.toLong()))
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val res = scheduler.scheduleEvent(
+                    hostUuid = actorUuid,
+                    hostTier = hostTier,
+                    title = rawTitle.trim(),
+                    description = rawTitle.trim(),
+                    escrowedCoins = escrowCoins,
+                    startsAt = now,
+                    endsAt = endsAt,
+                    bypassAuthCheckForConsole = isConsole
+                )
+                val msg = if (res.success && res.data != null) {
+                    "[Ops Event] 생성 완료: ${res.data.eventId} [${res.data.fundingSource}]"
+                } else {
+                    "[Ops Event] 생성 실패: ${res.message}"
+                }
+                deliverOpsResult(source, caller, msg, if (res.success) ChatFormatting.GREEN else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Event] 생성 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun cancelEventOpsCmd(source: CommandSourceStack, rawEventId: String, reason: String): Int {
+        val eid = runCatching { UUID.fromString(rawEventId.trim()) }.getOrNull() ?: run {
+            source.sendFailure(Component.literal("[Ops Event] 올바른 이벤트 UUID가 아닙니다: $rawEventId"))
+            return 0
+        }
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
+        val scheduler = OpsRuntime.eventSchedulerOrNull() ?: return 0
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val res = scheduler.cancelEvent(actorUuid, eid, reason, bypassAuthCheckForConsole = isConsole)
+                deliverOpsResult(source, caller, "[Ops Event] ${res.message}", if (res.success) ChatFormatting.YELLOW else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Event] 취소 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun listPlanetsOpsCmd(source: CommandSourceStack): Int {
+        val opsPort = SuitCoreRuntime.capabilities.getOrNull(
+            prd.minecraft.suit.core.persistence.CataclysmOpsPort::class.java
+        ) ?: run {
+            source.sendFailure(Component.literal("[Ops Planet] :suit-planets 모듈이 로드되지 않았습니다."))
+            return 0
+        }
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val rows = opsPort.listPlanetsSummary()
+                val msg = buildString {
+                    append("[Ops Planet] 등록 행성 (${rows.size}개)")
+                    if (rows.isEmpty()) append(" — 없음")
+                    for (r in rows) append("\n - $r")
+                }
+                deliverOpsResult(source, caller, msg, ChatFormatting.AQUA)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Planet] 조회 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun registerPlanetOpsCmd(
+        source: CommandSourceStack,
+        planetKey: String,
+        dimensionId: String,
+        resourceTier: String,
+        baseMilli: Int,
+        minMilli: Int,
+        maxMilli: Int,
+        displayName: String
+    ): Int {
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val opsPort = SuitCoreRuntime.capabilities.getOrNull(
+            prd.minecraft.suit.core.persistence.CataclysmOpsPort::class.java
+        ) ?: run {
+            source.sendFailure(Component.literal("[Ops Planet] :suit-planets 모듈이 로드되지 않았습니다."))
+            return 0
+        }
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val (ok, msg) = opsPort.registerPlanet(
+                    actorUuid = actorUuid,
+                    planetKey = planetKey,
+                    dimensionId = dimensionId,
+                    displayName = displayName.trim(),
+                    resourceTier = resourceTier.trim().uppercase(),
+                    baseSecurityMilli = baseMilli,
+                    minSecurityMilli = minMilli,
+                    maxSecurityMilli = maxMilli,
+                    orbitalAltitudeY = 320.0
+                )
+                deliverOpsResult(source, caller, "[Ops Planet] $msg", if (ok) ChatFormatting.GREEN else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Planet] 등록 오류: ${ex.message}", ChatFormatting.RED)
+            }
+        }
+        return 1
+    }
+
+    private fun setPlanetSecurityOpsCmd(
+        source: CommandSourceStack,
+        planetKey: String,
+        baseMilli: Int,
+        reason: String
+    ): Int {
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val opsPort = SuitCoreRuntime.capabilities.getOrNull(
+            prd.minecraft.suit.core.persistence.CataclysmOpsPort::class.java
+        ) ?: run {
+            source.sendFailure(Component.literal("[Ops Planet] :suit-planets 모듈이 로드되지 않았습니다."))
+            return 0
+        }
+        val caller = source.player
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val (ok, msg) = opsPort.setPlanetSecurityByOps(actorUuid, planetKey, baseMilli, reason)
+                deliverOpsResult(source, caller, "[Ops Planet] $msg", if (ok) ChatFormatting.GREEN else ChatFormatting.RED)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                deliverOpsResult(source, caller, "[Ops Planet] 보안 조정 오류: ${ex.message}", ChatFormatting.RED)
             }
         }
         return 1

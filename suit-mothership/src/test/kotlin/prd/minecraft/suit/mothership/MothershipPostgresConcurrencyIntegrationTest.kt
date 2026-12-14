@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseConfig
@@ -38,7 +39,7 @@ class MothershipPostgresConcurrencyIntegrationTest {
 
         @JvmStatic
         @BeforeAll
-        fun setUp() = runBlocking {
+        fun setUp(): Unit = runBlocking {
             val cfg = DatabaseConfig.fromTestEnv()
             assumeTrue(cfg != null, "PostgreSQL test env (SUIT_TEST_DB_URL) not configured")
             val schemaName = "suit_ms_${UUID.randomUUID().toString().replace("-", "").take(12)}"
@@ -56,11 +57,27 @@ class MothershipPostgresConcurrencyIntegrationTest {
             db = connected
             users = UserRepository(connected)
             service = MothershipService(connected)
+            DynamicParameterRegistry.loadFromDatabase(connected)
+            DynamicParameterRegistry.updateParameter(
+                db = connected,
+                paramKey = "mothership.governance.master_mode",
+                newValue = "PER_SERVICE",
+                reason = "test setup: enable per-service governance",
+                allowedTiers = null
+            )
+            DynamicParameterRegistry.updateParameter(
+                db = connected,
+                paramKey = "mothership.governance.mode.council_appointments",
+                newValue = "COUNCIL",
+                reason = "test setup: allow non-operator general council proposals",
+                allowedTiers = null
+            )
         }
 
         @JvmStatic
         @AfterAll
         fun tearDown() {
+            DynamicParameterRegistry.resetToDefaults()
             db?.close()
             val cfg = baseCfg ?: return
             val s = schema ?: return

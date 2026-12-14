@@ -56,6 +56,12 @@ enum class MercenaryContractStatus {
     ACCEPTED
 }
 
+data class GuildSummarySnapshot(
+    val guildId: UUID,
+    val name: String,
+    val tag: String
+)
+
 object SocialLimits {
     /** Upper bound on concurrent active ACCEPTED mercenary contracts per player so IFF stays constant-bounded O(1). */
     const val MAX_ACTIVE_MERCENARY_CONTRACTS_PER_PLAYER: Int = 5

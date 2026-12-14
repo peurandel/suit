@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.authz.AuthzObject
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
@@ -46,6 +47,7 @@ class OpsPostgresIntegrationTest {
     @AfterEach
     fun tearDown() {
         OpsRuntime.resetForShutdown()
+        DynamicParameterRegistry.resetToDefaults()
         SuitAuthzEngine.snapshotCache.clear()
         SuitAuthzEngine.registry.clearForTest()
         SuitAuthzEngine.registerCoreNamespaces()
@@ -95,6 +97,25 @@ class OpsPostgresIntegrationTest {
             SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
 
             val svc = OpsSanctionService(handle)
+
+            // 0. Default OPERATOR mode blocks civic judiciary until CIVIC_SANCTIONS is opened
+            DynamicParameterRegistry.loadFromDatabase(handle)
+            val blockedByOperator = svc.issueSanction(judgeUuid, targetUuid, SanctionType.MOTHERSHIP_EXILE, Duration.ofHours(1), "operator mode check")
+            assertFalse(blockedByOperator.success, "Civic judiciary must be blocked while governance mode is OPERATOR")
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = "mothership.governance.master_mode",
+                newValue = "PER_SERVICE",
+                reason = "test setup: enable per-service governance for civic sanctions",
+                allowedTiers = null
+            )
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = "mothership.governance.mode.civic_sanctions",
+                newValue = "COUNCIL",
+                reason = "test setup: enable council/judiciary civic sanctions",
+                allowedTiers = null
+            )
 
             // 1. Civic judiciary CANNOT issue SYSTEM_BAN (strict track isolation)
             val deniedSys = svc.issueSanction(judgeUuid, targetUuid, SanctionType.SYSTEM_BAN, Duration.ofHours(1), "overreach")
@@ -275,6 +296,21 @@ class OpsPostgresIntegrationTest {
                     )
                 }
                 SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+                DynamicParameterRegistry.loadFromDatabase(handle)
+                DynamicParameterRegistry.updateParameter(
+                    db = handle,
+                    paramKey = "mothership.governance.master_mode",
+                    newValue = "PER_SERVICE",
+                    reason = "test setup: enable per-service governance for council treasury event",
+                    allowedTiers = null
+                )
+                DynamicParameterRegistry.updateParameter(
+                    db = handle,
+                    paramKey = "mothership.governance.mode.treasury_events",
+                    newValue = "COUNCIL",
+                    reason = "test setup: enable council treasury events",
+                    allowedTiers = null
+                )
 
                 val treasuryBal = AtomicLong(2_000L)
                 val fakeTreasury = object : MothershipTreasuryPort {
@@ -818,4 +854,120 @@ class OpsPostgresIntegrationTest {
                 }
             }
         }
+
+    @Test
+    fun `H-01 SUPERVISED governance blocks non-admin direct CIVIC sanctions and COUNCIL treasury events until COUNCIL mode`() = runBlocking {
+        SuitAuthzEngine.registerCoreNamespaces()
+        OpsModule.registerZanzibarNamespaces()
+        SuitAuthzEngine.validateSchemasFailClosed()
+
+        openOpsDb("suit_ops_sup").use { handle ->
+            val adminUuid = UUID.randomUUID()
+            val judgeUuid = UUID.randomUUID()
+            val councilUuid = UUID.randomUUID()
+            val targetUuid = UUID.randomUUID()
+
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(adminUuid)),
+                        TupleMutation.Upsert(AuthzObject("mothership", "main"), "judiciary", AuthzSubject.user(judgeUuid)),
+                        TupleMutation.Upsert(AuthzObject("mothership", "main"), "council_member", AuthzSubject.user(councilUuid))
+                    ),
+                    null,
+                    "H-01 supervised test setup"
+                )
+            }
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+            DynamicParameterRegistry.loadFromDatabase(handle)
+
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = prd.minecraft.suit.config.MothershipGovernanceRegistry.MASTER_PARAM_KEY,
+                newValue = "PER_SERVICE",
+                reason = "enable per-service mode",
+                allowedTiers = null
+            )
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = prd.minecraft.suit.config.MothershipGovernanceService.CIVIC_SANCTIONS.paramKey,
+                newValue = "SUPERVISED",
+                reason = "set civic to SUPERVISED",
+                allowedTiers = null
+            )
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = prd.minecraft.suit.config.MothershipGovernanceService.TREASURY_EVENTS.paramKey,
+                newValue = "SUPERVISED",
+                reason = "set treasury_events to SUPERVISED",
+                allowedTiers = null
+            )
+
+            val sanctionSvc = OpsSanctionService(handle)
+            val scheduler = OpsEventSchedulerService(db = handle)
+            val startsAt = Instant.now().plusSeconds(60)
+            val endsAt = startsAt.plusSeconds(300)
+
+            // Non-admin judiciary & council blocked in SUPERVISED
+            val judgeDenied = sanctionSvc.issueSanction(judgeUuid, targetUuid, SanctionType.MOTHERSHIP_EXILE, Duration.ofHours(1), "supervised block")
+            assertFalse(judgeDenied.success)
+            val councilEventDenied = scheduler.scheduleEvent(
+                hostUuid = councilUuid,
+                hostTier = EventHostTier.COUNCIL,
+                title = "Blocked Supervised Event",
+                description = "Needs admin or COUNCIL mode",
+                escrowedCoins = 0L,
+                startsAt = startsAt,
+                endsAt = endsAt
+            )
+            assertFalse(councilEventDenied.success)
+
+            // Admin remains permitted on both in SUPERVISED
+            assertTrue(
+                sanctionSvc.issueSanction(adminUuid, targetUuid, SanctionType.MOTHERSHIP_EXILE, Duration.ofHours(1), "admin allowed").success
+            )
+            assertTrue(
+                scheduler.scheduleEvent(
+                    hostUuid = adminUuid,
+                    hostTier = EventHostTier.COUNCIL,
+                    title = "Admin Supervised Event",
+                    description = "Admin override",
+                    escrowedCoins = 0L,
+                    startsAt = startsAt,
+                    endsAt = endsAt
+                ).success
+            )
+
+            // Switching to COUNCIL unlocks non-admin judiciary and council_member
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = prd.minecraft.suit.config.MothershipGovernanceService.CIVIC_SANCTIONS.paramKey,
+                newValue = "COUNCIL",
+                reason = "open civic to COUNCIL",
+                allowedTiers = null
+            )
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = prd.minecraft.suit.config.MothershipGovernanceService.TREASURY_EVENTS.paramKey,
+                newValue = "COUNCIL",
+                reason = "open treasury_events to COUNCIL",
+                allowedTiers = null
+            )
+            assertTrue(
+                sanctionSvc.issueSanction(judgeUuid, targetUuid, SanctionType.MOTHERSHIP_EXILE, Duration.ofHours(1), "council unlocked").success
+            )
+            assertTrue(
+                scheduler.scheduleEvent(
+                    hostUuid = councilUuid,
+                    hostTier = EventHostTier.COUNCIL,
+                    title = "Unlocked Council Event",
+                    description = "Council autonomous",
+                    escrowedCoins = 0L,
+                    startsAt = startsAt,
+                    endsAt = endsAt
+                ).success
+            )
+        }
+    }
 }

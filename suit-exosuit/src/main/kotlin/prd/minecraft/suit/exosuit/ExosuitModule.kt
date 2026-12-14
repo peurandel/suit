@@ -5,6 +5,7 @@ import net.minecraft.commands.CommandSourceStack
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import prd.minecraft.suit.combat.CombatBallisticsModule
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.config.SystemParameterSnapshot
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.event.GuiBeforeOpenEvent
@@ -80,6 +81,56 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
 
     override fun onInitialize(context: SuitModuleContext) {
         registerExosuitCrossModuleBridges(context.capabilities)
+        DynamicParameterRegistry.registerCustomStringValidator("suit.starter_core.part_id") { rawValue ->
+            val trimmed = rawValue.trim()
+            if (trimmed.isEmpty() || SuitPartRegistry.findCore(trimmed) == null) {
+                val validIds = SuitPartRegistry.activePartsBySlot(SuitPartSlot.CORE).joinToString(", ") { it.partId }
+                throw IllegalArgumentException(
+                    "등록되지 않은 활성 슈트 코어 ID입니다: '$rawValue' (가능한 코어: $validIds)"
+                )
+            }
+        }
+        context.capabilities.registerCapability<prd.minecraft.suit.core.persistence.StarterSupplyProviderPort>(
+            object : prd.minecraft.suit.core.persistence.StarterSupplyProviderPort {
+                override fun listOffers(): List<prd.minecraft.suit.core.persistence.StarterSupplyOffer> {
+                    val offers = ArrayList<prd.minecraft.suit.core.persistence.StarterSupplyOffer>()
+                    fun addPartOffer(
+                        id: String,
+                        partId: String,
+                        price: Long,
+                        icon: () -> net.minecraft.world.item.Item,
+                        overrideDesc: String? = null
+                    ) {
+                        val def = SuitPartRegistry.findPart(partId) ?: return
+                        if (def.slot == SuitPartSlot.CORE) return
+                        offers += prd.minecraft.suit.core.persistence.StarterSupplyOffer(
+                            id = id,
+                            category = "슈트·조립",
+                            displayName = def.displayName,
+                            description = overrideDesc ?: def.summary,
+                            priceCoins = price,
+                            icon = icon,
+                            createStack = { SuitPartItem.createPartStack(def, 1) }
+                        )
+                    }
+                    addPartOffer("suit_armor_stf", SuitPartCatalog.ARMOR_STF_NANOMESH_ID, 400L, { net.minecraft.world.item.Items.CHAINMAIL_CHESTPLATE })
+                    addPartOffer("suit_prop_reaper", SuitPartCatalog.PROP_REAPER_IMPULSE_ID, 400L, { net.minecraft.world.item.Items.FIREWORK_ROCKET })
+                    addPartOffer("suit_frame_std", SuitPartCatalog.FRAME_STANDARD_ID, 300L, { net.minecraft.world.item.Items.PISTON })
+                    addPartOffer("suit_muzzle_rotary", SuitPartCatalog.MUZZLE_ROTARY_VENTURI_ID, 500L, { net.minecraft.world.item.Items.DISPENSER })
+                    addPartOffer("suit_muzzle_mining", "muzzle_mining_laser", 600L, { net.minecraft.world.item.Items.GOLDEN_PICKAXE })
+                    offers += prd.minecraft.suit.core.persistence.StarterSupplyOffer(
+                        id = "suit_armory_station",
+                        category = "설비·보관",
+                        displayName = "무기고 조립대 (Armory Station)",
+                        description = "거점에 설치해 슈트를 조립·튜닝하는 작업 설비",
+                        priceCoins = 500L,
+                        icon = { SuitItems.armoryItemOrTestFallback() },
+                        createStack = { net.minecraft.world.item.ItemStack(SuitItems.armoryItemOrTestFallback(), 1) }
+                    )
+                    return offers
+                }
+            }
+        )
         // Capability hook into suit-zone for graceful disarm on SUIT_COMBAT_MODE=DENY / SUIT_FLIGHT=DENY
         context.capabilities.registerCapability<ZoneSuitEnforcementHook>(object : ZoneSuitEnforcementHook {
             override fun isInCombatMode(playerUuid: UUID): Boolean =
@@ -237,6 +288,7 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
         prd.minecraft.suit.combat.CombatRuntime.exosuitArmorProvider = null
         SuitFlightController.onServerStoppingAfterDrain()
         SuitCommand.clearInFlightForShutdown()
+        StarterCoreTerminalRuntime.clearInFlightForShutdown()
         SuitArmoryGui.clearCommittingSessionsForShutdown()
     }
 }
@@ -264,3 +316,16 @@ val SystemParameterSnapshot.deathPartDropRate: Double
 
 val SystemParameterSnapshot.legacyDirectBuyEnabled: Boolean
     get() = booleanOr("suit.legacy_direct_buy_enabled", false)
+
+val SystemParameterSnapshot.starterCorePartId: String
+    get() = stringOr("suit.starter_core.part_id", SuitPartCatalog.CORE_STANDARD_MK1_ID)
+        .trim()
+        .ifEmpty { SuitPartCatalog.CORE_STANDARD_MK1_ID }
+
+val SystemParameterSnapshot.starterCoreRequiredResearchNode: String
+    get() = stringOr("suit.starter_core.required_research_node", "NONE")
+        .trim()
+        .ifEmpty { "NONE" }
+
+val SystemParameterSnapshot.starterCoreDefaultGrants: Int
+    get() = intOr("suit.starter_core.default_grants", 1).coerceIn(0, 10)

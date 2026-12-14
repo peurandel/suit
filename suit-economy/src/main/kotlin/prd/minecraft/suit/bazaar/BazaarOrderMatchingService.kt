@@ -1,33 +1,51 @@
 package prd.minecraft.suit.bazaar
 
+import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.module.getCapability
 import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
+import prd.minecraft.suit.core.persistence.PlanetarySecurityPolicyPort
 import prd.minecraft.suit.database.jdbcConnection
 import java.math.BigDecimal
+import java.sql.Timestamp
+import java.time.Instant
 import java.util.UUID
 
 /**
- * Limit order placement, instant buy/sell matching, and order cancellation extensions for [BazaarService].
+ * Limit order placement, instant buy/sell matching, order cancellation, and TTL expiry extensions for [BazaarService].
  */
 internal fun isBazaarSanctioned(actorUuid: UUID): Boolean {
     val subj = AuthzSubject.user(actorUuid)
-    return SuitAuthzEngine.check(subj, "server", "global", "banned") ||
-        SuitAuthzEngine.check(subj, "server", "global", "trade_frozen")
+    if (SuitAuthzEngine.check(subj, "server", "global", "banned") ||
+        SuitAuthzEngine.check(subj, "server", "global", "trade_frozen") ||
+        SuitAuthzEngine.check(subj, "mothership", "main", "exiled")
+    ) {
+        return true
+    }
+    val secPort = SuitCoreRuntime.capabilities.getCapability<PlanetarySecurityPolicyPort>()
+    return secPort != null && secPort.isOrbitalSecurityActive() && secPort.isTradeSanctioned(actorUuid)
 }
 
 internal fun enforceTradingAllowed(actorUuid: UUID) {
     if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_BAZAAR_TRADING)) {
         val reason = OpsCircuitBreakerGate.reasonGlobal(OpsCircuitBreakerGate.GATE_BAZAAR_TRADING).orEmpty()
-        throw IllegalStateException("바자 거래가 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}")
+        throw IllegalStateException("바자 거래가 일시 중단되었습니다${if (reason.isNotBlank()) ": $reason" else "."}")
     }
     val subj = AuthzSubject.user(actorUuid)
     if (SuitAuthzEngine.check(subj, "server", "global", "banned")) {
-        throw IllegalStateException("제재(SYSTEM_BAN) 상태에서는 바자를 이용할 수 없습니다.")
+        throw IllegalStateException("서비스 이용 제한 상태에서는 바자를 이용할 수 없습니다.")
     }
     if (SuitAuthzEngine.check(subj, "server", "global", "trade_frozen")) {
-        throw IllegalStateException("거래 동결(TRADE_FREEZE) 제재 상태에서는 바자 거래를 이용할 수 없습니다.")
+        throw IllegalStateException("거래 제한 상태에서는 바자를 이용할 수 없습니다.")
+    }
+    if (SuitAuthzEngine.check(subj, "mothership", "main", "exiled")) {
+        throw IllegalStateException("모선 추방 상태에서는 바자를 이용할 수 없습니다.")
+    }
+    val secPort = SuitCoreRuntime.capabilities.getCapability<PlanetarySecurityPolicyPort>()
+    if (secPort != null && secPort.isOrbitalSecurityActive() && secPort.isTradeSanctioned(actorUuid)) {
+        throw IllegalStateException("보안 등급 제재 상태에서는 모선 바자를 이용할 수 없습니다.")
     }
 }
 
@@ -484,7 +502,7 @@ suspend fun BazaarService.cancelOrder(ownerUuid: UUID, orderId: Long): CancelOrd
     return db.dbQuery {
     val conn = jdbcConnection()
     val sql = """
-        SELECT id, owner_uuid, item_id, side, unit_price, initial_amount, filled_amount, status, created_at, updated_at
+        SELECT *
         FROM bazaar_orders
         WHERE id = ? AND owner_uuid = ?
         FOR UPDATE
@@ -545,4 +563,85 @@ suspend fun BazaarService.cancelOrder(ownerUuid: UUID, orderId: Long): CancelOrd
         }
     }
     }
+}
+
+/**
+ * Expires due ACTIVE limit orders (`expires_at <= now`) in bounded batches under `FOR UPDATE SKIP LOCKED` (`A-06`, `INV-BAZ-TTL`).
+ * Never locks `users` rows so it cannot deadlock against concurrent `instantBuy`/`instantSell`/`cancelOrder`.
+ * Refunds remaining BUY coins (`EXPIRE_BUY_REFUND`) or releases remaining SELL escrow (`EXPIRE_SELL_RETURN`) with zero storage fee.
+ */
+suspend fun BazaarService.expireDueOrders(
+    batchLimit: Int = 50,
+    nowOverride: Instant? = null
+): Int {
+    val expiredCount = db.dbQuery {
+        val safeLimit = batchLimit.coerceIn(1, 500)
+        val cutoff = Timestamp.from(nowOverride ?: clock.instant())
+        val conn = jdbcConnection()
+        val dueOrders = conn.prepareStatement(
+            """
+            SELECT *
+            FROM bazaar_orders
+            WHERE status = 'ACTIVE' AND expires_at <= ?
+            ORDER BY id ASC
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setTimestamp(1, cutoff)
+            stmt.setInt(2, safeLimit)
+            stmt.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(rs.toOrderRecord())
+                }
+            }
+        }
+        if (dueOrders.isEmpty()) return@dbQuery 0
+
+        var count = 0
+        for (order in dueOrders) {
+            val updated = conn.prepareStatement(
+                "UPDATE bazaar_orders SET status = 'EXPIRED', updated_at = NOW() WHERE id = ? AND status = 'ACTIVE'"
+            ).use { stmt ->
+                stmt.setLong(1, order.id)
+                stmt.executeUpdate()
+            }
+            if (updated != 1) continue
+            count++
+            val remaining = order.remainingAmount
+            if (remaining <= 0) continue
+
+            when (order.side) {
+                OrderSide.BUY -> {
+                    val refundCoins = Math.multiplyExact(remaining.toLong(), order.unitPrice)
+                    sqlSupport.insertCoinSettlement(
+                        conn = conn,
+                        ownerUuid = order.ownerUuid,
+                        reason = SettlementReason.EXPIRE_BUY_REFUND,
+                        coinAmount = refundCoins,
+                        orderId = order.id,
+                        tradeId = null
+                    )
+                }
+                OrderSide.SELL -> {
+                    sqlSupport.releaseEscrowLedger(conn, order.id, remaining)
+                    sqlSupport.insertItemSettlement(
+                        conn = conn,
+                        ownerUuid = order.ownerUuid,
+                        reason = SettlementReason.EXPIRE_SELL_RETURN,
+                        itemId = order.itemId,
+                        quantity = remaining,
+                        orderId = order.id,
+                        tradeId = null,
+                        parentSettlementId = null
+                    )
+                }
+            }
+        }
+        count
+    }
+    if (expiredCount > 0) {
+        BazaarReadGuard.invalidateMarketCache()
+    }
+    return expiredCount
 }

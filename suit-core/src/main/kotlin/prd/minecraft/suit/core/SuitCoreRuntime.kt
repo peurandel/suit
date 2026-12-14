@@ -68,12 +68,23 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
         SuitAuthzEngine.registerCoreNamespaces()
         FabricPermissionsBridge.register()
         CorePlayerJoinListener.register()
+        prd.minecraft.suit.core.gui.SuitTabListUpdater.register()
         if (combatTagEventsRegistered.compareAndSet(false, true)) {
             ServerLivingEntityEvents.AFTER_DAMAGE.register { entity, source, _, damageTaken, blocked ->
                 CombatTagTracker.onLivingDamaged(entity, source, damageTaken, blocked)
             }
             ServerLivingEntityEvents.AFTER_DEATH.register { entity, source ->
                 CombatTagTracker.onLivingKilled(entity, source)
+            }
+        }
+        if (reloadListenerRegistered.compareAndSet(false, true)) {
+            ServerLifecycleEvents.END_DATA_PACK_RELOAD.register { server, _, success ->
+                if (success && !SuitCoreRuntime.isShuttingDown) {
+                    prd.minecraft.suit.core.command.VanillaCommandManager.syncWithSnapshot(
+                        server,
+                        clearMemoryOverride = false
+                    )
+                }
             }
         }
 
@@ -120,27 +131,33 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
     }
 
     override fun onServerStarted(server: MinecraftServer, context: SuitModuleContext) {
+        prd.minecraft.suit.core.command.VanillaCommandManager.syncWithSnapshot(server, clearMemoryOverride = true)
         StaleDeliveryMonitor.start()
+        prd.minecraft.suit.core.gui.SuitTabListUpdater.onServerStarted(server)
         prd.minecraft.suit.core.chat.ChatAuditRuntime.start(
             prd.minecraft.suit.core.chat.ChatAuditRuntime.resolveLogPath(server.serverDirectory)
         )
     }
 
     override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {
+        prd.minecraft.suit.core.gui.SuitTabListUpdater.onServerStopping(server)
         StaleDeliveryMonitor.stop()
     }
 
     override fun onServerStoppingAfterDrain(server: MinecraftServer, context: SuitModuleContext) {
+        prd.minecraft.suit.core.command.VanillaCommandManager.resetForShutdown()
         prd.minecraft.suit.core.chat.ChatAuditRuntime.stop()
         CombatTagTracker.clearAll()
         prd.minecraft.suit.core.command.OpsConfirmRegistry.clear()
         prd.minecraft.suit.core.command.PlayerSettingsStore.clear()
+        prd.minecraft.suit.core.gui.SuitTelemetryApi.clearAll()
         SuitAuthzEngine.snapshotCache.clear()
     }
 
     companion object {
         const val MODULE_ID: String = "suit-core"
         private val combatTagEventsRegistered = AtomicBoolean(false)
+        private val reloadListenerRegistered = AtomicBoolean(false)
 
         val MIGRATION_SPEC = ModuleMigrationSpec(
             moduleId = MODULE_ID,

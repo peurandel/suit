@@ -543,4 +543,40 @@ class SocialPostgresConcurrencyIntegrationTest {
             snap.mercenaryExpiresByUser[merc]?.size
         )
     }
+
+    @Test
+    fun `M-06 and M-07 listBlockedUsers and listFriendOverview query separate buckets with block round-trip`() = runBlocking {
+        val handle = db!!
+        val owner = UUID.randomUUID()
+        val blockedA = UUID.randomUUID()
+        val blockedB = UUID.randomUUID()
+        val friendAccepted = UUID.randomUUID()
+        val incomingReq = UUID.randomUUID()
+        val outgoingReq = UUID.randomUUID()
+
+        users.upsertOnJoin(owner, "SocialOwner")
+        users.upsertOnJoin(blockedA, "BlockedAlpha")
+        users.upsertOnJoin(blockedB, "BlockedBeta")
+        users.upsertOnJoin(friendAccepted, "BestFriend")
+        users.upsertOnJoin(incomingReq, "IncomingFriend")
+        users.upsertOnJoin(outgoingReq, "OutgoingFriend")
+
+        assertTrue(service.sendFriendRequest(owner, friendAccepted).success)
+        assertTrue(service.acceptFriendRequest(friendAccepted, owner).success)
+        assertTrue(service.sendFriendRequest(incomingReq, owner).success)
+        assertTrue(service.sendFriendRequest(owner, outgoingReq).success)
+
+        assertTrue(service.blockPlayer(owner, blockedA).success)
+        assertTrue(service.blockPlayer(owner, blockedB).success)
+        assertEquals(setOf(blockedA, blockedB), service.listBlockedUsers(owner).map { it.first }.toSet())
+        assertTrue(cache.snapshot().isBlockedEitherWay(owner, blockedA))
+
+        assertTrue(service.unblockPlayer(owner, blockedA).success)
+        assertEquals(listOf(blockedB to "BlockedBeta"), service.listBlockedUsers(owner))
+
+        val overview = service.listFriendOverview(owner)
+        assertEquals(listOf(friendAccepted), overview.accepted.map { it.peerUuid })
+        assertEquals(listOf(incomingReq), overview.incomingPending.map { it.peerUuid })
+        assertEquals(listOf(outgoingReq), overview.outgoingPending.map { it.peerUuid })
+    }
 }

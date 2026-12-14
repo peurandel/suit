@@ -6,6 +6,7 @@ import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
+import prd.minecraft.suit.core.module.getCapability
 import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.persistence.MothershipTreasuryPort
 import prd.minecraft.suit.vessel.VesselCoreModule
@@ -131,6 +132,39 @@ class MothershipModuleBootstrap : SuitModuleBootstrap {
         context.capabilities.registerCapability<MothershipHubService>(hub)
         context.capabilities.registerCapability<MothershipTreasuryPort>(LazyMothershipTreasuryPort)
         context.capabilities.registerCapability<prd.minecraft.suit.core.persistence.CouncilOpsReviewPort>(LazyCouncilOpsReviewPort)
+        context.capabilities.registerCapability<prd.minecraft.suit.core.persistence.StaleDeliveryAuditor>(
+            object : prd.minecraft.suit.core.persistence.StaleDeliveryAuditor {
+                override val domainName: String = "mothership-starter-supply"
+
+                override suspend fun findStaleDeliveries(
+                    handle: prd.minecraft.suit.database.DatabaseHandle,
+                    staleThresholdMinutes: Long
+                ): List<prd.minecraft.suit.core.persistence.StaleDeliveryEntry> =
+                    MothershipStarterSupplyGui.findStaleDeliveries(handle, staleThresholdMinutes)
+
+                override suspend fun resolveStale(
+                    handle: prd.minecraft.suit.database.DatabaseHandle,
+                    recordId: String,
+                    action: prd.minecraft.suit.core.persistence.StaleResolutionAction,
+                    actorUuid: java.util.UUID?,
+                    reason: String,
+                    minAgeMinutes: Long
+                ): prd.minecraft.suit.core.persistence.StaleResolutionOutcome {
+                    val id = runCatching { java.util.UUID.fromString(recordId.trim()) }.getOrNull()
+                        ?: return prd.minecraft.suit.core.persistence.StaleResolutionOutcome(false, "잘못된 보급 지급 UUID입니다: $recordId")
+                    val treasuryPort = context.capabilities.getCapability<MothershipTreasuryPort>() ?: LazyMothershipTreasuryPort
+                    return MothershipStarterSupplyGui.resolveStaleDelivery(
+                        handle = handle,
+                        treasuryPort = treasuryPort,
+                        deliveryId = id,
+                        action = action,
+                        actorUuid = actorUuid,
+                        reason = reason,
+                        minAgeMinutes = minAgeMinutes
+                    )
+                }
+            }
+        )
     }
 
     override fun onRegisterCommands(
@@ -146,5 +180,9 @@ class MothershipModuleBootstrap : SuitModuleBootstrap {
 
     override fun onServerStoppingBeforeDrain(server: net.minecraft.server.MinecraftServer, context: SuitModuleContext) {
         MothershipSuitShowroomRuntime.onServerStopping(server)
+    }
+
+    override fun onServerStoppingAfterDrain(server: net.minecraft.server.MinecraftServer, context: SuitModuleContext) {
+        MothershipStarterSupplyGui.clearInFlightForShutdown()
     }
 }

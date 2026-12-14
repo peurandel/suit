@@ -138,6 +138,53 @@ class PlanetRegistryService(
         )
     }
 
+    suspend fun operatorSetPlanetSecurity(
+        planetKey: String,
+        newBaseSecurityMilli: Int,
+        actorUuid: UUID? = null,
+        reason: String? = null
+    ): PlanetsActionResult<PlanetRecord> {
+        val cleanKey = planetKey.trim().lowercase()
+        val outcome = db.dbQuery {
+            val conn = jdbcConnection()
+            val planet = conn.prepareStatement("SELECT * FROM planet_registry WHERE planet_key = ? FOR UPDATE").use { st ->
+                st.setString(1, cleanKey)
+                st.executeQuery().use { rs -> if (rs.next()) rs.toPlanetRecord() else null }
+            } ?: return@dbQuery PlanetsActionResult.fail("등록되지 않은 행성입니다: $cleanKey")
+            if (newBaseSecurityMilli !in planet.minSecurityMilli..planet.maxSecurityMilli) {
+                return@dbQuery PlanetsActionResult.fail(
+                    "행성 [$cleanKey] 보안 등급($newBaseSecurityMilli)이 허용 범위(${planet.minSecurityMilli}..${planet.maxSecurityMilli})를 벗어납니다."
+                )
+            }
+            val updated = conn.prepareStatement(
+                """
+                UPDATE planet_registry
+                SET base_security_milli = ?,
+                    updated_by_proposal_id = NULL,
+                    updated_at = NOW()
+                WHERE planet_key = ?
+                RETURNING *
+                """.trimIndent()
+            ).use { st ->
+                st.setInt(1, newBaseSecurityMilli)
+                st.setString(2, cleanKey)
+                st.executeQuery().use { rs -> check(rs.next()); rs.toPlanetRecord() }
+            }
+            prd.minecraft.suit.core.SuitCoreRuntime.logger.info(
+                "Audit M-13: operatorSetPlanetSecurity planetKey={} baseSecurityMilli={} (prev={}) actorUuid={} reason={}",
+                cleanKey, newBaseSecurityMilli, planet.baseSecurityMilli, actorUuid, reason ?: ""
+            )
+            PlanetsActionResult.ok(
+                updated,
+                "운영 직할로 행성 [$cleanKey] 기본 보안 등급을 ${String.format("%.1f", newBaseSecurityMilli / 1000.0)}으로 설정했습니다."
+            )
+        }
+        if (outcome.success) {
+            snapshotCache.refreshBestEffort(db)
+        }
+        return outcome
+    }
+
     fun resolveWarpTargetInTx(conn: Connection, planetKey: String): PlanetWarpTarget? =
         conn.prepareStatement(
             "SELECT planet_key, dimension_id, warp_x, warp_y, warp_z FROM planet_registry WHERE planet_key = ? AND enabled = TRUE"

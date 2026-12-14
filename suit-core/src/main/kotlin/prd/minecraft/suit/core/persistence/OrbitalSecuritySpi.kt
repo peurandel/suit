@@ -406,4 +406,13 @@ interface CataclysmOpsPort {
         enabled: Boolean,
         reason: String
     ): Pair<Boolean, String>
+
+    suspend fun listPlanetsSummary(): List<String> = emptyList()
+
+    suspend fun setPlanetSecurityByOps(
+        actorUuid: UUID,
+        planetKey: String,
+        baseSecurityMilli: Int,
+        reason: String
+    ): Pair<Boolean, String> = false to "행성 보안 조정 기능이 초기화되지 않았습니다."
 }

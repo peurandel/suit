@@ -42,7 +42,7 @@ object SuitBlueprintSubcommand {
                                 val isUuid = prd.minecraft.suit.exosuit.SuitLoadoutBlueprintCodec.parseUuidOrNull(raw) != null
                                 if (!isSlb1 && !isUuid) {
                                     ctx.source.sendFailure(
-                                        Component.literal("[Suit Blueprint] 플레이어 명령은 청사진 ID(UUID) 또는 SLB1: 코드만 지원합니다. 영구 설계도(SBP1:)는 `/ops suit blueprint import`를 사용하세요.")
+                                        Component.literal("[슈트 청사진] 청사진 ID 또는 공유 코드 형식을 확인해 주세요. (관리자 영구 설계도는 /ops suit blueprint import 사용)")
                                     )
                                     return@executes 0
                                 }
@@ -294,7 +294,7 @@ object SuitBlueprintSubcommand {
         // SBP1: permanent admin suit blueprint (OP-only)
         if (!hasAdminPermission(source)) {
             source.sendFailure(
-                Component.literal("[Suit Blueprint] SBP1: 영구 설계도 등록은 관리자 전용입니다. 개인 청사진은 청사진 ID(UUID) 또는 SLB1: 코드를 입력하세요.")
+                Component.literal("[슈트 청사진] 영구 설계도 등록은 운영자 전용입니다. 개인 청사진 ID 또는 공유 코드를 입력하세요.")
             )
             return 0
         }

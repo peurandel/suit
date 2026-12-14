@@ -20,6 +20,8 @@ import net.minecraft.world.item.Items
 import net.minecraft.world.item.component.DyedItemColor
 import net.minecraft.world.item.equipment.trim.ArmorTrim
 import net.minecraft.world.level.Level
+import prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
 import java.util.UUID
 
 /**
@@ -43,7 +45,10 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
                 val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(player)
                 if (!canPlayerEquipCarrier(carrier, heldKeys)) {
                     val shortKey = carrier.cipher.encryptionUuid.toString().take(8)
-                    player.sendOverlayMessage(
+                    SuitTelemetryApi.publishActionBar(
+                        player,
+                        HudChannelPriority.CRITICAL_ALERT,
+                        2_000L,
                         Component.literal("[${carrier.identity.displayName}] 암호 잠금: 키 [$shortKey] 없이는 착용할 수 없습니다.")
                             .withStyle(ChatFormatting.RED)
                     )
@@ -106,63 +111,40 @@ class ExosuitCarrierItem(properties: Properties) : Item(properties), PolymerItem
             return
         }
 
-        val shortId = carrier.identity.suitUuid.toString().take(8)
-        tooltip.add(
-            Component.literal(
-                "설계도: ${carrier.identity.blueprintId} (rev.${carrier.identity.blueprintRevision})"
-            ).withStyle(ChatFormatting.AQUA)
-        )
-        tooltip.add(Component.literal("식별자: $shortId").withStyle(ChatFormatting.GRAY))
         if (carrier.destroyed) {
             tooltip.add(Component.literal("상태: 영구 파괴됨 (사용 불가)").withStyle(ChatFormatting.RED))
             return
         }
         tooltip.add(
             Component.literal(
-                "연료: ${carrier.runtimeState.fuel}/${carrier.bakedSpec.maxFuel} | 스택: ${carrier.runtimeState.charges}/${carrier.bakedSpec.maxImpulseCharges}"
+                "연료 ${carrier.runtimeState.fuel}/${carrier.bakedSpec.maxFuel} · 추진 ${carrier.runtimeState.charges}/${carrier.bakedSpec.maxImpulseCharges}"
             ).withStyle(ChatFormatting.DARK_AQUA)
         )
         carrier.loadout?.let { loadout ->
-            val armorName = loadout.resolvePart(loadout.armorPartId)?.displayName ?: loadout.armorPartId
+            val armorName = loadout.resolvePart(loadout.armorPartId)?.displayName ?: "기본 장갑"
+            val sealLabel = if (carrier.sealed) "봉인" else "재조정 가능"
             tooltip.add(
-                Component.literal("장갑: $armorName (Scale x${String.format("%.2f", loadout.scaleModifier)})")
+                Component.literal("장갑: $armorName · ${carrier.deploymentMode.displayName} ($sealLabel)")
                     .withStyle(ChatFormatting.AQUA)
             )
             val activeParts = loadout.installedActiveSlotParts()
             val weapons = activeParts.filter { it.second.slot == SuitPartSlot.MUZZLE }
-            if (weapons.isEmpty()) {
-                tooltip.add(Component.literal("무장: 없음 (비무장 운용 | 한도 0/${loadout.maxWeapons})").withStyle(ChatFormatting.GRAY))
-            } else {
-                val weaponText = weapons.joinToString(", ") { (idx, def) -> "[${idx + 1}]${def.displayName}" }
-                tooltip.add(Component.literal("무장(${weapons.size}/${loadout.maxWeapons}): $weaponText").withStyle(ChatFormatting.RED))
-            }
-            val tacticals = activeParts.filter { it.second.slot == SuitPartSlot.TACTICAL }
-            if (tacticals.isNotEmpty()) {
-                val tacNames = tacticals.joinToString(", ") { (idx, def) -> "[${idx + 1}]${def.displayName}" }
-                tooltip.add(Component.literal("액티브(${activeParts.size}/${loadout.activeSlotCapacity}): $tacNames").withStyle(ChatFormatting.LIGHT_PURPLE))
-            }
-            if (loadout.softwarePartIds.isNotEmpty()) {
-                val swNames = loadout.softwarePartIds.map { loadout.resolvePart(it)?.displayName ?: it }.joinToString(", ")
-                tooltip.add(Component.literal("소프트웨어(${loadout.softwarePartIds.size}/${loadout.softwareSlotCapacity}): $swNames").withStyle(ChatFormatting.BLUE))
-            }
-            val sealLabel = if (carrier.sealed) "영구 봉인됨" else "무기고 재튜닝 가능 (튜닝 ${carrier.tuningCount}회)"
+            val weaponText = if (weapons.isEmpty()) "없음" else weapons.joinToString(", ") { (idx, def) -> "[${idx + 1}]${def.displayName}" }
+            val swCount = loadout.softwarePartIds.size
             tooltip.add(
-                Component.literal("전개: ${carrier.deploymentMode.displayName} | $sealLabel")
-                    .withStyle(if (carrier.sealed) ChatFormatting.GOLD else ChatFormatting.GRAY)
+                Component.literal("무장 ${weapons.size}/${loadout.maxWeapons} ($weaponText) · 활성 ${activeParts.size}/${loadout.activeSlotCapacity} · 칩 $swCount/${loadout.softwareSlotCapacity}")
+                    .withStyle(if (weapons.isEmpty()) ChatFormatting.GRAY else ChatFormatting.LIGHT_PURPLE)
             )
         }
         if (carrier.cipher.isEncrypted) {
-            val keyShort = carrier.cipher.encryptionUuid.toString().take(8)
             tooltip.add(
                 Component.literal(
-                    "암호 잠금: $keyShort (해독 ${carrier.cipher.decryptionProgress}/${carrier.cipher.encryptionStrength})"
+                    "암호 잠금 (해독 ${carrier.cipher.decryptionProgress}/${carrier.cipher.encryptionStrength})"
                 ).withStyle(ChatFormatting.LIGHT_PURPLE)
             )
-        } else {
-            tooltip.add(Component.literal("암호 잠금: 없음 (공개 운용)").withStyle(ChatFormatting.GREEN))
         }
-        tooltip.add(Component.literal("웅크리기 + F: 전투 모드 토글 | 웅크리기 + 점프: 추진 도약").withStyle(ChatFormatting.YELLOW))
-        tooltip.add(Component.literal("경고: 착용 사망 시 코어 영구 파괴 + 갑옷/부품 드롭").withStyle(ChatFormatting.RED))
+        tooltip.add(Component.literal("웅크리기+F: 전투 모드 전환 · 웅크리기+점프: 추진 도약").withStyle(ChatFormatting.YELLOW))
+        tooltip.add(Component.literal("경고: 착용 사망 시 코어 영구 파괴 · 부품 드롭").withStyle(ChatFormatting.RED))
     }
 
     companion object {

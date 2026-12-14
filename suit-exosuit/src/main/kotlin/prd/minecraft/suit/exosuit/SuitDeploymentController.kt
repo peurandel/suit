@@ -4,6 +4,8 @@ import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
+import prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority
 import java.util.UUID
 
 enum class DeploymentRejection {
@@ -144,7 +146,10 @@ object SuitDeploymentController {
             heldCipherKeyUuids = CipherKeyAuthorization.collectHeldKeyUuids(player)
         )
         if (!decision.allowed && notify) {
-            player.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
                 Component.literal("[${carrier.identity.displayName}] ${decision.message}").withStyle(ChatFormatting.RED)
             )
         }

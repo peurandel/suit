@@ -232,7 +232,7 @@ class CombatDefinitionRegistry {
                 SfAmmoDefinition("rail_slug_piercing", "Rail Slug (Piercing)", ZoneShieldDamageKind.BALLISTIC_HEAVY, 16.0, 9.5, 0.004, 0.002, 0.70, 0.85, 2.20, 1.35, 3, false),
                 SfAmmoDefinition("sonic_resonator", "Sonic Resonator Wave", ZoneShieldDamageKind.BALLISTIC_LIGHT, 7.5, 999.0, 0.0, 0.0, 0.55, 0.65, 1.50, 0.40, 1, true, maxRicochets = 0),
                 SfAmmoDefinition("siege_charge_orbital", "Siege Plasma Charge", ZoneShieldDamageKind.SIEGE_EXPLOSION, 24.0, 2.8, 0.035, 0.012, 0.65, 0.75, 1.50, 1.50, 0, false, explosionRadius = 4.0, explosionDamage = 28.0, detonateOnBlunt = true, detonateOnRicochet = true),
-                SfAmmoDefinition("exosuit_etc_slug", "Exosuit ETC Rail Slug", ZoneShieldDamageKind.SUIT_WEAPON, 14.0, 8.5, 0.006, 0.003, 0.60, 0.75, 2.00, 1.10, 2, false),
+                SfAmmoDefinition("exosuit_etc_slug", "엑소슈트 전열화학 레일 탄두", ZoneShieldDamageKind.SUIT_WEAPON, 14.0, 8.5, 0.006, 0.003, 0.60, 0.75, 2.00, 1.10, 2, false),
                 SfAmmoDefinition("exosuit_rotary_cell", "Exosuit Rotary Link Cell", ZoneShieldDamageKind.SUIT_WEAPON, 5.0, 5.2, 0.012, 0.007, 0.35, 0.50, 1.60, 0.65, 0, false, waterDrag = 0.45)
             ).associateBy { it.ammoKey }
 
@@ -273,7 +273,7 @@ class CombatDefinitionRegistry {
                     tacticalFeedMs = 1050, emptyFeedMs = 1450, weightKg = 2.6
                 ),
                 SfWeaponDefinition(
-                    "exosuit_etc_rail_mk1", "Exosuit ETC Rail Muzzle", "exosuit_etc_slug",
+                    "exosuit_etc_rail_mk1", "엑소슈트 전열화학 레일 포구", "exosuit_etc_slug",
                     listOf(FireMode.SEMI, FireMode.AUTO), 300, 3, 40, false, 300, 1600, 2200,
                     0.9, 0.35, 1.0, 0.35, DistanceDamageFalloff(35.0, 95.0, 0.65),
                     feedType = FeedType.BELT_FED_DIRECT,

@@ -662,4 +662,110 @@ class QuestContractPostgresConcurrencyIntegrationTest {
             assertNotNull(createdId)
         }
     }
+
+    @Test
+    fun `H-11 M-12 QuestLiveTracker drain prevents lost wake-up and disconnect clears online tracking`() {
+        // H-11 lost wake-up test: mid-drain delta addition re-triggers follow-up drain
+        val playerUuid = UUID.randomUUID()
+        val contractId = UUID.randomUUID()
+        val key = playerUuid to contractId
+        val pendingMap = java.util.concurrent.ConcurrentHashMap<Pair<UUID, UUID>, java.util.concurrent.atomic.AtomicLong>()
+        val inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<UUID, UUID>>()
+        var drainedTotal = 0L
+        var launches = 0
+        var active = true
+
+        lateinit var stepFn: (() -> Unit) -> Unit
+        stepFn = { onFinally ->
+            launches++
+            val taken = pendingMap[key]?.getAndSet(0L) ?: 0L
+            drainedTotal += taken
+            if (launches == 1) {
+                // Simulate concurrent block break arriving while first drain is in flight BEFORE onFinally runs
+                QuestLiveTracker.enqueuePendingDeltaAndDrain(
+                    key = key,
+                    delta = 3L,
+                    pendingMap = pendingMap,
+                    inFlightSet = inFlight,
+                    shouldContinue = { active },
+                    launchDrain = stepFn
+                )
+            }
+            onFinally()
+        }
+        QuestLiveTracker.enqueuePendingDeltaAndDrain(
+            key = key,
+            delta = 2L,
+            pendingMap = pendingMap,
+            inFlightSet = inFlight,
+            shouldContinue = { active },
+            launchDrain = stepFn
+        )
+        assertEquals(2, launches)
+        assertEquals(5L, drainedTotal)
+        assertTrue(inFlight.isEmpty())
+
+        // M-12 disconnect removes onlinePlayers mark so stale refreshes are ignored
+        QuestLiveTracker.markPlayerOnline(playerUuid)
+        assertTrue(QuestLiveTracker.isPlayerOnlineForTest(playerUuid))
+        QuestLiveTracker.clearPlayer(playerUuid)
+        assertFalse(QuestLiveTracker.isPlayerOnlineForTest(playerUuid))
+    }
+
+    @Test
+    fun `H-10 QuestDeliveryRefundService reserves once, supports partial recovery, stale resolution, and news_quest V4 rollback parity`() = runBlocking {
+        val handle = requireNotNull(db)
+        val refunds = QuestDeliveryRefundService(handle)
+        val owner = UUID.randomUUID()
+        users.upsertOnJoin(owner, "QuestRefundOwner")
+
+        val refundId = refunds.recordRefundAvailable(
+            ownerUuid = owner,
+            contractId = null,
+            itemId = "minecraft:iron_ingot",
+            quantity = 10,
+            reason = "test_overflow"
+        )
+        assertEquals(Triple(1, 10, 0), refunds.summarizeForOwner(owner))
+
+        val r1 = requireNotNull(refunds.reserveNextAvailable(owner))
+        assertEquals(refundId, r1.refundId)
+        assertEquals(Triple(0, 0, 1), refunds.summarizeForOwner(owner))
+
+        // Partial delivery (4 of 10) leaves 6 AVAILABLE
+        assertTrue(refunds.finishDelivery(refundId, r1.deliveryToken!!, deliveredQuantity = 4))
+        assertEquals(Triple(1, 6, 0), refunds.summarizeForOwner(owner))
+
+        // Stale recovery paths on past-reserved row
+        val past = Instant.now().minusSeconds(600)
+        val r2 = requireNotNull(refunds.reserveNextAvailable(owner, nowOverride = past))
+        val staleEntries = refunds.findStaleDeliveries(staleThresholdMinutes = 5L)
+        assertTrue(staleEntries.any { it.recordKey == refundId.toString() })
+
+        assertTrue(
+            refunds.resolveStaleDelivery(
+                refundId,
+                prd.minecraft.suit.core.persistence.StaleResolutionAction.REOPEN_AVAILABLE,
+                minAgeMinutes = 5L
+            )
+        )
+        assertEquals(Triple(1, 6, 0), refunds.summarizeForOwner(owner))
+
+        val r3 = requireNotNull(refunds.reserveNextAvailable(owner))
+        assertTrue(refunds.finishDelivery(refundId, r3.deliveryToken!!, deliveredQuantity = 6))
+        assertEquals(Triple(0, 0, 0), refunds.summarizeForOwner(owner))
+
+        // Explicit news_quest V4 rollback + forward re-apply parity
+        val cl = Thread.currentThread().contextClassLoader
+        val rbV4 = cl.getResourceAsStream("db/rollback/news_quest/V4__rollback.sql")!!.bufferedReader().use { it.readText() }
+        val fwV4 = cl.getResourceAsStream("db/migration/news_quest/V4__quest_delivery_refunds.sql")!!.bufferedReader().use { it.readText() }
+        handle.dbQuery {
+            connection.createStatement().use { st ->
+                st.execute(rbV4)
+                st.execute(fwV4)
+            }
+        }
+        refunds.recordRefundAvailable(owner, null, "minecraft:diamond", 2, "post_v4_rb")
+        assertEquals(Triple(1, 2, 0), refunds.summarizeForOwner(owner))
+    }
 }

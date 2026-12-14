@@ -476,4 +476,32 @@ class AuctionPostgresConcurrencyIntegrationTest {
             assertFalse(auction.listItem(newReq(fallbackSeller, AuctionListingMode.BIN, 1_000L, 1_000L)).success)
         }
     }
+
+    @Test
+    fun `M-10 custom isSanctionedChecker isolates seller blocking without falling through to defaultIsSanctioned`() = runBlocking {
+        openEconomyDb("suit_auc_sanc").use { handle ->
+            val users = UserRepository(handle)
+            val bazaar = BazaarService(handle)
+            val treasury = SqlBackedTreasuryPort(handle).also { it.initTable() }
+            val caps = CapabilityRegistry().also {
+                it.registerCapability<MothershipTreasuryPort>(treasury)
+            }
+
+            val blockedSeller = UUID.randomUUID()
+            val cleanSeller = UUID.randomUUID()
+            users.upsertOnJoin(blockedSeller, "CustomBlocked")
+            users.upsertOnJoin(cleanSeller, "CustomClean")
+            bazaar.creditBalance(blockedSeller, 50_000L)
+            bazaar.creditBalance(cleanSeller, 50_000L)
+
+            val customAuction = AuctionService(
+                db = handle,
+                capabilities = caps,
+                isSanctionedChecker = { uuid -> uuid == blockedSeller },
+                circuitBreakerTrippedChecker = { false to null }
+            )
+            assertFalse(customAuction.listItem(newReq(blockedSeller, AuctionListingMode.BIN, 1_000L, 1_000L)).success)
+            assertTrue(customAuction.listItem(newReq(cleanSeller, AuctionListingMode.BIN, 1_000L, 1_000L)).success)
+        }
+    }
 }

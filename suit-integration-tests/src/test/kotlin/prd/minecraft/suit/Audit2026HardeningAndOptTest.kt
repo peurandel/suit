@@ -64,6 +64,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import prd.minecraft.suit.bazaar.createFallbackItemSettlement
 import prd.minecraft.suit.bazaar.creditBalance
 import prd.minecraft.suit.bazaar.finishItemDeliveriesBatch
+import prd.minecraft.suit.bazaar.listActiveItems
 import prd.minecraft.suit.bazaar.listActiveItemsWithOrderBookSummaries
 import prd.minecraft.suit.bazaar.listSettlementsForOwner
 import prd.minecraft.suit.bazaar.placeBuyOrder
@@ -447,7 +448,7 @@ class Audit2026HardeningAndOptTest {
 
             // OPT-04: Combined single-query listActiveItemsWithOrderBookSummaries matches separate queries
             val combined = bazaar.listActiveItemsWithOrderBookSummaries().associateBy { it.first.itemId }
-            assertEquals(2, combined.size)
+            assertEquals(bazaar.listActiveItems().size, combined.size)
             val diaSummary = combined["minecraft:diamond"]!!.second
             assertEquals(500L, diaSummary.bestBuyPrice)
             assertEquals(600L, diaSummary.bestSellPrice)

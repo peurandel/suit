@@ -20,7 +20,11 @@ import net.minecraft.world.item.Items
 import net.minecraft.world.level.Level
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.gui.SuitGuiApi
+import prd.minecraft.suit.core.gui.SuitGuiLayout
 import prd.minecraft.suit.core.gui.SuitInputGui
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
+import prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority
+import prd.minecraft.suit.core.gui.SuitUiSounds
 import prd.minecraft.suit.core.inventory.InventoryDelivery
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.exosuit.ArmoryWorkbenchSession
@@ -106,9 +110,13 @@ class ArmoryBlueprintGui internal constructor(
                 savePayloadToDbAsync(paperPayload.name, paperPayload, reopenAfter = false)
             } else {
                 if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY) {
-                    viewer.sendOverlayMessage(
-                        Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
+                    SuitTelemetryApi.publishActionBar(
+                        viewer,
+                        HudChannelPriority.CRITICAL_ALERT,
+                        2_000L,
+                        Component.literal("[보안 구역] 반출 유예 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
                     )
+                    SuitUiSounds.playError(viewer)
                     return true
                 }
                 val report = session.applyBlueprintPayloadFromInventory(paperPayload, viewer.inventory)
@@ -217,7 +225,7 @@ class ArmoryBlueprintGui internal constructor(
                         guiSlot,
                         GuiElementBuilder(Items.GLASS_PANE)
                             .setName(Component.literal("개인 청사진 슬롯 #${i + 1} (비어 있음)").withStyle(ChatFormatting.DARK_GRAY))
-                            .addLoreLine(Component.literal("48번 버튼으로 현재 무기고 배치를 저장하세요.").withStyle(ChatFormatting.GRAY))
+                            .addLoreLine(Component.literal("하단 저장 버튼으로 현재 무기고 배치를 저장하세요.").withStyle(ChatFormatting.GRAY))
                             .build()
                     )
                 } else {
@@ -234,7 +242,7 @@ class ArmoryBlueprintGui internal constructor(
                         )
                         .addLoreLine(
                             Component.literal(
-                                "ID: ${record.blueprintUuid.toString().take(8)}… | 무장 ${weapons} | 활성 ${record.payload.activeSlots.size} | 칩 ${record.payload.softwarePartIds.size}"
+                                "ID ${record.blueprintUuid.toString().take(8)}… | 무장 ${weapons} | 활성 ${record.payload.activeSlots.size} | 칩 ${record.payload.softwarePartIds.size}"
                             ).withStyle(ChatFormatting.GRAY)
                         )
                     appendChecklistLore(builder, record.payload)
@@ -247,19 +255,23 @@ class ArmoryBlueprintGui internal constructor(
                     if (isPendingDelete) builder.glow()
                     builder.setCallback { _, clickType, _, _ ->
                         if (clickType.shift) {
+                            SuitUiSounds.playClick(viewer)
                             pendingDeleteId = null
                             sendSavedBlueprintShareMessage(viewer, record)
                         } else if (clickType.isRight) {
                             if (!session.escrow.isEditable) return@setCallback
                             if (pendingDeleteId == record.blueprintUuid) {
+                                SuitUiSounds.playClick(viewer)
                                 pendingDeleteId = null
                                 deleteBlueprintAsync(record)
                             } else {
+                                SuitUiSounds.playClick(viewer)
                                 pendingDeleteId = record.blueprintUuid
                                 renderBlueprints()
                             }
                         } else {
                             if (pendingDeleteId != null) {
+                                SuitUiSounds.playClick(viewer)
                                 pendingDeleteId = null
                                 renderBlueprints()
                             } else if (session.escrow.isEditable) {
@@ -269,9 +281,13 @@ class ArmoryBlueprintGui internal constructor(
                                     return@setCallback
                                 }
                                 if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY) {
-                                    viewer.sendOverlayMessage(
-                                        Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
+                                    SuitTelemetryApi.publishActionBar(
+                                        viewer,
+                                        HudChannelPriority.CRITICAL_ALERT,
+                                        2_000L,
+                                        Component.literal("[보안 구역] 반출 유예 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
                                     )
+                                    SuitUiSounds.playError(viewer)
                                     return@setCallback
                                 }
                                 val report = session.applyBlueprintPayloadFromInventory(record.payload, viewer.inventory)
@@ -290,8 +306,11 @@ class ArmoryBlueprintGui internal constructor(
             45,
             GuiElementBuilder(Items.ARROW)
                 .setName(Component.literal("무기고 메인으로 돌아가기").withStyle(ChatFormatting.YELLOW))
-                .addLoreLine(Component.literal("에스크로 세션을 유지한 채 복귀합니다.").withStyle(ChatFormatting.GRAY))
-                .setCallback(Runnable { SuitArmoryGui.reopenMain(this) })
+                .addLoreLine(Component.literal("투입한 부품을 유지한 채 메인 창으로 복귀합니다.").withStyle(ChatFormatting.GRAY))
+                .setCallback(Runnable {
+                    SuitUiSounds.playClick(viewer)
+                    SuitArmoryGui.reopenMain(this)
+                })
                 .build()
         )
 
@@ -300,17 +319,22 @@ class ArmoryBlueprintGui internal constructor(
             48,
             GuiElementBuilder(Items.WRITABLE_BOOK)
                 .setName(Component.literal("현재 배치를 내 청사진으로 저장").withStyle(ChatFormatting.GREEN))
-                .addLoreLine(Component.literal("표지판에 이름(1..16자)을 입력해 개인 DB(최대 18칸)에 저장").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("저장 시 디스코드 공유용 청사진 ID(UUID)가 발급됩니다.").withStyle(ChatFormatting.AQUA))
+                .addLoreLine(Component.literal("표지판에 이름(1..16자)을 입력해 개인 보관함(최대 18칸)에 저장").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("저장 시 디스코드 공유용 청사진 ID가 발급됩니다.").withStyle(ChatFormatting.AQUA))
                 .setCallback(Runnable {
                     if (!session.escrow.isEditable) return@Runnable
                     val preview = session.exportCurrentBlueprintPayload("preview")
                     if (preview.isEmpty()) {
-                        viewer.sendOverlayMessage(
+                        SuitTelemetryApi.publishActionBar(
+                            viewer,
+                            HudChannelPriority.CRITICAL_ALERT,
+                            2_000L,
                             Component.literal("[청사진] 저장할 부품이 무기고에 투입되어 있지 않습니다.").withStyle(ChatFormatting.YELLOW)
                         )
+                        SuitUiSounds.playError(viewer)
                         return@Runnable
                     }
+                    SuitUiSounds.playClick(viewer)
                     // Keep escrow & openGuis active during SignGui input (death/disconnect still settles via forceSettle)
                     session.beginSubGuiSwitch()
                     val opened = SuitInputGui.promptText(
@@ -353,23 +377,23 @@ class ArmoryBlueprintGui internal constructor(
                 .build()
         )
 
-        // Row 5 (50): Export SLB1: share code to chat with ClickEvent.CopyToClipboard
+        // Row 5 (50): Export share code to chat with ClickEvent.CopyToClipboard
         setSlot(
             50,
             GuiElementBuilder(Items.NAME_TAG)
-                .setName(Component.literal("SLB1: 공유 코드 내보내기").withStyle(ChatFormatting.YELLOW))
-                .addLoreLine(Component.literal("저장 없이 현재 배치를 SLB1: 코드로 즉시 공유합니다.").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("저장된 청사진은 Shift+클릭으로 짧은 ID(UUID) 공유 가능").withStyle(ChatFormatting.AQUA))
+                .setName(Component.literal("공유 코드 내보내기").withStyle(ChatFormatting.YELLOW))
+                .addLoreLine(Component.literal("저장 없이 현재 배치를 공유 코드로 즉시 복사할 수 있습니다.").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("저장된 청사진은 Shift+클릭으로 짧은 ID 공유 가능").withStyle(ChatFormatting.AQUA))
                 .setCallback(Runnable { exportShareCodeToChat() })
                 .build()
         )
 
-        // Row 5 (51): Import by Blueprint ID (UUID) or SLB1: code via chat command suggestion
+        // Row 5 (51): Import by Blueprint ID or share code via chat command suggestion
         setSlot(
             51,
             GuiElementBuilder(Items.COMPASS)
-                .setName(Component.literal("청사진 ID / SLB1: 코드로 불러오기").withStyle(ChatFormatting.GREEN))
-                .addLoreLine(Component.literal("디스코드 등에서 공유받은 청사진 ID(UUID)나 SLB1: 코드를").withStyle(ChatFormatting.GRAY))
+                .setName(Component.literal("청사진 ID / 공유 코드 불러오기").withStyle(ChatFormatting.GREEN))
+                .addLoreLine(Component.literal("디스코드 등에서 공유받은 청사진 ID나 공유 코드를").withStyle(ChatFormatting.GRAY))
                 .addLoreLine(Component.literal("종이 없이 /suit blueprint import <ID|코드> 로 즉시 등록!").withStyle(ChatFormatting.YELLOW))
                 .setCallback(Runnable {
                     val suggestBtn = Component.literal("[클릭하여 /suit blueprint import 입력]")
@@ -386,13 +410,17 @@ class ArmoryBlueprintGui internal constructor(
                                 .withClickEvent(ClickEvent.SuggestCommand("/suit blueprint info "))
                         )
                     viewer.sendSystemMessage(
-                        Component.literal("[Suit 청사진] ").withStyle(ChatFormatting.GOLD)
+                        Component.literal("[슈트 청사진] ").withStyle(ChatFormatting.GOLD)
                             .append(suggestBtn)
                             .append(infoBtn)
                     )
-                    viewer.sendOverlayMessage(
+                    SuitTelemetryApi.publishActionBar(
+                        viewer,
+                        HudChannelPriority.SHIELD_COMBAT,
+                        1_800L,
                         Component.literal("[청사진] 채팅창에 ID/코드 가져오기 명령을 출력했습니다.").withStyle(ChatFormatting.GREEN)
                     )
+                    SuitUiSounds.playSuccess(viewer)
                 })
                 .build()
         )
@@ -413,9 +441,13 @@ class ArmoryBlueprintGui internal constructor(
                     return@Runnable
                 }
                 if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY) {
-                    viewer.sendOverlayMessage(
-                        Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
+                    SuitTelemetryApi.publishActionBar(
+                        viewer,
+                        HudChannelPriority.CRITICAL_ALERT,
+                        2_000L,
+                        Component.literal("[보안 구역] 반출 유예 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
                     )
+                    SuitUiSounds.playError(viewer)
                     return@Runnable
                 }
                 val report = session.applyPresetFromInventory(preset, viewer.inventory)
@@ -443,18 +475,26 @@ class ArmoryBlueprintGui internal constructor(
 
     private fun notifyAutoPlaceReport(label: String, report: PresetAutoPlaceReport) {
         if (report.missingPartIds.isEmpty()) {
-            viewer.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                viewer,
+                HudChannelPriority.SHIELD_COMBAT,
+                1_800L,
                 Component.literal("[청사진:$label] 부품 자동 배치 완료 (${report.placedPartIds.size}개)").withStyle(ChatFormatting.GREEN)
             )
+            SuitUiSounds.playSuccess(viewer)
         } else {
             val missingNames = report.missingPartIds.take(4).joinToString(", ") {
                 SuitPartRegistry.findPart(it)?.displayName ?: it
             }
             val suffix = if (report.missingPartIds.size > 4) " 외 ${report.missingPartIds.size - 4}개" else ""
-            viewer.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                viewer,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_200L,
                 Component.literal("[청사진:$label] ${report.placedPartIds.size}개 배치, 부족 ${report.missingPartIds.size}개: $missingNames$suffix")
                     .withStyle(ChatFormatting.YELLOW)
             )
+            SuitUiSounds.playClick(viewer)
         }
     }
 
@@ -465,7 +505,7 @@ class ArmoryBlueprintGui internal constructor(
             SuitGuiApi.reattachBlockContainer(viewer, pos)
             if (SuitGuiApi.reevaluateContainerAccess(viewer) == SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED) {
                 viewer.sendSystemMessage(
-                    Component.literal("[Suit Armory] 보안 구역 권한 변경으로 무기고 세션을 종료합니다.")
+                    Component.literal("[무기고] 보안 구역 권한 변경으로 무기고 세션을 종료합니다.")
                         .withStyle(ChatFormatting.RED)
                 )
                 settleEscrowOnClose(
@@ -479,7 +519,7 @@ class ArmoryBlueprintGui internal constructor(
         }
         if (!SuitArmoryGui.isStationContextValid(viewer, stationPos, stationLevelKey)) {
             viewer.sendSystemMessage(
-                Component.literal("[Suit Armory] 무기고 설비에서 멀어지거나 설비가 제거되어 세션을 종료합니다.")
+                Component.literal("[무기고] 무기고 설비에서 멀어지거나 설비가 제거되어 세션을 종료합니다.")
                     .withStyle(ChatFormatting.YELLOW)
             )
             settleEscrowOnClose(
@@ -500,7 +540,8 @@ class ArmoryBlueprintGui internal constructor(
     ) {
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
-            viewer.sendSystemMessage(Component.literal("[Suit 청사진] 데이터베이스가 준비되지 않았습니다.").withStyle(ChatFormatting.RED))
+            viewer.sendSystemMessage(Component.literal("[슈트 청사진] 데이터베이스가 준비되지 않았습니다.").withStyle(ChatFormatting.RED))
+            SuitUiSounds.playError(viewer)
             if (reopenAfter) reopenBlueprintGui()
             return
         }
@@ -510,6 +551,7 @@ class ArmoryBlueprintGui internal constructor(
             try {
                 val saved = SuitLoadoutBlueprintService(handle).saveBlueprint(playerUuid, name, payload)
                 ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, viewer) { livePlayer ->
+                    SuitUiSounds.playSuccess(livePlayer)
                     sendSavedBlueprintShareMessage(livePlayer, saved, prefixText = "'${saved.name}' 저장 완료! ")
                     if (reopenAfter) {
                         reopenBlueprintGui()
@@ -528,7 +570,8 @@ class ArmoryBlueprintGui internal constructor(
                     }
                 }
                 ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, viewer) { livePlayer ->
-                    livePlayer.sendSystemMessage(Component.literal("[Suit 청사진] $msg").withStyle(ChatFormatting.RED))
+                    SuitUiSounds.playError(livePlayer)
+                    livePlayer.sendSystemMessage(Component.literal("[슈트 청사진] $msg").withStyle(ChatFormatting.RED))
                     if (reopenAfter) reopenBlueprintGui()
                 }
             }
@@ -544,8 +587,9 @@ class ArmoryBlueprintGui internal constructor(
                 val deleted = SuitLoadoutBlueprintService(handle).deleteBlueprint(playerUuid, record.blueprintUuid)
                 ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, viewer) { livePlayer ->
                     if (deleted) {
+                        SuitUiSounds.playClick(livePlayer)
                         livePlayer.sendSystemMessage(
-                            Component.literal("[Suit 청사진] '${record.name}' 삭제 완료.").withStyle(ChatFormatting.YELLOW)
+                            Component.literal("[슈트 청사진] '${record.name}' 삭제 완료.").withStyle(ChatFormatting.YELLOW)
                         )
                     }
                     if (isOpen) refreshSavedBlueprintsAsync()
@@ -569,47 +613,67 @@ class ArmoryBlueprintGui internal constructor(
         if (!session.escrow.isEditable) return
         val payload = session.exportCurrentBlueprintPayload(defaultBlueprintName())
         if (payload.isEmpty()) {
-            viewer.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                viewer,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
                 Component.literal("[청사진] 발급할 부품이 무기고에 투입되어 있지 않습니다.").withStyle(ChatFormatting.YELLOW)
             )
+            SuitUiSounds.playError(viewer)
             return
         }
         val paperSlot = findPlainPaperSlot(viewer.inventory)
         if (paperSlot == null) {
-            viewer.sendOverlayMessage(
-                Component.literal("[청사진] 인벤토리에 일반 종이(Paper) 1장이 필요합니다.").withStyle(ChatFormatting.RED)
+            SuitTelemetryApi.publishActionBar(
+                viewer,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[청사진] 인벤토리에 일반 종이 1장이 필요합니다.").withStyle(ChatFormatting.RED)
             )
+            SuitUiSounds.playError(viewer)
             return
         }
         val paperStack = SuitLoadoutBlueprintCodec.createPaperStack(payload)
         // Consume 1 plain paper first (or check space if stack > 1 and inventory full)
         val sourceStack = viewer.inventory.getItem(paperSlot)
         if (sourceStack.count > 1 && !InventoryDelivery.canFitAll(viewer.inventory, paperStack, 1)) {
-            viewer.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                viewer,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
                 Component.literal("[청사진] 인벤토리에 빈 슬롯 1칸이 필요합니다.").withStyle(ChatFormatting.RED)
             )
+            SuitUiSounds.playError(viewer)
             return
         }
         sourceStack.shrink(1)
         val res = InventoryDelivery.insertUpTo(viewer.inventory, paperStack, 1)
         viewer.inventory.setChanged()
         if (res.inserted == 1) {
-            viewer.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                viewer,
+                HudChannelPriority.SHIELD_COMBAT,
+                1_800L,
                 Component.literal("[청사진] 거래용 물리 청사진 종이를 발급했습니다!").withStyle(ChatFormatting.GREEN)
             )
+            SuitUiSounds.playSuccess(viewer)
         }
     }
 
     private fun exportShareCodeToChat() {
         val payload = session.exportCurrentBlueprintPayload(defaultBlueprintName())
         if (payload.isEmpty()) {
-            viewer.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                viewer,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
                 Component.literal("[청사진] 내보낼 부품이 무기고에 투입되어 있지 않습니다.").withStyle(ChatFormatting.YELLOW)
             )
+            SuitUiSounds.playError(viewer)
             return
         }
         val code = SuitLoadoutBlueprintCodec.encode(payload)
-        val copyButton = Component.literal("[클릭하여 SLB1: 공유 코드 복사]")
+        val copyButton = Component.literal("[클릭하여 공유 코드 복사]")
             .withStyle(
                 Style.EMPTY
                     .withColor(ChatFormatting.AQUA)
@@ -623,13 +687,17 @@ class ArmoryBlueprintGui internal constructor(
                     .withClickEvent(ClickEvent.SuggestCommand("/suit blueprint import "))
             )
         viewer.sendSystemMessage(
-            Component.literal("[Suit 청사진] ").withStyle(ChatFormatting.GOLD)
+            Component.literal("[슈트 청사진] ").withStyle(ChatFormatting.GOLD)
                 .append(copyButton)
                 .append(importHint)
         )
-        viewer.sendOverlayMessage(
-            Component.literal("[청사진] 채팅창에 SLB1: 복사 링크를 출력했습니다.").withStyle(ChatFormatting.GREEN)
+        SuitTelemetryApi.publishActionBar(
+            viewer,
+            HudChannelPriority.SHIELD_COMBAT,
+            1_800L,
+            Component.literal("[청사진] 채팅창에 공유 코드 복사 링크를 출력했습니다.").withStyle(ChatFormatting.GREEN)
         )
+        SuitUiSounds.playSuccess(viewer)
     }
 
     private fun findPlainPaperSlot(inventory: Inventory): Int? {
@@ -658,7 +726,7 @@ class ArmoryBlueprintGui internal constructor(
                         .withUnderlined(true)
                         .withClickEvent(ClickEvent.CopyToClipboard(idStr))
                 )
-            val copyCodeBtn = Component.literal(" [SLB1: 복사]")
+            val copyCodeBtn = Component.literal(" [공유 코드 복사]")
                 .withStyle(
                     Style.EMPTY
                         .withColor(ChatFormatting.YELLOW)
@@ -668,7 +736,7 @@ class ArmoryBlueprintGui internal constructor(
             val hint = Component.literal(" (타인 불러오기: /suit blueprint import <ID>)")
                 .withStyle(ChatFormatting.GRAY)
             player.sendSystemMessage(
-                Component.literal("[Suit 청사진] $prefixText").withStyle(ChatFormatting.GREEN)
+                Component.literal("[슈트 청사진] $prefixText").withStyle(ChatFormatting.GREEN)
                     .append(copyIdBtn)
                     .append(copyCodeBtn)
                     .append(hint)

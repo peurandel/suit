@@ -108,10 +108,25 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
         schemasToDrop.clear()
     }
 
+    private suspend fun enableCouncilGovernanceForTest(handle: DatabaseHandle) {
+        DynamicParameterRegistry.loadFromDatabase(handle)
+        DynamicParameterRegistry.updateParametersBatch(
+            db = handle,
+            updates = mapOf(
+                "mothership.governance.master_mode" to "PER_SERVICE",
+                "mothership.governance.mode.navigation_security" to "COUNCIL",
+                "mothership.governance.mode.council_appointments" to "COUNCIL",
+                "mothership.governance.mode.treasury_events" to "COUNCIL"
+            ),
+            reason = "test setup: enable council autonomy",
+            allowedTiers = null
+        )
+    }
+
     @Test
     fun `INV-MSH-002 and INV-SEC-001 Council MOVE_MOTHERSHIP auto-enacts once under concurrency and AMEND_SECURITY_LAW waits for ops review`() = runBlocking {
         openIsolatedHandle("suit_adr024_msh").use { handle ->
-            DynamicParameterRegistry.loadFromDatabase(handle)
+            enableCouncilGovernanceForTest(handle)
             val caps = CapabilityRegistry()
             val eventBus = SuitEventBus { SuitCoreRuntime.ioScope }
             val cache = PlanetSecuritySnapshotCache()
@@ -264,7 +279,7 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
     @Test
     fun `INV-MSH-002 and INV-CNC-002 symmetric AMNESTY_DEAL enactments lock payload targets first, roll back failed decrees, and isolate deferred Savepoints`() = runBlocking {
         openIsolatedHandle("suit_adr024_amn").use { handle ->
-            DynamicParameterRegistry.loadFromDatabase(handle)
+            enableCouncilGovernanceForTest(handle)
             val caps = CapabilityRegistry()
             val cache = PlanetSecuritySnapshotCache()
             caps.registerCapability<MothershipTreasuryPort>(MothershipTreasuryService(handle))
@@ -685,7 +700,7 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
         prd.minecraft.suit.core.authz.SuitAuthzEngine.registerCoreNamespaces()
         prd.minecraft.suit.ops.OpsModule.registerZanzibarNamespaces()
         openIsolatedHandle("suit_sec_hard").use { handle ->
-            DynamicParameterRegistry.loadFromDatabase(handle)
+            enableCouncilGovernanceForTest(handle)
             val socialCache = SocialSnapshotCache()
             val social = SocialService(handle, socialCache)
             val users = UserRepository(handle)
@@ -893,6 +908,67 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
             assertTrue(ghostAtk.data!!.collectiveLiabilityTriggered)
             assertTrue(leader in ghostAtk.data!!.affectedGuildMembers)
             assertTrue(standing.getStanding(leader)!!.standingMilli <= -10_001)
+        }
+    }
+
+    @Test
+    fun `M-13 operatorSetPlanetSecurity updates base_security_milli and clears stale updated_by_proposal_id`() = runBlocking {
+        openIsolatedHandle("suit_m13_planet").use { handle ->
+            val users = UserRepository(handle)
+            val admin = UUID.randomUUID()
+            users.upsertOnJoin(admin, "PlanetOpsAdmin")
+
+            val cache = PlanetSecuritySnapshotCache()
+            val registry = PlanetRegistryService(handle, cache)
+            val regRes = registry.registerPlanet(
+                planetKey = "m13_world",
+                dimensionId = "suit:m13_world",
+                displayName = "M13 World",
+                resourceTier = PlanetResourceTier.MID_TIER,
+                baseSecurityMilli = 200,
+                minSecurityMilli = -500,
+                maxSecurityMilli = 900,
+                orbitalAltitudeY = 320.0,
+                orbitalDimensionId = null,
+                warpX = 0.0,
+                warpY = 128.0,
+                warpZ = 0.0
+            )
+            assertTrue(regRes.success, regRes.message)
+
+            val vessels = VesselService(handle)
+            val msh = MothershipService(handle, vessels, CapabilityRegistry(), SuitEventBus { SuitCoreRuntime.ioScope })
+            val closesAt = Instant.now().plusSeconds(60)
+            enableCouncilGovernanceForTest(handle)
+            val prop = msh.createTypedProposal(
+                proposerUuid = admin,
+                proposalType = CouncilProposalType.SET_PLANET_SECURITY,
+                title = "Raise M13 security",
+                description = "council decree",
+                quorumVotes = 1,
+                closesAt = closesAt,
+                payloadJson = """{"planetKey":"m13_world","baseSecurityMilli":600}"""
+            ).data!!
+            assertTrue(msh.castVote(prop.proposalId, admin, CouncilVoteChoice.YES, closesAt.minusSeconds(5)).success)
+
+            handle.dbQuery {
+                val res = registry.applyCouncilPlanetSecurityInTx(connection, prop.proposalId, "m13_world", 600)
+                assertTrue(res.success, res.message)
+            }
+            cache.refreshFromDatabase(handle)
+            assertEquals(prop.proposalId, cache.snapshot().planetsByKey["m13_world"]?.updatedByProposalId)
+            assertEquals(600, cache.snapshot().planetsByKey["m13_world"]?.baseSecurityMilli)
+
+            // Ops override must clear updated_by_proposal_id = NULL so old decree reference is never stale
+            val opsRes = registry.operatorSetPlanetSecurity(
+                planetKey = "m13_world",
+                newBaseSecurityMilli = 300,
+                actorUuid = admin,
+                reason = "ops rebalance"
+            )
+            assertTrue(opsRes.success, opsRes.message)
+            assertEquals(300, opsRes.data!!.baseSecurityMilli)
+            assertEquals(null, opsRes.data!!.updatedByProposalId)
         }
     }
 }

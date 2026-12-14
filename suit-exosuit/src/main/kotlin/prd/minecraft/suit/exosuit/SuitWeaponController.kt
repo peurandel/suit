@@ -16,6 +16,12 @@ import net.minecraft.world.level.ClipContext
 import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
+import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
+import prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority
+import prd.minecraft.suit.core.module.getCapability
+import prd.minecraft.suit.core.persistence.PlanetarySecurityPolicyPort
+import prd.minecraft.suit.core.persistence.SecurityCrimeReportPort
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -392,27 +398,50 @@ object SuitWeaponController {
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
         val carrier = SuitFlightController.getCachedWornCarrier(player, chest, nowMs)
         if (carrier == null) {
-            player.sendOverlayMessage(Component.literal("[Suit] 활성 외골격 슈트를 착용해야 사격할 수 있습니다.").withStyle(ChatFormatting.RED))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 활성 외골격 슈트를 착용해야 사격할 수 있습니다.").withStyle(ChatFormatting.RED)
+            )
             return false
         }
         val loadout = carrier.loadout
         if (loadout == null) {
-            player.sendOverlayMessage(Component.literal("[Suit] 무기고에서 조립된 슈트만 무장을 사용할 수 있습니다.").withStyle(ChatFormatting.YELLOW))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 무기고에서 조립된 슈트만 무장을 사용할 수 있습니다.").withStyle(ChatFormatting.YELLOW)
+            )
             return false
         }
         if (!SuitFlightController.isActiveAuthorizedWearer(player, carrier.identity.suitUuid)) {
-            player.sendOverlayMessage(Component.literal("[Suit] 중복 식별자 슈트는 무장을 발사할 수 없습니다.").withStyle(ChatFormatting.RED))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 중복 식별자 슈트는 무장을 발사할 수 없습니다.").withStyle(ChatFormatting.RED)
+            )
             return false
         }
         val requiredKey = carrier.cipher.encryptionUuid
         if (requiredKey != null && !CipherKeyAuthorization.hasMatchingKey(player, requiredKey)) {
-            player.sendOverlayMessage(Component.literal("[Suit] 암호화 키가 없어 무장이 잠겨 있습니다.").withStyle(ChatFormatting.RED))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 암호화 키가 없어 무장이 잠겨 있습니다.").withStyle(ChatFormatting.RED)
+            )
             return false
         }
         val warmupRemaining = SuitFlightController.getRemainingEquipWarmupMs(player, cooldownNowMs)
         if (warmupRemaining > 0L) {
             val sec = String.format("%.1f", warmupRemaining / 1000.0)
-            player.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                1_500L,
                 Component.literal("[${carrier.identity.displayName}] 기동 워밍업 중... (${sec}초)").withStyle(ChatFormatting.YELLOW)
             )
             return false
@@ -425,7 +454,12 @@ object SuitWeaponController {
                 ?: loadout.muzzlePartId?.let { loadout.resolvePart(it) }
         }
         if (part == null) {
-            player.sendOverlayMessage(Component.literal("[Suit] 장착된 무장(MUZZLE)이 없습니다.").withStyle(ChatFormatting.YELLOW))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 장착된 무장 포구가 없습니다.").withStyle(ChatFormatting.YELLOW)
+            )
             return false
         }
         val level = player.level()
@@ -447,7 +481,12 @@ object SuitWeaponController {
 
         if (SuitBehaviorRegistry.isOffensivePart(part)) {
             shooterSafezoneBlockReason(player, dimId)?.let { reason ->
-                player.sendOverlayMessage(Component.literal(reason).withStyle(ChatFormatting.YELLOW))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal(reason).withStyle(ChatFormatting.YELLOW)
+                )
                 return false
             }
         }
@@ -469,7 +508,10 @@ object SuitWeaponController {
             val port = prd.minecraft.suit.combat.PlayerInventoryAmmoPort(player.inventory)
             val hasAmmo = wDef?.effectiveCompatibleAmmo()?.any { port.countAvailable(it) > 0 } == true
             if (!hasAmmo) {
-                player.sendOverlayMessage(
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    1_500L,
                     Component.literal("[${part.displayName}] 링크탄이 부족합니다.").withStyle(ChatFormatting.YELLOW)
                 )
                 return false
@@ -513,7 +555,12 @@ object SuitWeaponController {
             )
             if (!fired) {
                 val msg = if (requireBelt) "[${part.displayName}] 링크탄이 부족합니다." else "[${part.displayName}] 탄도 정의를 찾을 수 없습니다."
-                player.sendOverlayMessage(Component.literal(msg).withStyle(ChatFormatting.YELLOW))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    1_500L,
+                    Component.literal(msg).withStyle(ChatFormatting.YELLOW)
+                )
                 return false
             }
             recordMuzzleFireMs(player.uuid, part.partId, cooldownNowMs)
@@ -530,7 +577,10 @@ object SuitWeaponController {
                 player.needsSync = true
                 player.syncVelocity = true
             }
-            player.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.SHIELD_COMBAT,
+                1_200L,
                 Component.literal(
                     "[${part.displayName}] 발사! 연료 ${eval.nextState.fuel}/${carrier.bakedSpec.maxFuel} | 발열 ${eval.nextState.heat.toInt()}°C"
                 ).withStyle(ChatFormatting.GOLD)
@@ -593,7 +643,10 @@ object SuitWeaponController {
             tryAbsorbShieldBlockHit(level, dimId, player, ray.hitPos, look, baseDamage.toDouble())
         }
 
-        player.sendOverlayMessage(
+        SuitTelemetryApi.publishActionBar(
+            player,
+            HudChannelPriority.SHIELD_COMBAT,
+            1_200L,
             Component.literal(
                 "[${part.displayName}] 발사! 연료 ${eval.nextState.fuel}/${carrier.bakedSpec.maxFuel} | 발열 ${eval.nextState.heat.toInt()}°C"
             ).withStyle(ChatFormatting.GOLD)
@@ -626,7 +679,12 @@ object SuitWeaponController {
         if (target != null) {
             // Thermal entity/shield cutting enforces full safezone, IFF, and 10s combat-unequip lock (AUD-09).
             shooterSafezoneBlockReason(player, dimId)?.let { reason ->
-                player.sendOverlayMessage(Component.literal(reason).withStyle(ChatFormatting.YELLOW))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal(reason).withStyle(ChatFormatting.YELLOW)
+                )
                 return false
             }
             val eval = evaluateActivation(
@@ -658,7 +716,10 @@ object SuitWeaponController {
                     target.hurtServer(level, level.damageSources().playerAttack(player), dmg)
                 }
             }
-            player.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.SHIELD_COMBAT,
+                1_200L,
                 Component.literal(
                     "[${part.displayName}] 열절단 조사! 연료 ${eval.nextState.fuel}/${carrier.bakedSpec.maxFuel} | 발열 ${eval.nextState.heat.toInt()}°C"
                 ).withStyle(ChatFormatting.GOLD)
@@ -670,7 +731,12 @@ object SuitWeaponController {
         val blockEnd = eyePos.add(look.scale(range))
         val blockHit = level.clip(ClipContext(eyePos, blockEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
         if (blockHit.type != HitResult.Type.BLOCK) {
-            player.sendOverlayMessage(Component.literal("[${part.displayName}] 사거리 내 채굴 대상이 없습니다.").withStyle(ChatFormatting.GRAY))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.EXOSUIT_TELEMETRY,
+                1_200L,
+                Component.literal("[${part.displayName}] 사거리 내 채굴 대상이 없습니다.").withStyle(ChatFormatting.GRAY)
+            )
             return false
         }
         val blockPos = blockHit.blockPos
@@ -691,7 +757,12 @@ object SuitWeaponController {
         // If hitting an active hostile Plasma Shield boundary, apply thermal buffer damage & 10s combat lock.
         if (!breakDecision.allowed && breakDecision.reason == "shield_absorbed") {
             shooterSafezoneBlockReason(player, dimId)?.let { reason ->
-                player.sendOverlayMessage(Component.literal(reason).withStyle(ChatFormatting.YELLOW))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal(reason).withStyle(ChatFormatting.YELLOW)
+                )
                 return false
             }
             val eval = evaluateActivation(
@@ -752,7 +823,12 @@ object SuitWeaponController {
                 "OUT_OF_RANGE" -> "사거리 밖 대상입니다."
                 else -> miningResult.rejectionReason ?: "채굴 불가"
             }
-            player.sendOverlayMessage(Component.literal("[${part.displayName}] $reasonMsg").withStyle(ChatFormatting.YELLOW))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                1_800L,
+                Component.literal("[${part.displayName}] $reasonMsg").withStyle(ChatFormatting.YELLOW)
+            )
             return false
         }
         recordMuzzleFireMs(player.uuid, part.partId, cooldownNowMs)
@@ -799,19 +875,32 @@ object SuitWeaponController {
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
         val carrier = SuitFlightController.getCachedWornCarrier(player, chest, nowMs)
         if (carrier == null) {
-            player.sendOverlayMessage(Component.literal("[Suit] 활성 외골격 슈트를 착용해야 합니다.").withStyle(ChatFormatting.RED))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 활성 외골격 슈트를 착용해야 합니다.").withStyle(ChatFormatting.RED)
+            )
             return false
         }
         val loadout = carrier.loadout
         if (loadout == null || activeSlotIndex0 !in 0 until loadout.activeSlotCapacity) {
-            player.sendOverlayMessage(
-                Component.literal("[Suit] 유효하지 않은 활성 슬롯입니다: #${activeSlotIndex0 + 1}").withStyle(ChatFormatting.RED)
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 유효하지 않은 활성 슬롯입니다: #${activeSlotIndex0 + 1}").withStyle(ChatFormatting.RED)
             )
             return false
         }
         val part = loadout.resolveActiveSlotPart(activeSlotIndex0)
         if (part == null) {
-            player.sendOverlayMessage(Component.literal("[Suit] 슬롯 #${activeSlotIndex0 + 1}에 장착된 부품이 없습니다.").withStyle(ChatFormatting.YELLOW))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                1_500L,
+                Component.literal("[슈트] 슬롯 #${activeSlotIndex0 + 1}에 장착된 부품이 없습니다.").withStyle(ChatFormatting.YELLOW)
+            )
             return false
         }
         return when (part.slot) {
@@ -833,13 +922,21 @@ object SuitWeaponController {
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
         val carrier = SuitFlightController.getCachedWornCarrier(player, chest, nowMs)
         if (carrier == null) {
-            player.sendOverlayMessage(Component.literal("[Suit] 활성 외골격 슈트를 착용해야 합니다.").withStyle(ChatFormatting.RED))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 활성 외골격 슈트를 착용해야 합니다.").withStyle(ChatFormatting.RED)
+            )
             return false
         }
         val loadout = carrier.loadout
         if (loadout == null || slotIndex1Based !in 1..SuitSlotLimits.MAX_ACTIVE_SLOTS) {
-            player.sendOverlayMessage(
-                Component.literal("[Suit] 유효하지 않은 전술 슬롯입니다: #$slotIndex1Based").withStyle(ChatFormatting.RED)
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 유효하지 않은 전술 슬롯입니다: #$slotIndex1Based").withStyle(ChatFormatting.RED)
             )
             return false
         }
@@ -847,7 +944,12 @@ object SuitWeaponController {
         val part = tacticals.getOrNull(slotIndex1Based - 1)?.second
             ?: loadout.tacticalPartIds.getOrNull(slotIndex1Based - 1)?.let { loadout.resolvePart(it) }
         if (part == null) {
-            player.sendOverlayMessage(Component.literal("[Suit] 전술 슬롯 #${slotIndex1Based}에 장착된 모듈이 없습니다.").withStyle(ChatFormatting.YELLOW))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                1_500L,
+                Component.literal("[슈트] 전술 슬롯 #${slotIndex1Based}에 장착된 모듈이 없습니다.").withStyle(ChatFormatting.YELLOW)
+            )
             return false
         }
         return executeTacticalPart(player, chest, carrier, part, nowMs, cooldownNowMs)
@@ -863,18 +965,31 @@ object SuitWeaponController {
     ): Boolean {
         val partId = part.partId
         if (!SuitFlightController.isActiveAuthorizedWearer(player, carrier.identity.suitUuid)) {
-            player.sendOverlayMessage(Component.literal("[Suit] 중복 식별자 슈트는 전술 모듈을 발동할 수 없습니다.").withStyle(ChatFormatting.RED))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 중복 식별자 슈트는 전술 모듈을 발동할 수 없습니다.").withStyle(ChatFormatting.RED)
+            )
             return false
         }
         val requiredKey = carrier.cipher.encryptionUuid
         if (requiredKey != null && !CipherKeyAuthorization.hasMatchingKey(player, requiredKey)) {
-            player.sendOverlayMessage(Component.literal("[Suit] 암호화 키가 없어 전술 모듈이 잠겨 있습니다.").withStyle(ChatFormatting.RED))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 암호화 키가 없어 전술 모듈이 잠겨 있습니다.").withStyle(ChatFormatting.RED)
+            )
             return false
         }
         val warmupRemaining = SuitFlightController.getRemainingEquipWarmupMs(player, cooldownNowMs)
         if (warmupRemaining > 0L) {
             val sec = String.format("%.1f", warmupRemaining / 1000.0)
-            player.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                1_500L,
                 Component.literal("[${carrier.identity.displayName}] 기동 워밍업 중... (${sec}초)").withStyle(ChatFormatting.YELLOW)
             )
             return false
@@ -884,7 +999,12 @@ object SuitWeaponController {
         val dimId = level.dimension().identifier().toString()
         if (SuitBehaviorRegistry.isOffensivePart(part)) {
             shooterSafezoneBlockReason(player, dimId)?.let { reason ->
-                player.sendOverlayMessage(Component.literal(reason).withStyle(ChatFormatting.YELLOW))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal(reason).withStyle(ChatFormatting.YELLOW)
+                )
                 return false
             }
         }
@@ -895,7 +1015,10 @@ object SuitWeaponController {
         var resolvedBlinkDest: Vec3? = null
         if (behaviorKey == BEHAVIOR_PHASE_BLINK) {
             if (player.isPassenger || player.isSleeping) {
-                player.sendOverlayMessage(
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    1_500L,
                     Component.literal("[${part.displayName}] 탑승 또는 수면 중에는 점멸할 수 없습니다.").withStyle(ChatFormatting.YELLOW)
                 )
                 return false
@@ -931,7 +1054,10 @@ object SuitWeaponController {
                 }
             )
             if (resolvedBlinkDest == null) {
-                player.sendOverlayMessage(
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    1_500L,
                     Component.literal("[${part.displayName}] 점멸 가능한 안전 공간이 없습니다. (자원 미소비)").withStyle(ChatFormatting.YELLOW)
                 )
                 return false
@@ -946,8 +1072,11 @@ object SuitWeaponController {
                 isAdminBypass = prd.minecraft.suit.zone.world.ZoneEnforcementController.isZoneAdmin(player)
             )
             if (!blinkZoneCheck.allowed) {
-                player.sendOverlayMessage(
-                    Component.literal("[Zone] ${blinkZoneCheck.reason} (자원 미소비)").withStyle(ChatFormatting.YELLOW)
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal("[보안 구역] ${blinkZoneCheck.reason} (자원 미소비)").withStyle(ChatFormatting.YELLOW)
                 )
                 return false
             }
@@ -964,7 +1093,10 @@ object SuitWeaponController {
                     player.uuid, primaryZone, prd.minecraft.suit.zone.ZoneRuntime.snapshotCache.snapshot(), isAdmin
                 )
                 if (!suitPolicy.flightAllowed) {
-                    player.sendOverlayMessage(
+                    SuitTelemetryApi.publishActionBar(
+                        player,
+                        HudChannelPriority.CRITICAL_ALERT,
+                        1_500L,
                         Component.literal("[${part.displayName}] 비행 제한 구역에서는 정밀 호버를 사용할 수 없습니다.").withStyle(ChatFormatting.YELLOW)
                     )
                     return false
@@ -988,7 +1120,10 @@ object SuitWeaponController {
                 val repairTarget = lookedAlly ?: player
                 val targetDist = player.eyePosition.distanceTo(repairTarget.boundingBox.center)
                 if (!targetDist.isFinite() || targetDist > range) {
-                    player.sendOverlayMessage(
+                    SuitTelemetryApi.publishActionBar(
+                        player,
+                        HudChannelPriority.EXOSUIT_TELEMETRY,
+                        1_500L,
                         Component.literal("[${part.displayName}] 사거리 내 수리 대상이 없습니다.").withStyle(ChatFormatting.GRAY)
                     )
                     return false
@@ -996,7 +1131,10 @@ object SuitWeaponController {
                 val armorSlots = listOf(EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET)
                 val damagedItem = armorSlots.map { repairTarget.getItemBySlot(it) }.firstOrNull { !it.isEmpty && it.isDamaged }
                 if (damagedItem == null) {
-                    player.sendOverlayMessage(
+                    SuitTelemetryApi.publishActionBar(
+                        player,
+                        HudChannelPriority.EXOSUIT_TELEMETRY,
+                        1_500L,
                         Component.literal("[${part.displayName}] 수리할 손상 방어구가 없습니다.").withStyle(ChatFormatting.GRAY)
                     )
                     return false
@@ -1072,7 +1210,12 @@ object SuitWeaponController {
                     tryAbsorbShieldBlockHit(level, dimId, player, ray.hitPos, look, dmg.toDouble())
                 }
                 level.sendParticles(ParticleTypes.FLAME, center.x, center.y, center.z, 24, 2.0, 1.0, 2.0, 0.02)
-                player.sendOverlayMessage(Component.literal("[${part.displayName}] 표식 적용 (${affectedCount}기)").withStyle(ChatFormatting.RED))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.SHIELD_COMBAT,
+                    1_500L,
+                    Component.literal("[${part.displayName}] 표식 적용 (${affectedCount}기)").withStyle(ChatFormatting.RED)
+                )
             }
 
             BEHAVIOR_PHASE_BLINK -> {
@@ -1081,7 +1224,12 @@ object SuitWeaponController {
                 player.teleportTo(dest.x, dest.y, dest.z)
                 player.resetFallDistance()
                 level.sendParticles(ParticleTypes.PORTAL, dest.x, dest.y + 1.0, dest.z, 20, 0.4, 0.8, 0.4, 0.1)
-                player.sendOverlayMessage(Component.literal("[${part.displayName}] 점멸 완료").withStyle(ChatFormatting.LIGHT_PURPLE))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.EXOSUIT_TELEMETRY,
+                    1_500L,
+                    Component.literal("[${part.displayName}] 점멸 완료").withStyle(ChatFormatting.LIGHT_PURPLE)
+                )
             }
 
             BEHAVIOR_NANO_COATING -> {
@@ -1089,7 +1237,12 @@ object SuitWeaponController {
                 val amplifier = part.effectAmplifier
                 player.addEffect(MobEffectInstance(MobEffects.ABSORPTION, duration, amplifier))
                 level.sendParticles(ParticleTypes.END_ROD, player.x, player.y + 1.0, player.z, 16, 0.5, 0.8, 0.5, 0.05)
-                player.sendOverlayMessage(Component.literal("[${part.displayName}] 보호막 전개").withStyle(ChatFormatting.AQUA))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.SHIELD_COMBAT,
+                    1_500L,
+                    Component.literal("[${part.displayName}] 보호막 전개").withStyle(ChatFormatting.AQUA)
+                )
             }
 
             BEHAVIOR_THERMAL_FEEDBACK -> {
@@ -1121,15 +1274,28 @@ object SuitWeaponController {
                             }
                         }
                         level.sendParticles(ParticleTypes.CRIT, target.x, target.y + 1.0, target.z, 18, 0.5, 0.8, 0.5, 0.1)
-                        player.sendOverlayMessage(
+                        SuitTelemetryApi.publishActionBar(
+                            player,
+                            HudChannelPriority.SHIELD_COMBAT,
+                            1_500L,
                             Component.literal("[${part.displayName}] 적중! 고정 피해 ${String.format("%.1f", feedbackDamage)}")
                                 .withStyle(ChatFormatting.GOLD)
                         )
                     } else {
-                        player.sendOverlayMessage(Component.literal("[${part.displayName}] 대상에게 피해를 줄 수 없습니다.").withStyle(ChatFormatting.GRAY))
+                        SuitTelemetryApi.publishActionBar(
+                            player,
+                            HudChannelPriority.EXOSUIT_TELEMETRY,
+                            1_200L,
+                            Component.literal("[${part.displayName}] 대상에게 피해를 줄 수 없습니다.").withStyle(ChatFormatting.GRAY)
+                        )
                     }
                 } else {
-                    player.sendOverlayMessage(Component.literal("[${part.displayName}] 사거리 내 대상이 없습니다.").withStyle(ChatFormatting.GRAY))
+                    SuitTelemetryApi.publishActionBar(
+                        player,
+                        HudChannelPriority.EXOSUIT_TELEMETRY,
+                        1_200L,
+                        Component.literal("[${part.displayName}] 사거리 내 대상이 없습니다.").withStyle(ChatFormatting.GRAY)
+                    )
                 }
             }
 
@@ -1154,7 +1320,12 @@ object SuitWeaponController {
                     val nearest = nearestOre?.let { " | 최근접 (${it.x},${it.y},${it.z})" } ?: ""
                     "$top$nearest"
                 }
-                player.sendOverlayMessage(Component.literal("[${part.displayName}] $summary").withStyle(ChatFormatting.AQUA))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.EXOSUIT_TELEMETRY,
+                    2_500L,
+                    Component.literal("[${part.displayName}] $summary").withStyle(ChatFormatting.AQUA)
+                )
             }
 
             SuitUtilityController.BEHAVIOR_UTILITY_PRECISION_HOVER -> {
@@ -1164,7 +1335,12 @@ object SuitWeaponController {
                 player.setDeltaMovement(vel.x * 0.5, 0.0, vel.z * 0.5)
                 player.needsSync = true
                 player.syncVelocity = true
-                player.sendOverlayMessage(Component.literal("[${part.displayName}] 정밀 자세 유지 활성화 (${ticks / 20}초)").withStyle(ChatFormatting.AQUA))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.EXOSUIT_TELEMETRY,
+                    1_500L,
+                    Component.literal("[${part.displayName}] 정밀 자세 유지 활성화 (${ticks / 20}초)").withStyle(ChatFormatting.AQUA)
+                )
             }
 
             SuitUtilityController.BEHAVIOR_UTILITY_REPAIR_BEAM -> {
@@ -1174,15 +1350,43 @@ object SuitWeaponController {
                 if (restored > 0) {
                     damagedItem.damageValue = (damagedItem.damageValue - restored).coerceAtLeast(0)
                     level.sendParticles(ParticleTypes.HAPPY_VILLAGER, repairTarget.x, repairTarget.y + 1.0, repairTarget.z, 10, 0.4, 0.6, 0.4, 0.05)
-                    player.sendOverlayMessage(
+                    prd.minecraft.suit.core.gui.SuitTelemetryApi.publishActionBar(
+                        player,
+                        prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority.EXOSUIT_TELEMETRY,
+                        2_000L,
                         Component.literal("[${part.displayName}] ${repairTarget.name.string} 방어구 내구도 +${restored} 복구")
                             .withStyle(ChatFormatting.GREEN)
                     )
+                    if (repairTarget !== player) {
+                        val secPort = SuitCoreRuntime.capabilities.getCapability<prd.minecraft.suit.core.persistence.PlanetarySecurityPolicyPort>()
+                        val crimePort = SuitCoreRuntime.capabilities.getCapability<prd.minecraft.suit.core.persistence.SecurityCrimeReportPort>()
+                        if (secPort != null && crimePort != null && secPort.isOrbitalSecurityActive()) {
+                            val primaryZone = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.primaryZoneAt(
+                                dimId, player.x, player.y, player.z
+                            )
+                            val isMothershipInterior = primaryZone?.zoneType == prd.minecraft.suit.zone.ZoneType.MOTHERSHIP
+                            val sec = secPort.resolveSecurityAt(dimId, player.x, player.y, player.z, isMothershipInterior = isMothershipInterior)
+                            val targetStanding = secPort.playerStanding(repairTarget.uuid)
+                            if (!sec.isMothershipInterior &&
+                                !sec.isOrbitalSpace &&
+                                (sec.tier == prd.minecraft.suit.core.persistence.SecurityTier.HIGH_SEC ||
+                                    sec.tier == prd.minecraft.suit.core.persistence.SecurityTier.LOW_SEC) &&
+                                (targetStanding.isCriminalFlagged || targetStanding.isOutlaw || targetStanding.isMothershipHostile)
+                            ) {
+                                crimePort.recordAccompliceSupportAsync(player.uuid, repairTarget.uuid, dimId, sec.effectiveSecurityMilli)
+                            }
+                        }
+                    }
                 }
             }
 
             else -> {
-                player.sendOverlayMessage(Component.literal("[${part.displayName}] 활성화됨").withStyle(ChatFormatting.LIGHT_PURPLE))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.EXOSUIT_TELEMETRY,
+                    1_500L,
+                    Component.literal("[${part.displayName}] 활성화됨").withStyle(ChatFormatting.LIGHT_PURPLE)
+                )
             }
         }
         return true
@@ -1386,6 +1590,11 @@ object SuitWeaponController {
             WeaponRejectionReason.INSUFFICIENT_FUEL -> "[$name] 추진 연료/전력이 부족합니다."
             null -> "[$name] 사용할 수 없습니다."
         }
-        player.sendOverlayMessage(Component.literal(msg).withStyle(ChatFormatting.RED))
+        SuitTelemetryApi.publishActionBar(
+            player,
+            HudChannelPriority.CRITICAL_ALERT,
+            1_500L,
+            Component.literal(msg).withStyle(ChatFormatting.RED)
+        )
     }
 }

@@ -13,6 +13,7 @@ import net.minecraft.world.inventory.MenuType
 import net.minecraft.world.item.Items
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.gui.SuitGuiApi
+import prd.minecraft.suit.core.gui.SuitUiSounds
 import prd.minecraft.suit.core.module.CapabilityRegistry
 import prd.minecraft.suit.core.module.getCapabilities
 import prd.minecraft.suit.core.persistence.UnifiedClaimPort
@@ -46,6 +47,7 @@ object SuitClaimCommand {
             executes { ctx ->
                 val player = ctx.source.playerOrException
                 if (cooldown.tryAcquire(player.uuid) > 0L) {
+                    SuitUiSounds.playError(player)
                     ctx.source.sendFailure(Component.literal("[수령함] 잠시 후 다시 시도하세요."))
                     return@executes 0
                 }
@@ -59,7 +61,7 @@ object SuitClaimCommand {
                 label = "통합 수령함 (/claim)",
                 description = "바자 · 경매장 · 카고 · 슈트 미수령 자산 일괄 확인",
                 icon = { Items.CHEST_MINECART },
-                order = 15,
+                order = 18,
                 onClick = { player -> UnifiedClaimGui.openFor(player) }
             )
         )
@@ -248,7 +250,7 @@ class UnifiedClaimGui private constructor(
                 }
                 if (summary.staleDeliveringCount > 0) {
                     builder.addLoreLine(
-                        Component.literal("⚠ 지급 보류(DELIVERING) ${summary.staleDeliveringCount}건 — 자동 재지급 불가(스태프 감사 대기)")
+                        Component.literal("⚠ 지급 확인 중 ${summary.staleDeliveringCount}건 — 자동 재지급 불가(스태프 확인 대기)")
                             .withStyle(ChatFormatting.RED)
                     )
                 }
@@ -256,7 +258,9 @@ class UnifiedClaimGui private constructor(
                     builder.glow()
                     builder.addLoreLine(Component.literal("클릭하여 ${summary.displayName} 수령 실행").withStyle(ChatFormatting.AQUA))
                     builder.setCallback(Runnable {
+                        SuitUiSounds.playClick(viewer)
                         if (SuitGuiApi.reevaluateContainerAccess(viewer) == SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED) {
+                            SuitUiSounds.playError(viewer)
                             close()
                             return@Runnable
                         }
@@ -279,11 +283,12 @@ class UnifiedClaimGui private constructor(
                     Component.literal("모두 수령 시도 (${claimAllPorts.size}개 도메인)")
                         .withStyle(if (claimAllPorts.isNotEmpty()) ChatFormatting.GREEN else ChatFormatting.GRAY)
                 )
-                .addLoreLine(Component.literal("각 도메인 안전 회수 파이프라인을 순차 실행합니다.").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("안전 회수 절차를 순차 실행합니다.").withStyle(ChatFormatting.GRAY))
                 .apply {
                     if (claimAllPorts.isNotEmpty()) {
                         glow()
                         setCallback(Runnable {
+                            SuitUiSounds.playClick(viewer)
                             triggerSequentially(claimAllPorts, 0)
                         })
                     }
@@ -295,7 +300,10 @@ class UnifiedClaimGui private constructor(
             22,
             GuiElementBuilder(Items.SUNFLOWER)
                 .setName(Component.literal("새로고침").withStyle(ChatFormatting.YELLOW))
-                .setCallback(Runnable { refreshAsync() })
+                .setCallback(Runnable {
+                    SuitUiSounds.playClick(viewer)
+                    refreshAsync()
+                })
                 .build()
         )
 
@@ -303,7 +311,10 @@ class UnifiedClaimGui private constructor(
             26,
             GuiElementBuilder(Items.ARROW)
                 .setName(Component.literal("메인 메뉴").withStyle(ChatFormatting.AQUA))
-                .setCallback(Runnable { SuitMainMenuGui.open(viewer) })
+                .setCallback(Runnable {
+                    SuitUiSounds.playClick(viewer)
+                    SuitMainMenuGui.open(viewer)
+                })
                 .build()
         )
     }

@@ -907,6 +907,19 @@ class SecurityStandingService(
         return res
     }
 
+    suspend fun listAmnestyDealsForUser(userUuid: UUID): List<SecurityAmnestyDealRecord> = db.readOnlyJdbc { conn ->
+        conn.prepareStatement(
+            "SELECT * FROM security_amnesty_deals WHERE user_uuid = ? ORDER BY created_at DESC LIMIT 10"
+        ).use { st ->
+            st.setObject(1, userUuid)
+            st.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(rs.toAmnestyDealRecord())
+                }
+            }
+        }
+    }
+
     /**
      * Called inside `:suit-mothership`'s transaction when a Council `AMNESTY_DEAL` plenary proposal passes (`INV-MSH-002`).
      */

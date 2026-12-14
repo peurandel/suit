@@ -10,6 +10,7 @@ import java.sql.ResultSet
 import java.sql.Timestamp
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
 enum class ParameterAccessTier {
@@ -127,6 +128,11 @@ object DynamicParameterRegistry {
     private val defaultState = RegistryState(SystemParameterSnapshot.DEFAULT, emptyList())
     private val stateRef = AtomicReference(defaultState)
     private val snapshotRefreshMutex = Mutex()
+    private val customStringValidators = ConcurrentHashMap<String, (String) -> Unit>()
+
+    fun registerCustomStringValidator(paramKey: String, validator: (String) -> Unit) {
+        customStringValidators[paramKey] = validator
+    }
 
     fun snapshot(): SystemParameterSnapshot = stateRef.get().snapshot
 
@@ -321,6 +327,23 @@ object DynamicParameterRegistry {
             updatedRecords.add(updated)
         }
         return updatedRecords
+    }
+
+    suspend fun updateParametersBatch(
+        db: DatabaseHandle,
+        updates: Map<String, String>,
+        actorUuid: UUID? = null,
+        reason: String = "batch update",
+        allowedTiers: Set<ParameterAccessTier>? = null
+    ): List<SystemParameterRecord> = snapshotRefreshMutex.withLock {
+        val (updatedRecords, allRows, nextSnapshot) = db.dbQuery {
+            val conn = jdbc()
+            val updated = updateParametersBatchInConnection(conn, updates, actorUuid, reason, allowedTiers)
+            val latestRows = loadAllRows(conn)
+            Triple(updated, latestRows, buildSnapshot(latestRows))
+        }
+        stateRef.set(RegistryState(nextSnapshot, allRows))
+        updatedRecords
     }
 
     suspend fun upsertParameter(
@@ -523,9 +546,17 @@ object DynamicParameterRegistry {
             }
 
             ParameterValueType.STRING -> {
-                require(rawValue.isNotBlank() && rawValue.length <= 256) {
-                    "$paramKey STRING value must be non-blank and <= 256 characters"
+                val maxLen = if (paramKey == prd.minecraft.suit.core.command.VanillaCommandManager.PARAM_KEY_DISABLED) {
+                    prd.minecraft.suit.core.command.VanillaCommandManager.MAX_PARAM_VALUE_LENGTH
+                } else {
+                    256
                 }
+                require(rawValue.isNotBlank() && rawValue.length <= maxLen) {
+                    "$paramKey STRING value must be non-blank and <= $maxLen characters"
+                }
+                MothershipGovernanceRegistry.validateGovernanceParamValue(paramKey, rawValue)
+                prd.minecraft.suit.core.command.VanillaCommandManager.validateDisabledParamValue(paramKey, rawValue)
+                customStringValidators[paramKey]?.invoke(rawValue)
             }
         }
     }

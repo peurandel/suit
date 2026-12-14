@@ -27,6 +27,11 @@ import net.minecraft.world.level.Level
 import net.minecraft.world.level.gamerules.GameRules
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.gui.SuitGuiApi
+import prd.minecraft.suit.core.gui.SuitGuiLayout
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
+import prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority
+import prd.minecraft.suit.core.gui.SuitUiSounds
 import prd.minecraft.suit.core.inventory.InventoryDelivery
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.exosuit.ArmorConstraintValidator
@@ -78,6 +83,8 @@ internal interface ArmorySessionView {
         get() = false
     val lockToken: Long
         get() = 0L
+    val originalWorkspaceOwnerUuid: UUID?
+        get() = null
 
     fun settleEscrowOnClose(
         isDeathHook: Boolean,
@@ -101,7 +108,8 @@ class SuitArmoryGui internal constructor(
     override val session: ArmoryWorkbenchSession = ArmoryWorkbenchSession(viewer.level().registryAccess()),
     override val stationPos: BlockPos? = null,
     override val stationLevelKey: ResourceKey<Level>? = null,
-    override val lockToken: Long = 0L
+    override val lockToken: Long = 0L,
+    override val originalWorkspaceOwnerUuid: UUID? = null
 ) : SimpleGui(MenuType.GENERIC_9x6, viewer, false), ArmorySessionView {
 
     override var isExplicitCancel: Boolean = false
@@ -147,9 +155,13 @@ class SuitArmoryGui internal constructor(
         if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return true
         if (index >= 54) {
             if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY) {
-                viewer.sendOverlayMessage(
-                    Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
+                SuitTelemetryApi.publishActionBar(
+                    viewer,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal("[보안 구역] 반출 유예 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
                 )
+                SuitUiSounds.playError(viewer)
                 return true
             }
             val invSlot = mapScreenPlayerSlotToInventoryIndex(index) ?: return true
@@ -161,11 +173,23 @@ class SuitArmoryGui internal constructor(
                     stack.shrink(1)
                     viewer.inventory.setChanged()
                     pendingSwapSlot = null
-                    viewer.sendOverlayMessage(Component.literal("[Armory] ${res.description}").withStyle(ChatFormatting.GREEN))
+                    SuitTelemetryApi.publishActionBar(
+                        viewer,
+                        HudChannelPriority.SHIELD_COMBAT,
+                        1_500L,
+                        Component.literal("[무기고] ${res.description}").withStyle(ChatFormatting.GREEN)
+                    )
+                    SuitUiSounds.playSuccess(viewer)
                     renderWorkbench()
                 }
                 is WorkbenchInsertResult.Rejected -> {
-                    viewer.sendOverlayMessage(Component.literal("[Armory] ${res.reason}").withStyle(ChatFormatting.RED))
+                    SuitTelemetryApi.publishActionBar(
+                        viewer,
+                        HudChannelPriority.CRITICAL_ALERT,
+                        2_000L,
+                        Component.literal("[무기고] ${res.reason}").withStyle(ChatFormatting.RED)
+                    )
+                    SuitUiSounds.playError(viewer)
                 }
             }
             return true
@@ -250,9 +274,13 @@ class SuitArmoryGui internal constructor(
                             val from = pendingSwapSlot
                             if (from != null && session.swapActiveSlots(from, i)) {
                                 pendingSwapSlot = null
-                                viewer.sendOverlayMessage(
-                                    Component.literal("[Armory] 핫바 ${from + 1}번 → ${i + 1}번 이동 완료").withStyle(ChatFormatting.GREEN)
+                                SuitTelemetryApi.publishActionBar(
+                                    viewer,
+                                    HudChannelPriority.SHIELD_COMBAT,
+                                    1_500L,
+                                    Component.literal("[무기고] 핫바 ${from + 1}번 → ${i + 1}번 이동 완료").withStyle(ChatFormatting.GREEN)
                                 )
+                                SuitUiSounds.playSuccess(viewer)
                                 renderWorkbench()
                             }
                         })
@@ -282,6 +310,7 @@ class SuitArmoryGui internal constructor(
                     builder.setCallback { _, clickType, _, _ ->
                         val from = pendingSwapSlot
                         if (!isOverCapacity && clickType.isRight) {
+                            SuitUiSounds.playClick(viewer)
                             pendingSwapSlot = if (from == i) null else i
                             renderWorkbench()
                         } else if (!isOverCapacity && from != null) {
@@ -289,9 +318,13 @@ class SuitArmoryGui internal constructor(
                                 pendingSwapSlot = null
                             } else if (session.swapActiveSlots(from, i)) {
                                 pendingSwapSlot = null
-                                viewer.sendOverlayMessage(
-                                    Component.literal("[Armory] 핫바 ${from + 1}번 ↔ ${i + 1}번 위치 교환 완료").withStyle(ChatFormatting.GREEN)
+                                SuitTelemetryApi.publishActionBar(
+                                    viewer,
+                                    HudChannelPriority.SHIELD_COMBAT,
+                                    1_500L,
+                                    Component.literal("[무기고] 핫바 ${from + 1}번 ↔ ${i + 1}번 위치 교환 완료").withStyle(ChatFormatting.GREEN)
                                 )
+                                SuitUiSounds.playSuccess(viewer)
                             }
                             renderWorkbench()
                         } else {
@@ -327,10 +360,11 @@ class SuitArmoryGui internal constructor(
             39,
             GuiElementBuilder(Items.FILLED_MAP)
                 .setName(Component.literal("설계 청사진 창 열기 (공식 3 + 내 저장 18)").withStyle(ChatFormatting.AQUA))
-                .addLoreLine(Component.literal("청사진 저장 · 공유 코드(SLB1:) · 물리 종이 발급 · 자동 배치").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("에스크로 세션을 유지한 채 전환됩니다.").withStyle(ChatFormatting.YELLOW))
+                .addLoreLine(Component.literal("청사진 저장 · 공유 코드 · 물리 종이 발급 · 자동 배치").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("투입한 부품을 유지한 채 전환됩니다.").withStyle(ChatFormatting.YELLOW))
                 .setCallback(Runnable {
                     if (session.escrow.isEditable) {
+                        SuitUiSounds.playClick(viewer)
                         switchToSubGui(this, ArmoryBlueprintGui(viewer, session, stationPos, stationLevelKey, lockToken))
                     }
                 })
@@ -383,24 +417,11 @@ class SuitArmoryGui internal constructor(
             GuiElementBuilder(Items.COMPARATOR)
                 .setName(Component.literal("소프트웨어 베이 열기 ($swInstalled / $swCap 칩)").withStyle(ChatFormatting.BLUE))
                 .addLoreLine(Component.literal("최대 27칸 전용 소프트웨어 칩 창을 엽니다.").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("에스크로 세션을 유지한 채 전환됩니다.").withStyle(ChatFormatting.YELLOW))
+                .addLoreLine(Component.literal("투입한 부품을 유지한 채 전환됩니다.").withStyle(ChatFormatting.YELLOW))
                 .setCallback(Runnable {
                     if (session.escrow.isEditable) {
+                        SuitUiSounds.playClick(viewer)
                         switchToSubGui(this, ArmorySoftwareGui(viewer, session, stationPos, stationLevelKey, lockToken))
-                    }
-                })
-                .build()
-        )
-
-        // Row 5: Cancel (45) & Commit (49)
-        setSlot(
-            45,
-            GuiElementBuilder(Items.REDSTONE_BLOCK)
-                .setName(Component.literal("취소 및 투입 아이템 전체 반환").withStyle(ChatFormatting.RED))
-                .setCallback(Runnable {
-                    if (!session.isCommitting) {
-                        isExplicitCancel = true
-                        close()
                     }
                 })
                 .build()
@@ -408,23 +429,54 @@ class SuitArmoryGui internal constructor(
 
         val canCommit = plan != null && !session.isCommitting
         val commitLabel = when {
-            session.isCommitting -> "트랜잭션 처리 중..."
+            session.isCommitting -> "조립 출하 처리 중..."
             plan?.mode == WorkbenchCommitPlan.Mode.TUNE_EXISTING -> "슈트 재튜닝 확정 (-${plan.tuningFeeCoins} 코인)"
             else -> "슈트 조립 출하 확정"
         }
+        val commitBuilder = GuiElementBuilder(if (canCommit) Items.ANVIL else Items.BARRIER)
+            .setName(Component.literal(commitLabel).withStyle(if (canCommit) ChatFormatting.GREEN else ChatFormatting.DARK_GRAY))
+            .addLoreLine(
+                Component.literal(
+                    if (plan == null) planResult.exceptionOrNull()?.message ?: "필수 슬롯을 채워주세요."
+                    else "클릭 시 조립·튜닝을 확정하고 슈트를 출하합니다."
+                ).withStyle(ChatFormatting.GRAY)
+            )
+            .setCallback(Runnable {
+                if (plan != null && !session.isCommitting) {
+                    SuitUiSounds.playClick(viewer)
+                    submitCommit()
+                }
+            })
+        SuitGuiLayout.renderBottomBar(
+            gui = this,
+            centerItem = commitBuilder,
+            onClose = {
+                SuitUiSounds.playClick(viewer)
+                close()
+            }
+        )
+
+        // Row 5: Cancel (45) with explicit public vs private workspace persistence explanation
+        val isPublicStation = resolveStationBlockEntity(viewer, stationLevelKey, stationPos)?.let { be ->
+            (be.level as? net.minecraft.server.level.ServerLevel)
+                ?.let { SuitGuiApi.isPublicMothershipZone(it, be.blockPos) } == true
+        } == true
         setSlot(
-            49,
-            GuiElementBuilder(if (canCommit) Items.ANVIL else Items.BARRIER)
-                .setName(Component.literal(commitLabel).withStyle(if (canCommit) ChatFormatting.GREEN else ChatFormatting.DARK_GRAY))
+            45,
+            GuiElementBuilder(Items.REDSTONE_BLOCK)
+                .setName(Component.literal("취소 및 투입 부품 전체 반환").withStyle(ChatFormatting.RED))
                 .addLoreLine(
                     Component.literal(
-                        if (plan == null) planResult.exceptionOrNull()?.message ?: "필수 슬롯을 채워주세요."
-                        else "클릭 시 PostgreSQL 단일 트랜잭션으로 확정 및 출하합니다."
-                    ).withStyle(ChatFormatting.GRAY)
+                        if (isPublicStation) "공용 무기고: 창을 닫으면 미조립 부품이 인벤토리로 자동 반환됩니다."
+                        else "개인 무기고: 창을 닫아도 미완료 부품이 작업대에 보관됩니다."
+                    ).withStyle(if (isPublicStation) ChatFormatting.YELLOW else ChatFormatting.AQUA)
                 )
+                .addLoreLine(Component.literal("클릭 시 즉시 모든 부품을 반환하고 닫습니다.").withStyle(ChatFormatting.GRAY))
                 .setCallback(Runnable {
-                    if (plan != null && !session.isCommitting) {
-                        submitCommit()
+                    if (!session.isCommitting) {
+                        SuitUiSounds.playClick(viewer)
+                        isExplicitCancel = true
+                        close()
                     }
                 })
                 .build()
@@ -545,9 +597,13 @@ class SuitArmoryGui internal constructor(
             remove = { remove().takeIf { !it.isEmpty } },
             insertReturningOverflow = { stack -> insertIntoInventoryReturningOverflow(viewer, listOf(stack)) },
             onCannotFit = {
-                viewer.sendOverlayMessage(
-                    Component.literal("[Armory] 인벤토리 공간이 부족해 ${itemLabel}을(를) 회수할 수 없습니다.").withStyle(ChatFormatting.RED)
+                SuitTelemetryApi.publishActionBar(
+                    viewer,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal("[무기고] 인벤토리 공간이 부족해 ${itemLabel}을(를) 회수할 수 없습니다.").withStyle(ChatFormatting.RED)
                 )
+                SuitUiSounds.playError(viewer)
             },
             onOverflow = { overflow ->
                 persistOverflowOrDropLastResort(
@@ -557,16 +613,20 @@ class SuitArmoryGui internal constructor(
                     notifyPlayerOnResult = true
                 )
             },
-            onCompleted = { renderWorkbench() }
+            onCompleted = {
+                SuitUiSounds.playClick(viewer)
+                renderWorkbench()
+            }
         )
     }
 
     private fun submitCommit() {
         if (!isStationContextValid(viewer, stationPos, stationLevelKey)) {
             viewer.sendSystemMessage(
-                Component.literal("[Suit Armory] 무기고 설비 검증에 실패하여 커밋할 수 없습니다.")
+                Component.literal("[무기고] 무기고 설비 검증에 실패하여 조립을 확정할 수 없습니다.")
                     .withStyle(ChatFormatting.RED)
             )
+            SuitUiSounds.playError(viewer)
             close()
             return
         }
@@ -575,25 +635,28 @@ class SuitArmoryGui internal constructor(
             val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(viewer)
             if (!CipherKeyAuthorization.canOperateSuit(existingCarrier.cipher, heldKeys)) {
                 viewer.sendSystemMessage(
-                    Component.literal("[Suit Armory] 활성 암호화 키가 확인되지 않아 재튜닝을 확정할 수 없습니다.")
+                    Component.literal("[무기고] 활성 암호화 키가 확인되지 않아 재튜닝을 확정할 수 없습니다.")
                         .withStyle(ChatFormatting.RED)
                 )
+                SuitUiSounds.playError(viewer)
                 return
             }
         }
         val params = DynamicParameterRegistry.snapshot()
         val plan = session.buildCommitPlan(params.armoryDefaultTuningFeeCoins).getOrElse { ex ->
             viewer.sendSystemMessage(
-                Component.literal("[Suit Armory] 커밋 검증 실패: ${ex.message ?: "필수 슬롯을 확인하세요."}")
+                Component.literal("[무기고] 조립 조건 확인 실패: ${ex.message ?: "필수 슬롯을 확인하세요."}")
                     .withStyle(ChatFormatting.RED)
             )
+            SuitUiSounds.playError(viewer)
             renderWorkbench()
             return
         }
 
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
-            viewer.sendSystemMessage(Component.literal("[Suit Armory] 데이터베이스가 준비되지 않았습니다.").withStyle(ChatFormatting.RED))
+            viewer.sendSystemMessage(Component.literal("[무기고] 데이터베이스가 준비되지 않았습니다.").withStyle(ChatFormatting.RED))
+            SuitUiSounds.playError(viewer)
             return
         }
         val server = viewer.level().server
@@ -624,9 +687,9 @@ class SuitArmoryGui internal constructor(
             GuiElementBuilder(Items.BOOK)
                 .setName(Component.literal("무기고 사용 안내").withStyle(ChatFormatting.AQUA))
                 .addLoreLine(Component.literal("1. 필수: 코어 + 장갑판 + 추진체 + 프레임 (무장 0개도 가능)").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("2. Row 2(18~25)가 전투 핫바 1~8번과 1:1 매핑됩니다.").withStyle(ChatFormatting.GREEN))
+                .addLoreLine(Component.literal("2. 무장·전술 슬롯이 전투 핫바 1~8번과 1:1 매핑됩니다.").withStyle(ChatFormatting.GREEN))
                 .addLoreLine(Component.literal("3. 핫바 슬롯 좌클릭=회수, 우클릭=위치 이동/스왑").withStyle(ChatFormatting.YELLOW))
-                .addLoreLine(Component.literal("4. 소프트웨어/청사진 창 전환 시 에스크로 100% 유지").withStyle(ChatFormatting.AQUA))
+                .addLoreLine(Component.literal("4. 소프트웨어/청사진 창 전환 시 투입 부품이 100% 유지됩니다.").withStyle(ChatFormatting.AQUA))
                 .build()
         }
 
@@ -730,20 +793,24 @@ class SuitArmoryGui internal constructor(
             }
             openGuis.remove(viewer.uuid, view)
             val stationBe = resolveStationBlockEntity(viewer, view.stationLevelKey, view.stationPos)
-            val canPersistWorkspace = !isDeathHook
+            val isPublicStation = stationBe != null &&
+                (stationBe.level as? net.minecraft.server.level.ServerLevel)
+                    ?.let { prd.minecraft.suit.core.gui.SuitGuiApi.isPublicMothershipZone(it, stationBe.blockPos) } == true
+            val canPersistWorkspace = !isDeathHook && !isPublicStation
             if (stationBe != null &&
                 canPersistWorkspace &&
                 !view.isExplicitCancel &&
                 session.escrow.isEditable &&
                 stationBe.editorLock.isHeldBy(viewer.uuid, view.lockToken)
             ) {
-                val captured = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace.captureFromEscrow(session.escrow)
+                val captured = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace
+                    .captureFromEscrow(session.escrow, ownerUuid = view.originalWorkspaceOwnerUuid ?: viewer.uuid)
                 if (stationBe.storeWorkspaceIfEmpty(captured)) {
                     session.onGuiRemovedDetailed(forceSettle = true)
                     stationBe.editorLock.release(viewer.uuid, view.lockToken)
                     if (!captured.isEmpty() && !isDisconnectHook && !isDeathHook && !synchronousDbFlush && ServerSessionGuard.isLivePlayer(viewer)) {
                         viewer.sendSystemMessage(
-                            Component.literal("[Suit Armory] 미적용 투입 부품을 무기고 설비에 보관했습니다. (전체 반환: 취소 버튼)")
+                            Component.literal("[Suit Armory] 미적용 투입 부품을 내 작업대에 보관했습니다. (전체 반환: 취소 버튼)")
                                 .withStyle(ChatFormatting.AQUA)
                         )
                     }
@@ -1002,9 +1069,28 @@ class SuitArmoryGui internal constructor(
                 SuitCombatModeController.exitCombatMode(player, notify = false)
             }
             val session = ArmoryWorkbenchSession(player.level().registryAccess())
+            var loadedWorkspaceOwnerUuid: java.util.UUID = player.uuid
             if (stationBe != null) {
+                if (stationBe.hasPersistedWorkspace()) {
+                    val savedOwner = stationBe.peekOwnerUuid()
+                    val lvl = stationBe.level as? net.minecraft.server.level.ServerLevel
+                    val allowed = savedOwner == null ||
+                        savedOwner == player.uuid ||
+                        prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(player.createCommandSourceStack()) ||
+                        (lvl != null && prd.minecraft.suit.core.gui.SuitGuiApi.isBreachedContainer(lvl, stationBe.blockPos))
+                    if (!allowed) {
+                        stationBe.editorLock.release(player.uuid, lockToken)
+                        prd.minecraft.suit.core.gui.SuitUiSounds.playError(player)
+                        player.sendSystemMessage(
+                            Component.literal("[슈트 무기고] 다른 사용자의 미완료 작업이 보관 중인 개인 무기고입니다.")
+                                .withStyle(ChatFormatting.RED)
+                        )
+                        return
+                    }
+                }
                 val saved = stationBe.takeWorkspace()
                 if (!saved.isEmpty()) {
+                    loadedWorkspaceOwnerUuid = saved.ownerUuid ?: player.uuid
                     val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(player)
                     val err = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace.restoreIntoSession(saved, session, heldKeys)
                     if (err != null) {
@@ -1013,7 +1099,7 @@ class SuitArmoryGui internal constructor(
                         stationBe.storeWorkspace(saved)
                         stationBe.editorLock.release(player.uuid, lockToken)
                         player.sendSystemMessage(
-                            Component.literal("[Suit Armory] 보관된 작업대를 열 수 없습니다: $err")
+                            Component.literal("[슈트 무기고] 보관된 작업대를 열 수 없습니다: $err")
                                 .withStyle(ChatFormatting.RED)
                         )
                         return
@@ -1025,13 +1111,17 @@ class SuitArmoryGui internal constructor(
                 session = session,
                 stationPos = stationPos,
                 stationLevelKey = stationLevelKey,
-                lockToken = lockToken
+                lockToken = lockToken,
+                originalWorkspaceOwnerUuid = loadedWorkspaceOwnerUuid
             )
             openGuis[player.uuid] = gui
             if (!gui.open()) {
                 openGuis.remove(player.uuid, gui)
                 if (stationBe != null && session.escrow.isEditable && stationBe.editorLock.isHeldBy(player.uuid, lockToken)) {
-                    val rollback = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace.captureFromEscrow(session.escrow)
+                    val rollback = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace.captureFromEscrow(
+                        session.escrow,
+                        ownerUuid = loadedWorkspaceOwnerUuid
+                    )
                     session.onGuiRemovedDetailed(forceSettle = true)
                     stationBe.storeWorkspaceIfEmpty(rollback)
                     stationBe.editorLock.release(player.uuid, lockToken)
@@ -1221,7 +1311,7 @@ class SuitArmoryGui internal constructor(
                     } else if (notifyPlayerOnResult) {
                         player.sendSystemMessage(
                             Component.literal(
-                                "[Suit Armory] 인벤토리 공간 부족으로 미반환 아이템 ${payload.items.size}개를 안전 보관했습니다. 공간 확보 후 `/suit claim`으로 수령하세요."
+                                "[무기고] 인벤토리 공간 부족으로 미반환 아이템 ${payload.items.size}개를 안전 보관했습니다. 공간 확보 후 /suit claim 으로 수령하세요."
                             ).withStyle(ChatFormatting.YELLOW)
                         )
                     }
@@ -1248,7 +1338,7 @@ class SuitArmoryGui internal constructor(
                                 ServerSessionGuard.runOnValidatedPlayer(server, ownerUuid, player) {
                                     player.sendSystemMessage(
                                         Component.literal(
-                                            "[Suit Armory] 인벤토리 공간 부족으로 미반환 아이템 ${payload.items.size}개를 안전 보관했습니다. 공간 확보 후 `/suit claim`으로 수령하세요."
+                                            "[무기고] 인벤토리 공간 부족으로 미반환 아이템 ${payload.items.size}개를 안전 보관했습니다. 공간 확보 후 /suit claim 으로 수령하세요."
                                         ).withStyle(ChatFormatting.YELLOW)
                                     )
                                 }

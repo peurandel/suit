@@ -141,6 +141,116 @@ suspend fun SocialService.removeFriend(actorUuid: UUID, targetUuid: UUID): Socia
     return result
 }
 
+data class FriendOverviewEntry(
+    val peerUuid: UUID,
+    val peerName: String?,
+    val status: FriendStatus,
+    val requesterUuid: UUID
+)
+
+data class SocialFriendOverview(
+    val accepted: List<FriendOverviewEntry>,
+    val incomingPending: List<FriendOverviewEntry>,
+    val outgoingPending: List<FriendOverviewEntry>
+)
+
+suspend fun SocialService.declineFriendRequest(declinerUuid: UUID, requesterUuid: UUID): SocialActionResult<Unit> {
+    if (declinerUuid == requesterUuid) {
+        return SocialActionResult.fail("잘못된 친구 거절 요청입니다.")
+    }
+    val pair = CanonicalUuidPair.of(declinerUuid, requesterUuid)
+    return db.dbQuery {
+        val jdbc = jdbcConnection()
+        val deleted = jdbc.prepareStatement(
+            """
+            DELETE FROM social_friends
+            WHERE user_a = ? AND user_b = ? AND status = 'PENDING' AND requester_uuid = ?
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, pair.first)
+            stmt.setObject(2, pair.second)
+            stmt.setObject(3, requesterUuid)
+            stmt.executeUpdate()
+        }
+        if (deleted == 0) {
+            SocialActionResult.fail("거절할 대기 중인 친구 요청이 없습니다.")
+        } else {
+            SocialActionResult.ok("친구 요청을 거절했습니다.")
+        }
+    }
+}
+
+suspend fun SocialService.listFriendOverview(userUuid: UUID): SocialFriendOverview = db.readOnlyJdbc { jdbc ->
+    val accepted = mutableListOf<FriendOverviewEntry>()
+    val incoming = mutableListOf<FriendOverviewEntry>()
+    val outgoing = mutableListOf<FriendOverviewEntry>()
+
+    fun queryByStatus(status: FriendStatus) {
+        jdbc.prepareStatement(
+            """
+            SELECT f.user_a, f.user_b, f.requester_uuid, f.status, u.username AS peer_name
+            FROM social_friends f
+            LEFT JOIN users u
+              ON u.uuid = CASE WHEN f.user_a = ? THEN f.user_b ELSE f.user_a END
+            WHERE (f.user_a = ? OR f.user_b = ?) AND f.status = ?
+            ORDER BY f.updated_at DESC
+            LIMIT 60
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, userUuid)
+            stmt.setObject(2, userUuid)
+            stmt.setObject(3, userUuid)
+            stmt.setString(4, status.name)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val userA = rs.getObject("user_a", UUID::class.java)
+                    val userB = rs.getObject("user_b", UUID::class.java)
+                    val peerUuid = if (userA == userUuid) userB else userA
+                    val requesterUuid = rs.getObject("requester_uuid", UUID::class.java)
+                    val parsedStatus = FriendStatus.valueOf(rs.getString("status"))
+                    val peerName = rs.getString("peer_name")
+                    val entry = FriendOverviewEntry(
+                        peerUuid = peerUuid,
+                        peerName = peerName,
+                        status = parsedStatus,
+                        requesterUuid = requesterUuid
+                    )
+                    when (parsedStatus) {
+                        FriendStatus.ACCEPTED -> accepted += entry
+                        FriendStatus.PENDING -> if (requesterUuid == userUuid) outgoing += entry else incoming += entry
+                    }
+                }
+            }
+        }
+    }
+
+    queryByStatus(FriendStatus.ACCEPTED)
+    queryByStatus(FriendStatus.PENDING)
+    SocialFriendOverview(accepted = accepted, incomingPending = incoming, outgoingPending = outgoing)
+}
+
+suspend fun SocialService.listBlockedUsers(blockerUuid: UUID): List<Pair<UUID, String?>> = db.readOnlyJdbc { jdbc ->
+    jdbc.prepareStatement(
+        """
+        SELECT b.blocked_uuid, u.username AS blocked_name
+        FROM social_blocks b
+        LEFT JOIN users u ON u.uuid = b.blocked_uuid
+        WHERE b.blocker_uuid = ?
+        ORDER BY b.created_at DESC
+        LIMIT 60
+        """.trimIndent()
+    ).use { stmt ->
+        stmt.setObject(1, blockerUuid)
+        stmt.executeQuery().use { rs ->
+            buildList {
+                while (rs.next()) {
+                    add(rs.getObject("blocked_uuid", UUID::class.java) to rs.getString("blocked_name"))
+                }
+            }
+        }
+    }
+}
+
 suspend fun SocialService.blockPlayer(blockerUuid: UUID, blockedUuid: UUID): SocialActionResult<Unit> {
     if (blockerUuid == blockedUuid) {
         return SocialActionResult.fail("자기 자신을 차단할 수 없습니다.")

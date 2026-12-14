@@ -56,8 +56,11 @@ INJECTOR_KINDS = (
 # Curated Fabric API 0.167.0+26.3 coverage metadata & invariant notes (M-09).
 # Key: Mixin simple class name -> (status, notes_inv)
 MIXIN_METADATA: dict[str, tuple[str, str]] = {
+    "BrigadierCommandNodeMixin": ("No event", "`INV-VCM-001`, H-05: non-reflective in-place `CommandNode` child removal preserving `CommandDispatcher` identity"),
     "HelpCommandMixin": ("No event", "M-04: suppresses vanilla `/help`; replaces `removeRootLiteral` reflection"),
-    "MsgCommandMixin": ("No event", "enforces `CHAT_MUTE` and records `mc_whisper` JSONL audit entries on vanilla `/msg`/`/tell`/`/w`"),
+    "MsgCommandMixin": ("No event", "M-06: `@WrapMethod` filters blocked recipients via `SocialWhisperFilterPort`, enforces `CHAT_MUTE`, and records `mc_whisper` JSONL audit entries"),
+    "TeamMsgCommandMixin": ("No event", "H-07: enforces `CHAT_MUTE` and records `mc_teammsg` JSONL audit entries on hot-reloaded `/teammsg`/`/tm`"),
+    "VanillaCommandRegistryMixin": ("No event", "`INV-VCM-001`, H-05: exposes `CommandDispatcher`, `CommandBuildContext`, and `CommandSelection` for in-place `RootCommandNode` pruning & hot-reload"),
     "CoreCombatTagMixin": ("Replaceable (M-09)", "Legacy; replaced by `AFTER_DAMAGE` + `AFTER_DEATH`"),
     "CombatBallisticIframeMixin": ("No event", "`INV-CMB-002`: saves/restores `damageCooldownTime` & `lastHurt` around ballistic hits"),
     "CombatWeaponInputMixin": ("Partial (keep Mixin)", "`INV-CMB-001`: priority=1100 packet input (`F`/`Q`/`Ctrl+Q`/`handlePunch` + `ackBlockChangesUpTo`)"),
@@ -599,6 +602,25 @@ def extract_javap_method_name(member_header: str, class_fqn: str) -> str:
     return token
 
 
+def resolve_extra_classpath_jars() -> list[pathlib.Path]:
+    bases: list[pathlib.Path] = []
+    gradle_home = os.environ.get("GRADLE_USER_HOME")
+    if gradle_home:
+        bases.append(pathlib.Path(gradle_home) / "caches/modules-2/files-2.1/com.mojang/brigadier")
+    bases.append(pathlib.Path.home() / ".gradle/caches/modules-2/files-2.1/com.mojang/brigadier")
+    bases.append(REPO_ROOT / ".gradle/caches/modules-2/files-2.1/com.mojang/brigadier")
+    for base in bases:
+        if not base.is_dir():
+            continue
+        jars = sorted(
+            p for p in base.rglob("brigadier-*.jar")
+            if not p.name.endswith("-sources.jar") and not p.name.endswith("-javadoc.jar")
+        )
+        if jars:
+            return [jars[-1]]
+    return []
+
+
 def run_javap_batch(
     mc_jar: pathlib.Path,
     target_classes: list[str],
@@ -615,7 +637,8 @@ def run_javap_batch(
     if not javap:
         raise RuntimeError("`javap` binary not found on PATH or JAVA_HOME/bin")
 
-    cmd = [javap, "-c", "-p", "-s", "-cp", str(mc_jar), *sorted(target_classes)]
+    cp_entries = [str(mc_jar), *[str(j) for j in resolve_extra_classpath_jars()]]
+    cmd = [javap, "-c", "-p", "-s", "-cp", os.pathsep.join(cp_entries), *sorted(target_classes)]
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         raise RuntimeError(f"javap exited with {proc.returncode}:\n{proc.stderr.strip()}")
@@ -720,6 +743,7 @@ def split_method_ref(ref: str) -> tuple[str, str | None]:
 def resolve_fingerprints(
     mixins: list[MixinEntry],
     javap_index: dict[str, dict[tuple[str, str], TargetMethodFingerprint]],
+    skip_javap: bool = False,
 ) -> tuple[list[TargetMethodFingerprint], dict[tuple[str, str], list[TargetMethodFingerprint]]]:
     """Match every Mixin injector `(targetClass, methodRef)` against `javap_index`."""
     unique_fps: dict[tuple[str, str, str], TargetMethodFingerprint] = {}
@@ -730,6 +754,8 @@ def resolve_fingerprints(
         for cls_name in mx.target_classes:
             cls_methods = javap_index.get(cls_name)
             if cls_methods is None:
+                if skip_javap and not mx.injectors:
+                    continue
                 missing.append(f"{mx.module}:{mx.name} -> target class '{cls_name}' not found in MC jar")
                 continue
             for inj in mx.injectors:
@@ -974,7 +1000,7 @@ def main(argv: list[str] | None = None) -> int:
             dump_dir = REPO_ROOT / dump_dir
         javap_index = run_javap_batch(mc_jar, target_classes, dump_dir=dump_dir)
 
-    fingerprints, ref_map = resolve_fingerprints(mixins, javap_index)
+    fingerprints, ref_map = resolve_fingerprints(mixins, javap_index, skip_javap=args.skip_javap)
     expected_baseline = render_baseline_json(mc_version, fabric_api_version, fingerprints)
     expected_manifest = render_manifest_md(mc_version, fabric_api_version, mixins, fingerprints, ref_map)
 

@@ -88,6 +88,38 @@ class OpsEventSchedulerService(
     override fun isEventActiveForCampaignInConnection(conn: java.sql.Connection, eventId: UUID): Boolean =
         isEventActiveForCampaignInTx(conn, eventId)
 
+    suspend fun listEvents(limit: Int = 20): List<ScheduledEventRecord> = db.readOnlyJdbc { conn ->
+        val bounded = limit.coerceIn(1, 50)
+        conn.prepareStatement(
+            "SELECT * FROM ops_scheduled_events ORDER BY starts_at DESC, created_at DESC LIMIT ?"
+        ).use { st ->
+            st.setInt(1, bounded)
+            st.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) {
+                        add(
+                            ScheduledEventRecord(
+                                eventId = rs.getObject("event_id", UUID::class.java),
+                                hostTier = EventHostTier.valueOf(rs.getString("host_tier")),
+                                hostUuid = rs.getObject("host_uuid", UUID::class.java),
+                                fundingSource = EventFundingSource.valueOf(rs.getString("funding_source")),
+                                escrowedCoins = rs.getLong("escrowed_coins"),
+                                refundedCoins = rs.getLong("refunded_coins"),
+                                status = ScheduledEventStatus.valueOf(rs.getString("status")),
+                                title = rs.getString("title"),
+                                description = rs.getString("description"),
+                                targetZoneId = rs.getObject("target_zone_id", UUID::class.java),
+                                campaignMode = rs.getString("campaign_mode"),
+                                startsAt = rs.getTimestamp("starts_at").toInstant(),
+                                endsAt = rs.getTimestamp("ends_at").toInstant()
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     override suspend fun escrowedBudgetForEvent(eventId: UUID): Long? = db.readOnlyJdbc { conn ->
         conn.prepareStatement(
             """
@@ -110,7 +142,8 @@ class OpsEventSchedulerService(
         startsAt: Instant,
         endsAt: Instant,
         targetZoneId: UUID? = null,
-        campaignMode: String? = null
+        campaignMode: String? = null,
+        bypassAuthCheckForConsole: Boolean = false
     ): OpsActionResult<ScheduledEventRecord> {
         if (circuitBreakers.isTripped(OpsCircuitBreakerGate.GATE_EVENT_SCHEDULER)) {
             return OpsActionResult.fail("이벤트 스케줄러가 긴급 동결(TRIPPED) 상태입니다.")
@@ -126,18 +159,28 @@ class OpsEventSchedulerService(
             return OpsActionResult.fail("보상 예치금은 0 이상이어야 합니다.")
         }
 
-        // Strict 3-tier Zanzibar authorization check
+        // Strict 3-tier Zanzibar authorization check + Mothership Governance mode for TREASURY_ESCROW (`INV-GOV-001`)
         val subj = AuthzSubject.user(hostUuid)
-        if (SuitAuthzEngine.check(subj, "server", "global", "banned")) {
+        if (!bypassAuthCheckForConsole && SuitAuthzEngine.check(subj, "server", "global", "banned")) {
             return OpsActionResult.fail("제재 상태에서는 이벤트를 편성할 수 없습니다.")
         }
-        val authorized = when (hostTier) {
+        val treasuryMode = prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
+            prd.minecraft.suit.config.MothershipGovernanceService.TREASURY_EVENTS
+        )
+        val authorized = bypassAuthCheckForConsole || when (hostTier) {
             EventHostTier.SYSTEM_ADMIN -> SuitAuthzEngine.check(subj, "server", "global", "staff_admin")
-            EventHostTier.COUNCIL -> SuitAuthzEngine.check(subj, "mothership", "main", "council_member")
+            EventHostTier.COUNCIL -> when (treasuryMode) {
+                prd.minecraft.suit.config.GovernanceMode.OPERATOR,
+                prd.minecraft.suit.config.GovernanceMode.SUPERVISED ->
+                    SuitAuthzEngine.check(subj, "server", "global", "staff_admin")
+                prd.minecraft.suit.config.GovernanceMode.COUNCIL ->
+                    SuitAuthzEngine.check(subj, "mothership", "main", "council_member") ||
+                        SuitAuthzEngine.check(subj, "server", "global", "staff_admin")
+            }
             EventHostTier.KEY_FIGURE -> SuitAuthzEngine.check(subj, "server", "global", "key_figure")
         }
         if (!authorized) {
-            return OpsActionResult.fail("${hostTier.name} 이벤트 편성 권한이 없습니다 (REQ-EVT-001).")
+            return OpsActionResult.fail("${hostTier.name} 이벤트 편성 권한이 없습니다 (거버넌스 모드=${treasuryMode.name}, REQ-EVT-001).")
         }
 
         // KEY_FIGURE targeting a specific zone must hold zone#manage via Zanzibar ExternalRelationResolver
@@ -258,7 +301,12 @@ class OpsEventSchedulerService(
     /**
      * Cancels a not-yet-started event and refunds 100% of escrowed principal back to the origin account (`INV-EVT-001`).
      */
-    suspend fun cancelEvent(actorUuid: UUID, eventId: UUID, reason: String): OpsActionResult<Long> {
+    suspend fun cancelEvent(
+        actorUuid: UUID,
+        eventId: UUID,
+        reason: String,
+        bypassAuthCheckForConsole: Boolean = false
+    ): OpsActionResult<Long> {
         data class RefundOrder(val funding: EventFundingSource, val amount: Long)
         val outcome = db.dbQuery {
             val jdbc = jdbcConnection()
@@ -275,7 +323,8 @@ class OpsEventSchedulerService(
                 }
             } ?: return@dbQuery OpsActionResult.fail<RefundOrder>("이벤트를 찾을 수 없습니다.")
 
-            val isAdmin = SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin")
+            val isAdmin = bypassAuthCheckForConsole ||
+                SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin")
             if (actorUuid != preHost && !isAdmin) {
                 return@dbQuery OpsActionResult.fail<RefundOrder>("이벤트 주최자 또는 staff_admin만 취소할 수 있습니다.")
             }

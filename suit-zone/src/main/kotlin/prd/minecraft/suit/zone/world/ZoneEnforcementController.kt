@@ -13,6 +13,7 @@ import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.network.chat.Component
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
 import net.minecraft.server.level.ServerBossEvent
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
@@ -213,8 +214,11 @@ object ZoneEnforcementController {
                     }
                     clearOpenContainerSessions(player.uuid)
                     player.closeContainer()
-                    player.sendOverlayMessage(
-                        Component.literal("[Zone] 컨테이너 접근 권한이 만료 또는 회수되어 닫혔습니다.")
+                    SuitTelemetryApi.publishActionBar(
+                        player,
+                        SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                        3_000L,
+                        Component.literal("보호구역 컨테이너 접근 권한이 만료 또는 회수되어 닫혔습니다.")
                             .withStyle(ChatFormatting.RED)
                     )
                     return OpenContainerVerdict.DENY_CLOSED
@@ -312,12 +316,17 @@ object ZoneEnforcementController {
             level.playSound(null, impactPos.x, impactPos.y, impactPos.z, SoundEvents.BEACON_DEACTIVATE, SoundSource.BLOCKS, 1.5f, 0.6f)
             level.playSound(null, impactPos.x, impactPos.y, impactPos.z, SoundEvents.GLASS_BREAK, SoundSource.BLOCKS, 1.5f, 0.7f)
             val collapseMsg = Component.literal(
-                "[SHIELD COLLAPSE] [${root.displayName}] 프로토스 방어막이 붕괴되었습니다! (BREACHED — 30초 재가동 락아웃)"
+                "[방어막 붕괴] [${root.displayName}] 플라즈마 방어막이 붕괴되었습니다! (30초간 재가동 대기)"
             ).withStyle(ChatFormatting.RED)
             for (nearby in level.players()) {
                 if (nearby.distanceToSqr(impactPos) <= 96.0 * 96.0) {
                     nearby.sendSystemMessage(collapseMsg)
-                    nearby.sendOverlayMessage(collapseMsg)
+                    SuitTelemetryApi.publishActionBar(
+                        nearby,
+                        SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                        4_000L,
+                        collapseMsg
+                    )
                 }
             }
             val handle = DatabaseManager.handleOrNull()
@@ -340,11 +349,16 @@ object ZoneEnforcementController {
             if (attacker != null) {
                 val pct = if (impact.maxHp > 0L) (impact.remainingHp * 100L / impact.maxHp) else 0L
                 val msg = if (impact.damageDealt == 0L && impact.maxHp > 0L) {
-                    "[SHIELD] ${root.displayName}: 과충전 무적 방어막 (${impact.remainingHp}/${impact.maxHp})"
+                    "[방어막] ${root.displayName}: 과충전 무적 (${impact.remainingHp}/${impact.maxHp})"
                 } else {
-                    "[SHIELD] ${root.displayName}: ${impact.remainingHp}/${impact.maxHp} HP (${pct}%) [-${impact.damageDealt}]"
+                    "[방어막] ${root.displayName}: ${impact.remainingHp}/${impact.maxHp} (${pct}%) [-${impact.damageDealt}]"
                 }
-                attacker.sendOverlayMessage(Component.literal(msg).withStyle(ChatFormatting.AQUA))
+                SuitTelemetryApi.publishActionBar(
+                    attacker,
+                    SuitTelemetryApi.HudChannelPriority.SHIELD_COMBAT,
+                    1_800L,
+                    Component.literal(msg).withStyle(ChatFormatting.AQUA)
+                )
             }
         }
     }
@@ -416,6 +430,27 @@ object ZoneEnforcementController {
                             trackOpenContainerSession(player.uuid, dimId, checkPositions)
                         }
                     }
+                }
+
+                override fun isPublicMothershipZone(level: ServerLevel, pos: BlockPos): Boolean {
+                    val dimId = ZoneBoundaryGuard.dimId(level)
+                    val primary = ZoneRuntime.policyEvaluator.primaryZoneAt(dimId, pos.x + 0.5, pos.y + 0.5, pos.z + 0.5)
+                        ?: return false
+                    return primary.zoneType == prd.minecraft.suit.zone.ZoneType.MOTHERSHIP ||
+                        primary.zoneType == prd.minecraft.suit.zone.ZoneType.ADMIN_PUBLIC
+                }
+
+                override fun isBreachedContainer(level: ServerLevel, pos: BlockPos): Boolean {
+                    val dimId = ZoneBoundaryGuard.dimId(level)
+                    val snap = ZoneRuntime.snapshotCache.snapshot()
+                    val primary = snap.primaryZoneAt(
+                        dimId,
+                        pos.x + 0.5,
+                        pos.y + 0.5,
+                        pos.z + 0.5,
+                        ZoneRuntime.snapshotCache.currentVirtualMothership()
+                    ) ?: return false
+                    return ZoneRuntime.policyEvaluator.isTrueSiegeBreached(primary, snap, Instant.now())
                 }
             }
 
@@ -559,7 +594,7 @@ object ZoneEnforcementController {
                     // Audit H-13: Non-MenuProvider containers (DecoratedPot, ChiseledBookShelf, Jukebox, etc.) accept
                     // direct right-click item insertion without opening a menu; block insertion during WITHDRAW_ONLY!
                     if (!isMenuContainer && !heldStackForContainer.isEmpty) {
-                        warnPlayer(player, "[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 물품을 넣을 수 없습니다.")
+                        warnPlayer(player, "임대 만료 유예 기간에는 물품을 넣을 수 없습니다.")
                         return@register InteractionResult.FAIL
                     }
                     trackOpenContainerSession(player.uuid, dimId, checkPositions)
@@ -568,8 +603,11 @@ object ZoneEnforcementController {
                         leaseId = strictestWithdrawOnly.leaseId,
                         graceEndsAt = strictestWithdrawOnly.graceEndsAt
                     )
-                    player.sendOverlayMessage(
-                        Component.literal("[Zone] 반출 유예 모드(WITHDRAW_ONLY): 컨테이너에서 물품 회수만 가능합니다.")
+                    SuitTelemetryApi.publishActionBar(
+                        player,
+                        SuitTelemetryApi.HudChannelPriority.SHIELD_COMBAT,
+                        2_000L,
+                        Component.literal("임대 만료 유예 중입니다. 컨테이너에서 물품 회수만 가능합니다.")
                             .withStyle(ChatFormatting.GOLD)
                     )
                     return@register InteractionResult.PASS
@@ -943,8 +981,11 @@ object ZoneEnforcementController {
                                 leaseId = decision.leaseId,
                                 graceEndsAt = decision.graceEndsAt
                             )
-                            player.sendOverlayMessage(
-                                Component.literal("[Zone] 반출 유예 모드(WITHDRAW_ONLY): 컨테이너에서 물품 회수만 가능합니다.")
+                            SuitTelemetryApi.publishActionBar(
+                                player,
+                                SuitTelemetryApi.HudChannelPriority.SHIELD_COMBAT,
+                                2_000L,
+                                Component.literal("임대 만료 유예 중입니다. 컨테이너에서 물품 회수만 가능합니다.")
                                     .withStyle(ChatFormatting.GOLD)
                             )
                         }
@@ -1079,7 +1120,12 @@ object ZoneEnforcementController {
         val prev = lastWarnMs[player.uuid]
         if (prev == null || (nowMs - prev) >= ACTIONBAR_WARN_COOLDOWN_MS) {
             lastWarnMs[player.uuid] = nowMs
-            player.sendOverlayMessage(Component.literal(message).withStyle(ChatFormatting.YELLOW))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal(localizeZoneReason(message)).withStyle(ChatFormatting.YELLOW)
+            )
         }
     }
 }

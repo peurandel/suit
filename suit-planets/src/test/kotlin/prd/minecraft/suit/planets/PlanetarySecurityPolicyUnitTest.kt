@@ -255,4 +255,69 @@ class PlanetarySecurityPolicyUnitTest {
         // Session stays retained prior to full stage expiration (not wiped on disconnect)
         assertEquals(1, runtime.activeInterceptionCount())
     }
+
+    @Test
+    fun `C-02 accomplice repair support applies only on High or Low-Sec planetary surface for criminal, outlaw, or hostile targets`() {
+        val cache = PlanetSecuritySnapshotCache()
+        val high = samplePlanet("high", "suit:high", PlanetResourceTier.LOW_TIER, 700, orbitalY = 300.0)
+        val low = samplePlanet("low", "suit:low", PlanetResourceTier.MID_TIER, 200, orbitalY = 300.0)
+        val nul = samplePlanet("nul", "suit:null", PlanetResourceTier.HIGH_TIER_CATALYST, -500, orbitalY = 300.0)
+        val criminal = UUID.randomUUID()
+        val outlaw = UUID.randomUUID()
+        val clean = UUID.randomUUID()
+        cache.publish(
+            PlanetSecuritySnapshot(
+                planetsByKey = mapOf("high" to high, "low" to low, "nul" to nul),
+                planetsByDimension = mapOf(high.dimensionId to high, low.dimensionId to low, nul.dimensionId to nul),
+                standingsByUser = mapOf(
+                    criminal to PlayerSecurityRecord(
+                        userUuid = criminal,
+                        standingMilli = 0,
+                        safetyPinEnabled = true,
+                        criminalFlagUntil = Instant.now().plusSeconds(120),
+                        outlawSince = null,
+                        fineCountToday = 0,
+                        fineWindowStartedAt = null,
+                        lastFineAt = null,
+                        totalFineRecoveries = 0,
+                        enlistmentPermanentlyBanned = false,
+                        updatedAt = Instant.EPOCH
+                    ),
+                    outlaw to PlayerSecurityRecord(
+                        userUuid = outlaw,
+                        standingMilli = -2_000,
+                        safetyPinEnabled = true,
+                        criminalFlagUntil = null,
+                        outlawSince = Instant.EPOCH,
+                        fineCountToday = 0,
+                        fineWindowStartedAt = null,
+                        lastFineAt = null,
+                        totalFineRecoveries = 0,
+                        enlistmentPermanentlyBanned = false,
+                        updatedAt = Instant.EPOCH
+                    )
+                )
+            )
+        )
+        val evaluator = PlanetarySecurityEvaluator(cache) { SecurityLawConfig(orbitalSecurityEnabled = true) }
+
+        fun isAccompliceEligible(dim: String, y: Double, isMothership: Boolean, target: UUID): Boolean {
+            val sec = evaluator.resolveSecurityAt(dim, 0.0, y, 0.0, isMothershipInterior = isMothership)
+            val st = evaluator.playerStanding(target)
+            return !sec.isMothershipInterior &&
+                !sec.isOrbitalSpace &&
+                (sec.tier == SecurityTier.HIGH_SEC || sec.tier == SecurityTier.LOW_SEC) &&
+                (st.isCriminalFlagged || st.isOutlaw || st.isMothershipHostile)
+        }
+
+        // High-Sec & Low-Sec surface supporting criminal/outlaw -> triggers accomplice
+        assertTrue(isAccompliceEligible("suit:high", 64.0, false, criminal))
+        assertTrue(isAccompliceEligible("suit:low", 64.0, false, outlaw))
+
+        // Clean target, Null-Sec, Orbital Space above orbitalY, or Mothership interior -> excluded
+        assertFalse(isAccompliceEligible("suit:high", 64.0, false, clean))
+        assertFalse(isAccompliceEligible("suit:null", 64.0, false, criminal))
+        assertFalse(isAccompliceEligible("suit:high", 350.0, false, criminal))
+        assertFalse(isAccompliceEligible("suit:high", 64.0, true, criminal))
+    }
 }

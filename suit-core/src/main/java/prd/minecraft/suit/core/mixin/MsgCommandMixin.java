@@ -1,36 +1,36 @@
 package prd.minecraft.suit.core.mixin;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.chat.PlayerChatMessage;
 import net.minecraft.server.commands.MsgCommand;
 import net.minecraft.server.level.ServerPlayer;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import prd.minecraft.suit.core.chat.ChatAuditRuntime;
 
 import java.util.Collection;
 
 /**
- * Thin-shell Java Mixin intercepting vanilla {@link MsgCommand#sendMessage} to enforce {@code CHAT_MUTE}
- * on whispers ({@code /msg}, {@code /tell}, {@code /w}) and emit {@code mc_whisper} JSONL audit records.
+ * Thin-shell Java Mixin wrapping vanilla {@link MsgCommand#sendMessage} to enforce {@code CHAT_MUTE},
+ * filter blocked recipients via {@code SocialWhisperFilterPort}, and emit {@code mc_whisper} JSONL audit records
+ * (`M-06`).
  */
 @Mixin(MsgCommand.class)
 public abstract class MsgCommandMixin {
-    @Inject(
-        method = "sendMessage(Lnet/minecraft/commands/CommandSourceStack;Ljava/util/Collection;Lnet/minecraft/network/chat/PlayerChatMessage;)V",
-        at = @At("HEAD"),
-        cancellable = true
+    @WrapMethod(
+        method = "sendMessage(Lnet/minecraft/commands/CommandSourceStack;Ljava/util/Collection;Lnet/minecraft/network/chat/PlayerChatMessage;)V"
     )
-    private static void suitAuditAndGuardWhisper(
+    private static void suitFilterAndAuditWhisper(
         CommandSourceStack source,
         Collection<ServerPlayer> targets,
         PlayerChatMessage message,
-        CallbackInfo ci
+        Operation<Void> original
     ) {
-        if (!ChatAuditRuntime.onVanillaWhisper(source, targets, message)) {
-            ci.cancel();
+        Collection<ServerPlayer> allowed = ChatAuditRuntime.prepareVanillaWhisper(source, targets, message);
+        if (allowed == null || allowed.isEmpty()) {
+            return;
         }
+        original.call(source, allowed, message);
     }
 }

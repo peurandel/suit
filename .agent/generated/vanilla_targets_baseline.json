@@ -5,6 +5,13 @@
   "note": "Bytecode SHA-256 fingerprints generated via `javap -c -p -s` against Loom-cached minecraft-SERVER-only.jar. Contains ZERO bytes of Mojang source or raw bytecode instructions.",
   "targets": [
     {
+      "targetClass": "net.minecraft.commands.Commands",
+      "methodName": "<init>",
+      "descriptor": "(Lnet/minecraft/commands/Commands$CommandSelection;Lnet/minecraft/commands/CommandBuildContext;)V",
+      "sha256": "8c394bdc092081fe4dec557f085622ffefa9ec97d736477698cb5b43e148fdec",
+      "invokeCount": 102
+    },
+    {
       "targetClass": "net.minecraft.server.commands.HelpCommand",
       "methodName": "register",
       "descriptor": "(Lcom/mojang/brigadier/CommandDispatcher;)V",
@@ -17,6 +24,13 @@
       "descriptor": "(Lnet/minecraft/commands/CommandSourceStack;Ljava/util/Collection;Lnet/minecraft/network/chat/PlayerChatMessage;)V",
       "sha256": "104efc6e5a5f22be4f82716109c15aa73973032a426f3831dc74d91b3d29a977",
       "invokeCount": 13
+    },
+    {
+      "targetClass": "net.minecraft.server.commands.TeamMsgCommand",
+      "methodName": "sendMessage",
+      "descriptor": "(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/scores/PlayerTeam;Ljava/util/List;Lnet/minecraft/network/chat/PlayerChatMessage;)V",
+      "sha256": "3e64652696e8c8ee688555dbff77dff74f8256974f14be7bd1b0569a55426de2",
+      "invokeCount": 14
     },
     {
       "targetClass": "net.minecraft.server.level.ServerPlayer",

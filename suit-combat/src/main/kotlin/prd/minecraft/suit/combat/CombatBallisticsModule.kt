@@ -67,6 +67,30 @@ class CombatModuleBootstrap : SuitModuleBootstrap {
             prd.minecraft.suit.core.command.PlayerSettingsStore.isRecoilKickEnabled(uuid)
         }
         context.capabilities.registerCapability<AuctionItemInspectorPort>(CombatWeaponAuctionInspector())
+        context.capabilities.registerCapability<prd.minecraft.suit.core.persistence.StarterSupplyProviderPort>(
+            object : prd.minecraft.suit.core.persistence.StarterSupplyProviderPort {
+                override fun listOffers(): List<prd.minecraft.suit.core.persistence.StarterSupplyOffer> = listOf(
+                    prd.minecraft.suit.core.persistence.StarterSupplyOffer(
+                        id = "combat_pulse_carbine_mk1",
+                        category = "전투 장비",
+                        displayName = "펄스 카빈 Mk.I (보급형)",
+                        description = "단발/점사/연사 겸용 표준 SF 소총",
+                        priceCoins = 600L,
+                        icon = { net.minecraft.world.item.Items.IRON_HORSE_ARMOR },
+                        createStack = { SfWeaponItem.createStack("pulse_carbine_mk1") }
+                    ),
+                    prd.minecraft.suit.core.persistence.StarterSupplyOffer(
+                        id = "combat_pulse_cell_std_32",
+                        category = "전투 장비",
+                        displayName = "표준 펄스 탄약 셀 (x32)",
+                        description = "펄스 카빈 호환 표준 탄약 32발",
+                        priceCoins = 200L,
+                        icon = { net.minecraft.world.item.Items.IRON_NUGGET },
+                        createStack = { SfAmmoItem.createStack("pulse_cell_std", 32) }
+                    )
+                )
+            }
+        )
         CombatWorldRuntime.register()
     }
 

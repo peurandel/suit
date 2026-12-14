@@ -48,7 +48,11 @@ class DiscordAccountLinkService(
         }
         val cooldownUntil = existing?.second
         if (cooldownUntil != null && now.isBefore(cooldownUntil)) {
-            return@dbQuery OtpChallengeResult(false, "연동 해제 후 재연동 쿨다운 중입니다 (${cooldownUntil}).")
+            val remainingMin = Duration.between(now, cooldownUntil).toMinutes().coerceAtLeast(1L)
+            val hours = remainingMin / 60L
+            val mins = remainingMin % 60L
+            val remainLabel = if (hours > 0L) "${hours}시간 ${mins}분" else "${mins}분"
+            return@dbQuery OtpChallengeResult(false, "연동 해제 후 재연동 쿨다운 중입니다 (${remainLabel} 남음).")
         }
 
         val code = generateOtpCode()

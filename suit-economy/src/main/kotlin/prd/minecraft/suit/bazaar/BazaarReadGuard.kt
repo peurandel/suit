@@ -42,6 +42,9 @@ object BazaarReadGuard {
     @Volatile
     private var marketCache: CachedMarketSnapshot? = null
 
+    @Volatile
+    private var knownItemIdsSnapshot: List<String> = emptyList()
+
     fun monotonicMillis(): Long = CombatTagTracker.monotonicMillis()
 
     fun tryAcquireRead(
@@ -74,6 +77,27 @@ object BazaarReadGuard {
         return if ((nowMs - snap.loadedAtMs) in 0L..MARKET_SUMMARY_CACHE_TTL_MS) snap.entries else null
     }
 
+    @Synchronized
+    fun seedActiveItemsSnapshot(items: List<BazaarItemRecord>, nowMs: Long = monotonicMillis()) {
+        val ids = ArrayList<String>(items.size)
+        val activeIds = HashSet<String>(items.size)
+        for (item in items) {
+            if (item.active) {
+                ids.add(item.itemId)
+                activeIds.add(item.itemId)
+                activeItemCache[item.itemId] = CachedActiveItem(true, nowMs)
+            } else {
+                activeItemCache[item.itemId] = CachedActiveItem(false, nowMs)
+            }
+        }
+        activeItemCache.entries.removeIf { (k, v) -> v.active && k !in activeIds }
+        knownItemIdsSnapshot = ids
+    }
+
+    fun cachedKnownItemIds(): List<String> = knownItemIdsSnapshot
+
+    fun isItemKnownActiveCached(itemId: String): Boolean = activeItemCache[itemId]?.active == true
+
     fun putCachedMarketSnapshot(
         entries: List<Pair<BazaarItemRecord, OrderBookSummary>>,
         nowMs: Long = monotonicMillis(),
@@ -84,6 +108,7 @@ object BazaarReadGuard {
             if (cur != null && version < cur.version) return
             if (version < marketCacheVersion.get()) return
             marketCache = CachedMarketSnapshot(entries, nowMs, version)
+            seedActiveItemsSnapshot(entries.map { it.first }, nowMs)
         }
     }
 
@@ -164,11 +189,17 @@ object BazaarReadGuard {
 
     internal fun activeItemCacheSize(): Int = activeItemCache.size
 
-    fun invalidateActiveItemCache(itemId: String? = null) {
+    @Synchronized
+    fun invalidateActiveItemCache(itemId: String? = null, activeHint: Boolean? = null) {
         if (itemId == null) {
             activeItemCache.clear()
+            knownItemIdsSnapshot = emptyList()
         } else {
             activeItemCache.remove(itemId)
+            knownItemIdsSnapshot = when (activeHint) {
+                true -> (knownItemIdsSnapshot + itemId).distinct()
+                false, null -> knownItemIdsSnapshot.filter { it != itemId }
+            }
         }
     }
 
@@ -184,6 +215,7 @@ object BazaarReadGuard {
         lastReadMs.clear()
         inFlightReads.clear()
         activeItemCache.clear()
+        knownItemIdsSnapshot = emptyList()
         invalidateMarketCache()
     }
 }

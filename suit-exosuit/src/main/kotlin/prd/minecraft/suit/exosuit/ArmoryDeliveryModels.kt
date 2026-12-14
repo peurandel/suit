@@ -11,6 +11,7 @@ import java.util.UUID
 
 enum class ArmoryDeliveryPackageType(val displayName: String) {
     CORE_PURCHASE("물리 코어 구매"),
+    STARTER_CORE_GRANT("기본 코어 수령권"),
     TUNED_OUTPUT("슈트 재튜닝 결과"),
     DETACHED_SALVAGE("탈착 회수 부품"),
     ROLLBACK_ESCROW("무기고 미확정 반환")

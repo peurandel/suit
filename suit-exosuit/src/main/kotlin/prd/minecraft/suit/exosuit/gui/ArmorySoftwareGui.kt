@@ -12,6 +12,10 @@ import net.minecraft.world.inventory.ContainerInput
 import net.minecraft.world.inventory.MenuType
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.Level
+import prd.minecraft.suit.core.gui.SuitGuiLayout
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
+import prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority
+import prd.minecraft.suit.core.gui.SuitUiSounds
 import prd.minecraft.suit.core.inventory.InventoryDelivery
 import prd.minecraft.suit.exosuit.ArmoryWorkbenchSession
 import prd.minecraft.suit.exosuit.SuitPartItem
@@ -68,9 +72,13 @@ class ArmorySoftwareGui internal constructor(
         if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return true
         if (index >= 54) {
             if (zoneAccess == prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY) {
-                viewer.sendOverlayMessage(
-                    Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
+                SuitTelemetryApi.publishActionBar(
+                    viewer,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal("[보안 구역] 반출 유예 기간에는 부품을 투입할 수 없습니다.").withStyle(ChatFormatting.RED)
                 )
+                SuitUiSounds.playError(viewer)
                 return true
             }
             val invSlot = SuitArmoryGui.mapScreenPlayerSlotToInventoryIndex(index) ?: return true
@@ -78,21 +86,37 @@ class ArmorySoftwareGui internal constructor(
             if (stack.isEmpty) return true
             val def = SuitPartItem.readPartDefinition(stack)
             if (def == null || def.slot != SuitPartSlot.SOFTWARE) {
-                viewer.sendOverlayMessage(
+                SuitTelemetryApi.publishActionBar(
+                    viewer,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
                     Component.literal("[소프트웨어 베이] 소프트웨어 칩만 투입할 수 있습니다. 일반 부품은 메인 화면에서 투입하세요.")
                         .withStyle(ChatFormatting.YELLOW)
                 )
+                SuitUiSounds.playError(viewer)
                 return true
             }
             when (val res = session.insertFunctionalPart(stack)) {
                 is WorkbenchInsertResult.Accepted -> {
                     stack.shrink(1)
                     viewer.inventory.setChanged()
-                    viewer.sendOverlayMessage(Component.literal("[소프트웨어 베이] ${res.description}").withStyle(ChatFormatting.GREEN))
+                    SuitTelemetryApi.publishActionBar(
+                        viewer,
+                        HudChannelPriority.SHIELD_COMBAT,
+                        1_500L,
+                        Component.literal("[소프트웨어 베이] ${res.description}").withStyle(ChatFormatting.GREEN)
+                    )
+                    SuitUiSounds.playSuccess(viewer)
                     renderBay()
                 }
                 is WorkbenchInsertResult.Rejected -> {
-                    viewer.sendOverlayMessage(Component.literal("[소프트웨어 베이] ${res.reason}").withStyle(ChatFormatting.RED))
+                    SuitTelemetryApi.publishActionBar(
+                        viewer,
+                        HudChannelPriority.CRITICAL_ALERT,
+                        2_000L,
+                        Component.literal("[소프트웨어 베이] ${res.reason}").withStyle(ChatFormatting.RED)
+                    )
+                    SuitUiSounds.playError(viewer)
                 }
             }
             return true
@@ -140,7 +164,7 @@ class ArmorySoftwareGui internal constructor(
                         .withStyle(ChatFormatting.AQUA)
                 )
                 .addLoreLine(Component.literal("하단 인벤토리에서 소프트웨어 칩을 클릭해 투입하세요.").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("동일 칩(partId) 중복 장착은 금지됩니다.").withStyle(ChatFormatting.YELLOW))
+                .addLoreLine(Component.literal("동일한 소프트웨어 칩은 1개만 장착할 수 있습니다.").withStyle(ChatFormatting.YELLOW))
                 .build()
         )
 
@@ -167,9 +191,13 @@ class ArmorySoftwareGui internal constructor(
                         remove = { session.removeSoftware(i).takeIf { !it.isEmpty } },
                         insertReturningOverflow = { s -> SuitArmoryGui.insertIntoInventoryReturningOverflow(viewer, listOf(s)) },
                         onCannotFit = {
-                            viewer.sendOverlayMessage(
+                            SuitTelemetryApi.publishActionBar(
+                                viewer,
+                                HudChannelPriority.CRITICAL_ALERT,
+                                2_000L,
                                 Component.literal("[소프트웨어 베이] 인벤토리 공간이 부족해 칩을 회수할 수 없습니다.").withStyle(ChatFormatting.RED)
                             )
+                            SuitUiSounds.playError(viewer)
                         },
                         onOverflow = { overflow ->
                             SuitArmoryGui.persistOverflowOrDropLastResort(
@@ -179,24 +207,16 @@ class ArmorySoftwareGui internal constructor(
                                 notifyPlayerOnResult = true
                             )
                         },
-                        onCompleted = { renderBay() }
+                        onCompleted = {
+                            SuitUiSounds.playClick(viewer)
+                            renderBay()
+                        }
                     )
                 })
                 setSlot(guiSlot, builder.build())
             }
         }
 
-        // Row 5 (45): Back to Armory main
-        setSlot(
-            45,
-            GuiElementBuilder(Items.ARROW)
-                .setName(Component.literal("무기고 메인으로 돌아가기").withStyle(ChatFormatting.YELLOW))
-                .addLoreLine(Component.literal("에스크로 세션을 유지한 채 메인 창으로 복귀합니다.").withStyle(ChatFormatting.GRAY))
-                .setCallback(Runnable { SuitArmoryGui.reopenMain(this) })
-                .build()
-        )
-
-        // Row 5 (49): Installed chip stat summary
         val summaryBuilder = GuiElementBuilder(Items.BOOK)
             .setName(Component.literal("장착 중인 칩 스탯 합산 (${installed.size}/$swCap)").withStyle(ChatFormatting.GREEN))
         if (installed.isEmpty()) {
@@ -222,7 +242,19 @@ class ArmorySoftwareGui internal constructor(
                 summaryBuilder.addLoreLine(Component.literal(" ... 외 ${installed.size - 8}개").withStyle(ChatFormatting.DARK_GRAY))
             }
         }
-        setSlot(49, summaryBuilder.build())
+        SuitGuiLayout.renderBottomBar(
+            gui = this,
+            backLabel = "무기고 메인으로 돌아가기",
+            onBack = {
+                SuitUiSounds.playClick(viewer)
+                SuitArmoryGui.reopenMain(this)
+            },
+            centerItem = summaryBuilder,
+            onClose = {
+                SuitUiSounds.playClick(viewer)
+                close()
+            }
+        )
     }
 
     companion object {
