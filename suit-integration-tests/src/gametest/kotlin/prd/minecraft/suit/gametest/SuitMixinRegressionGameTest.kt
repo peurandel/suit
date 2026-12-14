@@ -63,12 +63,13 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Headless Minecraft 26.3 Server GameTest & 30-Mixin regression suite (`ADR-020` M2, `AUD-45`, `AUD-46`, `ADR-026`).
+ * Headless Minecraft 26.3 Server GameTest & 31-Mixin regression suite (`ADR-020` M2, `AUD-45`, `AUD-46`, `ADR-026`, `ADR-028`).
  *
  * Runs without a client or external server via `./gradlew :suit-integration-tests:runGameTest`:
- * - Audits all 30 Mixins (`suit-core` 2 + `suit-zone` 20 + `suit-combat` 2 + `suit-storage` 1 + `suit-exosuit` 5) via [MixinEnvironment.audit]
+ * - Audits all 31 Mixins (`suit-core` 3 + `suit-zone` 20 + `suit-combat` 2 + `suit-storage` 1 + `suit-exosuit` 5) via [MixinEnvironment.audit]
  *   and verifies all 15 standalone Fabric JAR modules are loaded in topological order.
- * - Exercises live 20 TPS server tick + world Mixin behavior across `HelpCommandMixin`, pistons, explosions,
+ * - Exercises live 20 TPS server tick + world Mixin behavior across `HelpCommandMixin`, `VanillaCommandRegistryMixin`,
+ *   `/ops vanilla` hot-reload/unload, pistons, explosions,
  *   Wither grief, fluids, hoppers, minecart hoppers, droppers, fire, lava, dispensers, falling blocks,
  *   UseBlock OFF_HAND, Fabric `ServerLivingEntityEvents` combat tagging, `CombatBallisticIframeMixin`,
  *   and exosuit armor-slot/equippable/mitigation Mixins.
@@ -140,7 +141,7 @@ class SuitMixinRegressionGameTest {
     }
 
     @GameTest(maxTicks = 20)
-    fun auditAll30MixinsAnd15Modules(helper: GameTestHelper) {
+    fun auditAll31MixinsAnd15Modules(helper: GameTestHelper) {
         // 1. Force Sponge Mixin to transform & verify EVERY Mixin across all 15 mods (defaultRequire = 1)
         MixinEnvironment.getCurrentEnvironment().audit()
 
@@ -1299,6 +1300,67 @@ class SuitMixinRegressionGameTest {
             prd.minecraft.suit.core.chat.ChatAuditRuntime.start(
                 prd.minecraft.suit.core.chat.ChatAuditRuntime.resolveLogPath(server.serverDirectory)
             )
+        }
+    }
+
+    @GameTest
+    fun vanillaCommandManagerUnloadsAtBootAndHotReloads(helper: GameTestHelper) {
+        val server = helper.level.server
+        try {
+            // 1. Default-unloaded vanilla commands must already be stripped from Brigadier memory at server boot
+            for (unloadedLit in listOf("execute", "return", "me", "teammsg", "tm", "function", "data", "scoreboard", "jfr", "perf", "debug", "tick", "chase")) {
+                if (server.commands.dispatcher.root.getChild(unloadedLit) != null) {
+                    helper.fail(Component.literal("Expected '/$unloadedLit' to be unloaded from Brigadier memory at boot"))
+                }
+            }
+            if (prd.minecraft.suit.core.command.VanillaCommandManager.isLoadedInDispatcher("execute", server.commands) ||
+                prd.minecraft.suit.core.command.VanillaCommandManager.isLoadedInDispatcher("me", server.commands)
+            ) {
+                helper.fail(Component.literal("Expected VanillaCommandManager.isLoadedInDispatcher to report false at boot"))
+            }
+
+            // 2. Protected & default-enabled commands must remain loaded in Brigadier memory
+            for (loadedLit in listOf("stop", "help", "msg", "say", "suit", "ops", "attribute", "seed", "item")) {
+                if (server.commands.dispatcher.root.getChild(loadedLit) == null) {
+                    helper.fail(Component.literal("Expected core/enabled command '/$loadedLit' to remain loaded in Brigadier memory"))
+                }
+            }
+
+            // 3. Protected core command cannot be disabled
+            server.commands.performPrefixedCommand(server.createCommandSourceStack(), "ops vanilla disable stop gametest_protect")
+            if (server.commands.dispatcher.root.getChild("stop") == null) {
+                helper.fail(Component.literal("Protected command '/stop' should never be unloaded"))
+            }
+
+            // 4. Hot-reload /execute on demand via /ops vanilla enable and verify live execution + root redirect
+            server.commands.performPrefixedCommand(server.createCommandSourceStack(), "ops vanilla enable execute gametest_enable_execute")
+            if (!prd.minecraft.suit.core.command.VanillaCommandManager.isLoadedInDispatcher("execute", server.commands)) {
+                helper.fail(Component.literal("Expected '/execute' to be hot-loaded into Brigadier memory"))
+            }
+            server.commands.performPrefixedCommand(server.createCommandSourceStack(), "execute run ops vanilla list")
+
+            // 5. Hot-reload /me afterwards and verify /execute's root redirect updated to the new dispatcher containing /me
+            server.commands.performPrefixedCommand(server.createCommandSourceStack(), "ops vanilla enable me gametest_enable_me")
+            if (!prd.minecraft.suit.core.command.VanillaCommandManager.isLoadedInDispatcher("me", server.commands)) {
+                helper.fail(Component.literal("Expected '/me' to be hot-loaded into Brigadier memory"))
+            }
+            val executeRunRedirect = server.commands.dispatcher.root.getChild("execute")?.getChild("run")?.redirect
+            if (executeRunRedirect !== server.commands.dispatcher.root) {
+                helper.fail(Component.literal("Expected '/execute run' redirect to point to the current dispatcher root"))
+            }
+            server.commands.performPrefixedCommand(server.createCommandSourceStack(), "execute run me gametest_emote_ok")
+
+            // 6. Unload both /execute and /me again and verify complete removal from Brigadier memory
+            server.commands.performPrefixedCommand(server.createCommandSourceStack(), "ops vanilla disable execute gametest_disable_execute")
+            server.commands.performPrefixedCommand(server.createCommandSourceStack(), "ops vanilla disable me gametest_disable_me")
+            if (server.commands.dispatcher.root.getChild("execute") != null ||
+                server.commands.dispatcher.root.getChild("me") != null
+            ) {
+                helper.fail(Component.literal("Expected '/execute' and '/me' to be unloaded cleanly after /ops vanilla disable"))
+            }
+            helper.succeed()
+        } finally {
+            prd.minecraft.suit.core.command.VanillaCommandManager.syncWithSnapshot(server, clearMemoryOverride = true)
         }
     }
 }

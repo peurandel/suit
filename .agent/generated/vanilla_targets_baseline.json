@@ -5,6 +5,13 @@
   "note": "Bytecode SHA-256 fingerprints generated via `javap -c -p -s` against Loom-cached minecraft-SERVER-only.jar. Contains ZERO bytes of Mojang source or raw bytecode instructions.",
   "targets": [
     {
+      "targetClass": "net.minecraft.commands.Commands",
+      "methodName": "<init>",
+      "descriptor": "(Lnet/minecraft/commands/Commands$CommandSelection;Lnet/minecraft/commands/CommandBuildContext;)V",
+      "sha256": "8c394bdc092081fe4dec557f085622ffefa9ec97d736477698cb5b43e148fdec",
+      "invokeCount": 102
+    },
+    {
       "targetClass": "net.minecraft.server.commands.HelpCommand",
       "methodName": "register",
       "descriptor": "(Lcom/mojang/brigadier/CommandDispatcher;)V",

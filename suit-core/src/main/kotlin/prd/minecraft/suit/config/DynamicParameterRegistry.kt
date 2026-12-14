@@ -540,10 +540,16 @@ object DynamicParameterRegistry {
             }
 
             ParameterValueType.STRING -> {
-                require(rawValue.isNotBlank() && rawValue.length <= 256) {
-                    "$paramKey STRING value must be non-blank and <= 256 characters"
+                val maxLen = if (paramKey == prd.minecraft.suit.core.command.VanillaCommandManager.PARAM_KEY_DISABLED) {
+                    prd.minecraft.suit.core.command.VanillaCommandManager.MAX_PARAM_VALUE_LENGTH
+                } else {
+                    256
+                }
+                require(rawValue.isNotBlank() && rawValue.length <= maxLen) {
+                    "$paramKey STRING value must be non-blank and <= $maxLen characters"
                 }
                 MothershipGovernanceRegistry.validateGovernanceParamValue(paramKey, rawValue)
+                prd.minecraft.suit.core.command.VanillaCommandManager.validateDisabledParamValue(paramKey, rawValue)
             }
         }
     }

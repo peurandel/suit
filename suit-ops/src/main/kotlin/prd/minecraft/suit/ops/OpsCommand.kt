@@ -599,6 +599,7 @@ object OpsCommand {
         SuitGuiApi.prepareGuiOpen(player, "suit_ops_dashboard")
         val gui = object : SimpleGui(MenuType.GENERIC_9x3, player, false) {
             init {
+                setLockPlayerInventory(true)
                 title = Component.literal("Suit 운영 대시보드 (/ops)")
                 render()
             }
@@ -685,6 +686,30 @@ object OpsCommand {
                         .addLoreLine(Component.literal("차단 서킷: ${snap.values.count { it.isTripped }}개").withStyle(ChatFormatting.GRAY))
                         .build()
                 )
+                if (SuitCommandAuthz.isAdmin(player)) {
+                    val disabledCount = prd.minecraft.suit.core.command.VanillaCommandManager.currentDisabledNames().size
+                    val totalManaged = prd.minecraft.suit.core.command.VanillaCommandManager.ALL_COMMANDS.size
+                    setSlot(
+                        22,
+                        GuiElementBuilder(Items.COMMAND_BLOCK)
+                            .setName(Component.literal("바닐라 커맨드 메모리 관리 (/ops vanilla)").withStyle(ChatFormatting.GOLD))
+                            .addLoreLine(
+                                Component.literal("언로드됨: ${disabledCount}종 / 전체 ${totalManaged}종")
+                                    .withStyle(ChatFormatting.GRAY)
+                            )
+                            .addLoreLine(
+                                Component.literal("클릭 시 /me, /execute 등 핫로드·언로드 GUI를 엽니다.")
+                                    .withStyle(ChatFormatting.YELLOW)
+                            )
+                            .setCallback(Runnable {
+                                prd.minecraft.suit.core.gui.SuitUiSounds.playClick(player)
+                                prd.minecraft.suit.core.command.SuitVanillaCommand.openGui(player) {
+                                    openOpsDashboard(player)
+                                }
+                            })
+                            .build()
+                    )
+                }
             }
         }
         gui.open()

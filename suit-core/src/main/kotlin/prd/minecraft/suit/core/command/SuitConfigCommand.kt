@@ -24,6 +24,7 @@ object SuitConfigCommand {
         SuitCommandRegistry.registerOpsBranch { buildSubcommand() }
         SuitCommandRegistry.registerOpsBranch { SuitCorePermCommand.buildSubcommand() }
         SuitCommandRegistry.registerOpsBranch { SuitGovernanceCommand.buildSubcommand() }
+        SuitCommandRegistry.registerOpsBranch { SuitVanillaCommand.buildSubcommand() }
     }
 
     fun buildSubcommand(): LiteralArgumentBuilder<CommandSourceStack> =
@@ -217,6 +218,9 @@ object SuitConfigCommand {
                     allowedTiers = allowedTiers
                 )
                 server.execute {
+                    if (updated.paramKey == VanillaCommandManager.PARAM_KEY_DISABLED) {
+                        VanillaCommandManager.syncWithSnapshot(server, clearMemoryOverride = true)
+                    }
                     source.sendSuccess(
                         {
                             Component.literal(
@@ -305,6 +309,7 @@ object SuitConfigCommand {
             try {
                 DynamicParameterRegistry.loadFromDatabase(handle)
                 server.execute {
+                    VanillaCommandManager.syncWithSnapshot(server, clearMemoryOverride = true)
                     source.sendSuccess(
                         { Component.literal("[Suit Config] PostgreSQL에서 동적 설정 스냅샷을 다시 불러왔습니다.").withStyle(ChatFormatting.GREEN) },
                         true

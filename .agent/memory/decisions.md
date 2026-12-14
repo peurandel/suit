@@ -334,19 +334,23 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 
 ---
 
-## ADR-028: 모선 8대 서비스 3-모드 거버넌스(OPERATOR/SUPERVISED/COUNCIL) · Day-1 코어 루프 · 시스템 UX 정합화
+## ADR-028: 모선 8대 서비스 3-모드 거버넌스 · Day-1 코어 루프 · 시스템 UX 정합화 · 바닐라 커맨드 메모리 언로드 (`/ops vanilla`)
 
-- **상태**: Accepted & Implemented (`feature/adr028-governance-and-day1-ux`, **0`-Mixin** · `core V3` + `economy V4`, [mothership_governance_and_day1_ux_spec.md](../specs/mothership_governance_and_day1_ux_spec.md))
+- **상태**: Accepted & Implemented (`feature/adr028-governance-and-day1-ux`, merged with `origin/develop` @ `5100f51` PR #46, **1-Mixin** [`VanillaCommandRegistryMixin`, PR #46 `MsgCommandMixin` 포함 총 **31종 / 47타깃**] · `core V3` + `economy V4`, [mothership_governance_and_day1_ux_spec.md](../specs/mothership_governance_and_day1_ux_spec.md))
 - **결정 요약**:
   1. **모선 8대 공공 서비스 3단계 거버넌스 전환 & 마스터 스위치 (`INV-GOV-001`, `INV-GOV-002`)**:
      - 초저인구 오픈 초기(의회 부재)와 대규모 성장 이후에도 전문성·긴급 대응이 필요한 구간을 구분하기 위해 `MothershipGovernanceService` 8대 도메인(`bazaar`, `auction`, `showroom`, `treasury_events`, `safezone_armory`, `civic_sanctions`, `navigation_security`, `council_appointments`) 각각을 `OPERATOR`(기본값 · 운영자 직할) / `SUPERVISED`(의회 발의·가결 후 `AWAITING_OPS_REVIEW` 운영자 승인) / `COUNCIL`(의회 자치 `AUTO_ENACT`; 단 궤도 보안 법률 `planets.law.*`는 `INV-MSH-002` 불변조건상 항상 `OPS_MANUAL_REVIEW` 유지)로 독립 전환한다.
      - `mothership.governance.master_mode` (`PER_SERVICE` / `OPERATOR`) 비상 마스터 스위치로 개별 서비스 설정값을 보존한 채 전 도메인을 즉시 `OPERATOR`로 오버라이드할 수 있으며, `MothershipGovernanceRegistry`가 `AtomicReference<SystemParameterSnapshot>` 위에서 무잠금 $O(1)$으로 판정한다.
      - 운영자는 `/ops governance status|master|set` (`OpsConfirmRegistry` 2단계 확인 + 감사 로그), `/ops council veto|approve|reject`, `/ops hub move|security|config`로 모든 모선 정책을 직접 제어할 수 있다.
   2. **Day-1 코어 플레이 루프 & 바자 14일 TTL (`INV-BAZ-TTL`, `core V3` · `economy V4`)**:
-     - `core V3`: `mothership.governance.*` / `mothership.starter_supply.enabled` / `bazaar.order_ttl_days`(`14`) 시드 및 `player_ui_settings` 테이블(`/settings` 반동 킥 DB 영속화) 추가; `CorePlayerJoinListener`가 `isFirstJoin` 기반으로 신규·복귀 환영 메시지와 클릭형 `[메인 메뉴]`/`[초보자 퀘스트]`/`[모선 허브]` 칩 제공.
+     - `core V3`: `mothership.governance.*` / `mothership.starter_supply.enabled` / `bazaar.order_ttl_days`(`14`) / `core.vanilla_commands.disabled` 시드 및 `player_ui_settings` 테이블(`/settings` 반동 킥 DB 영속화) 추가; `CorePlayerJoinListener`가 `isFirstJoin` 기반으로 신규·복귀 환영 메시지와 클릭형 `[메인 메뉴]`/`[초보자 퀘스트]`/`[모선 허브]` 칩 제공.
      - `StarterSupplyProviderPort` SPI(`:suit-core` ↔ `:suit-exosuit`·`:suit-combat`·`:suit-storage` ↔ `/hub supply` `MothershipStarterSupplyGui`): 구매 대금을 `users` → `mothership_treasury('MAIN')`로 원자 이체하고 인벤토리 만석/세션 종료 시 `STARTER_REFUND`로 즉시 전액 자동 환불.
      - `economy V4`: `bazaar_orders.expires_at` + `idx_bazaar_orders_active_expires` + `EXPIRED` + `EXPIRE_BUY_REFUND`/`EXPIRE_SELL_RETURN` + Day-1 기초 원자재 10종 시드(`A-06`). `BazaarService.expireDueOrders`는 `FOR UPDATE SKIP LOCKED`로 `users` 잠금 없이 보관료 `0` 만료 환불·반환을 수행한다.
   3. **시스템 UX·디자인 철학 정렬 & 무기고 개인 작업대 보호**:
      - `SuitTelemetryApi.publishActionBar` (`CRITICAL_ALERT > SHIELD_COMBAT > EXOSUIT_TELEMETRY > STATUS_PASSIVE`)로 전체 프로덕션 ActionBar 중재를 일원화(직접 `sendOverlayMessage` 호출 `0`건), `SuitTabListUpdater` (`40`틱 무잠금 `TabSummaryContributorPort` 집계), `SuitGuiLayout`/`SuitUiSounds` 전 GUI 통일, 전 모듈 한국어 로컬라이징·도움말·TAB 완성·클릭형 채팅 버튼 정비.
      - `ArmoryStationBlockEntity`에 `ownerUuid` 소유권 보호를 추가(비소유자 열람 차단, 공용 `MOTHERSHIP`/`ADMIN_PUBLIC` 설비는 닫기 시 인벤토리 자동 반환).
-  4. **향후 2차 Deferred**: 물리 실물 UX·`SuitPostEffectAdapter`, 인벤토리 직접 입출고 GUI(`/cargo`), 의회 전용 GUI.
+  4. **미사용 바닐라 커맨드 메모리 언로드 & `/ops vanilla` 온디맨드 핫로드 공간 (`INV-VCM-001`)**:
+     - `VanillaCommandRegistryMixin`(`@Inject Commands.<init> RETURN`) + `SuitMutableCommandsDuck`으로 리플렉션(`.setAccessible`) 없이 Brigadier `CommandDispatcher`를 재구축해 기본 27종(`/me`, `/execute`, `/return`, `/function`, `/data`, `/scoreboard` 등)을 부팅 시 메모리에서 제거하고 `core.vanilla_commands.disabled`(`core V3`)에 영속화한다.
+     - 관리 대상 45종(`27` 기본 언로드 + `18` 기본 유지) 외 코어·보안 48종(`stop`, `help`, `msg`, `tell`, `w`, `say`, `op`, `gamemode` 등)은 `PROTECTED_CORE_COMMANDS`로 영구 보호하며, `execute`·`return`은 재빌드 시 새 `dispatcher.root`로 자동 재등록해 구 루트 참조 누수를 차단한다.
+     - `/ops vanilla [gui|list|enable|disable|reset]` CLI, 잠긴 9×6 `VanillaCommandManagerGui`, `/ops` 대시보드 22번 슬롯으로 런타임 무중단 핫로드·언로드 및 접속 플레이어 `ClientboundCommandsPacket` 즉시 동기화를 제공한다.
+  5. **향후 2차 Deferred**: 물리 실물 UX·`SuitPostEffectAdapter`, 인벤토리 직접 입출고 GUI(`/cargo`), 의회 전용 GUI.

@@ -124,4 +124,17 @@ class ChatAuditLogServiceTest {
             SuitAuthzEngine.snapshotCache.clear()
         }
     }
+
+    @Test
+    fun `ChatAuditLogService counts IOException drops and falls back safely on invalid custom log path`(@TempDir dir: Path) {
+        val directoryUsedAsFile = Files.createDirectory(dir.resolve("existing-dir"))
+        val svc = ChatAuditLogService(directoryUsedAsFile, maxQueueCapacity = 8)
+        svc.enqueue(ChatAuditRecord(1L, "mc_public", "mc:public", null, "U", null, "line-1"))
+        svc.enqueue(ChatAuditRecord(2L, "mc_public", "mc:public", null, "U", null, "line-2"))
+        svc.stop()
+        assertEquals(2L, svc.droppedCount())
+
+        val invalidFallback = ChatAuditRuntime.resolveLogPath(dir, "bad\u0000path.jsonl")
+        assertEquals(dir.resolve("logs").resolve("suit-chat-events.jsonl"), invalidFallback)
+    }
 }

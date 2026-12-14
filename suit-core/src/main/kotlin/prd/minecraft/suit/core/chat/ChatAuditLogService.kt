@@ -1,5 +1,6 @@
 package prd.minecraft.suit.core.chat
 
+import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.PlayerChatMessage
@@ -93,6 +94,7 @@ class ChatAuditLogService(
     private val writtenCounter = AtomicLong(0L)
     private val droppedCounter = AtomicLong(0L)
     private val lifecycleLock = Any()
+    private val writeLock = Any()
     private var writerThread: Thread? = null
 
     fun writtenCount(): Long = writtenCounter.get()
@@ -162,22 +164,25 @@ class ChatAuditLogService(
 
     private fun writeLines(lines: List<String>) {
         if (lines.isEmpty()) return
-        try {
-            outputPath.parent?.let { Files.createDirectories(it) }
-            Files.newBufferedWriter(
-                outputPath,
-                StandardCharsets.UTF_8,
-                StandardOpenOption.CREATE,
-                StandardOpenOption.APPEND
-            ).use { writer ->
-                for (line in lines) {
-                    writer.write(line)
-                    writer.newLine()
+        synchronized(writeLock) {
+            try {
+                outputPath.parent?.let { Files.createDirectories(it) }
+                Files.newBufferedWriter(
+                    outputPath,
+                    StandardCharsets.UTF_8,
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.APPEND
+                ).use { writer ->
+                    for (line in lines) {
+                        writer.write(line)
+                        writer.newLine()
+                    }
                 }
+                writtenCounter.addAndGet(lines.size.toLong())
+            } catch (ex: IOException) {
+                droppedCounter.addAndGet(lines.size.toLong())
+                SuitCoreRuntime.logger.warn("Failed appending {} chat audit record(s) to {}", lines.size, outputPath, ex)
             }
-            writtenCounter.addAndGet(lines.size.toLong())
-        } catch (ex: IOException) {
-            SuitCoreRuntime.logger.warn("Failed appending {} chat audit record(s) to {}", lines.size, outputPath, ex)
         }
     }
 
@@ -204,7 +209,12 @@ object ChatAuditRuntime {
             return null
         }
         if (trimmed.isNotEmpty()) {
-            return Path.of(trimmed)
+            val custom = runCatching { Path.of(trimmed) }
+                .onFailure { ex ->
+                    SuitCoreRuntime.logger.warn("Invalid {}='{}'; falling back to default logs/suit-chat-events.jsonl", ENV_LOG_PATH, trimmed, ex)
+                }
+                .getOrNull()
+            if (custom != null) return custom
         }
         return serverDirectory.resolve("logs").resolve("suit-chat-events.jsonl")
     }
@@ -277,7 +287,9 @@ object ChatAuditRuntime {
     ): Boolean {
         val sender = source.player
         if (sender != null && isMuted(sender.uuid)) {
-            sender.sendSystemMessage(Component.literal("[Suit] 채팅 제한(CHAT_MUTE) 상태에서는 귓속말을 보낼 수 없습니다."))
+            sender.sendSystemMessage(
+                Component.literal("[Suit] 현재 채팅 이용이 제한되어 귓속말을 보낼 수 없습니다.").withStyle(ChatFormatting.RED)
+            )
             return false
         }
         val text = message.signedContent()

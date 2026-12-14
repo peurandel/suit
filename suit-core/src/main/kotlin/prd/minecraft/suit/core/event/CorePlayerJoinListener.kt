@@ -133,7 +133,11 @@ object CorePlayerJoinListener {
         }
 
         ServerMessageEvents.CHAT_MESSAGE.register { message, sender, boundChatType ->
-            if (boundChatType.chatType().unwrapKey().orElse(null) == ChatType.CHAT) {
+            val chatTypeKey = boundChatType.chatType().unwrapKey().orElse(null)
+            if (chatTypeKey == ChatType.CHAT ||
+                chatTypeKey == ChatType.EMOTE_COMMAND ||
+                chatTypeKey == ChatType.SAY_COMMAND
+            ) {
                 ChatAuditRuntime.record(
                     channelType = "mc_public",
                     channelId = "mc:public",

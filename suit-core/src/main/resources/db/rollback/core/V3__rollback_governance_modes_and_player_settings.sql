@@ -21,7 +21,8 @@ WHERE param_key IN (
     'ops.anomaly.price_deviation_min_total',
     'ops.anomaly.faucet_hourly_threshold',
     'combat.exosuit_require_belt_ammo',
-    'combat.explosive_block_break'
+    'combat.explosive_block_break',
+    'core.vanilla_commands.disabled'
 );
 
 DELETE FROM system_parameters
@@ -43,5 +44,6 @@ WHERE param_key IN (
     'ops.anomaly.price_deviation_min_total',
     'ops.anomaly.faucet_hourly_threshold',
     'combat.exosuit_require_belt_ammo',
-    'combat.explosive_block_break'
+    'combat.explosive_block_break',
+    'core.vanilla_commands.disabled'
 );

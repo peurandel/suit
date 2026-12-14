@@ -121,6 +121,10 @@ object SocialCommand {
             )
             then(
                 Commands.literal("chat")
+                    .executes { ctx ->
+                        ctx.source.sendSuccess({ Component.literal("[길드] 사용법: /gc <메시지> (또는 /guild chat <메시지>)").withStyle(ChatFormatting.YELLOW) }, false)
+                        1
+                    }
                     .then(
                         Commands.argument("message", StringArgumentType.greedyString())
                             .executes { ctx ->
@@ -135,6 +139,10 @@ object SocialCommand {
 
         // /gc <message>
         SuitCommandRegistry.registerWithAliases(dispatcher, "gc", emptyList()) {
+            executes { ctx ->
+                ctx.source.sendSuccess({ Component.literal("[길드] 사용법: /gc <메시지> (또는 /guild chat <메시지>)").withStyle(ChatFormatting.YELLOW) }, false)
+                1
+            }
             then(
                 Commands.argument("message", StringArgumentType.greedyString())
                     .executes { ctx ->
@@ -211,6 +219,10 @@ object SocialCommand {
             )
             then(
                 Commands.literal("chat")
+                    .executes { ctx ->
+                        ctx.source.sendSuccess({ Component.literal("[파티] 사용법: /pc <메시지> (또는 /party chat <메시지>)").withStyle(ChatFormatting.YELLOW) }, false)
+                        1
+                    }
                     .then(
                         Commands.argument("message", StringArgumentType.greedyString())
                             .executes { ctx ->
@@ -225,6 +237,10 @@ object SocialCommand {
 
         // /pc <message>
         SuitCommandRegistry.registerWithAliases(dispatcher, "pc", emptyList()) {
+            executes { ctx ->
+                ctx.source.sendSuccess({ Component.literal("[파티] 사용법: /pc <메시지> (또는 /party chat <메시지>)").withStyle(ChatFormatting.YELLOW) }, false)
+                1
+            }
             then(
                 Commands.argument("message", StringArgumentType.greedyString())
                     .executes { ctx ->

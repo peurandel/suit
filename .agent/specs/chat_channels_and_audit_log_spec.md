@@ -51,3 +51,16 @@
 - `/guild chat <message>` / `/gc <message>`: 소속 길드 온라인 멤버에게 `[길드][TAG] <닉네임>: <메시지>` 전달 (`500ms` 쿨다운, 최대 `256`자, 제어문자/BiDi 제거)
 - `/party chat <message>` / `/pc <message>`: 소속 파티 온라인 멤버에게 `[파티] <닉네임>: <메시지>` 전달
 - JSONL 경로 환경변수 `SUIT_CHAT_AUDIT_LOG_PATH` (미설정 시 `<serverDir>/logs/suit-chat-events.jsonl`, `off`/`false`/`disabled` 시 비활성)
+
+---
+
+## 6. PR #46 감사 후속 하드닝 (`2026-12-13`, `feature/adr028-governance-and-day1-ux`)
+
+1. **공개 채팅·`/me`·`/say` JSONL 감사 통합 (`CorePlayerJoinListener`)**:
+   - `ServerMessageEvents.CHAT_MESSAGE` 리스너가 `ChatType.CHAT`뿐 아니라 `ChatType.EMOTE_COMMAND`(`mc_public` `/me` 온디맨드 활성화 시) 및 `ChatType.SAY_COMMAND`(`/say`)까지 구조화 JSONL 감사 원장에 기록한다.
+2. **`ChatAuditLogService` 동시 쓰기 직렬화·드롭 계측·경로 복구 (`ChatAuditLogServiceTest`)**:
+   - `writeLock`으로 `writeLines(lines)`(백그라운드 flush + `stop()` 최종 드레인) 직렬화를 보장하고, `IOException` 발생 시 `droppedCounter`를 정확히 증가시키며, `resolveLogPath`의 잘못된 커스텀 경로 입력 시 `Path.of` 예외 없이 기본 로그 경로로 안전 폴백한다.
+3. **길드/파티 채팅 포매팅 코드(`§`) 제거 & `/friend block` 수신 필터 (`SocialChatRouter`)**:
+   - `sanitizeChatMessage`에서 제어·BiDi 문자 외 레거시 섹션 문자(`\u00A7`)를 제거하고, `resolveGuildChat`·`resolvePartyChat`가 수신자별 `isBlockedByRecipient`(`snapshot.isBlocked(recipient, senderUuid)`) 대상을 제외하며, 플레이어 대면 `(CHAT_MUTE)`·`[Guild]`·`[Party]` 라벨을 한국어/로컬 규격으로 정렬했다(`SocialChatRouterTest`).
+4. **길드/파티 채팅 bare 명령 힌트 (`SocialCommand`)**:
+   - 인자 없이 `/guild chat`, `/gc`, `/party chat`, `/pc` 실행 시 사용법 안내를 출력한다.

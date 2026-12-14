@@ -11,13 +11,13 @@
 |---|---|
 | Minecraft / Fabric API | `26.3` (Unobfuscated server-only) / `0.167.0+26.3` |
 | Modules with Mixins | **5** (`suit-combat`, `suit-core`, `suit-exosuit`, `suit-storage`, `suit-zone`) |
-| Registered Mixins | **30** (**15 Java** + **15 legacy Kotlin** Option B allowlist) |
-| Unique Vanilla Target Classes / Methods | **26** classes / **46** fingerprinted methods |
-| Total Injectors | **52** (`@Inject`: **47**, `@ModifyVariable`: **1**, `@WrapOperation`: **2**, `@WrapWithCondition`: **1**, `@ModifyExpressionValue`: **1**) |
-| Supporting Annotations | `@Shadow`: **14**, `@Unique`: **7** |
-| Fabric API `0.167.0+26.3` Coverage | Partial (keep Mixin): **6**, No event: **24**, Replaceable: **0** (`CoreCombatTagMixin` retired) |
+| Registered Mixins | **31** (**16 Java** + **15 legacy Kotlin** Option B allowlist) |
+| Unique Vanilla Target Classes / Methods | **27** classes / **47** fingerprinted methods |
+| Total Injectors | **53** (`@Inject`: **48**, `@ModifyVariable`: **1**, `@WrapOperation`: **2**, `@WrapWithCondition`: **1**, `@ModifyExpressionValue`: **1**) |
+| Supporting Annotations | `@Shadow`: **15**, `@Unique`: **9** |
+| Fabric API `0.167.0+26.3` Coverage | Partial (keep Mixin): **6**, No event: **25**, Replaceable: **0** (`CoreCombatTagMixin` retired) |
 
-## 2. Full Mixin Inventory (30 Mixins)
+## 2. Full Mixin Inventory (31 Mixins)
 
 | Module | Mixin | Lang | Target Class | Injectors | Descriptor(s) | Bytecode SHA-256 (12 hex) | Fabric API 0.167.0 Status | Notes/INV |
 |---|---|---|---|---|---|---|---|---|
@@ -25,6 +25,7 @@
 | `suit-combat` | [`CombatWeaponInputMixin`](suit-combat/src/main/java/prd/minecraft/suit/combat/mixin/CombatWeaponInputMixin.java) | Java | `net.minecraft.server.network.ServerGamePacketListenerImpl` | `@Inject`×5, `@Shadow`×2, prio=1100 | `handlePlayerAction(Lnet/minecraft/network/protocol/game/ServerboundPlayerActionPacket;)V`<br>`handlePunch(Lnet/minecraft/network/protocol/game/ServerboundPunchPacket;)V`<br>`handleAttack(Lnet/minecraft/network/protocol/game/ServerboundAttackPacket;)V`<br>`handleUseItem(Lnet/minecraft/network/protocol/game/ServerboundUseItemPacket;)V`<br>`handleUseItemOn(Lnet/minecraft/network/protocol/game/ServerboundUseItemOnPacket;)V` | `98242ec86c99` (31 inv)<br>`8ab9e4c35a3a` (7 inv)<br>`102bd05069ba` (24 inv)<br>`89163bf0527b` (24 inv)<br>`13fed8cfed19` (63 inv) | Partial (keep Mixin) | `INV-CMB-001`: priority=1100 packet input (`F`/`Q`/`Ctrl+Q`/`handlePunch` + `ackBlockChangesUpTo`) |
 | `suit-core` | [`HelpCommandMixin`](suit-core/src/main/java/prd/minecraft/suit/core/mixin/HelpCommandMixin.java) | Java | `net.minecraft.server.commands.HelpCommand` | `@Inject`×1 | `register(Lcom/mojang/brigadier/CommandDispatcher;)V` | `a8179afe9889` (9 inv) | No event | M-04: suppresses vanilla `/help`; replaces `removeRootLiteral` reflection |
 | `suit-core` | [`MsgCommandMixin`](suit-core/src/main/java/prd/minecraft/suit/core/mixin/MsgCommandMixin.java) | Java | `net.minecraft.server.commands.MsgCommand` | `@Inject`×1 | `sendMessage(Lnet/minecraft/commands/CommandSourceStack;Ljava/util/Collection;Lnet/minecraft/network/chat/PlayerChatMessage;)V` | `104efc6e5a5f` (13 inv) | No event | enforces `CHAT_MUTE` and records `mc_whisper` JSONL audit entries on vanilla `/msg`/`/tell`/`/w` |
+| `suit-core` | [`VanillaCommandRegistryMixin`](suit-core/src/main/java/prd/minecraft/suit/core/mixin/VanillaCommandRegistryMixin.java) | Java | `net.minecraft.commands.Commands` | `@Inject`×1, `@Shadow`×1, `@Unique`×2 | `<init>(Lnet/minecraft/commands/Commands$CommandSelection;Lnet/minecraft/commands/CommandBuildContext;)V` | `8c394bdc0920` (102 inv) | No event | exposes non-reflective Brigadier dispatcher swapping + build context for `/ops vanilla` memory unload/hot-reload (`INV-VCM-001`) |
 | `suit-exosuit` | [`ArmorSlotCipherMixin`](suit-exosuit/src/main/java/prd/minecraft/suit/exosuit/mixin/ArmorSlotCipherMixin.java) | Java | `net.minecraft.world.inventory.ArmorSlot` | `@Inject`×3, `@Shadow`×2 | `mayPlace(Lnet/minecraft/world/item/ItemStack;)Z`<br>`mayPickup(Lnet/minecraft/world/entity/player/Player;)Z`<br>`setByPlayer(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;)V` | `ec33a2737969` (1 inv)<br>`507111db0515` (5 inv)<br>`e71731a5a486` (2 inv) | No event | `INV-CIPHER-KEY`, C-1, H-2, H-5: blocks unauthorized equip & combat/mid-air unequip |
 | `suit-exosuit` | [`EquippableSwapMixin`](suit-exosuit/src/main/java/prd/minecraft/suit/exosuit/mixin/EquippableSwapMixin.java) | Java | `net.minecraft.world.item.equipment.Equippable` | `@Inject`×2, `@Shadow`×1 | `swapWithEquipmentSlot(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/player/Player;)Lnet/minecraft/world/InteractionResult;` | `2fd417fca8d9` (27 inv) | Partial (keep Mixin) | `INV-CIPHER-KEY`, H-2, H-5, BK-031: guards right-click swap & clears `authorized_wearer_uuid` |
 | `suit-exosuit` | [`ExosuitDamageMitigationMixin`](suit-exosuit/src/main/kotlin/prd/minecraft/suit/exosuit/mixin/ExosuitDamageMitigationMixin.kt) | Kotlin | `net.minecraft.world.entity.LivingEntity` | `@ModifyVariable`×1 | `hurtServer(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/damagesource/DamageSource;F)Z` | `eaf8f663a4ac` (48 inv) | No event | ADR-011, H-3, H-18: in-place ballistic/explosion mitigation before `applyItemBlocking` |
@@ -71,6 +72,6 @@ Re-evaluate this table during the `M5-4` Minecraft `27.x` upgrade whenever Fabri
 | `ServerGamePacketListenerCombatMixin` | `suit-exosuit` | `UseItemCallback`, `UseBlockCallback`, `AttackBlockCallback` | Zero event for `SWAP_ITEM_WITH_OFFHAND` (`Shift+F` Combat Mode toggle), `DROP_ITEM`/`DROP_ALL_ITEMS`, `ServerboundContainerClickPacket` (blind virtual HUD click guard), or same-tick `UseItemOn`→`UseItem` dedup. |
 | `EquippableSwapMixin` | `suit-exosuit` | `UseItemCallback`, `ServerEntityEvents.EQUIPMENT_CHANGE` | `UseItemCallback` covers right-click-air only (misses dispenser/other `Equippable.swapWithEquipmentSlot` callers); `EQUIPMENT_CHANGE` is post-facto and non-cancellable (cannot block combat/mid-air hot-swap or clear `authorized_wearer_uuid` before `copyAndClear()`). |
 
-### 3.3 No Official Event (24 Active Mixins)
+### 3.3 No Official Event (25 Active Mixins)
 
-The remaining **24** active Mixins listed as `No event` in Section 2 have no equivalent official event in Fabric API `0.167.0+26.3` (command suppression, ballistic i-frames, in-place damage modification, armor-slot gating, shulker hopper nesting, and 18 zone protection hooks).
+The remaining **25** active Mixins listed as `No event` in Section 2 have no equivalent official event in Fabric API `0.167.0+26.3` (command suppression, ballistic i-frames, in-place damage modification, armor-slot gating, shulker hopper nesting, and 18 zone protection hooks).

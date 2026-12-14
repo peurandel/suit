@@ -27,5 +27,6 @@ VALUES
     ('ops.anomaly.price_deviation_min_total', 'MONITOR', 'DEV_DEBUG', 'LONG', '50000', '100', '100000000000', 'Economy anomaly minimum trade total for price deviation alerts'),
     ('ops.anomaly.faucet_hourly_threshold', 'MONITOR', 'DEV_DEBUG', 'LONG', '500000', '1000', '100000000000', 'Economy anomaly hourly system faucet alert threshold'),
     ('combat.exosuit_require_belt_ammo', 'COMBAT', 'DEV_DEBUG', 'BOOLEAN', 'false', NULL, NULL, 'Whether Exosuit rail/rotary muzzles consume belt ammo items'),
-    ('combat.explosive_block_break', 'COMBAT', 'DEV_DEBUG', 'BOOLEAN', 'false', NULL, NULL, 'Whether SF explosive projectiles can break terrain blocks outside protected zones')
+    ('combat.explosive_block_break', 'COMBAT', 'DEV_DEBUG', 'BOOLEAN', 'false', NULL, NULL, 'Whether SF explosive projectiles can break terrain blocks outside protected zones'),
+    ('core.vanilla_commands.disabled', 'CORE', 'DEV_DEBUG', 'STRING', 'advancement,bossbar,chase,compute,data,datapack,debug,dialog,execute,function,jfr,loot,me,perf,random,recipe,return,schedule,scoreboard,stopwatch,swing,tag,team,teammsg,tick,trigger,waypoint', NULL, NULL, 'Comma-separated vanilla commands unloaded from Brigadier memory on boot (none = keep all loaded)')
 ON CONFLICT (param_key) DO NOTHING;
