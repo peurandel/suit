@@ -7,13 +7,11 @@ import net.minecraft.commands.Commands;
 
 /**
  * Duck interface implemented by {@code VanillaCommandRegistryMixin} on {@link Commands}
- * to swap the underlying Brigadier dispatcher without reflective field mutation
- * and retain construction context for on-demand vanilla command hot-reloading.
+ * to expose the underlying Brigadier dispatcher and retain construction context for
+ * on-demand in-place vanilla command hot-reloading (`INV-VCM-001`, `H-05`).
  */
 public interface SuitMutableCommandsDuck {
     CommandDispatcher<CommandSourceStack> suitGetDispatcher();
-
-    void suitSetDispatcher(CommandDispatcher<CommandSourceStack> dispatcher);
 
     CommandBuildContext suitGetBuildContext();
 

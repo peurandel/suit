@@ -113,7 +113,7 @@ object SuitCommandAuthz {
             (isJudiciary(source) &&
                 prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
                     prd.minecraft.suit.config.MothershipGovernanceService.CIVIC_SANCTIONS
-                ) != prd.minecraft.suit.config.GovernanceMode.OPERATOR) ||
+                ) == prd.minecraft.suit.config.GovernanceMode.COUNCIL) ||
             canExecuteNode(source, "suit.ops.config") ||
             canExecuteNode(source, "suit.ops.config.admin") ||
             canExecuteNode(source, "suit.ops.perm")

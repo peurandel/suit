@@ -272,27 +272,34 @@ object SocialCommand {
                                 val target = EntityArgument.getPlayer(ctx, "target")
                                 val targetUuid = target.uuid
                                 val server = ctx.source.server
-                                runAsyncSocial(actor, onSuccessServer = {
+                                runAsyncSocial(actor, onSuccessWithData = { status ->
                                     ServerSessionGuard.runOnValidatedPlayer(server, targetUuid, target) { liveTarget ->
-                                        val acceptBtn = Component.literal("[수락]")
-                                            .withStyle { s ->
-                                                s.withColor(ChatFormatting.GREEN)
-                                                    .withBold(true)
-                                                    .withClickEvent(ClickEvent.RunCommand("/friend accept $actorUuid"))
-                                            }
-                                        val declineBtn = Component.literal("[거절]")
-                                            .withStyle { s ->
-                                                s.withColor(ChatFormatting.RED)
-                                                    .withBold(true)
-                                                    .withClickEvent(ClickEvent.RunCommand("/friend decline $actorUuid"))
-                                            }
-                                        liveTarget.sendSystemMessage(
-                                            Component.literal("[친구] ${actorName}님이 친구 요청을 보냈습니다. ")
-                                                .withStyle(ChatFormatting.AQUA)
-                                                .append(acceptBtn)
-                                                .append(Component.literal(" "))
-                                                .append(declineBtn)
-                                        )
+                                        if (status == FriendStatus.ACCEPTED) {
+                                            liveTarget.sendSystemMessage(
+                                                Component.literal("[친구] ${actorName}님이 친구 요청을 수락해 친구가 되었습니다!")
+                                                    .withStyle(ChatFormatting.GREEN)
+                                            )
+                                        } else {
+                                            val acceptBtn = Component.literal("[수락]")
+                                                .withStyle { s ->
+                                                    s.withColor(ChatFormatting.GREEN)
+                                                        .withBold(true)
+                                                        .withClickEvent(ClickEvent.RunCommand("/friend accept $actorUuid"))
+                                                }
+                                            val declineBtn = Component.literal("[거절]")
+                                                .withStyle { s ->
+                                                    s.withColor(ChatFormatting.RED)
+                                                        .withBold(true)
+                                                        .withClickEvent(ClickEvent.RunCommand("/friend decline $actorUuid"))
+                                                }
+                                            liveTarget.sendSystemMessage(
+                                                Component.literal("[친구] ${actorName}님이 친구 요청을 보냈습니다. ")
+                                                    .withStyle(ChatFormatting.AQUA)
+                                                    .append(acceptBtn)
+                                                    .append(Component.literal(" "))
+                                                    .append(declineBtn)
+                                            )
+                                        }
                                     }
                                 }) { svc, p -> svc.sendFriendRequest(p, targetUuid) }
                             }
@@ -349,6 +356,61 @@ object SocialCommand {
                             }
                     )
             )
+            then(
+                Commands.literal("block")
+                    .then(
+                        Commands.argument("target", StringArgumentType.word())
+                            .suggests { ctx, b ->
+                                val selfUuid = ctx.source.player?.uuid
+                                SharedSuggestionProvider.suggest(
+                                    ctx.source.server.playerList.players
+                                        .filter { it.uuid != selfUuid }
+                                        .map { it.scoreboardName },
+                                    b
+                                )
+                            }
+                            .executes { ctx ->
+                                val actor = ctx.source.playerOrException
+                                val targetUuid = resolveOnlineOrUuid(ctx.source, StringArgumentType.getString(ctx, "target"))
+                                    ?: return@executes fail(ctx.source, "[차단] 대상을 찾을 수 없습니다.")
+                                runAsyncSocial(actor) { svc, p -> svc.blockPlayer(p, targetUuid) }
+                            }
+                    )
+            )
+            then(
+                Commands.literal("unblock")
+                    .then(
+                        Commands.argument("target", StringArgumentType.word())
+                            .suggests { ctx, b ->
+                                val selfUuid = ctx.source.player?.uuid
+                                val blockedIds = if (selfUuid != null) {
+                                    SocialRuntime.snapshotCache.snapshot().blocksByBlocker[selfUuid].orEmpty()
+                                } else emptySet()
+                                val server = ctx.source.server
+                                val candidates = buildList {
+                                    for (id in blockedIds) {
+                                        val online = server.playerList.getPlayer(id)
+                                        if (online != null) add(online.scoreboardName)
+                                        add(id.toString())
+                                    }
+                                    for (p in server.playerList.players) {
+                                        if (p.uuid != selfUuid) add(p.scoreboardName)
+                                    }
+                                }.distinct()
+                                SharedSuggestionProvider.suggest(candidates, b)
+                            }
+                            .executes { ctx ->
+                                val actor = ctx.source.playerOrException
+                                val targetUuid = resolveOnlineOrUuid(ctx.source, StringArgumentType.getString(ctx, "target"))
+                                    ?: return@executes fail(ctx.source, "[차단] 대상을 찾을 수 없습니다.")
+                                runAsyncSocial(actor) { svc, p -> svc.unblockPlayer(p, targetUuid) }
+                            }
+                    )
+            )
+            then(
+                Commands.literal("blocklist")
+                    .executes { ctx -> showBlockList(ctx.source.playerOrException) }
+            )
         }
 
         SuitCommandRegistry.registerMenuEntry(
@@ -365,7 +427,7 @@ object SocialCommand {
             HelpTopic(
                 topic = "social",
                 title = "소셜 (/guild, /party, /friend)",
-                summary = "길드(/g, /gc), 파티(/p, /pc), 친구(/f)를 관리합니다. 아군 보호는 파티·길드·동맹·용병에 적용됩니다.",
+                summary = "길드(/g, /gc), 파티(/p, /pc), 친구·차단(/f)을 관리합니다. 아군 보호는 파티·길드·동맹·용병에 적용됩니다.",
                 examples = listOf(
                     "/guild" to "소셜 요약 창 열기 (별칭: /g)",
                     "/guild create " to "길드 창설: /guild create \"이름\" 태그",
@@ -374,7 +436,9 @@ object SocialCommand {
                     "/pc " to "파티 채팅 (/party chat <메시지>)",
                     "/party invite " to "파티 초대",
                     "/friend" to "친구 목록 및 대기 요청 확인 (별칭: /f)",
-                    "/friend add " to "친구 요청 보내기"
+                    "/friend add " to "친구 요청 보내기",
+                    "/friend block " to "플레이어 차단 (길드·파티·귓속말 차단)",
+                    "/friend blocklist" to "차단 목록 확인 및 해제 (/friend unblock <대상>)"
                 )
             )
         )
@@ -564,6 +628,57 @@ object SocialCommand {
         return 1
     }
 
+    private fun showBlockList(player: ServerPlayer): Int {
+        val handle = DatabaseManager.handleOrNull() ?: run {
+            player.sendSystemMessage(Component.literal("[차단] 시스템이 아직 초기화되지 않았습니다.").withStyle(ChatFormatting.RED))
+            return 0
+        }
+        val wait = cooldown.tryAcquire(player.uuid)
+        if (wait > 0L) {
+            player.sendSystemMessage(Component.literal("[차단] 잠시 후 다시 시도하세요.").withStyle(ChatFormatting.YELLOW))
+            return 0
+        }
+        val server = player.level().server
+        val uuid = player.uuid
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val blocked = SocialRuntime.createService(handle).listBlockedUsers(uuid)
+                ServerSessionGuard.runOnValidatedPlayer(server, uuid, player) { live ->
+                    live.sendSystemMessage(
+                        Component.literal("=== [차단 목록] (${blocked.size}명) ===").withStyle(ChatFormatting.GOLD)
+                    )
+                    if (blocked.isEmpty()) {
+                        live.sendSystemMessage(
+                            Component.literal(" - 차단한 플레이어가 없습니다. (/friend block <대상>)").withStyle(ChatFormatting.GRAY)
+                        )
+                    } else {
+                        for ((targetUuid, dbName) in blocked) {
+                            val name = server.playerList.getPlayer(targetUuid)?.scoreboardName
+                                ?: dbName
+                                ?: targetUuid.toString().take(8)
+                            val unblockBtn = Component.literal("[해제]").withStyle { s ->
+                                s.withColor(ChatFormatting.GREEN)
+                                    .withBold(true)
+                                    .withClickEvent(ClickEvent.RunCommand("/friend unblock $targetUuid"))
+                            }
+                            live.sendSystemMessage(
+                                Component.literal(" - $name ").withStyle(ChatFormatting.GRAY).append(unblockBtn)
+                            )
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error("Failed to list blocked users for {}", uuid, ex)
+                ServerSessionGuard.runOnValidatedPlayer(server, uuid, player) { live ->
+                    live.sendSystemMessage(Component.literal("[차단] 목록 조회 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
+                }
+            }
+        }
+        return 1
+    }
+
     private fun resolveOnlineOrUuid(source: CommandSourceStack, raw: String): UUID? {
         val trimmed = raw.trim()
         return source.server.playerList.getPlayerByName(trimmed)?.uuid
@@ -587,6 +702,7 @@ object SocialCommand {
     private fun <T> runAsyncSocial(
         player: ServerPlayer,
         onSuccessServer: (() -> Unit)? = null,
+        onSuccessWithData: ((T?) -> Unit)? = null,
         block: suspend (SocialService, UUID) -> SocialActionResult<T>
     ): Int {
         val wait = cooldown.tryAcquire(player.uuid)
@@ -603,8 +719,9 @@ object SocialCommand {
         SuitCoreRuntime.ioScope.launch {
             try {
                 val res = block(SocialRuntime.createService(handle), uuid)
-                if (res.success && onSuccessServer != null) {
-                    onSuccessServer()
+                if (res.success) {
+                    onSuccessServer?.invoke()
+                    onSuccessWithData?.invoke(res.data)
                 }
                 ServerSessionGuard.runOnValidatedPlayer(server, uuid, player) { live ->
                     live.sendSystemMessage(

@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
+import net.minecraft.commands.arguments.IdentifierArgument
 import net.minecraft.network.chat.Component
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.bazaar.BazaarCoordinator
@@ -72,7 +73,7 @@ object BazaarCommand {
             .then(
                 Commands.literal("buy")
                     .then(
-                        Commands.argument("item", StringArgumentType.string())
+                        Commands.argument("item", IdentifierArgument.id())
                             .suggests { _, builder ->
                                 prd.minecraft.suit.core.command.SuitCommandAuthz.suggestMatches(
                                     builder,
@@ -83,7 +84,7 @@ object BazaarCommand {
                                 Commands.argument("qty", IntegerArgumentType.integer(1))
                                     .executes { ctx ->
                                         val player = ctx.source.playerOrException
-                                        val item = StringArgumentType.getString(ctx, "item")
+                                        val item = IdentifierArgument.getId(ctx, "item").toString()
                                         val qty = IntegerArgumentType.getInteger(ctx, "qty")
                                         BazaarCoordinator.instantBuy(player, item, qty, maxUnitPrice = null)
                                         1
@@ -92,7 +93,7 @@ object BazaarCommand {
                                         Commands.argument("maxPrice", LongArgumentType.longArg(1L))
                                             .executes { ctx ->
                                                 val player = ctx.source.playerOrException
-                                                val item = StringArgumentType.getString(ctx, "item")
+                                                val item = IdentifierArgument.getId(ctx, "item").toString()
                                                 val qty = IntegerArgumentType.getInteger(ctx, "qty")
                                                 val maxPrice = LongArgumentType.getLong(ctx, "maxPrice")
                                                 BazaarCoordinator.instantBuy(player, item, qty, maxUnitPrice = maxPrice)
@@ -105,7 +106,7 @@ object BazaarCommand {
             .then(
                 Commands.literal("sell")
                     .then(
-                        Commands.argument("item", StringArgumentType.string())
+                        Commands.argument("item", IdentifierArgument.id())
                             .suggests { _, builder ->
                                 prd.minecraft.suit.core.command.SuitCommandAuthz.suggestMatches(
                                     builder,
@@ -116,7 +117,7 @@ object BazaarCommand {
                                 Commands.argument("qty", IntegerArgumentType.integer(1))
                                     .executes { ctx ->
                                         val player = ctx.source.playerOrException
-                                        val item = StringArgumentType.getString(ctx, "item")
+                                        val item = IdentifierArgument.getId(ctx, "item").toString()
                                         val qty = IntegerArgumentType.getInteger(ctx, "qty")
                                         BazaarCoordinator.instantSell(player, item, qty, minUnitPrice = null)
                                         1
@@ -125,7 +126,7 @@ object BazaarCommand {
                                         Commands.argument("minPrice", LongArgumentType.longArg(1L))
                                             .executes { ctx ->
                                                 val player = ctx.source.playerOrException
-                                                val item = StringArgumentType.getString(ctx, "item")
+                                                val item = IdentifierArgument.getId(ctx, "item").toString()
                                                 val qty = IntegerArgumentType.getInteger(ctx, "qty")
                                                 val minPrice = LongArgumentType.getLong(ctx, "minPrice")
                                                 BazaarCoordinator.instantSell(player, item, qty, minUnitPrice = minPrice)
@@ -140,7 +141,7 @@ object BazaarCommand {
                     .then(
                         Commands.literal("buy")
                             .then(
-                                Commands.argument("item", StringArgumentType.string())
+                                Commands.argument("item", IdentifierArgument.id())
                                     .suggests { _, builder ->
                                         prd.minecraft.suit.core.command.SuitCommandAuthz.suggestMatches(
                                             builder,
@@ -155,7 +156,7 @@ object BazaarCommand {
                                                         val player = ctx.source.playerOrException
                                                         BazaarCoordinator.placeBuyOrder(
                                                             player = player,
-                                                            rawItemId = StringArgumentType.getString(ctx, "item"),
+                                                            rawItemId = IdentifierArgument.getId(ctx, "item").toString(),
                                                             quantity = IntegerArgumentType.getInteger(ctx, "qty"),
                                                             unitPrice = LongArgumentType.getLong(ctx, "unitPrice")
                                                         )
@@ -168,7 +169,7 @@ object BazaarCommand {
                     .then(
                         Commands.literal("sell")
                             .then(
-                                Commands.argument("item", StringArgumentType.string())
+                                Commands.argument("item", IdentifierArgument.id())
                                     .suggests { _, builder ->
                                         prd.minecraft.suit.core.command.SuitCommandAuthz.suggestMatches(
                                             builder,
@@ -183,7 +184,7 @@ object BazaarCommand {
                                                         val player = ctx.source.playerOrException
                                                         BazaarCoordinator.placeSellOrder(
                                                             player = player,
-                                                            rawItemId = StringArgumentType.getString(ctx, "item"),
+                                                            rawItemId = IdentifierArgument.getId(ctx, "item").toString(),
                                                             quantity = IntegerArgumentType.getInteger(ctx, "qty"),
                                                             unitPrice = LongArgumentType.getLong(ctx, "unitPrice")
                                                         )
@@ -294,13 +295,13 @@ object BazaarCommand {
             .then(
                 Commands.literal("register")
                     .then(
-                        Commands.argument("item", StringArgumentType.string())
+                        Commands.argument("item", IdentifierArgument.id())
                             .then(
                                 Commands.argument("displayName", StringArgumentType.string())
                                     .executes { ctx ->
                                         registerItem(
                                             ctx.source,
-                                            StringArgumentType.getString(ctx, "item"),
+                                            IdentifierArgument.getId(ctx, "item").toString(),
                                             StringArgumentType.getString(ctx, "displayName"),
                                             "GENERAL"
                                         )
@@ -310,7 +311,7 @@ object BazaarCommand {
                                             .executes { ctx ->
                                                 registerItem(
                                                     ctx.source,
-                                                    StringArgumentType.getString(ctx, "item"),
+                                                    IdentifierArgument.getId(ctx, "item").toString(),
                                                     StringArgumentType.getString(ctx, "displayName"),
                                                     StringArgumentType.getString(ctx, "category")
                                                 )

@@ -573,69 +573,75 @@ suspend fun BazaarService.cancelOrder(ownerUuid: UUID, orderId: Long): CancelOrd
 suspend fun BazaarService.expireDueOrders(
     batchLimit: Int = 50,
     nowOverride: Instant? = null
-): Int = db.dbQuery {
-    val safeLimit = batchLimit.coerceIn(1, 500)
-    val cutoff = Timestamp.from(nowOverride ?: clock.instant())
-    val conn = jdbcConnection()
-    val dueOrders = conn.prepareStatement(
-        """
-        SELECT *
-        FROM bazaar_orders
-        WHERE status = 'ACTIVE' AND expires_at <= ?
-        ORDER BY id ASC
-        LIMIT ?
-        FOR UPDATE SKIP LOCKED
-        """.trimIndent()
-    ).use { stmt ->
-        stmt.setTimestamp(1, cutoff)
-        stmt.setInt(2, safeLimit)
-        stmt.executeQuery().use { rs ->
-            buildList {
-                while (rs.next()) add(rs.toOrderRecord())
-            }
-        }
-    }
-    if (dueOrders.isEmpty()) return@dbQuery 0
-
-    var expiredCount = 0
-    for (order in dueOrders) {
-        val updated = conn.prepareStatement(
-            "UPDATE bazaar_orders SET status = 'EXPIRED', updated_at = NOW() WHERE id = ? AND status = 'ACTIVE'"
+): Int {
+    val expiredCount = db.dbQuery {
+        val safeLimit = batchLimit.coerceIn(1, 500)
+        val cutoff = Timestamp.from(nowOverride ?: clock.instant())
+        val conn = jdbcConnection()
+        val dueOrders = conn.prepareStatement(
+            """
+            SELECT *
+            FROM bazaar_orders
+            WHERE status = 'ACTIVE' AND expires_at <= ?
+            ORDER BY id ASC
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+            """.trimIndent()
         ).use { stmt ->
-            stmt.setLong(1, order.id)
-            stmt.executeUpdate()
+            stmt.setTimestamp(1, cutoff)
+            stmt.setInt(2, safeLimit)
+            stmt.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(rs.toOrderRecord())
+                }
+            }
         }
-        if (updated != 1) continue
-        expiredCount++
-        val remaining = order.remainingAmount
-        if (remaining <= 0) continue
+        if (dueOrders.isEmpty()) return@dbQuery 0
 
-        when (order.side) {
-            OrderSide.BUY -> {
-                val refundCoins = Math.multiplyExact(remaining.toLong(), order.unitPrice)
-                sqlSupport.insertCoinSettlement(
-                    conn = conn,
-                    ownerUuid = order.ownerUuid,
-                    reason = SettlementReason.EXPIRE_BUY_REFUND,
-                    coinAmount = refundCoins,
-                    orderId = order.id,
-                    tradeId = null
-                )
+        var count = 0
+        for (order in dueOrders) {
+            val updated = conn.prepareStatement(
+                "UPDATE bazaar_orders SET status = 'EXPIRED', updated_at = NOW() WHERE id = ? AND status = 'ACTIVE'"
+            ).use { stmt ->
+                stmt.setLong(1, order.id)
+                stmt.executeUpdate()
             }
-            OrderSide.SELL -> {
-                sqlSupport.releaseEscrowLedger(conn, order.id, remaining)
-                sqlSupport.insertItemSettlement(
-                    conn = conn,
-                    ownerUuid = order.ownerUuid,
-                    reason = SettlementReason.EXPIRE_SELL_RETURN,
-                    itemId = order.itemId,
-                    quantity = remaining,
-                    orderId = order.id,
-                    tradeId = null,
-                    parentSettlementId = null
-                )
+            if (updated != 1) continue
+            count++
+            val remaining = order.remainingAmount
+            if (remaining <= 0) continue
+
+            when (order.side) {
+                OrderSide.BUY -> {
+                    val refundCoins = Math.multiplyExact(remaining.toLong(), order.unitPrice)
+                    sqlSupport.insertCoinSettlement(
+                        conn = conn,
+                        ownerUuid = order.ownerUuid,
+                        reason = SettlementReason.EXPIRE_BUY_REFUND,
+                        coinAmount = refundCoins,
+                        orderId = order.id,
+                        tradeId = null
+                    )
+                }
+                OrderSide.SELL -> {
+                    sqlSupport.releaseEscrowLedger(conn, order.id, remaining)
+                    sqlSupport.insertItemSettlement(
+                        conn = conn,
+                        ownerUuid = order.ownerUuid,
+                        reason = SettlementReason.EXPIRE_SELL_RETURN,
+                        itemId = order.itemId,
+                        quantity = remaining,
+                        orderId = order.id,
+                        tradeId = null,
+                        parentSettlementId = null
+                    )
+                }
             }
         }
+        count
     }
-    expiredCount
+    if (expiredCount > 0) {
+        BazaarReadGuard.invalidateMarketCache()
+    }
+    return expiredCount
 }

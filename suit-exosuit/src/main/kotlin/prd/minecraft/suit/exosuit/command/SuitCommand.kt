@@ -269,6 +269,10 @@ object SuitCommand {
                 .then(SuitArmorySubcommand.buildAdminArmory())
                 .then(SuitArmorySubcommand.buildAdminCore())
                 .then(SuitArmorySubcommand.buildAdminPart())
+                .then(SuitArmorySubcommand.buildAdminStarterTerminal())
+                .then(SuitArmorySubcommand.buildAdminStarterGrant())
+                .then(SuitArmorySubcommand.buildAdminStarterGrantOnline())
+                .then(SuitArmorySubcommand.buildAdminStarterCore())
                 .then(
                     Commands.literal("stale")
                         .then(

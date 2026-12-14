@@ -5,9 +5,11 @@ import com.mojang.brigadier.builder.LiteralArgumentBuilder
 import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
@@ -237,6 +239,10 @@ object SuitVanillaCommand {
         enable: Boolean,
         rawReason: String
     ): Int {
+        if (SuitCoreRuntime.isShuttingDown) {
+            source.sendFailure(Component.literal("[Vanilla] 서버 종료 중에는 커맨드 로드 상태를 변경할 수 없습니다."))
+            return 0
+        }
         val cleanName = rawName.trim().lowercase()
         val cmd = VanillaCommandManager.resolveCommand(cleanName)
         if (cmd == null) {
@@ -251,9 +257,15 @@ object SuitVanillaCommand {
             }
             return 0
         }
+        val server = source.server
+        if (enable && !VanillaCommandManager.isCommandAvailable(cmd, server.commands)) {
+            source.sendFailure(
+                Component.literal("[Vanilla] 현재 서버 실행 환경에서는 /${cmd.name} 커맨드를 사용할 수 없습니다.")
+            )
+            return 0
+        }
         val reason = rawReason.trim().ifBlank { if (enable) "/ops vanilla enable" else "/ops vanilla disable" }
         val handle = DatabaseManager.handleOrNull()
-        val server = source.server
         val actorUuid = source.player?.uuid
 
         if (handle == null) {
@@ -318,9 +330,15 @@ object SuitVanillaCommand {
     ) {
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
+            val done = CompletableDeferred<Unit>()
             server.execute {
-                onFailure(Component.literal("[Vanilla] 데이터베이스 연결을 사용할 수 없습니다."))
+                try {
+                    onFailure(Component.literal("[Vanilla] 데이터베이스 연결을 사용할 수 없습니다."))
+                } finally {
+                    done.complete(Unit)
+                }
             }
+            withTimeoutOrNull(10_000L) { done.await() }
             return
         }
         try {
@@ -336,33 +354,49 @@ object SuitVanillaCommand {
                     reason = reason,
                     allowedTiers = null
                 )
+                val serverApplied = CompletableDeferred<Unit>()
                 server.execute {
-                    val pruneRes = VanillaCommandManager.applyInMemoryChange(
-                        server = server,
-                        nextDisabled = nextDisabled,
-                        forceLoadNames = if (enable) setOf(cmd.name) else emptySet(),
-                        persistBacked = true,
-                        actionLabel = if (enable) "enable_${cmd.name}" else "disable_${cmd.name}"
-                    )
-                    val nodeSummary = pruneRes?.let { "루트 노드 ${it.beforeRootNodes} -> ${it.afterRootNodes}" } ?: "적용 완료"
-                    onSuccess(
-                        Component.literal(
-                            "[Vanilla] /${cmd.name} ${if (enable) "메모리 핫로드" else "메모리 언로드"} 및 DB 영속화 완료 ($nodeSummary)"
-                        ).withStyle(if (enable) ChatFormatting.GREEN else ChatFormatting.GOLD)
-                    )
+                    try {
+                        val pruneRes = VanillaCommandManager.applyInMemoryChange(
+                            server = server,
+                            nextDisabled = nextDisabled,
+                            forceLoadNames = if (enable) setOf(cmd.name) else emptySet(),
+                            persistBacked = true,
+                            actionLabel = if (enable) "enable_${cmd.name}" else "disable_${cmd.name}"
+                        )
+                        val nodeSummary = pruneRes?.let { "루트 노드 ${it.beforeRootNodes} -> ${it.afterRootNodes}" } ?: "적용 완료"
+                        onSuccess(
+                            Component.literal(
+                                "[Vanilla] /${cmd.name} ${if (enable) "메모리 핫로드" else "메모리 언로드"} 및 DB 영속화 완료 ($nodeSummary)"
+                            ).withStyle(if (enable) ChatFormatting.GREEN else ChatFormatting.GOLD)
+                        )
+                    } finally {
+                        serverApplied.complete(Unit)
+                    }
                 }
+                withTimeoutOrNull(10_000L) { serverApplied.await() }
             }
         } catch (ex: CancellationException) {
             throw ex
         } catch (ex: Exception) {
             SuitCoreRuntime.logger.error("Failed to toggle vanilla command {} -> {}", cmd.name, enable, ex)
+            val errDone = CompletableDeferred<Unit>()
             server.execute {
-                onFailure(Component.literal("[Vanilla] 명령어 상태 변경 실패: ${ex.message}"))
+                try {
+                    onFailure(Component.literal("[Vanilla] 명령어 상태 변경 실패: ${ex.message}"))
+                } finally {
+                    errDone.complete(Unit)
+                }
             }
+            withTimeoutOrNull(10_000L) { errDone.await() }
         }
     }
 
     private fun requestResetConfirmation(source: CommandSourceStack, rawReason: String): Int {
+        if (SuitCoreRuntime.isShuttingDown) {
+            source.sendFailure(Component.literal("[Vanilla] 서버 종료 중에는 커맨드 로드 상태를 변경할 수 없습니다."))
+            return 0
+        }
         val reason = rawReason.trim().ifBlank { "/ops vanilla reset" }
         return OpsConfirmRegistry.promptConfirmation(
             source = source,
@@ -375,12 +409,20 @@ object SuitVanillaCommand {
     }
 
     private fun executeResetDefaults(source: CommandSourceStack, reason: String): Int {
+        if (SuitCoreRuntime.isShuttingDown) {
+            source.sendFailure(Component.literal("[Vanilla] 서버 종료 중에는 커맨드 로드 상태를 변경할 수 없습니다."))
+            return 0
+        }
         val server = source.server
         val handle = DatabaseManager.handleOrNull()
         val actorUuid = source.player?.uuid
         if (handle == null) {
             val defaultEnabledToLoad = VanillaCommandManager.ALL_COMMANDS
-                .filter { !it.defaultDisabled && it.name != "chase" && !VanillaCommandManager.isLoadedInDispatcher(it.name, server.commands) }
+                .filter {
+                    !it.defaultDisabled &&
+                        VanillaCommandManager.isCommandAvailable(it, server.commands) &&
+                        !VanillaCommandManager.isLoadedInDispatcher(it.name, server.commands)
+                }
                 .mapTo(linkedSetOf()) { it.name }
             val pruneRes = VanillaCommandManager.applyInMemoryChange(
                 server = server,
@@ -408,14 +450,20 @@ object SuitVanillaCommand {
                         reason = reason,
                         allowedTiers = null
                     )
+                    val serverApplied = CompletableDeferred<Unit>()
                     server.execute {
-                        val pruneRes = VanillaCommandManager.syncWithSnapshot(server, clearMemoryOverride = true)
-                        val nodeSummary = pruneRes?.let { "루트 노드 ${it.beforeRootNodes} -> ${it.afterRootNodes}" } ?: "초기화 완료"
-                        source.sendSuccess(
-                            { Component.literal("[Vanilla] 기본 정책으로 DB 영속화 및 메모리 재구성 완료 ($nodeSummary)").withStyle(ChatFormatting.GREEN) },
-                            true
-                        )
+                        try {
+                            val pruneRes = VanillaCommandManager.syncWithSnapshot(server, clearMemoryOverride = true)
+                            val nodeSummary = pruneRes?.let { "루트 노드 ${it.beforeRootNodes} -> ${it.afterRootNodes}" } ?: "초기화 완료"
+                            source.sendSuccess(
+                                { Component.literal("[Vanilla] 기본 정책으로 DB 영속화 및 메모리 재구성 완료 ($nodeSummary)").withStyle(ChatFormatting.GREEN) },
+                                true
+                            )
+                        } finally {
+                            serverApplied.complete(Unit)
+                        }
                     }
+                    withTimeoutOrNull(10_000L) { serverApplied.await() }
                 }
             } catch (ex: CancellationException) {
                 throw ex
@@ -629,17 +677,30 @@ object SuitVanillaCommand {
         }
 
         private fun handleToggleClick(cmd: ManagedVanillaCommand, enable: Boolean) {
+            if (SuitCoreRuntime.isShuttingDown) {
+                SuitUiSounds.playError(player)
+                player.sendSystemMessage(Component.literal("[Vanilla] 서버 종료 중에는 커맨드 로드 상태를 변경할 수 없습니다.").withStyle(ChatFormatting.RED))
+                close()
+                return
+            }
             if (!SuitCommandAuthz.isAdmin(player)) {
                 SuitUiSounds.playError(player)
                 player.sendSystemMessage(Component.literal("[Vanilla] 관리자 권한이 회수되었습니다.").withStyle(ChatFormatting.RED))
                 close()
                 return
             }
+            val server = player.level().server
+            if (enable && !VanillaCommandManager.isCommandAvailable(cmd, server.commands)) {
+                SuitUiSounds.playError(player)
+                player.sendSystemMessage(
+                    Component.literal("[Vanilla] 현재 서버 실행 환경에서는 /${cmd.name} 커맨드를 사용할 수 없습니다.").withStyle(ChatFormatting.RED)
+                )
+                return
+            }
             if (!toggleInFlight.compareAndSet(false, true)) {
                 SuitUiSounds.playError(player)
                 return
             }
-            val server = player.level().server
             val handle = DatabaseManager.handleOrNull()
             if (handle == null) {
                 try {

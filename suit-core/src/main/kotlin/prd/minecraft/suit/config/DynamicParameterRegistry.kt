@@ -10,6 +10,7 @@ import java.sql.ResultSet
 import java.sql.Timestamp
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
 enum class ParameterAccessTier {
@@ -127,6 +128,11 @@ object DynamicParameterRegistry {
     private val defaultState = RegistryState(SystemParameterSnapshot.DEFAULT, emptyList())
     private val stateRef = AtomicReference(defaultState)
     private val snapshotRefreshMutex = Mutex()
+    private val customStringValidators = ConcurrentHashMap<String, (String) -> Unit>()
+
+    fun registerCustomStringValidator(paramKey: String, validator: (String) -> Unit) {
+        customStringValidators[paramKey] = validator
+    }
 
     fun snapshot(): SystemParameterSnapshot = stateRef.get().snapshot
 
@@ -550,6 +556,7 @@ object DynamicParameterRegistry {
                 }
                 MothershipGovernanceRegistry.validateGovernanceParamValue(paramKey, rawValue)
                 prd.minecraft.suit.core.command.VanillaCommandManager.validateDisabledParamValue(paramKey, rawValue)
+                customStringValidators[paramKey]?.invoke(rawValue)
             }
         }
     }

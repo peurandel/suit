@@ -283,10 +283,16 @@ class MothershipService(
 
             val totalVotes = proposal.yesVotes + proposal.noVotes
             val passed = totalVotes >= proposal.quorumVotes && proposal.yesVotes > proposal.noVotes
+            val liveScope = resolveGovernanceScope(proposal.proposalType, proposal.payloadJson)
+            val downgradedFromCouncil = passed &&
+                proposal.executionMode == CouncilExecutionMode.AUTO_ENACT &&
+                liveScope is GovernanceScopeResult.Scoped &&
+                MothershipGovernanceRegistry.effectiveMode(liveScope.service) != GovernanceMode.COUNCIL
             val finalStatus = when {
                 totalVotes < proposal.quorumVotes -> CouncilProposalStatus.EXPIRED
                 !passed -> CouncilProposalStatus.REJECTED
-                proposal.executionMode == CouncilExecutionMode.OPS_MANUAL_REVIEW -> CouncilProposalStatus.AWAITING_OPS_REVIEW
+                proposal.executionMode == CouncilExecutionMode.OPS_MANUAL_REVIEW || downgradedFromCouncil ->
+                    CouncilProposalStatus.AWAITING_OPS_REVIEW
                 else -> CouncilProposalStatus.PASSED
             }
 
@@ -330,10 +336,16 @@ class MothershipService(
                     passedAt = finalized.finalizedAt ?: Instant.now()
                 )
             )
-            return MothershipActionResult.ok(
-                finalized,
-                "가결됨 — 보안 법률 개정 안건은 운영자 검토 대기(AWAITING_OPS_REVIEW)로 등록되었으며 운영진에게 통지되었습니다."
-            )
+            val finalizedScope = resolveGovernanceScope(finalized.proposalType, finalized.payloadJson)
+            val reviewMessage = when {
+                finalizedScope is GovernanceScopeResult.Scoped && finalizedScope.touchesOrbitalLaw ->
+                    "가결됨 — 보안 법률 개정 안건은 운영자 검토 대기(AWAITING_OPS_REVIEW)로 등록되었으며 운영진에게 통지되었습니다."
+                finalized.executionMode == CouncilExecutionMode.AUTO_ENACT ->
+                    "가결됨 — 거버넌스 모드 전환에 따라 자동 집행 대신 운영자 검토 대기(AWAITING_OPS_REVIEW)로 등록되었습니다."
+                else ->
+                    "가결됨 — 감독(SUPERVISED) 거버넌스 정책에 따라 운영자 검토 대기(AWAITING_OPS_REVIEW)로 등록되었으며 운영진에게 통지되었습니다."
+            }
+            return MothershipActionResult.ok(finalized, reviewMessage)
         }
 
         if (shouldAutoEnact) {
@@ -415,6 +427,22 @@ class MothershipService(
             if (proposal.status != CouncilProposalStatus.PASSED) {
                 rollback()
                 return@dbQuery EnactTxOutcome(MothershipActionResult.fail("안건 상태가 변경되어 집행할 수 없습니다: ${proposal.status}"))
+            }
+            val liveScope = resolveGovernanceScope(proposal.proposalType, proposal.payloadJson)
+            if (liveScope is GovernanceScopeResult.Invalid) {
+                rollback()
+                return@dbQuery EnactTxOutcome(MothershipActionResult.fail(liveScope.message))
+            }
+            if (liveScope is GovernanceScopeResult.Scoped) {
+                val liveMode = MothershipGovernanceRegistry.effectiveMode(liveScope.service)
+                if (liveMode != GovernanceMode.COUNCIL) {
+                    rollback()
+                    return@dbQuery EnactTxOutcome(
+                        MothershipActionResult.fail(
+                            "'${liveScope.service.displayName}' 서비스의 현재 거버넌스 모드가 ${liveMode.name}이므로 의회 자동 집행을 실행할 수 없습니다."
+                        )
+                    )
+                }
             }
 
             executeProposalActionInTx(

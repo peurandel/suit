@@ -43,6 +43,8 @@ object CorePlayerJoinListener {
                 return@register
             }
 
+            val joinEpoch = PlayerSettingsStore.onPlayerJoin(playerUuid)
+
             val handle = DatabaseManager.handleOrNull()
             if (handle == null) {
                 if (SuitCoreRuntime.isProdMode) {
@@ -50,6 +52,7 @@ object CorePlayerJoinListener {
                         "Rejecting player join for {} ({}) in PROD mode: database/module snapshots not ready (fail-closed, C-02)",
                         username, playerUuid
                     )
+                    PlayerSettingsStore.onPlayerQuit(playerUuid)
                     handler.disconnect(
                         Component.literal("[Suit] 서버 데이터베이스 및 모듈 동기화가 완료되지 않았습니다. 잠시 후 다시 접속해 주세요.")
                     )
@@ -70,7 +73,7 @@ object CorePlayerJoinListener {
             SuitCoreRuntime.ioScope.launch {
                 try {
                     val user = UserRepository(handle).upsertOnJoin(playerUuid, username)
-                    runCatching { PlayerSettingsStore.loadFromDatabase(handle, playerUuid) }
+                    runCatching { PlayerSettingsStore.loadFromDatabase(handle, playerUuid, expectedEpoch = joinEpoch) }
                         .onFailure { ex ->
                             if (ex is CancellationException) throw ex
                             SuitCoreRuntime.logger.warn("Failed to load player_ui_settings on join for {}", playerUuid, ex)
@@ -108,7 +111,7 @@ object CorePlayerJoinListener {
         ServerPlayConnectionEvents.DISCONNECT.register { handler, server ->
             val player = handler.player
             prd.minecraft.suit.core.command.OpsConfirmRegistry.clearActor(player.uuid)
-            PlayerSettingsStore.remove(player.uuid)
+            PlayerSettingsStore.onPlayerQuit(player.uuid)
             SuitTelemetryApi.clearPlayer(player.uuid)
             SuitCoreRuntime.events.postSync(PlayerDisconnectedEvent(server, player, player.uuid))
         }
@@ -129,6 +132,23 @@ object CorePlayerJoinListener {
                 false
             } else {
                 true
+            }
+        }
+
+        ServerMessageEvents.COMMAND_MESSAGE.register { message, source, boundChatType ->
+            // Player command broadcasts are routed through CHAT_MESSAGE as well; log console-originated /say or /me here (L-07).
+            if (source.player == null) {
+                val chatTypeKey = boundChatType.chatType().unwrapKey().orElse(null)
+                if (chatTypeKey == ChatType.SAY_COMMAND || chatTypeKey == ChatType.EMOTE_COMMAND) {
+                    ChatAuditRuntime.record(
+                        channelType = "mc_command_console",
+                        channelId = "mc:console",
+                        senderUuid = null,
+                        senderName = source.textName,
+                        recipientUuid = null,
+                        content = message.signedContent()
+                    )
+                }
             }
         }
 

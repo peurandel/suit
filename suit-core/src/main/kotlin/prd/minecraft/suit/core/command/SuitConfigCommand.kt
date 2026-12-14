@@ -64,7 +64,9 @@ object SuitConfigCommand {
                             .suggests { _, builder ->
                                 SuitCommandAuthz.suggestMatches(
                                     builder,
-                                    DynamicParameterRegistry.listCachedParameters().map { it.paramKey }
+                                    DynamicParameterRegistry.listCachedParameters()
+                                        .filter { sensitiveRedirectCommand(it.paramKey) == null }
+                                        .map { it.paramKey }
                                 )
                             }
                             .then(
@@ -185,6 +187,13 @@ object SuitConfigCommand {
         return 1
     }
 
+    internal fun sensitiveRedirectCommand(paramKey: String): String? = when {
+        paramKey.startsWith("mothership.governance.") -> "/ops governance"
+        paramKey == VanillaCommandManager.PARAM_KEY_DISABLED -> "/ops vanilla"
+        paramKey == "planets.orbital_security_enabled" -> "/ops planets security"
+        else -> null
+    }
+
     private fun setParameter(
         source: CommandSourceStack,
         paramKey: String,
@@ -193,6 +202,13 @@ object SuitConfigCommand {
     ): Int {
         if (!hasFullAdminPermission(source)) {
             source.sendFailure(Component.literal("[Suit Config] 직접 설정 변경은 운영 관리자만 가능하며, 의회는 /hub council propose policy 투표를 통해 요청해야 합니다."))
+            return 0
+        }
+        val dedicatedCmd = sensitiveRedirectCommand(paramKey)
+        if (dedicatedCmd != null) {
+            source.sendFailure(
+                Component.literal("[Suit Config] '$paramKey' 설정은 /ops config set으로 직접 변경할 수 없습니다. 전용 명령($dedicatedCmd)을 사용하세요.")
+            )
             return 0
         }
         if (SuitCoreRuntime.isShuttingDown) {

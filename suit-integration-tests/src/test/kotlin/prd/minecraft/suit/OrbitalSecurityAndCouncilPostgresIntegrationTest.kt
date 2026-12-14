@@ -910,4 +910,65 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
             assertTrue(standing.getStanding(leader)!!.standingMilli <= -10_001)
         }
     }
+
+    @Test
+    fun `M-13 operatorSetPlanetSecurity updates base_security_milli and clears stale updated_by_proposal_id`() = runBlocking {
+        openIsolatedHandle("suit_m13_planet").use { handle ->
+            val users = UserRepository(handle)
+            val admin = UUID.randomUUID()
+            users.upsertOnJoin(admin, "PlanetOpsAdmin")
+
+            val cache = PlanetSecuritySnapshotCache()
+            val registry = PlanetRegistryService(handle, cache)
+            val regRes = registry.registerPlanet(
+                planetKey = "m13_world",
+                dimensionId = "suit:m13_world",
+                displayName = "M13 World",
+                resourceTier = PlanetResourceTier.MID_TIER,
+                baseSecurityMilli = 200,
+                minSecurityMilli = -500,
+                maxSecurityMilli = 900,
+                orbitalAltitudeY = 320.0,
+                orbitalDimensionId = null,
+                warpX = 0.0,
+                warpY = 128.0,
+                warpZ = 0.0
+            )
+            assertTrue(regRes.success, regRes.message)
+
+            val vessels = VesselService(handle)
+            val msh = MothershipService(handle, vessels, CapabilityRegistry(), SuitEventBus { SuitCoreRuntime.ioScope })
+            val closesAt = Instant.now().plusSeconds(60)
+            enableCouncilGovernanceForTest(handle)
+            val prop = msh.createTypedProposal(
+                proposerUuid = admin,
+                proposalType = CouncilProposalType.SET_PLANET_SECURITY,
+                title = "Raise M13 security",
+                description = "council decree",
+                quorumVotes = 1,
+                closesAt = closesAt,
+                payloadJson = """{"planetKey":"m13_world","baseSecurityMilli":600}"""
+            ).data!!
+            assertTrue(msh.castVote(prop.proposalId, admin, CouncilVoteChoice.YES, closesAt.minusSeconds(5)).success)
+
+            handle.dbQuery {
+                val res = registry.applyCouncilPlanetSecurityInTx(connection, prop.proposalId, "m13_world", 600)
+                assertTrue(res.success, res.message)
+            }
+            cache.refreshFromDatabase(handle)
+            assertEquals(prop.proposalId, cache.snapshot().planetsByKey["m13_world"]?.updatedByProposalId)
+            assertEquals(600, cache.snapshot().planetsByKey["m13_world"]?.baseSecurityMilli)
+
+            // Ops override must clear updated_by_proposal_id = NULL so old decree reference is never stale
+            val opsRes = registry.operatorSetPlanetSecurity(
+                planetKey = "m13_world",
+                newBaseSecurityMilli = 300,
+                actorUuid = admin,
+                reason = "ops rebalance"
+            )
+            assertTrue(opsRes.success, opsRes.message)
+            assertEquals(300, opsRes.data!!.baseSecurityMilli)
+            assertEquals(null, opsRes.data!!.updatedByProposalId)
+        }
+    }
 }

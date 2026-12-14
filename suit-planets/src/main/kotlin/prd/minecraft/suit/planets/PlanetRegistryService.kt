@@ -140,7 +140,9 @@ class PlanetRegistryService(
 
     suspend fun operatorSetPlanetSecurity(
         planetKey: String,
-        newBaseSecurityMilli: Int
+        newBaseSecurityMilli: Int,
+        actorUuid: UUID? = null,
+        reason: String? = null
     ): PlanetsActionResult<PlanetRecord> {
         val cleanKey = planetKey.trim().lowercase()
         val outcome = db.dbQuery {
@@ -157,7 +159,9 @@ class PlanetRegistryService(
             val updated = conn.prepareStatement(
                 """
                 UPDATE planet_registry
-                SET base_security_milli = ?, updated_at = NOW()
+                SET base_security_milli = ?,
+                    updated_by_proposal_id = NULL,
+                    updated_at = NOW()
                 WHERE planet_key = ?
                 RETURNING *
                 """.trimIndent()
@@ -166,6 +170,10 @@ class PlanetRegistryService(
                 st.setString(2, cleanKey)
                 st.executeQuery().use { rs -> check(rs.next()); rs.toPlanetRecord() }
             }
+            prd.minecraft.suit.core.SuitCoreRuntime.logger.info(
+                "Audit M-13: operatorSetPlanetSecurity planetKey={} baseSecurityMilli={} (prev={}) actorUuid={} reason={}",
+                cleanKey, newBaseSecurityMilli, planet.baseSecurityMilli, actorUuid, reason ?: ""
+            )
             PlanetsActionResult.ok(
                 updated,
                 "운영 직할로 행성 [$cleanKey] 기본 보안 등급을 ${String.format("%.1f", newBaseSecurityMilli / 1000.0)}으로 설정했습니다."

@@ -1,11 +1,14 @@
 package prd.minecraft.suit.core.command
 
 import com.mojang.brigadier.CommandDispatcher
+import com.mojang.brigadier.tree.RootCommandNode
+import net.minecraft.SharedConstants
 import net.minecraft.commands.CommandBuildContext
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.commands.ExecutionCommandSource
 import net.minecraft.server.MinecraftServer
+import net.minecraft.util.profiling.jfr.JvmProfiler
 import net.minecraft.server.commands.AdvancementCommands
 import net.minecraft.server.commands.AttributeCommand
 import net.minecraft.server.commands.BossBarCommands
@@ -71,6 +74,7 @@ data class ManagedVanillaCommand(
     val defaultDisabled: Boolean,
     val descriptionKo: String,
     val rebuildRequiredForPointers: Boolean = false,
+    internal val isAvailable: (Commands.CommandSelection?) -> Boolean = { true },
     internal val registrar: (CommandDispatcher<CommandSourceStack>, CommandBuildContext?, Commands.CommandSelection?) -> Unit
 ) {
     val allLiterals: List<String>
@@ -288,6 +292,7 @@ object VanillaCommandManager {
             category = VanillaCommandCategory.PROFILING_AND_DEBUG,
             defaultDisabled = true,
             descriptionKo = "JVM Flight Recorder 프로파일링 시작·중지",
+            isAvailable = { JvmProfiler.INSTANCE.isAvailable },
             registrar = { d, _, _ -> JfrCommand.register(d) }
         ),
         ManagedVanillaCommand(
@@ -316,6 +321,7 @@ object VanillaCommandManager {
             category = VanillaCommandCategory.PROFILING_AND_DEBUG,
             defaultDisabled = true,
             descriptionKo = "개발/추적 서버 연동 (/chase)",
+            isAvailable = { SharedConstants.DEBUG_CHASE_COMMAND },
             registrar = { d, _, _ -> ChaseCommand.register(d) }
         ),
 
@@ -433,6 +439,7 @@ object VanillaCommandManager {
             category = VanillaCommandCategory.SERVER_AND_PLAYER,
             defaultDisabled = false,
             descriptionKo = "유휴 플레이어 자동 추방 시간 설정",
+            isAvailable = { sel -> sel?.includeDedicated != false },
             registrar = { d, _, _ -> SetPlayerIdleTimeoutCommand.register(d) }
         ),
         ManagedVanillaCommand(
@@ -447,6 +454,7 @@ object VanillaCommandManager {
             category = VanillaCommandCategory.SERVER_AND_PLAYER,
             defaultDisabled = false,
             descriptionKo = "플레이어 외부 서버 전송 (/transfer)",
+            isAvailable = { sel -> sel?.includeDedicated != false },
             registrar = { d, _, _ -> TransferCommand.register(d) }
         )
     ).sortedBy { it.name }
@@ -527,10 +535,13 @@ object VanillaCommandManager {
         parseDisabledParam(trimmed)
     }
 
-    fun currentDisabledNames(snapshot: SystemParameterSnapshot = DynamicParameterRegistry.snapshot()): Set<String> {
-        val memOverride = memoryOverrideDisabled.get()
-        if (memOverride != null) return memOverride
-        val raw = snapshot.rawValues[PARAM_KEY_DISABLED] ?: return DEFAULT_DISABLED_NAMES
+    fun currentDisabledNames(snapshot: SystemParameterSnapshot? = null): Set<String> {
+        if (snapshot == null) {
+            val memOverride = memoryOverrideDisabled.get()
+            if (memOverride != null) return memOverride
+        }
+        val resolved = snapshot ?: DynamicParameterRegistry.snapshot()
+        val raw = resolved.rawValues[PARAM_KEY_DISABLED] ?: return DEFAULT_DISABLED_NAMES
         return runCatching { parseDisabledParam(raw) }.getOrElse { ex ->
             logger.warn("Invalid {} value '{}'; falling back to defaults: {}", PARAM_KEY_DISABLED, raw, ex.message)
             DEFAULT_DISABLED_NAMES
@@ -542,6 +553,14 @@ object VanillaCommandManager {
         return cmd.name in currentDisabledNames()
     }
 
+    fun isCommandAvailable(
+        cmd: ManagedVanillaCommand,
+        commands: Commands? = activeCommandsRef.get()
+    ): Boolean {
+        val selection = (commands as? SuitMutableCommandsDuck)?.suitGetSelection()
+        return cmd.isAvailable(selection)
+    }
+
     fun isLoadedInDispatcher(nameOrAlias: String, commands: Commands? = activeCommandsRef.get()): Boolean {
         val cmd = resolveCommand(nameOrAlias) ?: return false
         val dispatcher = (commands as? SuitMutableCommandsDuck)?.suitGetDispatcher() ?: commands?.dispatcher ?: return false
@@ -550,18 +569,22 @@ object VanillaCommandManager {
 
     fun lastStats(): VanillaCommandStats? = lastStatsRef.get()
 
-    @JvmStatic
-    fun onCommandsConstructed(commands: Commands) {
-        activeCommandsRef.set(commands)
-        val disabled = currentDisabledNames()
-        applyToCommands(
-            commands = commands,
-            disabledNames = disabled,
-            forceLoadNames = emptySet(),
-            actionLabel = "boot_prune"
-        )
-    }
+    internal fun computeForceLoadNames(
+        disabledNames: Set<String>,
+        commands: Commands,
+        selection: Commands.CommandSelection?
+    ): Set<String> = ALL_COMMANDS
+        .filter { cmd ->
+            cmd.name !in disabledNames &&
+                cmd.isAvailable(selection) &&
+                !isLoadedInDispatcher(cmd.name, commands)
+        }
+        .mapTo(linkedSetOf()) { cmd -> cmd.name }
 
+    /**
+     * Synchronizes the live server Brigadier dispatcher in-place against [DynamicParameterRegistry]
+     * on the server thread (both on `SERVER_STARTED` and successful `/reload`).
+     */
     fun syncWithSnapshot(server: MinecraftServer, clearMemoryOverride: Boolean = true): VanillaPruneResult? {
         activeServerRef.set(server)
         activeCommandsRef.set(server.commands)
@@ -569,12 +592,8 @@ object VanillaCommandManager {
             memoryOverrideDisabled.set(null)
         }
         val disabled = currentDisabledNames()
-        val forceLoad = ALL_COMMANDS
-            .filter { cmd ->
-                cmd.name !in disabled &&
-                    !isLoadedInDispatcher(cmd.name, server.commands)
-            }
-            .mapTo(linkedSetOf()) { cmd -> cmd.name }
+        val selection = (server.commands as? SuitMutableCommandsDuck)?.suitGetSelection()
+        val forceLoad = computeForceLoadNames(disabled, server.commands, selection)
         val result = applyToCommands(
             commands = server.commands,
             disabledNames = disabled,
@@ -614,7 +633,9 @@ object VanillaCommandManager {
     }
 
     /**
-     * Pure deterministic dispatcher pruning / rebuilding helper (testable directly on JVM with Brigadier).
+     * Pure deterministic in-place dispatcher pruning / hot-reload helper (`INV-VCM-001`, `H-05`).
+     * Mutates `currentDispatcher.root` directly without ever replacing `currentDispatcher` identity,
+     * keeping all external mod references and root `.redirect(root)` links intact.
      */
     fun pruneDispatcher(
         currentDispatcher: CommandDispatcher<CommandSourceStack>,
@@ -622,83 +643,68 @@ object VanillaCommandManager {
         selection: Commands.CommandSelection?,
         disabledNames: Set<String>,
         forceLoadNames: Set<String> = emptySet(),
-        bindResultConsumer: Boolean = true
+        bindResultConsumer: Boolean = true,
+        childRemover: (RootCommandNode<CommandSourceStack>, String) -> Boolean = { root, name ->
+            (root as? SuitMutableCommandNodeDuck)?.suitRemoveChild(name) ?: false
+        }
     ): VanillaPruneResult {
-        val normalizedDisabled = disabledNames.mapTo(linkedSetOf()) { it.trim().lowercase() }
-        val normalizedForceLoad = forceLoadNames.mapTo(linkedSetOf()) { it.trim().lowercase() }
-        val beforeChildren = currentDispatcher.root.children
-        val beforeCount = beforeChildren.size
+        val canonicalDisabled = disabledNames
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .mapTo(linkedSetOf()) { byNameOrAlias[it]?.name ?: it }
+        val canonicalForceLoad = forceLoadNames
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .mapTo(linkedSetOf()) { byNameOrAlias[it]?.name ?: it }
+
+        val root = currentDispatcher.root
+        val beforeCount = root.children.size
 
         val disabledLiterals = linkedSetOf<String>()
         for (cmd in ALL_COMMANDS) {
-            if (cmd.name in normalizedDisabled) {
-                disabledLiterals.addAll(cmd.allLiterals.map { it.lowercase() })
+            if (cmd.name in canonicalDisabled) {
+                cmd.allLiterals.mapTo(disabledLiterals) { it.lowercase() }
             }
         }
 
-        val hasRemoved = beforeChildren.any { it.name.lowercase() in disabledLiterals }
-        val hasToLoad = ALL_COMMANDS.any { cmd ->
-            cmd.name !in normalizedDisabled &&
-                cmd.name in normalizedForceLoad &&
-                cmd.allLiterals.any { lit -> currentDispatcher.root.getChild(lit) == null }
-        }
-        if (!hasRemoved && !hasToLoad) {
-            return VanillaPruneResult(
-                dispatcher = currentDispatcher,
-                removedLiterals = 0,
-                registeredCommands = 0,
-                beforeRootNodes = beforeCount,
-                afterRootNodes = beforeCount
-            )
-        }
-
-        val excludedLiterals = linkedSetOf<String>()
-        excludedLiterals.addAll(disabledLiterals)
-        for (cmd in ALL_COMMANDS) {
-            if (cmd.name in normalizedDisabled) continue
-            val isReloadingOrPointerRebuild =
-                cmd.name in normalizedForceLoad ||
-                    (cmd.rebuildRequiredForPointers && currentDispatcher.root.getChild(cmd.name) != null)
-            if (isReloadingOrPointerRebuild) {
-                excludedLiterals.addAll(cmd.allLiterals.map { it.lowercase() })
-            }
-        }
-
-        val newDispatcher = CommandDispatcher<CommandSourceStack>()
+        val literalsToRemove = root.children
+            .filter { it.name.lowercase() in disabledLiterals }
+            .map { it.name }
         var removedCount = 0
-
-        for (child in beforeChildren) {
-            if (child.name.lowercase() in excludedLiterals) {
-                if (child.name.lowercase() in disabledLiterals) {
-                    removedCount++
-                }
-            } else {
-                newDispatcher.root.addChild(child)
+        for (lit in literalsToRemove) {
+            if (childRemover(root, lit)) {
+                removedCount++
             }
         }
 
         var registeredCount = 0
         for (cmd in ALL_COMMANDS) {
-            if (cmd.name in normalizedDisabled) continue
-            val shouldRegister =
-                cmd.name in normalizedForceLoad ||
-                    (cmd.rebuildRequiredForPointers && currentDispatcher.root.getChild(cmd.name) != null)
-            if (shouldRegister) {
-                cmd.registrar(newDispatcher, buildContext, selection)
-                registeredCount++
+            if (cmd.name in canonicalDisabled) continue
+            if (cmd.name !in canonicalForceLoad) continue
+            val missingAnyLiteral = cmd.allLiterals.any { lit -> root.getChild(lit) == null }
+            if (!missingAnyLiteral) continue
+
+            // Clean any partial/alias literal so fresh re-registration leaves no stale merge state.
+            val existingLiterals = root.children
+                .filter { child -> cmd.allLiterals.any { lit -> lit.equals(child.name, ignoreCase = true) } }
+                .map { it.name }
+            for (lit in existingLiterals) {
+                childRemover(root, lit)
             }
+            cmd.registrar(currentDispatcher, buildContext, selection)
+            registeredCount++
         }
 
-        if (bindResultConsumer) {
-            newDispatcher.setConsumer(ExecutionCommandSource.resultConsumer())
+        if (bindResultConsumer && (removedCount > 0 || registeredCount > 0)) {
+            currentDispatcher.setConsumer(ExecutionCommandSource.resultConsumer())
         }
 
         return VanillaPruneResult(
-            dispatcher = newDispatcher,
+            dispatcher = currentDispatcher,
             removedLiterals = removedCount,
             registeredCommands = registeredCount,
             beforeRootNodes = beforeCount,
-            afterRootNodes = newDispatcher.root.children.size
+            afterRootNodes = root.children.size
         )
     }
 
@@ -722,7 +728,6 @@ object VanillaCommandManager {
             forceLoadNames = forceLoadNames,
             bindResultConsumer = true
         )
-        duck.suitSetDispatcher(result.dispatcher)
         val disabledCount = disabledNames.count { it in byName }
         lastStatsRef.set(
             VanillaCommandStats(

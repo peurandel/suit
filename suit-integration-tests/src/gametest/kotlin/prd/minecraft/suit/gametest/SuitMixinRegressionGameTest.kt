@@ -63,13 +63,13 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Headless Minecraft 26.3 Server GameTest & 31-Mixin regression suite (`ADR-020` M2, `AUD-45`, `AUD-46`, `ADR-026`, `ADR-028`).
+ * Headless Minecraft 26.3 Server GameTest & 33-Mixin regression suite (`ADR-020` M2, `AUD-45`, `AUD-46`, `ADR-026`, `ADR-028`).
  *
  * Runs without a client or external server via `./gradlew :suit-integration-tests:runGameTest`:
- * - Audits all 31 Mixins (`suit-core` 3 + `suit-zone` 20 + `suit-combat` 2 + `suit-storage` 1 + `suit-exosuit` 5) via [MixinEnvironment.audit]
+ * - Audits all 33 Mixins (`suit-core` 5 + `suit-zone` 20 + `suit-combat` 2 + `suit-storage` 1 + `suit-exosuit` 5) via [MixinEnvironment.audit]
  *   and verifies all 15 standalone Fabric JAR modules are loaded in topological order.
- * - Exercises live 20 TPS server tick + world Mixin behavior across `HelpCommandMixin`, `VanillaCommandRegistryMixin`,
- *   `/ops vanilla` hot-reload/unload, pistons, explosions,
+ * - Exercises live 20 TPS server tick + world Mixin behavior across `HelpCommandMixin`, `BrigadierCommandNodeMixin`,
+ *   `TeamMsgCommandMixin`, `VanillaCommandRegistryMixin`, `/ops vanilla` memory unload/in-place hot-reload, pistons, explosions,
  *   Wither grief, fluids, hoppers, minecart hoppers, droppers, fire, lava, dispensers, falling blocks,
  *   UseBlock OFF_HAND, Fabric `ServerLivingEntityEvents` combat tagging, `CombatBallisticIframeMixin`,
  *   and exosuit armor-slot/equippable/mitigation Mixins.
@@ -141,7 +141,7 @@ class SuitMixinRegressionGameTest {
     }
 
     @GameTest(maxTicks = 20)
-    fun auditAll31MixinsAnd15Modules(helper: GameTestHelper) {
+    fun auditAll33MixinsAnd15Modules(helper: GameTestHelper) {
         // 1. Force Sponge Mixin to transform & verify EVERY Mixin across all 15 mods (defaultRequire = 1)
         MixinEnvironment.getCurrentEnvironment().audit()
 
@@ -174,6 +174,11 @@ class SuitMixinRegressionGameTest {
             if (modId !in registeredIds) {
                 helper.fail(Component.literal("Expected SuitModuleBootstrap '$modId' to be registered in SuitCoreRuntime"))
             }
+        }
+        if (!net.minecraft.core.registries.BuiltInRegistries.BLOCK.containsKey(SuitItems.STARTER_CORE_TERMINAL_ID) ||
+            !net.minecraft.core.registries.BuiltInRegistries.ITEM.containsKey(SuitItems.STARTER_CORE_TERMINAL_ID)
+        ) {
+            helper.fail(Component.literal("Expected SuitItems.STARTER_CORE_TERMINAL_ID to be registered in BLOCK and ITEM registries"))
         }
         helper.succeed()
     }
@@ -691,15 +696,25 @@ class SuitMixinRegressionGameTest {
             armorBySlot = mapOf(
                 net.minecraft.world.entity.EquipmentSlot.HEAD to helmet,
                 net.minecraft.world.entity.EquipmentSlot.FEET to boots
-            )
+            ),
+            movedVirtualActiveIndices = mapOf(2 to 0)
         )
-        // Verify NBT roundtrip of workspace
+        // Verify NBT roundtrip of workspace & BlockEntity KEY_MOVED_ACTIVE save/load (L-01)
         val tag = saved.toCompoundTag(helper.level.registryAccess())
         val roundtrip = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace.fromCompoundTag(tag, helper.level.registryAccess())
-        if (roundtrip.allPhysicalStacks().size != 2) {
-            helper.fail(Component.literal("Armory workspace NBT roundtrip failed: expected 2 items, got ${roundtrip.allPhysicalStacks().size}"))
+        if (roundtrip.allPhysicalStacks().size != 2 || roundtrip.movedVirtualActiveIndices != mapOf(2 to 0)) {
+            helper.fail(Component.literal("Armory workspace NBT roundtrip failed: items=${roundtrip.allPhysicalStacks().size}, moved=${roundtrip.movedVirtualActiveIndices}"))
         }
         be.storeWorkspace(roundtrip)
+        val beTag = be.saveWithFullMetadata(helper.level.registryAccess())
+        val reloadedBe = net.minecraft.world.level.block.entity.BlockEntity.loadStatic(
+            absPos, be.blockState, beTag, helper.level.registryAccess()
+        ) as? prd.minecraft.suit.exosuit.ArmoryStationBlockEntity
+        if (reloadedBe == null ||
+            reloadedBe.takeWorkspace().movedVirtualActiveIndices != mapOf(2 to 0)
+        ) {
+            helper.fail(Component.literal("L-01 failed: ArmoryStationBlockEntity save/load dropped movedVirtualActiveIndices"))
+        }
 
         // Open by Player 1 -> items move atomically BE -> Session (BE becomes empty!)
         val p1 = mockConnectedServerPlayer(helper)
@@ -1134,6 +1149,19 @@ class SuitMixinRegressionGameTest {
         if (encSuitVerdict.allowed) {
             helper.fail(Component.literal("INV-AUC-003 violation: encrypted suit carrier should be rejected"))
         }
+
+        // 3. H-09: QuestCommand.isExactPlainVanillaStack accepts plain vanilla stacks and rejects modified components
+        val plainIron = ItemStack(Items.IRON_INGOT, 4)
+        val renamedIron = plainIron.copy().apply {
+            set(DataComponents.CUSTOM_NAME, Component.literal("Fake Ingot"))
+        }
+        if (!prd.minecraft.suit.newsquest.QuestCommand.isExactPlainVanillaStack(plainIron, Items.IRON_INGOT) ||
+            prd.minecraft.suit.newsquest.QuestCommand.isExactPlainVanillaStack(renamedIron, Items.IRON_INGOT) ||
+            prd.minecraft.suit.newsquest.QuestCommand.isExactPlainVanillaStack(ItemStack(Items.GOLD_INGOT, 1), Items.IRON_INGOT) ||
+            prd.minecraft.suit.newsquest.QuestCommand.isExactPlainVanillaStack(ItemStack.EMPTY, Items.IRON_INGOT)
+        ) {
+            helper.fail(Component.literal("H-09 violation: QuestCommand.isExactPlainVanillaStack failed component check"))
+        }
         helper.succeed()
     }
 
@@ -1306,6 +1334,7 @@ class SuitMixinRegressionGameTest {
     @GameTest
     fun vanillaCommandManagerUnloadsAtBootAndHotReloads(helper: GameTestHelper) {
         val server = helper.level.server
+        val initialDispatcher = server.commands.dispatcher
         try {
             // 1. Default-unloaded vanilla commands must already be stripped from Brigadier memory at server boot
             for (unloadedLit in listOf("execute", "return", "me", "teammsg", "tm", "function", "data", "scoreboard", "jfr", "perf", "debug", "tick", "chase")) {
@@ -1328,35 +1357,40 @@ class SuitMixinRegressionGameTest {
 
             // 3. Protected core command cannot be disabled
             server.commands.performPrefixedCommand(server.createCommandSourceStack(), "ops vanilla disable stop gametest_protect")
-            if (server.commands.dispatcher.root.getChild("stop") == null) {
-                helper.fail(Component.literal("Protected command '/stop' should never be unloaded"))
+            if (server.commands.dispatcher.root.getChild("stop") == null || server.commands.dispatcher !== initialDispatcher) {
+                helper.fail(Component.literal("Protected command '/stop' should never be unloaded and dispatcher must remain identical"))
             }
 
-            // 4. Hot-reload /execute on demand via /ops vanilla enable and verify live execution + root redirect
+            // 4. Hot-reload /execute on demand via /ops vanilla enable and verify live execution + dispatcher identity
             server.commands.performPrefixedCommand(server.createCommandSourceStack(), "ops vanilla enable execute gametest_enable_execute")
-            if (!prd.minecraft.suit.core.command.VanillaCommandManager.isLoadedInDispatcher("execute", server.commands)) {
-                helper.fail(Component.literal("Expected '/execute' to be hot-loaded into Brigadier memory"))
+            if (!prd.minecraft.suit.core.command.VanillaCommandManager.isLoadedInDispatcher("execute", server.commands) ||
+                server.commands.dispatcher !== initialDispatcher
+            ) {
+                helper.fail(Component.literal("Expected '/execute' to hot-load in place preserving dispatcher identity"))
             }
             server.commands.performPrefixedCommand(server.createCommandSourceStack(), "execute run ops vanilla list")
 
-            // 5. Hot-reload /me afterwards and verify /execute's root redirect updated to the new dispatcher containing /me
+            // 5. Hot-reload /me afterwards and verify /execute's root redirect keeps pointing to the identical dispatcher root
             server.commands.performPrefixedCommand(server.createCommandSourceStack(), "ops vanilla enable me gametest_enable_me")
-            if (!prd.minecraft.suit.core.command.VanillaCommandManager.isLoadedInDispatcher("me", server.commands)) {
-                helper.fail(Component.literal("Expected '/me' to be hot-loaded into Brigadier memory"))
+            if (!prd.minecraft.suit.core.command.VanillaCommandManager.isLoadedInDispatcher("me", server.commands) ||
+                server.commands.dispatcher !== initialDispatcher
+            ) {
+                helper.fail(Component.literal("Expected '/me' to hot-load in place preserving dispatcher identity"))
             }
             val executeRunRedirect = server.commands.dispatcher.root.getChild("execute")?.getChild("run")?.redirect
-            if (executeRunRedirect !== server.commands.dispatcher.root) {
-                helper.fail(Component.literal("Expected '/execute run' redirect to point to the current dispatcher root"))
+            if (executeRunRedirect !== initialDispatcher.root) {
+                helper.fail(Component.literal("Expected '/execute run' redirect to point to the identical initialDispatcher root"))
             }
             server.commands.performPrefixedCommand(server.createCommandSourceStack(), "execute run me gametest_emote_ok")
 
-            // 6. Unload both /execute and /me again and verify complete removal from Brigadier memory
+            // 6. Unload both /execute and /me again and verify in-place removal preserves initialDispatcher
             server.commands.performPrefixedCommand(server.createCommandSourceStack(), "ops vanilla disable execute gametest_disable_execute")
             server.commands.performPrefixedCommand(server.createCommandSourceStack(), "ops vanilla disable me gametest_disable_me")
             if (server.commands.dispatcher.root.getChild("execute") != null ||
-                server.commands.dispatcher.root.getChild("me") != null
+                server.commands.dispatcher.root.getChild("me") != null ||
+                server.commands.dispatcher !== initialDispatcher
             ) {
-                helper.fail(Component.literal("Expected '/execute' and '/me' to be unloaded cleanly after /ops vanilla disable"))
+                helper.fail(Component.literal("Expected '/execute' and '/me' to unload in place preserving initialDispatcher identity"))
             }
             helper.succeed()
         } finally {

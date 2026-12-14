@@ -77,14 +77,20 @@ object BazaarReadGuard {
         return if ((nowMs - snap.loadedAtMs) in 0L..MARKET_SUMMARY_CACHE_TTL_MS) snap.entries else null
     }
 
+    @Synchronized
     fun seedActiveItemsSnapshot(items: List<BazaarItemRecord>, nowMs: Long = monotonicMillis()) {
         val ids = ArrayList<String>(items.size)
+        val activeIds = HashSet<String>(items.size)
         for (item in items) {
             if (item.active) {
                 ids.add(item.itemId)
+                activeIds.add(item.itemId)
                 activeItemCache[item.itemId] = CachedActiveItem(true, nowMs)
+            } else {
+                activeItemCache[item.itemId] = CachedActiveItem(false, nowMs)
             }
         }
+        activeItemCache.entries.removeIf { (k, v) -> v.active && k !in activeIds }
         knownItemIdsSnapshot = ids
     }
 
@@ -183,12 +189,17 @@ object BazaarReadGuard {
 
     internal fun activeItemCacheSize(): Int = activeItemCache.size
 
-    fun invalidateActiveItemCache(itemId: String? = null) {
+    @Synchronized
+    fun invalidateActiveItemCache(itemId: String? = null, activeHint: Boolean? = null) {
         if (itemId == null) {
             activeItemCache.clear()
             knownItemIdsSnapshot = emptyList()
         } else {
             activeItemCache.remove(itemId)
+            knownItemIdsSnapshot = when (activeHint) {
+                true -> (knownItemIdsSnapshot + itemId).distinct()
+                false, null -> knownItemIdsSnapshot.filter { it != itemId }
+            }
         }
     }
 

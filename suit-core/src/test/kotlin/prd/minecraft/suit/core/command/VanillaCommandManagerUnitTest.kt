@@ -1,6 +1,9 @@
 package prd.minecraft.suit.core.command
 
 import com.mojang.brigadier.CommandDispatcher
+import com.mojang.brigadier.StringReader
+import com.mojang.brigadier.tree.CommandNode
+import com.mojang.brigadier.tree.RootCommandNode
 import net.minecraft.SharedConstants
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
@@ -16,6 +19,30 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 
 class VanillaCommandManagerUnitTest {
+    private class TestMutableRootCommandNode : RootCommandNode<CommandSourceStack>(), SuitMutableCommandNodeDuck {
+        private val managedChildren = LinkedHashMap<String, CommandNode<CommandSourceStack>>()
+
+        override fun addChild(node: CommandNode<CommandSourceStack>) {
+            managedChildren[node.name] = node
+        }
+
+        override fun getChild(name: String): CommandNode<CommandSourceStack>? = managedChildren[name]
+
+        override fun getChildren(): Collection<CommandNode<CommandSourceStack>> = managedChildren.values
+
+        override fun getRelevantNodes(input: StringReader): Collection<CommandNode<CommandSourceStack>> {
+            val cursor = input.cursor
+            while (input.canRead() && input.peek() != ' ') {
+                input.skip()
+            }
+            val text = input.string.substring(cursor, input.cursor)
+            input.cursor = cursor
+            return managedChildren[text]?.let(::listOf) ?: emptyList()
+        }
+
+        override fun suitRemoveChild(name: String): Boolean = managedChildren.remove(name) != null
+    }
+
     companion object {
         @JvmStatic
         @BeforeAll
@@ -53,7 +80,7 @@ class VanillaCommandManagerUnitTest {
     }
 
     @Test
-    fun `parseDisabledParam, encodeDisabledParam, and validateDisabledParamValue normalize aliases and reject unsafe tokens`() {
+    fun `parseDisabledParam, encodeDisabledParam, validateDisabledParamValue, and CommandSelection availability normalize aliases and reject unsafe tokens`() {
         assertEquals(emptySet<String>(), VanillaCommandManager.parseDisabledParam("none"))
         assertEquals(emptySet<String>(), VanillaCommandManager.parseDisabledParam("  NONE "))
         assertEquals(emptySet<String>(), VanillaCommandManager.parseDisabledParam(""))
@@ -63,6 +90,13 @@ class VanillaCommandManagerUnitTest {
         )
         assertEquals("none", VanillaCommandManager.encodeDisabledParam(emptyList()))
         assertEquals("execute,me,teammsg", VanillaCommandManager.encodeDisabledParam(listOf("tm", "me", "execute", "teammsg")))
+        assertEquals("teammsg", VanillaCommandManager.resolveCommand("tm")?.name)
+        assertEquals("experience", VanillaCommandManager.resolveCommand("xp")?.name)
+
+        // CommandSelection availability gate (DEDICATED-only commands unavailable in INTEGRATED)
+        val transferCmd = VanillaCommandManager.resolveCommand("transfer")!!
+        assertTrue(transferCmd.isAvailable(Commands.CommandSelection.DEDICATED))
+        assertFalse(transferCmd.isAvailable(Commands.CommandSelection.INTEGRATED))
 
         for (protectedCmd in listOf("stop", "help", "msg", "tell", "say", "gamemode", "op", "save-all")) {
             assertThrows(IllegalArgumentException::class.java) {
@@ -84,18 +118,19 @@ class VanillaCommandManagerUnitTest {
     }
 
     @Test
-    fun `pruneDispatcher removes disabled subtrees and aliases, hot-reloads cleanly, and rebuilds root redirects`() {
-        val dispatcher = CommandDispatcher<CommandSourceStack>()
+    fun `pruneDispatcher mutates RootCommandNode in place preserving dispatcher identity, aliases, and root redirects (INV-VCM-001, H-05)`() {
+        val root = TestMutableRootCommandNode()
+        val dispatcher = CommandDispatcher(root)
         dispatcher.register(Commands.literal("stop").executes { 1 })
         dispatcher.register(Commands.literal("help").executes { 1 })
         dispatcher.register(Commands.literal("suit").executes { 1 })
         dispatcher.register(Commands.literal("me").executes { 1 })
         val teamMsgNode = dispatcher.register(Commands.literal("teammsg").executes { 1 })
         dispatcher.register(Commands.literal("tm").redirect(teamMsgNode))
-        // Dummy return node pointing to initial dispatcher root
+        // Dummy return node pointing to dispatcher root
         dispatcher.register(Commands.literal("return").redirect(dispatcher.root))
 
-        val initialDisabled = setOf("me", "teammsg", "return")
+        val initialDisabled = setOf("me", "tm", "return")
         val step1 = VanillaCommandManager.pruneDispatcher(
             currentDispatcher = dispatcher,
             buildContext = null,
@@ -103,67 +138,74 @@ class VanillaCommandManagerUnitTest {
             disabledNames = initialDisabled,
             bindResultConsumer = true
         )
+        assertSame(dispatcher, step1.dispatcher)
         assertEquals(4, step1.removedLiterals) // me, teammsg, tm, return
-        assertNull(step1.dispatcher.root.getChild("me"))
-        assertNull(step1.dispatcher.root.getChild("teammsg"))
-        assertNull(step1.dispatcher.root.getChild("tm"))
-        assertNull(step1.dispatcher.root.getChild("return"))
-        assertNotNull(step1.dispatcher.root.getChild("stop"))
-        assertNotNull(step1.dispatcher.root.getChild("help"))
-        assertNotNull(step1.dispatcher.root.getChild("suit"))
+        assertNull(dispatcher.root.getChild("me"))
+        assertNull(dispatcher.root.getChild("teammsg"))
+        assertNull(dispatcher.root.getChild("tm"))
+        assertNull(dispatcher.root.getChild("return"))
+        assertNotNull(dispatcher.root.getChild("stop"))
+        assertNotNull(dispatcher.root.getChild("help"))
+        assertNotNull(dispatcher.root.getChild("suit"))
 
-        // No-op prune returns exact same dispatcher reference without allocating a copy
+        // No-op prune preserves dispatcher identity with zero mutations
         val noop = VanillaCommandManager.pruneDispatcher(
-            currentDispatcher = step1.dispatcher,
+            currentDispatcher = dispatcher,
             buildContext = null,
             selection = Commands.CommandSelection.DEDICATED,
             disabledNames = initialDisabled,
             bindResultConsumer = true
         )
-        assertSame(step1.dispatcher, noop.dispatcher)
+        assertSame(dispatcher, noop.dispatcher)
         assertEquals(0, noop.removedLiterals)
         assertEquals(0, noop.registeredCommands)
 
-        // Hot-reload `return` (root-redirecting command) into a fresh dispatcher
+        // Hot-reload `return` (root-redirecting command) into the SAME dispatcher & root instance
         val step2 = VanillaCommandManager.pruneDispatcher(
-            currentDispatcher = step1.dispatcher,
+            currentDispatcher = dispatcher,
             buildContext = null,
             selection = Commands.CommandSelection.DEDICATED,
             disabledNames = setOf("me", "teammsg"),
             forceLoadNames = setOf("return"),
             bindResultConsumer = true
         )
-        val returnNode2 = step2.dispatcher.root.getChild("return")
+        assertSame(dispatcher, step2.dispatcher)
+        val returnNode2 = dispatcher.root.getChild("return")
         assertNotNull(returnNode2)
-        // ReturnCommand's `return run ...` child redirects to dispatcher.getRoot(); verify it points to step2.dispatcher.root
         val runChild2 = returnNode2.getChild("run")
         assertNotNull(runChild2)
-        assertSame(step2.dispatcher.root, runChild2.redirect)
+        assertSame(dispatcher.root, runChild2.redirect)
 
-        // Hot-reload `me` afterwards; existing `return` MUST rebuild its root redirect to step3.dispatcher.root
+        // Hot-reload `me` and alias `tm` (-> `teammsg`); existing `return` keeps identical root redirect
         val step3 = VanillaCommandManager.pruneDispatcher(
-            currentDispatcher = step2.dispatcher,
+            currentDispatcher = dispatcher,
             buildContext = null,
             selection = Commands.CommandSelection.DEDICATED,
-            disabledNames = setOf("teammsg"),
-            forceLoadNames = setOf("me"),
+            disabledNames = emptySet(),
+            forceLoadNames = setOf("me", "tm"),
             bindResultConsumer = true
         )
-        assertNotNull(step3.dispatcher.root.getChild("me"))
-        val returnNode3 = step3.dispatcher.root.getChild("return")
+        assertSame(dispatcher, step3.dispatcher)
+        assertNotNull(dispatcher.root.getChild("me"))
+        assertNotNull(dispatcher.root.getChild("teammsg"))
+        assertNotNull(dispatcher.root.getChild("tm"))
+        val returnNode3 = dispatcher.root.getChild("return")
         assertNotNull(returnNode3)
-        assertSame(step3.dispatcher.root, returnNode3.getChild("run").redirect)
+        assertSame(dispatcher.root, returnNode3.getChild("run").redirect)
 
-        // Unload `me` and `return` again
+        // Unload `me`, `return`, and `teammsg` again in place
         val step4 = VanillaCommandManager.pruneDispatcher(
-            currentDispatcher = step3.dispatcher,
+            currentDispatcher = dispatcher,
             buildContext = null,
             selection = Commands.CommandSelection.DEDICATED,
             disabledNames = setOf("me", "teammsg", "return"),
             bindResultConsumer = true
         )
-        assertNull(step4.dispatcher.root.getChild("me"))
-        assertNull(step4.dispatcher.root.getChild("return"))
-        assertNotNull(step4.dispatcher.root.getChild("suit"))
+        assertSame(dispatcher, step4.dispatcher)
+        assertNull(dispatcher.root.getChild("me"))
+        assertNull(dispatcher.root.getChild("teammsg"))
+        assertNull(dispatcher.root.getChild("tm"))
+        assertNull(dispatcher.root.getChild("return"))
+        assertNotNull(dispatcher.root.getChild("suit"))
     }
 }

@@ -132,6 +132,9 @@ class ZonePolicyEvaluator(
         }
     }
 
+    private fun ZoneType.isBreachableZoneOwnership(): Boolean =
+        isGuildOwned() || this == ZoneType.ADMIN_PUBLIC
+
     private inline fun <R> resolveStateAndReason(
         zone: ZoneRecord,
         snapshot: ZoneSnapshot,
@@ -142,7 +145,7 @@ class ZonePolicyEvaluator(
         var bestRank = -1
         var bestReason: ZoneStateReason? = null
         forEachZoneInHierarchy(zone, snapshot) { cur ->
-            val cataclysmVulnerable = cur.zoneType.isGuildOwned() && cataclysmVulnerableCheck(cur.zoneId)
+            val cataclysmVulnerable = cur.zoneType.isBreachableZoneOwnership() && cataclysmVulnerableCheck(cur.zoneId)
             val expired = cur.stateExpiresAt != null && !now.isBefore(cur.stateExpiresAt)
             val curState = when {
                 cataclysmVulnerable -> ZoneOperationalState.BREACHED
@@ -173,7 +176,7 @@ class ZonePolicyEvaluator(
         var best = ZoneOperationalState.SAFE_HARBOR
         var bestRank = -1
         forEachZoneInHierarchy(zone, snapshot) { cur ->
-            val cataclysmVulnerable = cur.zoneType.isGuildOwned() && cataclysmVulnerableCheck(cur.zoneId)
+            val cataclysmVulnerable = cur.zoneType.isBreachableZoneOwnership() && cataclysmVulnerableCheck(cur.zoneId)
             val expired = cur.stateExpiresAt != null && !now.isBefore(cur.stateExpiresAt)
             val curState = when {
                 cataclysmVulnerable -> ZoneOperationalState.BREACHED
@@ -254,7 +257,7 @@ class ZonePolicyEvaluator(
         val siegeBreached = state == ZoneOperationalState.BREACHED && stateReason != ZoneStateReason.DUEL
 
         // Siege / Duel hull-preserving rules evaluated BEFORE EVICTION_GRACE so fake leases can never make MODULE_BAY invulnerable (INV-ZONE-004)
-        if (siegeBreached && primary.zoneType.isGuildOwned()) {
+        if (siegeBreached && primary.zoneType.isBreachableZoneOwnership()) {
             if (primary.subzoneRole == SubzoneRole.MODULE_BAY || isBreachableBlock) {
                 return ZoneDecision(true, "breached_target_allowed", primary)
             }
@@ -384,7 +387,7 @@ class ZonePolicyEvaluator(
 
         // BREACHED guild zones open containers for raiding/looting during genuine sieges/admin overrides (ADR-016),
         // but NEVER allow DUEL-reasoned states to bypass exclusive tenant EVICTION_GRACE (C-05 defense-in-depth).
-        if (isTrueSiegeBreached(primary, snapshot, now) && primary.zoneType.isGuildOwned()) {
+        if (isTrueSiegeBreached(primary, snapshot, now) && primary.zoneType.isBreachableZoneOwnership()) {
             return ContainerAccessDecision.AllowFull(primary)
         }
 
@@ -457,7 +460,7 @@ class ZonePolicyEvaluator(
             return ZoneDecision(false, "이 구역에서 추방된 상태입니다.", primary)
         }
 
-        if (isTrueSiegeBreached(primary, snapshot, now) && primary.zoneType.isGuildOwned()) {
+        if (isTrueSiegeBreached(primary, snapshot, now) && primary.zoneType.isBreachableZoneOwnership()) {
             return ZoneDecision(true, "breached_interact_allowed", primary)
         }
 
@@ -658,8 +661,8 @@ class ZonePolicyEvaluator(
             }
         }
 
-        // 3. BREACHED guild zones allow attacker entry
-        if (state == ZoneOperationalState.BREACHED && primary.zoneType.isGuildOwned()) {
+        // 3. BREACHED guild/admin outpost zones allow attacker entry
+        if (state == ZoneOperationalState.BREACHED && primary.zoneType.isBreachableZoneOwnership()) {
             return EntryDecision.Allow(primary)
         }
 
@@ -958,7 +961,7 @@ class ZonePolicyEvaluator(
         if (isBannedInHierarchy(actorUuid, primary, snapshot, now) != null) {
             return ZoneDecision(false, "이 구역에서 추방된 상태입니다.", primary)
         }
-        if (isTrueSiegeBreached(primary, snapshot, now) && primary.zoneType.isGuildOwned()) {
+        if (isTrueSiegeBreached(primary, snapshot, now) && primary.zoneType.isBreachableZoneOwnership()) {
             return ZoneDecision(true, "breached_item_pickup_drop_allowed", primary)
         }
         if (findPersonalLease(primary, actorUuid, ZonePermission.CONTAINER, LeasePhase.EVICTION_GRACE, snapshot, now) != null ||
@@ -996,9 +999,9 @@ class ZonePolicyEvaluator(
         val primary = snapshot.primaryZoneAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
             ?: return ZoneDecision.ALLOWED
 
-        // Audit AUD-15 / ADR-016 Hull Preservation: only guild MODULE_BAY subzones permit env/mob block destruction during genuine siege BREACHED.
+        // Audit AUD-15 / ADR-016 Hull Preservation: only breachable MODULE_BAY subzones permit env/mob block destruction during genuine siege BREACHED.
         if (isTrueSiegeBreached(primary, snapshot, now) &&
-            primary.zoneType.isGuildOwned() &&
+            primary.zoneType.isBreachableZoneOwnership() &&
             primary.subzoneRole == SubzoneRole.MODULE_BAY
         ) {
             return ZoneDecision(true, "breached_module_bay_env_modify_allowed", primary)

@@ -247,6 +247,75 @@ class MothershipGovernanceModeTest {
             )
             assertFalse(blockedByMaster.success)
             assertTrue(blockedByMaster.message.contains("OPERATOR"))
+
+            // 5. C-03: Proposal created under COUNCIL is re-checked live in finalizeProposal & enactPassedProposal
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = MothershipGovernanceRegistry.MASTER_PARAM_KEY,
+                newValue = "PER_SERVICE",
+                actorUuid = admin,
+                reason = "restore per-service",
+                allowedTiers = null
+            )
+            val createdA = service.createTypedProposal(
+                proposerUuid = councilMember,
+                proposalType = CouncilProposalType.MOVE_MOTHERSHIP,
+                title = "Council Move Downgraded Before Finalize",
+                description = "Must route to AWAITING_OPS_REVIEW if downgraded",
+                quorumVotes = 1,
+                closesAt = closesAt,
+                payloadJson = """{"planetKey":"beta"}""",
+                isOperatorActor = false
+            ).data!!
+            assertTrue(service.castVote(createdA.proposalId, councilMember, CouncilVoteChoice.YES).success)
+
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = MothershipGovernanceService.NAVIGATION_SECURITY.paramKey,
+                newValue = "SUPERVISED",
+                actorUuid = admin,
+                reason = "downgrade before finalize",
+                allowedTiers = null
+            )
+            val finDowngraded = service.finalizeProposal(createdA.proposalId, nowOverride = closesAt.plusSeconds(1))
+            assertTrue(finDowngraded.success, finDowngraded.message)
+            assertEquals(CouncilProposalStatus.AWAITING_OPS_REVIEW, finDowngraded.data!!.status)
+
+            // Re-enable COUNCIL, pass proposal B to PASSED (without auto-enacting), then downgrade before enactPassedProposal
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = MothershipGovernanceService.NAVIGATION_SECURITY.paramKey,
+                newValue = "COUNCIL",
+                actorUuid = admin,
+                reason = "re-enable council",
+                allowedTiers = null
+            )
+            val createdB = service.createTypedProposal(
+                proposerUuid = councilMember,
+                proposalType = CouncilProposalType.MOVE_MOTHERSHIP,
+                title = "Council Move Downgraded Before Enact",
+                description = "Must fail in enactPassedProposal after downgrade",
+                quorumVotes = 1,
+                closesAt = closesAt,
+                payloadJson = """{"planetKey":"beta"}""",
+                isOperatorActor = false
+            ).data!!
+            assertTrue(service.castVote(createdB.proposalId, councilMember, CouncilVoteChoice.YES).success)
+            val finPassed = service.finalizeProposal(createdB.proposalId, nowOverride = closesAt.plusSeconds(1))
+            assertTrue(finPassed.success, finPassed.message)
+            assertEquals(CouncilProposalStatus.PASSED, finPassed.data!!.status)
+
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = MothershipGovernanceService.NAVIGATION_SECURITY.paramKey,
+                newValue = "OPERATOR",
+                actorUuid = admin,
+                reason = "downgrade before manual/retry enact",
+                allowedTiers = null
+            )
+            val blockedEnact = service.enactPassedProposal(createdB.proposalId, councilMember)
+            assertFalse(blockedEnact.success)
+            assertTrue(blockedEnact.message.contains("OPERATOR"))
         }
     }
 }

@@ -1361,8 +1361,20 @@ object SuitWeaponController {
                         val secPort = SuitCoreRuntime.capabilities.getCapability<prd.minecraft.suit.core.persistence.PlanetarySecurityPolicyPort>()
                         val crimePort = SuitCoreRuntime.capabilities.getCapability<prd.minecraft.suit.core.persistence.SecurityCrimeReportPort>()
                         if (secPort != null && crimePort != null && secPort.isOrbitalSecurityActive()) {
-                            val sec = secPort.resolveSecurityAt(dimId, player.x, player.y, player.z, isMothershipInterior = false)
-                            crimePort.recordAccompliceSupportAsync(player.uuid, repairTarget.uuid, dimId, sec.effectiveSecurityMilli)
+                            val primaryZone = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator.primaryZoneAt(
+                                dimId, player.x, player.y, player.z
+                            )
+                            val isMothershipInterior = primaryZone?.zoneType == prd.minecraft.suit.zone.ZoneType.MOTHERSHIP
+                            val sec = secPort.resolveSecurityAt(dimId, player.x, player.y, player.z, isMothershipInterior = isMothershipInterior)
+                            val targetStanding = secPort.playerStanding(repairTarget.uuid)
+                            if (!sec.isMothershipInterior &&
+                                !sec.isOrbitalSpace &&
+                                (sec.tier == prd.minecraft.suit.core.persistence.SecurityTier.HIGH_SEC ||
+                                    sec.tier == prd.minecraft.suit.core.persistence.SecurityTier.LOW_SEC) &&
+                                (targetStanding.isCriminalFlagged || targetStanding.isOutlaw || targetStanding.isMothershipHostile)
+                            ) {
+                                crimePort.recordAccompliceSupportAsync(player.uuid, repairTarget.uuid, dimId, sec.effectiveSecurityMilli)
+                            }
                         }
                     }
                 }

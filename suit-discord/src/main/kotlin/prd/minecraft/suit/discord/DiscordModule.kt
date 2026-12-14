@@ -129,12 +129,13 @@ object DiscordCommand {
         SuitCommandRegistry.registerHelpTopic(
             HelpTopic(
                 topic = "discord",
-                title = "디스코드 계정 연동 (/discord)",
-                summary = "마인크래프트 계정과 디스코드 계정을 1회용 인증 코드로 연동합니다.",
+                title = "Discord 계정 연동 (/discord)",
+                summary = "1:1 OTP 코드로 마인크래프트 계정과 Discord 계정을 연동하고 상태를 관리합니다.",
                 examples = listOf(
-                    "/discord" to "내 디스코드 연동 상태 확인",
-                    "/discord link" to "5분 유효 연동 코드 발급",
-                    "/discord unlink" to "디스코드 계정 연동 해제"
+                    "/discord" to "현재 Discord 연동 상태 조회",
+                    "/discord link" to "5분 유효 1회용 OTP 연동 코드 발급",
+                    "/discord status" to "현재 연동 상태 조회",
+                    "/discord unlink" to "Discord 계정 연동 해제"
                 )
             )
         )
@@ -192,8 +193,14 @@ object DiscordCommand {
 
     private fun executeStatus(source: CommandSourceStack): Int {
         if (!tryAcquirePlayerCooldown(source)) return 0
-        val player = source.player ?: return 0
-        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val player = source.player ?: run {
+            source.sendFailure(Component.literal("[디스코드] 플레이어만 연동 상태를 조회할 수 있습니다."))
+            return 0
+        }
+        val handle = DatabaseManager.handleOrNull() ?: run {
+            source.sendFailure(Component.literal("[디스코드] 데이터베이스가 초기화되지 않았습니다."))
+            return 0
+        }
         val server = source.server
         val playerUuid = player.uuid
         SuitCoreRuntime.ioScope.launch {
@@ -236,8 +243,14 @@ object DiscordCommand {
 
     private fun executeUnlink(source: CommandSourceStack): Int {
         if (!tryAcquirePlayerCooldown(source)) return 0
-        val player = source.player ?: return 0
-        val handle = DatabaseManager.handleOrNull() ?: return 0
+        val player = source.player ?: run {
+            source.sendFailure(Component.literal("[디스코드] 플레이어만 연동을 해제할 수 있습니다."))
+            return 0
+        }
+        val handle = DatabaseManager.handleOrNull() ?: run {
+            source.sendFailure(Component.literal("[디스코드] 데이터베이스가 초기화되지 않았습니다."))
+            return 0
+        }
         val server = source.server
         val playerUuid = player.uuid
         SuitCoreRuntime.ioScope.launch {
@@ -434,18 +447,6 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
         context: SuitModuleContext
     ) {
         DiscordCommand.register(dispatcher)
-        prd.minecraft.suit.core.command.SuitCommandRegistry.registerHelpTopic(
-            prd.minecraft.suit.core.command.HelpTopic(
-                topic = "discord",
-                title = "Discord 계정 연동 (/discord)",
-                summary = "1:1 OTP 코드로 마인크래프트 계정과 Discord를 연동합니다.",
-                examples = listOf(
-                    "/discord link" to "1회용 OTP 연동 코드 발급",
-                    "/discord status" to "현재 연동 상태 조회",
-                    "/discord unlink" to "Discord 계정 연동 해제"
-                )
-            )
-        )
         prd.minecraft.suit.core.command.SuitCommandRegistry.registerMenuEntry(
             prd.minecraft.suit.core.command.MenuEntry(
                 id = "discord",

@@ -277,7 +277,13 @@ class EconomyModuleBootstrap : SuitModuleBootstrap {
                     }
                     if (cycle % 6 == 0) {
                         try {
-                            BazaarService(handle).expireDueOrders(50)
+                            val svc = BazaarService(handle)
+                            var processed = 0
+                            while (processed < 500) {
+                                val batch = svc.expireDueOrders(50)
+                                processed += batch
+                                if (batch < 50) break
+                            }
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (ex: Exception) {

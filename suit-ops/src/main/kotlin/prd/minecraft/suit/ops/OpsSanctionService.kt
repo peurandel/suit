@@ -104,7 +104,7 @@ class OpsSanctionService(
                 val civicMode = prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
                     prd.minecraft.suit.config.MothershipGovernanceService.CIVIC_SANCTIONS
                 )
-                civicMode != prd.minecraft.suit.config.GovernanceMode.OPERATOR &&
+                civicMode == prd.minecraft.suit.config.GovernanceMode.COUNCIL &&
                     SuitAuthzEngine.check(subj, "mothership", "main", "judiciary")
             }
         }

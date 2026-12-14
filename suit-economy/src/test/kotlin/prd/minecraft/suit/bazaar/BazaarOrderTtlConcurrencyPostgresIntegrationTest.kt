@@ -247,5 +247,32 @@ class BazaarOrderTtlConcurrencyPostgresIntegrationTest {
                 }
             }
         }
+
+        // L-08: expiring due orders invalidates BazaarReadGuard market cache
+        val expBuyer = UUID.randomUUID()
+        users.upsertOnJoin(expBuyer, "ExpireCacheBuyer")
+        service.creditBalance(expBuyer, 10_000L)
+        service.registerItem("minecraft:gold_ingot", "Gold", "METALS", active = true)
+        service.placeBuyOrder(expBuyer, "minecraft:gold_ingot", 10, 50L)!!
+        BazaarReadGuard.invalidateMarketCache()
+        var cacheHits = 0
+        BazaarReadGuard.loadOrFetchMarketSnapshot(bypassCache = false, { 1_000L }) {
+            cacheHits++
+            emptyList()
+        }
+        BazaarReadGuard.loadOrFetchMarketSnapshot(bypassCache = false, { 1_000L }) {
+            cacheHits++
+            emptyList()
+        }
+        assertEquals(1, cacheHits)
+
+        clock.advanceDays(15)
+        val expiredCount = service.expireDueOrders(batchLimit = 20)
+        assertTrue(expiredCount >= 1)
+        BazaarReadGuard.loadOrFetchMarketSnapshot(bypassCache = false, { 1_000L }) {
+            cacheHits++
+            emptyList()
+        }
+        assertEquals(2, cacheHits, "expireDueOrders must invalidate BazaarReadGuard market cache when orders expire")
     }
 }

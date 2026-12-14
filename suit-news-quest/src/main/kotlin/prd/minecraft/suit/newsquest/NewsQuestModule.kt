@@ -50,10 +50,48 @@ object NewsQuestModule {
  */
 internal object QuestLiveTracker {
     private val activeByPlayer = ConcurrentHashMap<UUID, List<ActivePlayerQuest>>()
+    private val onlinePlayers = ConcurrentHashMap.newKeySet<UUID>()
     private val inFlightKeys = ConcurrentHashMap.newKeySet<Pair<UUID, UUID>>()
     private val pendingMiningDeltas = ConcurrentHashMap<Pair<UUID, UUID>, AtomicLong>()
     private val listenersRegistered = AtomicBoolean(false)
     private var tickCounter = 0
+
+    fun markPlayerOnline(playerUuid: UUID) {
+        onlinePlayers.add(playerUuid)
+    }
+
+    internal fun isPlayerOnlineForTest(playerUuid: UUID): Boolean = onlinePlayers.contains(playerUuid)
+
+    /**
+     * Thread-safe race-free producer/consumer drain primitive shared by production mining progress updates and unit tests (`H-11`).
+     */
+    internal fun enqueuePendingDeltaAndDrain(
+        key: Pair<UUID, UUID>,
+        delta: Long,
+        pendingMap: ConcurrentHashMap<Pair<UUID, UUID>, AtomicLong> = pendingMiningDeltas,
+        inFlightSet: MutableSet<Pair<UUID, UUID>> = inFlightKeys,
+        shouldContinue: () -> Boolean,
+        launchDrain: (onFinally: () -> Unit) -> Unit
+    ) {
+        if (delta > 0L) {
+            pendingMap.computeIfAbsent(key) { AtomicLong(0L) }.addAndGet(delta)
+        }
+        if (!shouldContinue()) return
+        if (!inFlightSet.add(key)) return
+        launchDrain {
+            inFlightSet.remove(key)
+            if (shouldContinue() && (pendingMap[key]?.get() ?: 0L) > 0L) {
+                enqueuePendingDeltaAndDrain(
+                    key = key,
+                    delta = 0L,
+                    pendingMap = pendingMap,
+                    inFlightSet = inFlightSet,
+                    shouldContinue = shouldContinue,
+                    launchDrain = launchDrain
+                )
+            }
+        }
+    }
 
     fun registerListeners() {
         if (!listenersRegistered.compareAndSet(false, true)) return
@@ -120,11 +158,18 @@ internal object QuestLiveTracker {
     fun getCachedActive(playerUuid: UUID): List<ActivePlayerQuest> = activeByPlayer[playerUuid].orEmpty()
 
     fun refreshPlayerAsync(handle: DatabaseHandle, playerUuid: UUID) {
-        if (SuitCoreRuntime.isShuttingDown) return
+        if (SuitCoreRuntime.isShuttingDown || !onlinePlayers.contains(playerUuid)) return
         SuitCoreRuntime.ioScope.launch {
             try {
                 val active = QuestContractService(handle).listActiveClaimsForPlayer(playerUuid)
-                activeByPlayer[playerUuid] = active
+                if (onlinePlayers.contains(playerUuid)) {
+                    activeByPlayer[playerUuid] = active
+                    if (!onlinePlayers.contains(playerUuid)) {
+                        activeByPlayer.remove(playerUuid)
+                    }
+                } else {
+                    activeByPlayer.remove(playerUuid)
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {
@@ -134,12 +179,14 @@ internal object QuestLiveTracker {
     }
 
     fun clearPlayer(playerUuid: UUID) {
+        onlinePlayers.remove(playerUuid)
         activeByPlayer.remove(playerUuid)
         pendingMiningDeltas.keys.removeIf { it.first == playerUuid }
         inFlightKeys.removeIf { it.first == playerUuid }
     }
 
     fun clearAll() {
+        onlinePlayers.clear()
         activeByPlayer.clear()
         pendingMiningDeltas.clear()
         inFlightKeys.clear()
@@ -154,70 +201,111 @@ internal object QuestLiveTracker {
     ) {
         val handle = handleOverride ?: DatabaseManager.handleOrNull() ?: return
         val server = player.level().server
-        val key = player.uuid to contract.contractId
-        if (!isExactTarget) {
-            pendingMiningDeltas.computeIfAbsent(key) { AtomicLong(0L) }.addAndGet(delta)
-        }
-        if (!inFlightKeys.add(key)) return
-
-        SuitCoreRuntime.ioScope.launch {
-            try {
-                val svc = QuestContractService(handle)
-                while (true) {
-                    val stepDelta = if (isExactTarget) {
-                        delta
+        val playerUuid = player.uuid
+        val key = playerUuid to contract.contractId
+        if (isExactTarget) {
+            if (!onlinePlayers.contains(playerUuid) || !inFlightKeys.add(key)) return
+            SuitCoreRuntime.ioScope.launch {
+                try {
+                    val svc = QuestContractService(handle)
+                    val outcomeRes = svc.recordProgressAndSettle(contract.contractId, playerUuid, delta)
+                    val refreshed = svc.listActiveClaimsForPlayer(playerUuid)
+                    if (onlinePlayers.contains(playerUuid)) {
+                        activeByPlayer[playerUuid] = refreshed
+                        if (!onlinePlayers.contains(playerUuid)) activeByPlayer.remove(playerUuid)
                     } else {
-                        pendingMiningDeltas[key]?.getAndSet(0L) ?: 0L
+                        activeByPlayer.remove(playerUuid)
                     }
-                    if (stepDelta <= 0L) break
-
-                    val outcomeRes = svc.recordProgressAndSettle(contract.contractId, player.uuid, stepDelta)
-                    val refreshed = svc.listActiveClaimsForPlayer(player.uuid)
-                    activeByPlayer[player.uuid] = refreshed
-
                     val outcome = outcomeRes.data
                     if (outcomeRes.success && outcome != null) {
-                        ServerSessionGuard.runOnValidatedPlayer(server, player.uuid, player) { live ->
-                            if (outcome.settledNow) {
-                                SuitUiSounds.playSuccess(live)
-                                live.sendSystemMessage(
-                                    Component.literal("[퀘스트 완료] '${outcome.contract.title}' 달성! 보상 +${String.format("%,d", outcome.contract.rewardCoins)} 코인")
-                                        .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)
-                                )
-                                SuitTelemetryApi.publishActionBar(
-                                    live,
-                                    SuitTelemetryApi.HudChannelPriority.EXOSUIT_TELEMETRY,
-                                    3_000L,
-                                    SuitTelemetryApi.styled(
-                                        "퀘스트 완료: ${outcome.contract.title} (+${String.format("%,d", outcome.contract.rewardCoins)} 코인)",
-                                        SuitTelemetryApi.COLOR_SUCCESS
-                                    )
-                                )
-                            } else {
-                                SuitTelemetryApi.publishActionBar(
-                                    live,
-                                    SuitTelemetryApi.HudChannelPriority.EXOSUIT_TELEMETRY,
-                                    2_000L,
-                                    SuitTelemetryApi.styled(
-                                        "${outcome.contract.title}: ${outcome.claim.progressAmount}/${outcome.contract.targetAmount}",
-                                        SuitTelemetryApi.COLOR_PRIMARY
-                                    )
-                                )
-                            }
-                        }
+                        notifyQuestProgress(server, playerUuid, player, outcome)
                     }
-                    if (isExactTarget || outcome?.settledNow == true) {
-                        pendingMiningDeltas.remove(key)
-                        break
-                    }
-                    if ((pendingMiningDeltas[key]?.get() ?: 0L) <= 0L) break
+                    pendingMiningDeltas.remove(key)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (ex: Exception) {
+                    SuitCoreRuntime.logger.warn("Failed live quest progress update for {} / {}", playerUuid, contract.contractId, ex)
+                } finally {
+                    inFlightKeys.remove(key)
                 }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (ex: Exception) {
-                SuitCoreRuntime.logger.warn("Failed live quest progress update for {} / {}", player.uuid, contract.contractId, ex)
-            } finally {
-                inFlightKeys.remove(key)
+            }
+            return
+        }
+
+        enqueuePendingDeltaAndDrain(
+            key = key,
+            delta = delta,
+            shouldContinue = { !SuitCoreRuntime.isShuttingDown && onlinePlayers.contains(playerUuid) }
+        ) { onFinally ->
+            SuitCoreRuntime.ioScope.launch {
+                try {
+                    val svc = QuestContractService(handle)
+                    while (onlinePlayers.contains(playerUuid) && !SuitCoreRuntime.isShuttingDown) {
+                        val stepDelta = pendingMiningDeltas[key]?.getAndSet(0L) ?: 0L
+                        if (stepDelta <= 0L) break
+
+                        val outcomeRes = svc.recordProgressAndSettle(contract.contractId, playerUuid, stepDelta)
+                        val refreshed = svc.listActiveClaimsForPlayer(playerUuid)
+                        if (onlinePlayers.contains(playerUuid)) {
+                            activeByPlayer[playerUuid] = refreshed
+                            if (!onlinePlayers.contains(playerUuid)) activeByPlayer.remove(playerUuid)
+                        } else {
+                            activeByPlayer.remove(playerUuid)
+                        }
+
+                        val outcome = outcomeRes.data
+                        if (outcomeRes.success && outcome != null) {
+                            notifyQuestProgress(server, playerUuid, player, outcome)
+                        }
+                        if (outcome?.settledNow == true) {
+                            pendingMiningDeltas.remove(key)
+                            break
+                        }
+                        if ((pendingMiningDeltas[key]?.get() ?: 0L) <= 0L) break
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (ex: Exception) {
+                    SuitCoreRuntime.logger.warn("Failed live quest progress update for {} / {}", playerUuid, contract.contractId, ex)
+                } finally {
+                    onFinally()
+                }
+            }
+        }
+    }
+
+    private fun notifyQuestProgress(
+        server: MinecraftServer,
+        playerUuid: UUID,
+        expectedPlayer: ServerPlayer,
+        outcome: QuestProgressOutcome
+    ) {
+        ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, expectedPlayer) { live ->
+            if (outcome.settledNow) {
+                SuitUiSounds.playSuccess(live)
+                live.sendSystemMessage(
+                    Component.literal("[퀘스트 완료] '${outcome.contract.title}' 달성! 보상 +${String.format("%,d", outcome.contract.rewardCoins)} 코인")
+                        .withStyle(ChatFormatting.GREEN, ChatFormatting.BOLD)
+                )
+                SuitTelemetryApi.publishActionBar(
+                    live,
+                    SuitTelemetryApi.HudChannelPriority.EXOSUIT_TELEMETRY,
+                    3_000L,
+                    SuitTelemetryApi.styled(
+                        "퀘스트 완료: ${outcome.contract.title} (+${String.format("%,d", outcome.contract.rewardCoins)} 코인)",
+                        SuitTelemetryApi.COLOR_SUCCESS
+                    )
+                )
+            } else {
+                SuitTelemetryApi.publishActionBar(
+                    live,
+                    SuitTelemetryApi.HudChannelPriority.EXOSUIT_TELEMETRY,
+                    2_000L,
+                    SuitTelemetryApi.styled(
+                        "${outcome.contract.title}: ${outcome.claim.progressAmount}/${outcome.contract.targetAmount}",
+                        SuitTelemetryApi.COLOR_PRIMARY
+                    )
+                )
             }
         }
     }
@@ -231,8 +319,72 @@ class NewsQuestModuleBootstrap : SuitModuleBootstrap {
 
     override fun onInitialize(context: SuitModuleContext) {
         context.capabilities.registerCapability<EventQuestCampaignPort>(LazyEventQuestCampaignPort)
+        context.capabilities.registerCapability<prd.minecraft.suit.core.persistence.UnifiedClaimPort>(
+            object : prd.minecraft.suit.core.persistence.UnifiedClaimPort {
+                override val domainId: String = "quest-refund"
+                override val displayName: String = "퀘스트 납품 반환함"
+                override val order: Int = 50
+
+                override suspend fun summarize(
+                    handle: DatabaseHandle,
+                    playerUuid: UUID
+                ): prd.minecraft.suit.core.persistence.UnifiedClaimSummary {
+                    val (rows, qty, staleCnt) = QuestDeliveryRefundService(handle).summarizeForOwner(playerUuid)
+                    val detail = if (rows > 0) {
+                        listOf("미반환 납품 물품 ${rows}건 (총 ${qty}개)")
+                    } else {
+                        emptyList()
+                    }
+                    return prd.minecraft.suit.core.persistence.UnifiedClaimSummary(
+                        domainId = domainId,
+                        displayName = displayName,
+                        availableItemCount = rows,
+                        availableCoinAmount = 0L,
+                        staleDeliveringCount = staleCnt,
+                        detailLines = detail
+                    )
+                }
+
+                override fun triggerClaim(player: ServerPlayer, onComplete: () -> Unit) {
+                    QuestDeliveryRefundService.claimAllRefundsForPlayer(player, onComplete)
+                }
+            }
+        )
+        context.capabilities.registerCapability<prd.minecraft.suit.core.persistence.StaleDeliveryAuditor>(
+            object : prd.minecraft.suit.core.persistence.StaleDeliveryAuditor {
+                override val domainName: String = "quest-delivery-refund"
+
+                override suspend fun findStaleDeliveries(
+                    handle: DatabaseHandle,
+                    staleThresholdMinutes: Long
+                ): List<prd.minecraft.suit.core.persistence.StaleDeliveryEntry> =
+                    QuestDeliveryRefundService(handle).findStaleDeliveries(staleThresholdMinutes)
+
+                override suspend fun resolveStale(
+                    handle: DatabaseHandle,
+                    recordId: String,
+                    action: prd.minecraft.suit.core.persistence.StaleResolutionAction,
+                    actorUuid: UUID?,
+                    reason: String,
+                    minAgeMinutes: Long
+                ): prd.minecraft.suit.core.persistence.StaleResolutionOutcome {
+                    val id = runCatching { UUID.fromString(recordId.trim()) }.getOrNull()
+                        ?: return prd.minecraft.suit.core.persistence.StaleResolutionOutcome(false, "잘못된 퀘스트 반환 UUID입니다: $recordId")
+                    val ok = QuestDeliveryRefundService(handle).resolveStaleDelivery(id, action, minAgeMinutes)
+                    return if (ok) {
+                        prd.minecraft.suit.core.persistence.StaleResolutionOutcome(true, "퀘스트 반환 $id -> ${action.name} 처리 완료")
+                    } else {
+                        prd.minecraft.suit.core.persistence.StaleResolutionOutcome(
+                            false,
+                            "조건(DELIVERING + 최소 경과 ${minAgeMinutes}분)을 만족하는 퀘스트 반환 $id 가 없습니다."
+                        )
+                    }
+                }
+            }
+        )
         QuestLiveTracker.registerListeners()
         context.events.subscribeSync<PlayerJoinedEvent> { ev ->
+            QuestLiveTracker.markPlayerOnline(ev.playerUuid)
             val handle = DatabaseManager.handleOrNull() ?: return@subscribeSync
             QuestLiveTracker.refreshPlayerAsync(handle, ev.playerUuid)
         }
@@ -250,5 +402,7 @@ class NewsQuestModuleBootstrap : SuitModuleBootstrap {
 
     override fun onServerStoppingAfterDrain(server: MinecraftServer, context: SuitModuleContext) {
         QuestLiveTracker.clearAll()
+        QuestDeliveryRefundService.clearInFlightForShutdown()
+        QuestCommand.clearInFlightForShutdown()
     }
 }

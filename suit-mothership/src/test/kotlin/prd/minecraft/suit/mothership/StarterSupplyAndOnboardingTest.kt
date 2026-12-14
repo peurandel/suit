@@ -145,4 +145,92 @@ class StarterSupplyAndOnboardingTest {
             assertTrue(reloadedTrue.recoilKick)
         }
     }
+
+    @Test
+    fun `C-04 2-phase starter supply ledger prevents inflation across refunds and confirms treasury only after DELIVERED, plus V6 rollback parity`() = runBlocking {
+        val base = DatabaseConfig.fromTestEnv()
+        assumeTrue(base != null, "SUIT_TEST_DB_* must be set for PostgreSQL StarterSupplyAndOnboardingTest")
+        val schema = "suit_ss_v6_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+        schemasToDrop += schema
+        val cfg = base!!.copy(schema = schema)
+
+        DatabaseHandle.connect(
+            cfg,
+            runMigrations = true,
+            migrationSpecs = listOf(
+                CoreModuleBootstrap.MIGRATION_SPEC,
+                VesselCoreModule.MIGRATION_SPEC,
+                MothershipModule.MIGRATION_SPEC
+            )
+        ).use { handle ->
+            val users = UserRepository(handle)
+            val treasury = MothershipTreasuryService(handle)
+            val buyer = UUID.randomUUID()
+            users.upsertOnJoin(buyer, "StarterSupplyBuyer")
+            handle.dbQuery {
+                connection.prepareStatement("UPDATE users SET balance = ? WHERE uuid = ?").use { st ->
+                    st.setLong(1, 5_000L)
+                    st.setObject(2, buyer)
+                    st.executeUpdate()
+                }
+            }
+
+            // 1. Reserve debits buyer (5000 -> 4200) without touching treasury (0 -> 0)
+            val r1 = MothershipStarterSupplyGui.reservePurchase(handle, buyer, "StarterSupplyBuyer", "utility_pack", 800L)!!
+            assertEquals(4_200L, users.findByUuid(buyer)!!.balance)
+            assertEquals(0L, treasury.balance())
+
+            // 2. Delivery failure refund returns 800 to buyer and keeps treasury at 0 (zero inflation)
+            assertTrue(MothershipStarterSupplyGui.refundReservedPurchase(handle, r1))
+            assertFalse(MothershipStarterSupplyGui.refundReservedPurchase(handle, r1), "Double refund must be rejected")
+            assertEquals(5_000L, users.findByUuid(buyer)!!.balance)
+            assertEquals(0L, treasury.balance())
+
+            // 3. Confirmed delivery credits treasury strictly once
+            val r2 = MothershipStarterSupplyGui.reservePurchase(handle, buyer, "StarterSupplyBuyer", "fuel_pack", 600L)!!
+            assertEquals(4_400L, users.findByUuid(buyer)!!.balance)
+            assertEquals(0L, treasury.balance())
+            assertTrue(MothershipStarterSupplyGui.confirmDeliveredAndCreditTreasury(handle, treasury, r2, "confirmed"))
+            assertFalse(MothershipStarterSupplyGui.confirmDeliveredAndCreditTreasury(handle, treasury, r2, "replay"))
+            assertEquals(600L, treasury.balance())
+
+            // 4. Stale DELIVERING audit + REOPEN_AVAILABLE (refunds buyer) vs CONFIRM_DELIVERED (credits treasury)
+            val past = Instant.now().minusSeconds(600)
+            val r3 = MothershipStarterSupplyGui.reservePurchase(handle, buyer, "StarterSupplyBuyer", "ammo_pack", 400L, nowOverride = past)!!
+            val r4 = MothershipStarterSupplyGui.reservePurchase(handle, buyer, "StarterSupplyBuyer", "armor_pack", 500L, nowOverride = past)!!
+            val staleIds = MothershipStarterSupplyGui.findStaleDeliveries(handle, staleThresholdMinutes = 5L).map { it.recordKey }.toSet()
+            assertTrue(r3.deliveryId.toString() in staleIds && r4.deliveryId.toString() in staleIds)
+
+            val refundOutcome = MothershipStarterSupplyGui.resolveStaleDelivery(
+                handle, treasury, r3.deliveryId,
+                prd.minecraft.suit.core.persistence.StaleResolutionAction.REOPEN_AVAILABLE,
+                actorUuid = buyer, reason = "timeout refund", minAgeMinutes = 5L
+            )
+            assertTrue(refundOutcome.success, refundOutcome.message)
+            assertEquals(3_900L, users.findByUuid(buyer)!!.balance)
+            assertEquals(600L, treasury.balance())
+
+            val confirmOutcome = MothershipStarterSupplyGui.resolveStaleDelivery(
+                handle, treasury, r4.deliveryId,
+                prd.minecraft.suit.core.persistence.StaleResolutionAction.CONFIRM_DELIVERED,
+                actorUuid = buyer, reason = "ops confirm", minAgeMinutes = 5L
+            )
+            assertTrue(confirmOutcome.success, confirmOutcome.message)
+            assertEquals(1_100L, treasury.balance())
+
+            // 5. Explicit mothership V6 rollback + forward re-apply parity
+            val cl = Thread.currentThread().contextClassLoader
+            val rbV6 = cl.getResourceAsStream("db/rollback/mothership/V6__rollback_starter_supply_deliveries.sql")!!.bufferedReader().use { it.readText() }
+            val fwV6 = cl.getResourceAsStream("db/migration/mothership/V6__starter_supply_deliveries.sql")!!.bufferedReader().use { it.readText() }
+            handle.dbQuery {
+                connection.createStatement().use { st ->
+                    st.execute(rbV6)
+                    st.execute(fwV6)
+                }
+            }
+            val r5 = MothershipStarterSupplyGui.reservePurchase(handle, buyer, "StarterSupplyBuyer", "post_rb", 100L)!!
+            assertTrue(MothershipStarterSupplyGui.confirmDeliveredAndCreditTreasury(handle, treasury, r5, "after rollback"))
+            assertEquals(1_200L, treasury.balance())
+        }
+    }
 }

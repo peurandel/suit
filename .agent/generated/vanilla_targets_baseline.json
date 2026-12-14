@@ -26,6 +26,13 @@
       "invokeCount": 13
     },
     {
+      "targetClass": "net.minecraft.server.commands.TeamMsgCommand",
+      "methodName": "sendMessage",
+      "descriptor": "(Lnet/minecraft/commands/CommandSourceStack;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/scores/PlayerTeam;Ljava/util/List;Lnet/minecraft/network/chat/PlayerChatMessage;)V",
+      "sha256": "3e64652696e8c8ee688555dbff77dff74f8256974f14be7bd1b0569a55426de2",
+      "invokeCount": 14
+    },
+    {
       "targetClass": "net.minecraft.server.level.ServerPlayer",
       "methodName": "die",
       "descriptor": "(Lnet/minecraft/world/damagesource/DamageSource;)V",

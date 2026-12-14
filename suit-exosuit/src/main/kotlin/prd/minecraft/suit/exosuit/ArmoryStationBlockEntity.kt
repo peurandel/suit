@@ -111,6 +111,7 @@ data class PersistedArmoryWorkspace(
         const val KEY_CLEARED_CORE: String = "armory_cleared_core"
         const val KEY_CLEARED_ACTIVE: String = "armory_cleared_active"
         const val KEY_CLEARED_SOFTWARE: String = "armory_cleared_software"
+        const val KEY_MOVED_ACTIVE: String = "armory_moved_active"
         const val KEY_OWNER_UUID: String = "armory_owner_uuid"
 
         private fun parseCsvSet(raw: String): Set<String> =
@@ -452,6 +453,7 @@ class ArmoryStationBlockEntity(
             output.discard(PersistedArmoryWorkspace.KEY_CLEARED_CORE)
             output.discard(PersistedArmoryWorkspace.KEY_CLEARED_ACTIVE)
             output.discard(PersistedArmoryWorkspace.KEY_CLEARED_SOFTWARE)
+            output.discard(PersistedArmoryWorkspace.KEY_MOVED_ACTIVE)
             output.discard(PersistedArmoryWorkspace.KEY_OWNER_UUID)
             return
         }
@@ -480,15 +482,31 @@ class ArmoryStationBlockEntity(
         for ((idx, s) in snap.softwareParts.withIndex()) addEntry("software", idx.toString(), s)
         if (snap.clearedVirtualArmor.isNotEmpty()) {
             output.putString(PersistedArmoryWorkspace.KEY_CLEARED_ARMOR, snap.clearedVirtualArmor.joinToString(",") { it.name })
+        } else {
+            output.discard(PersistedArmoryWorkspace.KEY_CLEARED_ARMOR)
         }
         if (snap.clearedVirtualCoreParts.isNotEmpty()) {
             output.putString(PersistedArmoryWorkspace.KEY_CLEARED_CORE, snap.clearedVirtualCoreParts.joinToString(",") { it.name })
+        } else {
+            output.discard(PersistedArmoryWorkspace.KEY_CLEARED_CORE)
         }
         if (snap.clearedVirtualActiveIndices.isNotEmpty()) {
             output.putString(PersistedArmoryWorkspace.KEY_CLEARED_ACTIVE, snap.clearedVirtualActiveIndices.sorted().joinToString(","))
+        } else {
+            output.discard(PersistedArmoryWorkspace.KEY_CLEARED_ACTIVE)
         }
         if (snap.clearedVirtualSoftwareIndices.isNotEmpty()) {
             output.putString(PersistedArmoryWorkspace.KEY_CLEARED_SOFTWARE, snap.clearedVirtualSoftwareIndices.sorted().joinToString(","))
+        } else {
+            output.discard(PersistedArmoryWorkspace.KEY_CLEARED_SOFTWARE)
+        }
+        if (snap.movedVirtualActiveIndices.isNotEmpty()) {
+            output.putString(
+                PersistedArmoryWorkspace.KEY_MOVED_ACTIVE,
+                snap.movedVirtualActiveIndices.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }
+            )
+        } else {
+            output.discard(PersistedArmoryWorkspace.KEY_MOVED_ACTIVE)
         }
     }
 
@@ -496,7 +514,8 @@ class ArmoryStationBlockEntity(
         super.loadAdditional(input)
         val primaryOpt = input.read(PersistedArmoryWorkspace.KEY_PRIMARY_STACK, ItemStack.CODEC)
         val entriesOpt = input.childrenList(PersistedArmoryWorkspace.KEY_ENTRIES_LIST)
-        if (primaryOpt.isPresent || entriesOpt.isPresent) {
+        val rawMovedActive = input.getStringOr(PersistedArmoryWorkspace.KEY_MOVED_ACTIVE, "")
+        if (primaryOpt.isPresent || entriesOpt.isPresent || rawMovedActive.isNotBlank()) {
             val primary = primaryOpt.orElse(ItemStack.EMPTY)
             val armor = linkedMapOf<EquipmentSlot, ItemStack>()
             val coreParts = mutableListOf<ItemStack>()
@@ -526,11 +545,19 @@ class ArmoryStationBlockEntity(
                 .mapNotNull { it.toIntOrNull() }.toSet()
             val cSoftware = csv(PersistedArmoryWorkspace.KEY_CLEARED_SOFTWARE)
                 .mapNotNull { it.toIntOrNull() }.toSet()
+            val mActive = csv(PersistedArmoryWorkspace.KEY_MOVED_ACTIVE)
+                .mapNotNull { token ->
+                    val parts = token.split(':')
+                    if (parts.size != 2) return@mapNotNull null
+                    val target = parts[0].toIntOrNull() ?: return@mapNotNull null
+                    val orig = parts[1].toIntOrNull() ?: return@mapNotNull null
+                    target to orig
+                }.toMap()
             val ownerUuid = input.getStringOr(PersistedArmoryWorkspace.KEY_OWNER_UUID, "")
                 .trim()
                 .takeIf { it.isNotEmpty() }
                 ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
-            workspace = PersistedArmoryWorkspace(primary, armor, coreParts, active, software, cArmor, cCore, cActive, cSoftware, ownerUuid = ownerUuid)
+            workspace = PersistedArmoryWorkspace(primary, armor, coreParts, active, software, cArmor, cCore, cActive, cSoftware, mActive, ownerUuid = ownerUuid)
             return
         }
         val legacyTag = input.read(PersistedArmoryWorkspace.ROOT_KEY, CompoundTag.CODEC).orElse(null)

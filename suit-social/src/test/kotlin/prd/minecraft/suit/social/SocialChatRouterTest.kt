@@ -17,8 +17,8 @@ class SocialChatRouterTest {
             SocialChatRouter.sanitizeChatMessage("  Hello\u202E 길드\u0000\u0008  ")
         )
         assertEquals(
-            "alcolorless cnmessage",
-            SocialChatRouter.sanitizeChatMessage("§a§lcolorless §c§nmessage")
+            "colorless message",
+            SocialChatRouter.sanitizeChatMessage("§a§lcolorless §c§nmessage§")
         )
         val overLong = "a".repeat(SocialChatRouter.MAX_CHAT_LENGTH + 50)
         assertEquals(SocialChatRouter.MAX_CHAT_LENGTH, SocialChatRouter.sanitizeChatMessage(overLong)?.length)

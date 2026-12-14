@@ -1,6 +1,9 @@
 package prd.minecraft.suit.exosuit
 
+import prd.minecraft.suit.config.DynamicParameterRegistry
+import prd.minecraft.suit.config.SystemParameterSnapshot
 import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.module.SuitResearchApi
 import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.core.persistence.staleCutoffTimestamp
@@ -9,6 +12,7 @@ import prd.minecraft.suit.database.jdbcConnection
 import java.sql.Connection
 import java.sql.ResultSet
 import java.sql.Timestamp
+import java.sql.Types
 import java.time.Clock
 import java.util.UUID
 
@@ -18,6 +22,30 @@ sealed class SuitTuneResult {
     data object Sealed : SuitTuneResult()
     data class StaleCarrierVersion(val expectedTuningCount: Int, val actualTuningCount: Int) : SuitTuneResult()
     data class InsufficientFunds(val required: Long, val currentBalance: Long) : SuitTuneResult()
+}
+
+data class StarterCoreGrantStatus(
+    val userUuid: UUID,
+    val remainingGrants: Int,
+    val totalGranted: Int,
+    val totalClaimed: Int,
+    val activeCorePartId: String,
+    val activeCoreDisplayName: String,
+    val activeCoreSummary: String,
+    val requiredResearchNode: String,
+    val researchUnlocked: Boolean
+)
+
+sealed class StarterCoreClaimResult {
+    data class Reserved(
+        val core: SuitCoreRecord,
+        val delivery: ArmoryDeliveryReservation,
+        val remainingAfter: Int
+    ) : StarterCoreClaimResult()
+
+    data class NoGrantsRemaining(val totalGranted: Int, val totalClaimed: Int) : StarterCoreClaimResult()
+    data class ResearchLocked(val requiredNodeKey: String) : StarterCoreClaimResult()
+    data class InvalidCoreConfig(val corePartId: String) : StarterCoreClaimResult()
 }
 
 internal fun enforceArmoryCommitOpen() {
@@ -988,6 +1016,288 @@ class SuitArmoryService(
             parentDeliveryId = deliveryId
         )
         child.deliveryId
+    }
+
+    suspend fun getStarterCoreGrantStatus(
+        userUuid: UUID,
+        snapshot: SystemParameterSnapshot = DynamicParameterRegistry.snapshot(),
+        researchUnlockedChecker: (String) -> Boolean = { SuitResearchApi.isUnlocked(it) }
+    ): StarterCoreGrantStatus {
+        val corePartId = snapshot.starterCorePartId
+        val reqNode = snapshot.starterCoreRequiredResearchNode
+        val defaultGrants = snapshot.starterCoreDefaultGrants
+        val coreDef = SuitPartRegistry.findCore(corePartId)
+        val researchUnlocked = reqNode.equals("NONE", ignoreCase = true) || researchUnlockedChecker(reqNode)
+
+        val row = db.readOnlyJdbc { conn ->
+            conn.prepareStatement(
+                "SELECT remaining_grants, total_granted, total_claimed FROM suit_starter_core_grants WHERE user_uuid = ?"
+            ).use { st ->
+                st.setObject(1, userUuid)
+                st.executeQuery().use { rs ->
+                    if (rs.next()) {
+                        Triple(
+                            rs.getInt("remaining_grants"),
+                            rs.getInt("total_granted"),
+                            rs.getInt("total_claimed")
+                        )
+                    } else null
+                }
+            }
+        }
+        return StarterCoreGrantStatus(
+            userUuid = userUuid,
+            remainingGrants = row?.first ?: defaultGrants,
+            totalGranted = row?.second ?: defaultGrants,
+            totalClaimed = row?.third ?: 0,
+            activeCorePartId = corePartId,
+            activeCoreDisplayName = coreDef?.displayName ?: corePartId,
+            activeCoreSummary = coreDef?.summary ?: "등록된 코어 설명 없음",
+            requiredResearchNode = reqNode,
+            researchUnlocked = researchUnlocked
+        )
+    }
+
+    suspend fun grantStarterCoreAllowance(
+        targetUuid: UUID,
+        delta: Int,
+        actorUuid: UUID?,
+        reason: String,
+        snapshot: SystemParameterSnapshot = DynamicParameterRegistry.snapshot()
+    ): Pair<Int, Int> {
+        require(delta > 0) { "Starter core grant delta must be positive, got $delta" }
+        val defaultGrants = snapshot.starterCoreDefaultGrants
+        val now = Timestamp.from(clock.instant())
+        return db.dbQuery {
+            val conn = jdbc()
+            val lockedUsers = buildList {
+                add(targetUuid)
+                if (actorUuid != null && actorUuid != targetUuid) add(actorUuid)
+            }
+            for (u in lockedUsers) {
+                SuitEconomyApi.ensureUserRow(conn, u)
+            }
+            SuitEconomyApi.lockUsersCanonical(conn, lockedUsers)
+
+            conn.prepareStatement(
+                """
+                INSERT INTO suit_starter_core_grants (
+                    user_uuid, remaining_grants, total_granted, total_claimed, updated_at
+                ) VALUES (?, ?, ?, 0, ?)
+                ON CONFLICT (user_uuid) DO NOTHING
+                """.trimIndent()
+            ).use { st ->
+                st.setObject(1, targetUuid)
+                st.setInt(2, defaultGrants)
+                st.setInt(3, defaultGrants)
+                st.setTimestamp(4, now)
+                st.executeUpdate()
+            }
+
+            conn.prepareStatement(
+                "SELECT remaining_grants FROM suit_starter_core_grants WHERE user_uuid = ? FOR UPDATE"
+            ).use { st ->
+                st.setObject(1, targetUuid)
+                st.executeQuery().close()
+            }
+
+            val updated = conn.prepareStatement(
+                """
+                UPDATE suit_starter_core_grants
+                SET remaining_grants = remaining_grants + ?,
+                    total_granted = total_granted + ?,
+                    updated_at = ?
+                WHERE user_uuid = ?
+                RETURNING remaining_grants, total_granted
+                """.trimIndent()
+            ).use { st ->
+                st.setInt(1, delta)
+                st.setInt(2, delta)
+                st.setTimestamp(3, now)
+                st.setObject(4, targetUuid)
+                st.executeQuery().use { rs ->
+                    check(rs.next())
+                    rs.getInt("remaining_grants") to rs.getInt("total_granted")
+                }
+            }
+
+            conn.prepareStatement(
+                """
+                INSERT INTO suit_starter_core_grant_audit (
+                    audit_id, user_uuid, action, delta, actor_uuid, core_uuid, core_part_id, reason, created_at
+                ) VALUES (?, ?, 'OPS_GRANT', ?, ?, NULL, NULL, ?, ?)
+                """.trimIndent()
+            ).use { st ->
+                st.setObject(1, UUID.randomUUID())
+                st.setObject(2, targetUuid)
+                st.setInt(3, delta)
+                if (actorUuid != null) st.setObject(4, actorUuid) else st.setNull(4, Types.OTHER)
+                st.setString(5, reason.trim().take(255))
+                st.setTimestamp(6, now)
+                st.executeUpdate()
+            }
+            updated
+        }
+    }
+
+    suspend fun claimStarterCoreAndReserve(
+        claimantUuid: UUID,
+        idempotencyKey: UUID? = null,
+        snapshot: SystemParameterSnapshot = DynamicParameterRegistry.snapshot(),
+        researchUnlockedChecker: (String) -> Boolean = { SuitResearchApi.isUnlocked(it) }
+    ): StarterCoreClaimResult {
+        enforceArmoryCommitOpen()
+        val corePartId = snapshot.starterCorePartId
+        val reqNode = snapshot.starterCoreRequiredResearchNode
+        val defaultGrants = snapshot.starterCoreDefaultGrants
+        val coreDef = SuitPartRegistry.findCore(corePartId)
+            ?: return StarterCoreClaimResult.InvalidCoreConfig(corePartId)
+        if (!reqNode.equals("NONE", ignoreCase = true) && !researchUnlockedChecker(reqNode)) {
+            return StarterCoreClaimResult.ResearchLocked(reqNode)
+        }
+
+        return db.dbQuery {
+            val conn = jdbc()
+            SuitEconomyApi.ensureUserRow(conn, claimantUuid)
+            SuitEconomyApi.lockUserForNoKeyUpdate(conn, claimantUuid)
+
+            conn.prepareStatement(
+                """
+                INSERT INTO suit_starter_core_grants (
+                    user_uuid, remaining_grants, total_granted, total_claimed, updated_at
+                ) VALUES (?, ?, ?, 0, ?)
+                ON CONFLICT (user_uuid) DO NOTHING
+                """.trimIndent()
+            ).use { st ->
+                val nowTs = Timestamp.from(clock.instant())
+                st.setObject(1, claimantUuid)
+                st.setInt(2, defaultGrants)
+                st.setInt(3, defaultGrants)
+                st.setTimestamp(4, nowTs)
+                st.executeUpdate()
+            }
+
+            if (idempotencyKey != null) {
+                val existing = findArmoryDeliveryByIdempotencyKey(conn, claimantUuid, idempotencyKey)
+                if (existing != null) {
+                    val decoded = existing.decodePayload()
+                    val coreEntry = decoded.items.firstOrNull() as? ArmoryDeliveryItemEntry.PhysicalCore
+                    val existingCore = coreEntry?.let { entry ->
+                        conn.prepareStatement("SELECT * FROM suit_cores WHERE core_uuid = ?").use { stmt ->
+                            stmt.setObject(1, entry.coreUuid)
+                            stmt.executeQuery().use { rs -> if (rs.next()) rs.toCoreRecord() else null }
+                        }
+                    }
+                    val rem = conn.prepareStatement(
+                        "SELECT remaining_grants FROM suit_starter_core_grants WHERE user_uuid = ?"
+                    ).use { st ->
+                        st.setObject(1, claimantUuid)
+                        st.executeQuery().use { rs -> if (rs.next()) rs.getInt("remaining_grants") else 0 }
+                    }
+                    if (existingCore != null) {
+                        return@dbQuery StarterCoreClaimResult.Reserved(
+                            core = existingCore,
+                            delivery = ArmoryDeliveryReservation(
+                                deliveryId = existing.deliveryId,
+                                ownerUuid = existing.ownerUuid,
+                                suitUuid = existing.suitUuid,
+                                packageType = existing.packageType,
+                                payload = decoded,
+                                deliveryToken = existing.deliveryToken ?: existing.deliveryId
+                            ),
+                            remainingAfter = rem
+                        )
+                    }
+                }
+            }
+
+            val grantRow = conn.prepareStatement(
+                """
+                SELECT remaining_grants, total_granted, total_claimed
+                FROM suit_starter_core_grants
+                WHERE user_uuid = ?
+                FOR UPDATE
+                """.trimIndent()
+            ).use { st ->
+                st.setObject(1, claimantUuid)
+                st.executeQuery().use { rs ->
+                    check(rs.next())
+                    Triple(
+                        rs.getInt("remaining_grants"),
+                        rs.getInt("total_granted"),
+                        rs.getInt("total_claimed")
+                    )
+                }
+            }
+            if (grantRow.first <= 0) {
+                return@dbQuery StarterCoreClaimResult.NoGrantsRemaining(grantRow.second, grantRow.third)
+            }
+
+            val now = Timestamp.from(clock.instant())
+            val remainingAfter = conn.prepareStatement(
+                """
+                UPDATE suit_starter_core_grants
+                SET remaining_grants = remaining_grants - 1,
+                    total_claimed = total_claimed + 1,
+                    last_claimed_at = ?,
+                    updated_at = ?
+                WHERE user_uuid = ? AND remaining_grants > 0
+                RETURNING remaining_grants
+                """.trimIndent()
+            ).use { st ->
+                st.setTimestamp(1, now)
+                st.setTimestamp(2, now)
+                st.setObject(3, claimantUuid)
+                st.executeQuery().use { rs ->
+                    if (!rs.next()) return@dbQuery StarterCoreClaimResult.NoGrantsRemaining(grantRow.second, grantRow.third)
+                    rs.getInt("remaining_grants")
+                }
+            }
+
+            val core = insertCoreRow(conn, claimantUuid, coreDef, 0L)
+            val payload = ArmoryDeliveryPayload(
+                listOf(ArmoryDeliveryItemEntry.PhysicalCore(core.coreUuid, coreDef))
+            )
+            val delivery = insertArmoryDeliveryRow(
+                conn = conn,
+                ownerUuid = claimantUuid,
+                suitUuid = null,
+                packageType = ArmoryDeliveryPackageType.STARTER_CORE_GRANT,
+                payload = payload,
+                initialStatus = SuitDeliveryStatus.DELIVERING,
+                idempotencyKey = idempotencyKey,
+                parentDeliveryId = null
+            )
+
+            conn.prepareStatement(
+                """
+                INSERT INTO suit_starter_core_grant_audit (
+                    audit_id, user_uuid, action, delta, actor_uuid, core_uuid, core_part_id, reason, created_at
+                ) VALUES (?, ?, 'CLAIM', -1, ?, ?, ?, 'spawn starter core terminal claim', ?)
+                """.trimIndent()
+            ).use { st ->
+                st.setObject(1, UUID.randomUUID())
+                st.setObject(2, claimantUuid)
+                st.setObject(3, claimantUuid)
+                st.setObject(4, core.coreUuid)
+                st.setString(5, coreDef.partId)
+                st.setTimestamp(6, now)
+                st.executeUpdate()
+            }
+
+            StarterCoreClaimResult.Reserved(
+                core = core,
+                delivery = ArmoryDeliveryReservation(
+                    deliveryId = delivery.deliveryId,
+                    ownerUuid = claimantUuid,
+                    suitUuid = null,
+                    packageType = ArmoryDeliveryPackageType.STARTER_CORE_GRANT,
+                    payload = payload,
+                    deliveryToken = delivery.deliveryToken ?: delivery.deliveryId
+                ),
+                remainingAfter = remainingAfter
+            )
+        }
     }
 
     // --- Internal JDBC helpers ---

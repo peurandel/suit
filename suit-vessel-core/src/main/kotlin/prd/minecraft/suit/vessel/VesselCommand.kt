@@ -98,9 +98,9 @@ object VesselCommand {
         }
     }
 
-    private fun showVessel(source: CommandSourceStack, rawId: String): Int {
+    private fun showVessel(source: CommandSourceStack, rawId: String, bypassCooldown: Boolean = false): Int {
         val player = source.player
-        if (player != null && cooldown.tryAcquire(player.uuid) > 0L) {
+        if (!bypassCooldown && player != null && cooldown.tryAcquire(player.uuid) > 0L) {
             source.sendFailure(Component.literal("[함선] 잠시 후 다시 시도하세요."))
             return 0
         }
@@ -197,7 +197,7 @@ object VesselCommand {
                                                 .setCallback(Runnable {
                                                     SuitUiSounds.playClick(live)
                                                     close()
-                                                    showVessel(live.createCommandSourceStack(), w.vesselUuid.toString())
+                                                    showVessel(live.createCommandSourceStack(), w.vesselUuid.toString(), bypassCooldown = true)
                                                 })
                                                 .build()
                                         )

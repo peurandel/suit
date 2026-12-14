@@ -175,7 +175,10 @@ class BazaarMarketGui private constructor(
         }
     }
 
-    private fun refreshMyOrdersAsync(bypassCooldown: Boolean = false) {
+    private fun refreshMyOrdersAsync(
+        bypassCooldown: Boolean = false,
+        enterMyOrdersMode: Boolean = false
+    ) {
         if (SuitCoreRuntime.isShuttingDown) {
             if (isOpen) close()
             return
@@ -196,6 +199,12 @@ class BazaarMarketGui private constructor(
             SuitUiSounds.playError(viewer)
             viewer.sendSystemMessage(Component.literal("[바자] 잠시 후 다시 시도하세요.").withStyle(ChatFormatting.YELLOW))
             return
+        }
+        if (enterMyOrdersMode) {
+            selectedItem = null
+            selectedItemId = null
+            myOrdersMode = true
+            page = 0
         }
         val server = viewer.level().server
         val gen = ++refreshGeneration
@@ -349,9 +358,7 @@ class BazaarMarketGui private constructor(
                 .addLoreLine(Component.literal("클릭하여 주문 취소 가능").withStyle(ChatFormatting.YELLOW))
                 .setCallback(Runnable {
                     SuitUiSounds.playClick(viewer)
-                    myOrdersMode = true
-                    page = 0
-                    refreshMyOrdersAsync(bypassCooldown = false)
+                    refreshMyOrdersAsync(bypassCooldown = false, enterMyOrdersMode = true)
                 })
                 .build()
         )
@@ -493,7 +500,12 @@ class BazaarMarketGui private constructor(
                 SuitUiSounds.playClick(viewer)
                 myOrdersMode = false
                 page = 0
-                renderCurrentView()
+                if (entries.isEmpty()) {
+                    renderLoading()
+                    refreshAsync(bypassCooldown = true)
+                } else {
+                    renderCurrentView()
+                }
             },
             extraLeft = GuiElementBuilder(Items.CHEST)
                 .setName(Component.literal("정산함 열기").withStyle(ChatFormatting.AQUA))
@@ -776,11 +788,7 @@ class BazaarMarketGui private constructor(
                 .setName(Component.literal("내 활성 주문 보기").withStyle(ChatFormatting.GOLD))
                 .setCallback(Runnable {
                     SuitUiSounds.playClick(viewer)
-                    selectedItem = null
-                    selectedItemId = null
-                    myOrdersMode = true
-                    page = 0
-                    refreshMyOrdersAsync(bypassCooldown = false)
+                    refreshMyOrdersAsync(bypassCooldown = false, enterMyOrdersMode = true)
                 }),
             centerItem = GuiElementBuilder(Items.CHEST)
                 .setName(Component.literal("정산함 / 거래 내역 열기").withStyle(ChatFormatting.AQUA))

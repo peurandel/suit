@@ -113,7 +113,13 @@ class ZoneModuleBootstrap : SuitModuleBootstrap {
                 override fun contributeSegment(player: net.minecraft.server.level.ServerPlayer): net.minecraft.network.chat.Component? {
                     val snap = ZoneRuntime.snapshotCache.snapshot()
                     val dimId = player.level().dimension().identifier().toString()
-                    val zone = ZoneRuntime.policyEvaluator.primaryZoneAt(dimId, player.x, player.y, player.z) ?: return null
+                    val zone = snap.primaryZoneAt(
+                        dimId,
+                        player.x,
+                        player.y,
+                        player.z,
+                        ZoneRuntime.snapshotCache.currentVirtualMothership()
+                    ) ?: return@contributeSegment null
                     val state = ZoneRuntime.policyEvaluator.effectiveOperationalState(zone, snap, java.time.Instant.now())
                     val color = when (state) {
                         ZoneOperationalState.SAFE_HARBOR -> net.minecraft.ChatFormatting.AQUA

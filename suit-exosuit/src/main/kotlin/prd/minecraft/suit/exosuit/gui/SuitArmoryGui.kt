@@ -83,6 +83,8 @@ internal interface ArmorySessionView {
         get() = false
     val lockToken: Long
         get() = 0L
+    val originalWorkspaceOwnerUuid: UUID?
+        get() = null
 
     fun settleEscrowOnClose(
         isDeathHook: Boolean,
@@ -106,7 +108,8 @@ class SuitArmoryGui internal constructor(
     override val session: ArmoryWorkbenchSession = ArmoryWorkbenchSession(viewer.level().registryAccess()),
     override val stationPos: BlockPos? = null,
     override val stationLevelKey: ResourceKey<Level>? = null,
-    override val lockToken: Long = 0L
+    override val lockToken: Long = 0L,
+    override val originalWorkspaceOwnerUuid: UUID? = null
 ) : SimpleGui(MenuType.GENERIC_9x6, viewer, false), ArmorySessionView {
 
     override var isExplicitCancel: Boolean = false
@@ -801,7 +804,7 @@ class SuitArmoryGui internal constructor(
                 stationBe.editorLock.isHeldBy(viewer.uuid, view.lockToken)
             ) {
                 val captured = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace
-                    .captureFromEscrow(session.escrow, ownerUuid = viewer.uuid)
+                    .captureFromEscrow(session.escrow, ownerUuid = view.originalWorkspaceOwnerUuid ?: viewer.uuid)
                 if (stationBe.storeWorkspaceIfEmpty(captured)) {
                     session.onGuiRemovedDetailed(forceSettle = true)
                     stationBe.editorLock.release(viewer.uuid, view.lockToken)
@@ -1066,6 +1069,7 @@ class SuitArmoryGui internal constructor(
                 SuitCombatModeController.exitCombatMode(player, notify = false)
             }
             val session = ArmoryWorkbenchSession(player.level().registryAccess())
+            var loadedWorkspaceOwnerUuid: java.util.UUID = player.uuid
             if (stationBe != null) {
                 if (stationBe.hasPersistedWorkspace()) {
                     val savedOwner = stationBe.peekOwnerUuid()
@@ -1086,6 +1090,7 @@ class SuitArmoryGui internal constructor(
                 }
                 val saved = stationBe.takeWorkspace()
                 if (!saved.isEmpty()) {
+                    loadedWorkspaceOwnerUuid = saved.ownerUuid ?: player.uuid
                     val heldKeys = CipherKeyAuthorization.collectHeldKeyUuids(player)
                     val err = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace.restoreIntoSession(saved, session, heldKeys)
                     if (err != null) {
@@ -1106,13 +1111,17 @@ class SuitArmoryGui internal constructor(
                 session = session,
                 stationPos = stationPos,
                 stationLevelKey = stationLevelKey,
-                lockToken = lockToken
+                lockToken = lockToken,
+                originalWorkspaceOwnerUuid = loadedWorkspaceOwnerUuid
             )
             openGuis[player.uuid] = gui
             if (!gui.open()) {
                 openGuis.remove(player.uuid, gui)
                 if (stationBe != null && session.escrow.isEditable && stationBe.editorLock.isHeldBy(player.uuid, lockToken)) {
-                    val rollback = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace.captureFromEscrow(session.escrow)
+                    val rollback = prd.minecraft.suit.exosuit.PersistedArmoryWorkspace.captureFromEscrow(
+                        session.escrow,
+                        ownerUuid = loadedWorkspaceOwnerUuid
+                    )
                     session.onGuiRemovedDetailed(forceSettle = true)
                     stationBe.storeWorkspaceIfEmpty(rollback)
                     stationBe.editorLock.release(player.uuid, lockToken)

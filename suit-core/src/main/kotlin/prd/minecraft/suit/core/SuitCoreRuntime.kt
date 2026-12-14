@@ -77,6 +77,16 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
                 CombatTagTracker.onLivingKilled(entity, source)
             }
         }
+        if (reloadListenerRegistered.compareAndSet(false, true)) {
+            ServerLifecycleEvents.END_DATA_PACK_RELOAD.register { server, _, success ->
+                if (success && !SuitCoreRuntime.isShuttingDown) {
+                    prd.minecraft.suit.core.command.VanillaCommandManager.syncWithSnapshot(
+                        server,
+                        clearMemoryOverride = false
+                    )
+                }
+            }
+        }
 
         var authzTick = 0
         ServerTickEvents.END_SERVER_TICK.register {
@@ -147,6 +157,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
     companion object {
         const val MODULE_ID: String = "suit-core"
         private val combatTagEventsRegistered = AtomicBoolean(false)
+        private val reloadListenerRegistered = AtomicBoolean(false)
 
         val MIGRATION_SPEC = ModuleMigrationSpec(
             moduleId = MODULE_ID,

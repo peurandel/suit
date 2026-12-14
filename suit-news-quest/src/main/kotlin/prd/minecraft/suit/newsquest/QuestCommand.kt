@@ -5,7 +5,9 @@ import com.mojang.brigadier.arguments.StringArgumentType
 import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
@@ -15,9 +17,9 @@ import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.HoverEvent
 import net.minecraft.resources.Identifier
 import net.minecraft.server.level.ServerPlayer
-import net.minecraft.world.entity.item.ItemEntity
 import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.inventory.MenuType
+import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import prd.minecraft.suit.core.SuitCoreRuntime
@@ -28,9 +30,9 @@ import prd.minecraft.suit.core.command.SuitCommandAuthz
 import prd.minecraft.suit.core.command.SuitCommandRegistry
 import prd.minecraft.suit.core.gui.SuitGuiApi
 import prd.minecraft.suit.core.gui.SuitGuiLayout
-import prd.minecraft.suit.core.gui.SuitTelemetryApi
 import prd.minecraft.suit.core.gui.SuitUiSounds
 import prd.minecraft.suit.core.inventory.InventoryDelivery
+import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.thread.ServerSessionGuard
 import java.util.UUID
@@ -44,6 +46,17 @@ object QuestCommand {
     private val inFlightDeliveries = ConcurrentHashMap.newKeySet<UUID>()
     @Volatile
     private var cachedOpenContractIds: List<String> = emptyList()
+
+    fun clearInFlightForShutdown() {
+        inFlightDeliveries.clear()
+    }
+
+    /**
+     * Strictly matches plain vanilla stacks with default components (`H-09`), rejecting custom Polymer/Suit
+     * items or renamed/enchanted items that merely share a backing item type.
+     */
+    fun isExactPlainVanillaStack(stack: ItemStack, targetItem: Item): Boolean =
+        !stack.isEmpty && ItemStack.isSameItemSameComponents(stack, ItemStack(targetItem))
 
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         SuitCommandRegistry.registerWithAliases(dispatcher, "quest", listOf("q")) {
@@ -126,7 +139,7 @@ object QuestCommand {
                 description = "초보자 안내 및 의뢰 수락 · 진행 · 납품",
                 icon = { Items.WRITABLE_BOOK },
                 order = 60,
-                onClick = { p -> listQuests(p, openGui = true) }
+                onClick = { p -> listQuests(p, openGui = true, bypassCooldown = true) }
             )
         )
         SuitCommandRegistry.registerHelpTopic(
@@ -168,8 +181,9 @@ object QuestCommand {
         else -> raw.substringAfter(':')
     }
 
-    private fun listQuests(player: ServerPlayer, openGui: Boolean): Int {
-        if (cooldown.tryAcquire(player.uuid) > 0L) {
+    private fun listQuests(player: ServerPlayer, openGui: Boolean, bypassCooldown: Boolean = false): Int {
+        if (SuitCoreRuntime.isShuttingDown || !ServerSessionGuard.isLivePlayer(player)) return 0
+        if (!bypassCooldown && cooldown.tryAcquire(player.uuid) > 0L) {
             player.sendSystemMessage(Component.literal("[퀘스트] 잠시 후 다시 시도해 주세요.").withStyle(ChatFormatting.YELLOW))
             return 0
         }
@@ -236,6 +250,7 @@ object QuestCommand {
         val activeIds = activeClaims.map { it.contract.contractId }.toSet()
         val gui = object : SimpleGui(MenuType.GENERIC_9x4, live, false) {
             init {
+                setLockPlayerInventory(true)
                 title = Component.literal("퀘스트 게시판 (열림 ${list.size}건)")
                 if (list.isEmpty()) {
                     setSlot(
@@ -262,9 +277,9 @@ object QuestCommand {
                                     SuitUiSounds.playClick(live)
                                     close()
                                     if (isActive) {
-                                        showMyQuests(live, openGui = true)
+                                        showMyQuests(live, openGui = true, bypassCooldown = true)
                                     } else {
-                                        acceptQuest(live, q.contractId)
+                                        acceptQuest(live, q.contractId, bypassCooldown = true)
                                     }
                                 })
                                 .build()
@@ -277,7 +292,7 @@ object QuestCommand {
                     .setCallback(Runnable {
                         SuitUiSounds.playClick(live)
                         close()
-                        showMyQuests(live, openGui = true)
+                        showMyQuests(live, openGui = true, bypassCooldown = true)
                     })
                 SuitGuiLayout.renderBottomBar(
                     gui = this,
@@ -285,15 +300,28 @@ object QuestCommand {
                     centerItem = GuiElementBuilder(Items.WRITABLE_BOOK)
                         .setName(Component.literal("진행 팁").withStyle(ChatFormatting.GOLD))
                         .addLoreLine(Component.literal("채굴/탐사 퀘스트는 조건 달성 시 자동 완료됩니다.").withStyle(ChatFormatting.GRAY))
-                        .addLoreLine(Component.literal("납품 퀘스트는 /quest deliver 로 납품하세요.").withStyle(ChatFormatting.YELLOW))
+                        .addLoreLine(Component.literal("납품 퀘스트는 /quest deliver 로 납품하세요.").withStyle(ChatFormatting.YELLOW)),
+                    onClose = {
+                        SuitUiSounds.playClick(live)
+                        close()
+                    }
                 )
+            }
+
+            override fun onTick() {
+                if (SuitCoreRuntime.isShuttingDown || !ServerSessionGuard.isLivePlayer(live)) {
+                    close()
+                    return
+                }
+                super.onTick()
             }
         }
         gui.open()
     }
 
-    private fun showMyQuests(player: ServerPlayer, openGui: Boolean): Int {
-        if (cooldown.tryAcquire(player.uuid) > 0L) {
+    private fun showMyQuests(player: ServerPlayer, openGui: Boolean, bypassCooldown: Boolean = false): Int {
+        if (SuitCoreRuntime.isShuttingDown || !ServerSessionGuard.isLivePlayer(player)) return 0
+        if (!bypassCooldown && cooldown.tryAcquire(player.uuid) > 0L) {
             player.sendSystemMessage(Component.literal("[퀘스트] 잠시 후 다시 시도해 주세요.").withStyle(ChatFormatting.YELLOW))
             return 0
         }
@@ -345,6 +373,7 @@ object QuestCommand {
                         SuitGuiApi.prepareGuiOpen(live, "suit_quest_my")
                         val gui = object : SimpleGui(MenuType.GENERIC_9x4, live, false) {
                             init {
+                                setLockPlayerInventory(true)
                                 title = Component.literal("내 진행 중 퀘스트 (${active.size}건)")
                                 if (active.isEmpty()) {
                                     setSlot(
@@ -369,7 +398,7 @@ object QuestCommand {
                                         b.setCallback { _, clickType, _, _ ->
                                             close()
                                             if (clickType.isRight) {
-                                                abandonQuest(live, q.contractId)
+                                                abandonQuest(live, q.contractId, bypassCooldown = true)
                                             } else if (q.objectiveType == QuestObjectiveType.DELIVERY) {
                                                 deliverQuest(live, q.contractId)
                                             }
@@ -383,9 +412,21 @@ object QuestCommand {
                                     onBack = {
                                         SuitUiSounds.playClick(live)
                                         close()
-                                        listQuests(live, openGui = true)
+                                        listQuests(live, openGui = true, bypassCooldown = true)
+                                    },
+                                    onClose = {
+                                        SuitUiSounds.playClick(live)
+                                        close()
                                     }
                                 )
+                            }
+
+                            override fun onTick() {
+                                if (SuitCoreRuntime.isShuttingDown || !ServerSessionGuard.isLivePlayer(live)) {
+                                    close()
+                                    return
+                                }
+                                super.onTick()
                             }
                         }
                         gui.open()
@@ -403,8 +444,8 @@ object QuestCommand {
         return 1
     }
 
-    private fun acceptQuest(player: ServerPlayer, contractId: UUID): Int {
-        if (cooldown.tryAcquire(player.uuid) > 0L) {
+    private fun acceptQuest(player: ServerPlayer, contractId: UUID, bypassCooldown: Boolean = false): Int {
+        if (!bypassCooldown && cooldown.tryAcquire(player.uuid) > 0L) {
             player.sendSystemMessage(Component.literal("[퀘스트] 잠시 후 다시 시도해 주세요.").withStyle(ChatFormatting.YELLOW))
             return 0
         }
@@ -499,7 +540,7 @@ object QuestCommand {
                         var available = 0
                         for (slot in 0 until Inventory.INVENTORY_SIZE) {
                             val st = live.inventory.getItem(slot)
-                            if (!st.isEmpty && st.item == targetItem) {
+                            if (isExactPlainVanillaStack(st, targetItem)) {
                                 available = (available + st.count).coerceAtMost(Int.MAX_VALUE)
                             }
                         }
@@ -508,19 +549,19 @@ object QuestCommand {
                             inFlightDeliveries.remove(uuid)
                             SuitUiSounds.playError(live)
                             live.sendSystemMessage(
-                                Component.literal("[퀘스트] 인벤토리에 '${localizeResourceName(target.contract.objectiveTarget)}'이(가) 없습니다.")
+                                Component.literal("[퀘스트] 인벤토리에 순수 바닐라 '${localizeResourceName(target.contract.objectiveTarget)}'이(가) 없습니다.")
                                     .withStyle(ChatFormatting.YELLOW)
                             )
                             return@runWithSessionCheck
                         }
 
-                        // Atomically remove exact stacks on server thread BEFORE DB write (`INV-CONS-001`, `INV-THR-002`).
+                        // Atomically remove exact default-component vanilla stacks on server thread BEFORE DB write (`H-09`, `INV-CONS-001`, `INV-THR-002`).
                         var remaining = toTake
                         val removedStacks = ArrayList<ItemStack>()
                         for (slot in 0 until Inventory.INVENTORY_SIZE) {
                             if (remaining <= 0) break
                             val st = live.inventory.getItem(slot)
-                            if (st.isEmpty || st.item != targetItem) continue
+                            if (!isExactPlainVanillaStack(st, targetItem)) continue
                             val take = minOf(remaining, st.count)
                             removedStacks.add(st.copyWithCount(take))
                             st.shrink(take)
@@ -529,6 +570,7 @@ object QuestCommand {
                         }
                         live.inventory.setChanged()
 
+                        val canonicalItemId = BuiltInRegistries.ITEM.getKey(targetItem).toString()
                         SuitCoreRuntime.ioScope.launch {
                             var settled = false
                             try {
@@ -555,14 +597,43 @@ object QuestCommand {
                                         }
                                     }
                                 } else {
-                                    returnRemovedOnFailure(server, uuid, live, removedStacks, res.message.ifBlank { "납품 정산 실패" })
+                                    returnRemovedOnFailure(
+                                        handle = handle,
+                                        contractId = target.contract.contractId,
+                                        canonicalItemId = canonicalItemId,
+                                        server = server,
+                                        playerUuid = uuid,
+                                        expectedPlayer = live,
+                                        removedStacks = removedStacks,
+                                        reason = res.message.ifBlank { "납품 정산 실패" }
+                                    )
                                 }
                             } catch (ce: CancellationException) {
-                                if (!settled) returnRemovedOnFailure(server, uuid, live, removedStacks, "서버 종료/요청 취소")
+                                if (!settled) {
+                                    returnRemovedOnFailure(
+                                        handle = handle,
+                                        contractId = target.contract.contractId,
+                                        canonicalItemId = canonicalItemId,
+                                        server = server,
+                                        playerUuid = uuid,
+                                        expectedPlayer = live,
+                                        removedStacks = removedStacks,
+                                        reason = "서버 종료/요청 취소"
+                                    )
+                                }
                                 throw ce
                             } catch (ex: Exception) {
                                 SuitCoreRuntime.logger.error("Failed quest delivery DB commit for {} / {}", uuid, target.contract.contractId, ex)
-                                returnRemovedOnFailure(server, uuid, live, removedStacks, "저장소 오류")
+                                returnRemovedOnFailure(
+                                    handle = handle,
+                                    contractId = target.contract.contractId,
+                                    canonicalItemId = canonicalItemId,
+                                    server = server,
+                                    playerUuid = uuid,
+                                    expectedPlayer = live,
+                                    removedStacks = removedStacks,
+                                    reason = "저장소 오류"
+                                )
                             } finally {
                                 inFlightDeliveries.remove(uuid)
                             }
@@ -586,29 +657,100 @@ object QuestCommand {
     }
 
     private fun returnRemovedOnFailure(
+        handle: DatabaseHandle,
+        contractId: UUID,
+        canonicalItemId: String,
         server: net.minecraft.server.MinecraftServer,
         playerUuid: UUID,
         expectedPlayer: ServerPlayer,
         removedStacks: List<ItemStack>,
         reason: String
     ) {
-        ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, expectedPlayer) { live ->
-            for (st in removedStacks) {
-                if (st.isEmpty) continue
-                val res = InventoryDelivery.insertUpTo(live.inventory, st, st.count)
-                if (res.remainder > 0) {
-                    val drop = ItemEntity(live.level(), live.x, live.y + 0.5, live.z, st.copyWithCount(res.remainder))
-                    drop.setDefaultPickUpDelay()
-                    live.level().addFreshEntity(drop)
-                }
+        val totalRemoved = removedStacks.sumOf { if (it.isEmpty) 0 else it.count }
+        if (totalRemoved <= 0) return
+
+        var callbackDispatched = false
+        try {
+            ServerSessionGuard.runWithSessionCheck(
+                runtime = ServerSessionGuard.minecraftRuntime(server),
+                playerUuid = playerUuid,
+                expectedSession = expectedPlayer,
+                onValidSession = { live ->
+                    callbackDispatched = true
+                    if (!ServerSessionGuard.isLivePlayer(live)) {
+                        persistRefundAsync(handle, contractId, playerUuid, canonicalItemId, totalRemoved, reason)
+                        return@runWithSessionCheck
+                    }
+                    var insertedTotal = 0
+                    var remainderTotal = 0
+                    for (st in removedStacks) {
+                        if (st.isEmpty) continue
+                        val res = InventoryDelivery.insertUpTo(live.inventory, st, st.count)
+                        insertedTotal += res.inserted
+                        remainderTotal += res.remainder
+                    }
+                    if (insertedTotal > 0) {
+                        live.inventory.setChanged()
+                    }
+                    SuitUiSounds.playError(live)
+                    if (remainderTotal > 0) {
+                        persistRefundAsync(handle, contractId, playerUuid, canonicalItemId, remainderTotal, reason)
+                        live.sendSystemMessage(
+                            Component.literal(
+                                "[퀘스트] 납품 실패($reason): 인벤토리에 ${insertedTotal}개를 반환했고, 공간 부족분 ${remainderTotal}개는 `/claim` 수령함에 안전 보관했습니다."
+                            ).withStyle(ChatFormatting.YELLOW)
+                        )
+                    } else {
+                        live.sendSystemMessage(
+                            Component.literal("[퀘스트] 납품에 실패하여 물품을 반환했습니다: $reason").withStyle(ChatFormatting.RED)
+                        )
+                    }
+                },
+                onInvalidSession = {
+                    callbackDispatched = true
+                    persistRefundAsync(handle, contractId, playerUuid, canonicalItemId, totalRemoved, reason)
+                },
+                onResult = { _, _ -> }
+            )
+        } catch (ex: Exception) {
+            if (!callbackDispatched) {
+                persistRefundAsync(handle, contractId, playerUuid, canonicalItemId, totalRemoved, reason)
             }
-            SuitUiSounds.playError(live)
-            live.sendSystemMessage(Component.literal("[퀘스트] 납품에 실패하여 물품을 반환했습니다: $reason").withStyle(ChatFormatting.RED))
+            SuitCoreRuntime.logger.warn("Failed scheduling quest failure refund on server thread for {}", playerUuid, ex)
         }
     }
 
-    private fun abandonQuest(player: ServerPlayer, contractId: UUID): Int {
-        if (cooldown.tryAcquire(player.uuid) > 0L) {
+    private fun persistRefundAsync(
+        handle: DatabaseHandle,
+        contractId: UUID,
+        playerUuid: UUID,
+        canonicalItemId: String,
+        quantity: Int,
+        reason: String
+    ) {
+        if (quantity <= 0) return
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                withContext(NonCancellable) {
+                    QuestDeliveryRefundService(handle).recordRefundAvailable(
+                        ownerUuid = playerUuid,
+                        contractId = contractId,
+                        itemId = canonicalItemId,
+                        quantity = quantity,
+                        reason = reason
+                    )
+                }
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error(
+                    "CRITICAL: failed to persist quest delivery refund ({} x{}) for {}",
+                    canonicalItemId, quantity, playerUuid, ex
+                )
+            }
+        }
+    }
+
+    private fun abandonQuest(player: ServerPlayer, contractId: UUID, bypassCooldown: Boolean = false): Int {
+        if (!bypassCooldown && cooldown.tryAcquire(player.uuid) > 0L) {
             player.sendSystemMessage(Component.literal("[퀘스트] 잠시 후 다시 시도해 주세요.").withStyle(ChatFormatting.YELLOW))
             return 0
         }

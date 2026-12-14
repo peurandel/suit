@@ -32,17 +32,31 @@ object SocialChatRouter {
 
     fun sanitizeChatMessage(raw: String): String? {
         val sb = StringBuilder(raw.length)
-        for (ch in raw) {
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
             val code = ch.code
+            if (code == 0x00A7) {
+                if (i + 1 < raw.length) {
+                    val nextLower = raw[i + 1].lowercaseChar()
+                    if (nextLower in '0'..'9' || nextLower in 'a'..'f' || nextLower in 'k'..'o' || nextLower == 'r' || nextLower == 'x') {
+                        i += 2
+                        continue
+                    }
+                }
+                i++
+                continue
+            }
             if (code in 0x00..0x1F ||
                 code == 0x7F ||
-                code == 0x00A7 ||
                 code in 0x202A..0x202E ||
                 code in 0x2066..0x2069
             ) {
+                i++
                 continue
             }
             sb.append(ch)
+            i++
         }
         val trimmed = sb.toString().trim()
         if (trimmed.isEmpty()) return null

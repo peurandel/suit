@@ -90,6 +90,13 @@ class SocialModuleBootstrap : SuitModuleBootstrap {
     override fun onInitialize(context: SuitModuleContext) {
         registerSocialAuditBridge(context.capabilities)
         SocialModule.registerZanzibarNamespaces()
+        context.capabilities.registerCapability<prd.minecraft.suit.core.chat.SocialWhisperFilterPort>(
+            object : prd.minecraft.suit.core.chat.SocialWhisperFilterPort {
+                override fun isBlockedBy(recipientUuid: UUID, senderUuid: UUID): Boolean =
+                    SocialRuntime.snapshotCache.snapshot().isBlocked(recipientUuid, senderUuid)
+            }
+        )
+
         context.capabilities.registerCapability<SuitPermissionApi>(object : SuitPermissionApi {
             override fun areCombatAllies(actorUuid: UUID, targetUuid: UUID): Boolean =
                 SocialRuntime.iffResolver.resolve(actorUuid, targetUuid, IffContext.COMBAT_DAMAGE).friendlyFireBlocked

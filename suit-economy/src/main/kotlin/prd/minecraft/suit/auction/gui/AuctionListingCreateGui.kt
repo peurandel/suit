@@ -118,6 +118,7 @@ class AuctionListingCreateGui private constructor(
 
         // Slot 11: Start price (AUCTION / BOTH)
         if (mode != AuctionListingMode.BIN) {
+            val maxAllowedStart = if (mode == AuctionListingMode.BOTH) 99_999_999_999L else 100_000_000_000L
             setSlot(
                 11,
                 GuiElementBuilder(Items.GOLD_INGOT)
@@ -127,12 +128,22 @@ class AuctionListingCreateGui private constructor(
                         SuitInputGui.promptPositiveLong(
                             player = viewer,
                             label = "경매 시작가",
-                            min = cfg.minStartPrice,
-                            max = 100_000_000_000L,
+                            min = cfg.minStartPrice.coerceAtMost(maxAllowedStart),
+                            max = maxAllowedStart,
                             onSubmit = { entered ->
                                 val adjustedBin = if (mode == AuctionListingMode.BOTH) {
-                                    val curBin = binPrice ?: (entered * 2L)
-                                    if (curBin <= entered) entered + cfg.minStartPrice else curBin
+                                    val defaultBin = if (entered > 50_000_000_000L) 100_000_000_000L else entered * 2L
+                                    val curBin = binPrice ?: defaultBin
+                                    if (curBin <= entered) {
+                                        val desired = if (entered > 100_000_000_000L - cfg.minStartPrice) {
+                                            100_000_000_000L
+                                        } else {
+                                            entered + cfg.minStartPrice
+                                        }
+                                        desired.coerceIn(entered + 1L, 100_000_000_000L)
+                                    } else {
+                                        curBin.coerceIn(entered + 1L, 100_000_000_000L)
+                                    }
                                 } else null
                                 openWithState(viewer, heldItemSnapshot, category, mode, entered, adjustedBin, duration, requestShowroom)
                             },
@@ -157,7 +168,11 @@ class AuctionListingCreateGui private constructor(
                     .setName(Component.literal("즉시구매가: ${String.format("%,d", shownBin)} 코인").withStyle(ChatFormatting.GREEN))
                     .setCallback(Runnable {
                         SuitUiSounds.playClick(viewer)
-                        val minRequired = if (mode == AuctionListingMode.BOTH) startPrice + 1L else cfg.minStartPrice
+                        val minRequired = if (mode == AuctionListingMode.BOTH) {
+                            (startPrice + 1L).coerceAtMost(100_000_000_000L)
+                        } else {
+                            cfg.minStartPrice
+                        }
                         SuitInputGui.promptPositiveLong(
                             player = viewer,
                             label = "즉시구매가",

@@ -189,28 +189,20 @@ object ZoneCommand {
                                 Commands.argument("key", StringArgumentType.word())
                                     .suggests { _, b -> suggestZoneKeys(b) }
                                     .then(
-                                        Commands.argument("days", StringArgumentType.word())
+                                        Commands.argument("spec", StringArgumentType.greedyString())
                                             .suggests { _, b ->
                                                 SharedSuggestionProvider.suggest(
-                                                    listOf("daily", "weekdays", "weekend", "mon,wed,fri", "sat,sun"),
+                                                    listOf("daily 20:00 120", "weekdays 20:00 120", "weekend 14:00 180", "mon,wed,fri 21:00 120"),
                                                     b
                                                 )
                                             }
-                                            .then(
-                                                Commands.argument("hhmm", StringArgumentType.word())
-                                                    .then(
-                                                        Commands.argument("durationMinutes", IntegerArgumentType.integer(30, 360))
-                                                            .executes { ctx ->
-                                                                handleShieldScheduleHuman(
-                                                                    ctx.source,
-                                                                    StringArgumentType.getString(ctx, "key"),
-                                                                    StringArgumentType.getString(ctx, "days"),
-                                                                    StringArgumentType.getString(ctx, "hhmm"),
-                                                                    IntegerArgumentType.getInteger(ctx, "durationMinutes")
-                                                                )
-                                                            }
-                                                    )
-                                            )
+                                            .executes { ctx ->
+                                                handleShieldScheduleSpec(
+                                                    ctx.source,
+                                                    StringArgumentType.getString(ctx, "key"),
+                                                    StringArgumentType.getString(ctx, "spec")
+                                                )
+                                            }
                                     )
                             )
                     )
@@ -1014,12 +1006,12 @@ object ZoneCommand {
         }
     }
 
-    private fun parseShieldDayMask(raw: String): Int? {
+    internal fun parseShieldDayMask(raw: String): Int? {
         val trimmed = raw.trim().lowercase()
         when (trimmed) {
             "daily", "all", "everyday", "매일" -> return 127
-            "weekdays", "weekday", "평일" -> return 62 // Mon(2)+Tue(4)+Wed(8)+Thu(16)+Fri(32)
-            "weekend", "weekends", "주말" -> return 65 // Sun(1)+Sat(64)
+            "weekdays", "weekday", "평일" -> return 31 // Mon(1)+Tue(2)+Wed(4)+Thu(8)+Fri(16)
+            "weekend", "weekends", "주말" -> return 96 // Sat(32)+Sun(64)
         }
         trimmed.toIntOrNull()?.let { num ->
             return if (num in 1..127) num else null
@@ -1027,13 +1019,13 @@ object ZoneCommand {
         var mask = 0
         for (token in trimmed.split(',')) {
             val bit = when (token.trim()) {
-                "sun", "sunday", "일" -> 1
-                "mon", "monday", "월" -> 2
-                "tue", "tuesday", "화" -> 4
-                "wed", "wednesday", "수" -> 8
-                "thu", "thursday", "목" -> 16
-                "fri", "friday", "금" -> 32
-                "sat", "saturday", "토" -> 64
+                "mon", "monday", "월" -> 1
+                "tue", "tuesday", "화" -> 2
+                "wed", "wednesday", "수" -> 4
+                "thu", "thursday", "목" -> 8
+                "fri", "friday", "금" -> 16
+                "sat", "saturday", "토" -> 32
+                "sun", "sunday", "일" -> 64
                 else -> return null
             }
             mask = mask or bit
@@ -1041,7 +1033,7 @@ object ZoneCommand {
         return mask.takeIf { it in 1..127 }
     }
 
-    private fun parseShieldStartMinute(raw: String): Int? {
+    internal fun parseShieldStartMinute(raw: String): Int? {
         val trimmed = raw.trim()
         trimmed.toIntOrNull()?.let { m ->
             return if (m in 0..1439) m else null
@@ -1054,27 +1046,35 @@ object ZoneCommand {
         return hour * 60 + min
     }
 
-    private fun formatDayMask(mask: Int): String {
+    internal fun parseShieldScheduleSpec(rawSpec: String): Triple<Int, Int, Int>? {
+        val parts = rawSpec.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (parts.size != 3) return null
+        val dayMask = parseShieldDayMask(parts[0]) ?: return null
+        val startMinute = parseShieldStartMinute(parts[1]) ?: return null
+        val durationMinutes = parts[2].toIntOrNull()?.takeIf { it in 30..360 } ?: return null
+        return Triple(dayMask, startMinute, durationMinutes)
+    }
+
+    internal fun formatDayMask(mask: Int): String {
         if (mask == 127) return "매일"
-        if (mask == 62) return "평일(월~금)"
-        if (mask == 65) return "주말(토·일)"
-        val labels = listOf(1 to "일", 2 to "월", 4 to "화", 8 to "수", 16 to "목", 32 to "금", 64 to "토")
+        if (mask == 31) return "평일(월~금)"
+        if (mask == 96) return "주말(토·일)"
+        val labels = listOf(1 to "월", 2 to "화", 4 to "수", 8 to "목", 16 to "금", 32 to "토", 64 to "일")
         return labels.filter { (bit, _) -> (mask and bit) != 0 }.joinToString(",") { it.second }.ifEmpty { "미설정" }
     }
 
-    private fun handleShieldScheduleHuman(
+    private fun handleShieldScheduleSpec(
         source: CommandSourceStack,
         key: String,
-        rawDays: String,
-        rawHhmm: String,
-        durationMinutes: Int
+        rawSpec: String
     ): Int {
         val player = source.playerOrException
-        val dayMask = parseShieldDayMask(rawDays)
-            ?: return failSync(player, "요일 형식이 올바르지 않습니다. (예: daily, weekdays, weekend, mon,wed,fri)")
-        val startMinute = parseShieldStartMinute(rawHhmm)
-            ?: return failSync(player, "시각 형식은 00:00 ~ 23:59 (UTC) 또는 0~1439여야 합니다.")
-        return handleShield(source, key, dayMask, startMinute, durationMinutes)
+        val parsed = parseShieldScheduleSpec(rawSpec)
+            ?: return failSync(
+                player,
+                "방어막 일정 형식이 올바르지 않습니다. 예: /zone shield schedule $key daily 20:00 120 (기간 30~360분)"
+            )
+        return handleShield(source, key, parsed.first, parsed.second, parsed.third)
     }
 
     private fun handleShieldStatus(source: CommandSourceStack, key: String): Int {

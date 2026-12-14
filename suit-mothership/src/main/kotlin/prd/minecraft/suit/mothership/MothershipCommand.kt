@@ -28,6 +28,8 @@ import prd.minecraft.suit.config.MothershipGovernanceRegistry
 import prd.minecraft.suit.config.MothershipGovernanceService
 import prd.minecraft.suit.config.ParameterAccessTier
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.authz.AuthzSubject
+import prd.minecraft.suit.core.authz.SuitAuthzEngine
 import prd.minecraft.suit.core.combat.CombatTagTracker
 import prd.minecraft.suit.core.command.CommandCooldownThrottle
 import prd.minecraft.suit.core.command.HelpTopic
@@ -347,6 +349,7 @@ object MothershipCommand {
                 )
                 .then(
                     Commands.literal("finalize")
+                        .requires { src -> SuitCommandAuthz.isCouncil(src) || SuitCommandAuthz.isAdmin(src) }
                         .then(
                             Commands.argument("proposalId", StringArgumentType.word())
                                 .executes { ctx -> finalizeCmd(ctx.source, StringArgumentType.getString(ctx, "proposalId")) }
@@ -354,6 +357,7 @@ object MothershipCommand {
                 )
                 .then(
                     Commands.literal("execute")
+                        .requires { src -> SuitCommandAuthz.isCouncil(src) || SuitCommandAuthz.isAdmin(src) }
                         .then(
                             Commands.argument("proposalId", StringArgumentType.word())
                                 .executes { ctx -> executeCmd(ctx.source, StringArgumentType.getString(ctx, "proposalId")) }
@@ -545,7 +549,7 @@ object MothershipCommand {
             MenuEntry(
                 id = "starter_supply",
                 label = "초기 보급소 (/hub supply)",
-                description = "초반 슈트 코어 · 파츠 · 탄약 · 조립대 보급",
+                description = "초반 슈트 파츠 · 탄약 · 조립대 보급",
                 icon = { Items.CHEST },
                 order = 16,
                 visible = { MothershipStarterSupplyGui.isEnabled() },
@@ -597,40 +601,55 @@ object MothershipCommand {
         CouncilExecutionMode.OPS_MANUAL_REVIEW -> "운영자 승인 후 집행"
     }
 
-    private fun summarizeProposalPayload(type: CouncilProposalType, payloadJson: String): String {
-        val node = runCatching { mapper.readTree(payloadJson) }.getOrNull() ?: return "세부 내역 없음"
-        if (!node.isObject || node.size() == 0) return "세부 내역 없음"
-        return when (type) {
+    internal fun summarizeProposalPayload(record: CouncilProposalRecord): String {
+        val node = runCatching { mapper.readTree(record.payloadJson) }.getOrNull()
+        val obj = if (node != null && node.isObject) node else null
+        if (record.proposalType == CouncilProposalType.APPOINT_ROLE) {
+            val role = record.targetRole?.takeIf { it.isNotBlank() }
+                ?: obj?.path("role")?.asText("")?.takeIf { it.isNotBlank() }
+                ?: obj?.path("targetRole")?.asText("").orEmpty()
+            val targetShort = record.targetUserUuid?.toString()?.take(8)
+                ?: obj?.path("targetUserUuid")?.asText("")?.take(8).orEmpty()
+            return buildString {
+                append(if (role.isNotBlank()) "임명 직책: $role" else "의회 직책 임명")
+                if (targetShort.isNotBlank()) append(" (대상 $targetShort)")
+                record.roleTtlSeconds?.let { ttl ->
+                    val days = ttl / 86_400L
+                    append(if (days > 0L) " | 임기 ${days}일" else " | 임기 ${ttl}초")
+                }
+            }
+        }
+        if (record.proposalType == CouncilProposalType.GENERAL) {
+            return "일반 선언 안건"
+        }
+        if (obj == null || obj.size() == 0) return "세부 내역 없음"
+        return when (record.proposalType) {
             CouncilProposalType.MOVE_MOTHERSHIP -> {
-                val planet = node.path("planetKey").asText("").ifBlank { node.path("destinationPlanetKey").asText("") }
+                val planet = obj.path("planetKey").asText("").ifBlank { obj.path("destinationPlanetKey").asText("") }
                 if (planet.isNotBlank()) "목적지 행성: $planet" else "모선 이동"
             }
             CouncilProposalType.SET_PLANET_SECURITY -> {
-                val planet = node.path("planetKey").asText("?")
-                val rating = if (node.has("securityMilli")) {
-                    String.format("%.1f", node.path("securityMilli").asInt() / 1000.0)
-                } else {
-                    node.path("rating").asText("?")
+                val planet = obj.path("planetKey").asText("?")
+                val rating = when {
+                    obj.has("baseSecurityMilli") -> String.format("%.3f", obj.path("baseSecurityMilli").asInt() / 1000.0)
+                    obj.has("securityMilli") -> String.format("%.3f", obj.path("securityMilli").asInt() / 1000.0)
+                    else -> obj.path("rating").asText("?")
                 }
                 "대상 행성: $planet | 목표 보안 등급: $rating"
             }
             CouncilProposalType.TREASURY_EVENT -> {
-                val amount = node.path("amount").asLong(0L)
-                val target = node.path("recipientUuid").asText("").take(8)
+                val amount = obj.path("amount").asLong(0L)
+                val target = obj.path("recipientUuid").asText("").take(8)
                 val desc = if (amount > 0L) "${String.format("%,d", amount)} 코인" else "국고 이벤트"
                 if (target.isNotBlank()) "$desc (대상 ${target})" else desc
             }
             CouncilProposalType.AMNESTY_DEAL -> {
-                val coins = node.path("indemnityCoins").asLong(0L)
-                val hours = node.path("probationHours").asInt(0)
+                val coins = obj.path("indemnityCoins").asLong(0L)
+                val hours = obj.path("probationHours").asInt(0)
                 "배상금 ${String.format("%,d", coins)} 코인 | 유예 ${hours}시간"
             }
-            CouncilProposalType.APPOINT_ROLE -> {
-                val role = node.path("role").asText("")
-                if (role.isNotBlank()) "임명 직책: $role" else "의회 직책 임명"
-            }
             CouncilProposalType.AMEND_SECURITY_LAW -> {
-                val params = node.path("parameters")
+                val params = obj.path("parameters")
                 if (params.isObject && params.size() > 0) {
                     val items = mutableListOf<String>()
                     val fields = params.properties().iterator()
@@ -643,7 +662,8 @@ object MothershipCommand {
                     "보안 법률 개정안"
                 }
             }
-            CouncilProposalType.GENERAL -> "일반 선언 안건"
+            CouncilProposalType.APPOINT_ROLE,
+            CouncilProposalType.GENERAL -> "세부 내역 없음"
         }
     }
 
@@ -744,7 +764,7 @@ object MothershipCommand {
                     sendAsyncFeedback(server, source, player, "[모선 의회] 해당 안건을 찾을 수 없습니다.", ChatFormatting.RED)
                     return@launch
                 }
-                val summary = summarizeProposalPayload(p.proposalType, p.payloadJson)
+                val summary = summarizeProposalPayload(p)
                 if (player != null) {
                     ServerSessionGuard.runOnValidatedPlayer(server, player.uuid, player) { live ->
                         live.sendSystemMessage(Component.literal("=== [모선 의회] ${p.title} ===").withStyle(ChatFormatting.AQUA))
@@ -1038,9 +1058,30 @@ object MothershipCommand {
         return 1
     }
 
+    private fun ensureCouncilActorAuthorized(source: CommandSourceStack): UUID? {
+        if (!SuitCommandAuthz.isCouncil(source) && !SuitCommandAuthz.isAdmin(source)) {
+            source.sendFailure(Component.literal("[Hub 의회] 의회 의원 또는 운영진만 안건을 집계·집행할 수 있습니다."))
+            return null
+        }
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: run {
+            source.sendFailure(Component.literal("[Hub 의회] 인증된 실행자만 안건을 집계·집행할 수 있습니다."))
+            return null
+        }
+        if (source.player != null && !SuitCommandAuthz.isAdmin(source)) {
+            val subj = AuthzSubject.user(actorUuid)
+            if (SuitAuthzEngine.check(subj, "server", "global", "banned") ||
+                SuitAuthzEngine.check(subj, "mothership", "main", "exiled")
+            ) {
+                source.sendFailure(Component.literal("[Hub 의회] 제재(banned/exiled) 상태에서는 안건을 집계·집행할 수 없습니다."))
+                return null
+            }
+        }
+        return actorUuid
+    }
+
     private fun finalizeCmd(source: CommandSourceStack, rawId: String): Int {
         if (!tryAcquirePlayerCooldown(source)) return 0
-        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val actorUuid = ensureCouncilActorAuthorized(source) ?: return 0
         val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
             source.sendFailure(Component.literal("[Hub 의회] 올바른 UUID가 아닙니다: $rawId"))
             return 0
@@ -1069,7 +1110,7 @@ object MothershipCommand {
 
     private fun executeCmd(source: CommandSourceStack, rawId: String): Int {
         if (!tryAcquirePlayerCooldown(source)) return 0
-        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val actorUuid = ensureCouncilActorAuthorized(source) ?: return 0
         val id = runCatching { UUID.fromString(rawId) }.getOrNull() ?: run {
             source.sendFailure(Component.literal("[Hub 의회] 올바른 UUID가 아닙니다: $rawId"))
             return 0
@@ -1170,6 +1211,20 @@ object MothershipCommand {
                         .setCallback(Runnable {
                             SuitUiSounds.playClick(player)
                             close()
+                            if (SuitCoreRuntime.isShuttingDown || !ServerSessionGuard.isLivePlayer(player)) {
+                                return@Runnable
+                            }
+                            val subj = AuthzSubject.user(player.uuid)
+                            if (SuitAuthzEngine.check(subj, "server", "global", "banned") ||
+                                SuitAuthzEngine.check(subj, "mothership", "main", "exiled")
+                            ) {
+                                SuitUiSounds.playError(player)
+                                player.sendSystemMessage(
+                                    Component.literal("[모선 허브] 제재(banned/exiled) 상태에서는 모선 안전구역으로 즉시 귀환할 수 없습니다.")
+                                        .withStyle(ChatFormatting.RED)
+                                )
+                                return@Runnable
+                            }
                             if (CombatTagTracker.isPvpCombatTagged(player.uuid)) {
                                 SuitUiSounds.playError(player)
                                 player.sendSystemMessage(

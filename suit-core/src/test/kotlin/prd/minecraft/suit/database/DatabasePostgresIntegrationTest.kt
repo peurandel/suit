@@ -264,4 +264,42 @@ class DatabasePostgresIntegrationTest {
             singlePool.close()
         }
     }
+
+    @Test
+    fun `M-03 PlayerSettingsStore loadFromDatabase ignores stale async DB reads across concurrent toggle and quit`() = runBlocking {
+        val db = requireNotNull(handle)
+        val repo = UserRepository(db)
+        val store = prd.minecraft.suit.core.command.PlayerSettingsStore
+        store.clear()
+        try {
+            val playerA = UUID.randomUUID()
+            repo.upsertOnJoin(playerA, "SettingsRaceA")
+            store.saveToDatabase(db, playerA, prd.minecraft.suit.core.command.PlayerUiSettings(recoilKick = false))
+
+            // Online load succeeds when no disconnect or local toggle occurred
+            store.onPlayerJoin(playerA)
+            val initial = store.loadFromDatabase(db, playerA)
+            assertFalse(initial.recoilKick)
+            assertFalse(store.get(playerA).recoilKick)
+
+            // Disconnect clears memory & bumps epoch; loadFromDatabase must not re-populate offline state
+            val playerB = UUID.randomUUID()
+            repo.upsertOnJoin(playerB, "SettingsQuitB")
+            store.saveToDatabase(db, playerB, prd.minecraft.suit.core.command.PlayerUiSettings(recoilKick = false))
+            store.onPlayerJoin(playerB)
+            store.onPlayerQuit(playerB)
+            store.loadFromDatabase(db, playerB)
+            assertTrue(store.get(playerB).recoilKick, "Offline player must not retain loaded non-default state")
+
+            // Concurrent toggle / quit+rejoin bumps epoch; stale expectedEpoch DB read must not overwrite newer local setting
+            val oldEpoch = store.onPlayerJoin(playerA)
+            store.onPlayerQuit(playerA)
+            store.onPlayerJoin(playerA)
+            store.update(playerA) { it.copy(recoilKick = true) }
+            store.loadFromDatabase(db, playerA, expectedEpoch = oldEpoch)
+            assertTrue(store.get(playerA).recoilKick, "Stale expectedEpoch load must not overwrite newer state")
+        } finally {
+            store.clear()
+        }
+    }
 }

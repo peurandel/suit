@@ -221,4 +221,64 @@ class SuitCommandSystemV2Test {
         assertNull(SuitCommandAuthz.resolvePlayerUuid("   ") { byName })
         assertNull(SuitCommandAuthz.resolvePlayerUuid("not-a-uuid-and-offline") { null })
     }
+
+    @Test
+    fun `SuitConfigCommand sensitiveRedirectCommand blocks direct set for governance, vanilla commands, and orbital security (H-02)`() {
+        assertEquals(
+            "/ops governance",
+            SuitConfigCommand.sensitiveRedirectCommand("mothership.governance.master_mode")
+        )
+        assertEquals(
+            "/ops governance",
+            SuitConfigCommand.sensitiveRedirectCommand("mothership.governance.mode.bazaar")
+        )
+        assertEquals(
+            "/ops vanilla",
+            SuitConfigCommand.sensitiveRedirectCommand(VanillaCommandManager.PARAM_KEY_DISABLED)
+        )
+        assertEquals(
+            "/ops planets security",
+            SuitConfigCommand.sensitiveRedirectCommand("planets.orbital_security_enabled")
+        )
+        assertNull(SuitConfigCommand.sensitiveRedirectCommand("bazaar.tax_bps"))
+        assertNull(SuitConfigCommand.sensitiveRedirectCommand("suit.starter_core.part_id"))
+    }
+
+    @Test
+    fun `MothershipGovernanceRegistry resolves OPERATOR, SUPERVISED, COUNCIL, and master override (H-01)`() {
+        val supervisedSnap = prd.minecraft.suit.config.SystemParameterSnapshot(
+            rawValues = mapOf(
+                prd.minecraft.suit.config.MothershipGovernanceRegistry.MASTER_PARAM_KEY to "PER_SERVICE",
+                prd.minecraft.suit.config.MothershipGovernanceService.CIVIC_SANCTIONS.paramKey to "SUPERVISED",
+                prd.minecraft.suit.config.MothershipGovernanceService.TREASURY_EVENTS.paramKey to "COUNCIL"
+            )
+        )
+        assertEquals(
+            prd.minecraft.suit.config.GovernanceMode.SUPERVISED,
+            prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
+                prd.minecraft.suit.config.MothershipGovernanceService.CIVIC_SANCTIONS,
+                supervisedSnap
+            )
+        )
+        assertEquals(
+            prd.minecraft.suit.config.GovernanceMode.COUNCIL,
+            prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
+                prd.minecraft.suit.config.MothershipGovernanceService.TREASURY_EVENTS,
+                supervisedSnap
+            )
+        )
+
+        val masterLockedSnap = supervisedSnap.copy(
+            rawValues = supervisedSnap.rawValues +
+                (prd.minecraft.suit.config.MothershipGovernanceRegistry.MASTER_PARAM_KEY to "OPERATOR")
+        )
+        assertEquals(
+            prd.minecraft.suit.config.GovernanceMode.OPERATOR,
+            prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
+                prd.minecraft.suit.config.MothershipGovernanceService.TREASURY_EVENTS,
+                masterLockedSnap
+            )
+        )
+        assertFalse(prd.minecraft.suit.config.MothershipGovernanceRegistry.isAnyServiceOpenToCouncil(masterLockedSnap))
+    }
 }

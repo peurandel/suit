@@ -104,6 +104,7 @@ object MothershipGovernanceRegistry {
             paramKey.startsWith("suit.armory.") ||
             paramKey.startsWith("suit.death.") ||
             paramKey.startsWith("suit.legacy_") ||
+            paramKey.startsWith("suit.starter_core.") ||
             paramKey.startsWith("zone.shield.") -> MothershipGovernanceService.SAFEZONE_ARMORY
         paramKey.startsWith("planets.law.") -> MothershipGovernanceService.NAVIGATION_SECURITY
         else -> null

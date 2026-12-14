@@ -10,8 +10,12 @@ import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
 import net.minecraft.world.item.ItemStack
+import prd.minecraft.suit.config.DynamicParameterRegistry
+import prd.minecraft.suit.config.ParameterAccessTier
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.command.SuitCommandAuthz
 import prd.minecraft.suit.core.inventory.InventoryDelivery
+import prd.minecraft.suit.core.module.SuitResearchApi
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.exosuit.ArmoryCommitCoordinator
 import prd.minecraft.suit.exosuit.SuitArmoryService
@@ -25,6 +29,9 @@ import prd.minecraft.suit.exosuit.SuitService
 import prd.minecraft.suit.exosuit.SuitSlotLimits
 import prd.minecraft.suit.exosuit.SuitWeaponController
 import prd.minecraft.suit.exosuit.gui.SuitArmoryGui
+import prd.minecraft.suit.exosuit.starterCoreDefaultGrants
+import prd.minecraft.suit.exosuit.starterCorePartId
+import prd.minecraft.suit.exosuit.starterCoreRequiredResearchNode
 import prd.minecraft.suit.thread.ServerSessionGuard
 
 /**
@@ -173,6 +180,115 @@ object SuitArmorySubcommand {
                             .executes { ctx ->
                                 adminImportPart(ctx.source, StringArgumentType.getString(ctx, "json"))
                             }
+                    )
+            )
+
+    fun buildAdminStarterTerminal(): LiteralArgumentBuilder<CommandSourceStack> =
+        Commands.literal("starter-terminal")
+            .then(
+                Commands.literal("give")
+                    .executes { ctx -> adminGiveStarterTerminal(ctx.source) }
+            )
+
+    fun buildAdminStarterGrant(): LiteralArgumentBuilder<CommandSourceStack> =
+        Commands.literal("starter-grant")
+            .then(
+                Commands.argument("target", StringArgumentType.word())
+                    .suggests { ctx, builder ->
+                        prd.minecraft.suit.core.command.SuitCommandAuthz.suggestMatches(
+                            builder,
+                            ctx.source.server.playerList.players.map { it.name.string }
+                        )
+                    }
+                    .executes { ctx ->
+                        adminGrantStarterCore(
+                            ctx.source,
+                            StringArgumentType.getString(ctx, "target"),
+                            1,
+                            "운영진 초기 코어 수령권 부여"
+                        )
+                    }
+                    .then(
+                        Commands.argument("count", IntegerArgumentType.integer(1, 10))
+                            .executes { ctx ->
+                                adminGrantStarterCore(
+                                    ctx.source,
+                                    StringArgumentType.getString(ctx, "target"),
+                                    IntegerArgumentType.getInteger(ctx, "count"),
+                                    "운영진 초기 코어 수령권 부여"
+                                )
+                            }
+                            .then(
+                                Commands.argument("reason", StringArgumentType.greedyString())
+                                    .executes { ctx ->
+                                        adminGrantStarterCore(
+                                            ctx.source,
+                                            StringArgumentType.getString(ctx, "target"),
+                                            IntegerArgumentType.getInteger(ctx, "count"),
+                                            StringArgumentType.getString(ctx, "reason")
+                                        )
+                                    }
+                            )
+                    )
+            )
+
+    fun buildAdminStarterGrantOnline(): LiteralArgumentBuilder<CommandSourceStack> =
+        Commands.literal("starter-grant-online")
+            .executes { ctx -> adminGrantStarterCoreOnline(ctx.source, 1, "운영진 전체 접속자 코어 수령권 배포") }
+            .then(
+                Commands.argument("count", IntegerArgumentType.integer(1, 10))
+                    .executes { ctx ->
+                        adminGrantStarterCoreOnline(
+                            ctx.source,
+                            IntegerArgumentType.getInteger(ctx, "count"),
+                            "운영진 전체 접속자 코어 수령권 배포"
+                        )
+                    }
+                    .then(
+                        Commands.argument("reason", StringArgumentType.greedyString())
+                            .executes { ctx ->
+                                adminGrantStarterCoreOnline(
+                                    ctx.source,
+                                    IntegerArgumentType.getInteger(ctx, "count"),
+                                    StringArgumentType.getString(ctx, "reason")
+                                )
+                            }
+                    )
+            )
+
+    fun buildAdminStarterCore(): LiteralArgumentBuilder<CommandSourceStack> =
+        Commands.literal("starter-core")
+            .then(
+                Commands.literal("status")
+                    .executes { ctx -> adminStarterCoreStatus(ctx.source) }
+            )
+            .then(
+                Commands.literal("set")
+                    .then(
+                        Commands.argument("corePartId", StringArgumentType.word())
+                            .suggests { _, builder ->
+                                prd.minecraft.suit.core.command.SuitCommandAuthz.suggestMatches(
+                                    builder,
+                                    SuitPartRegistry.activePartsBySlot(SuitPartSlot.CORE).map { it.partId }
+                                )
+                            }
+                            .executes { ctx ->
+                                adminSetStarterCore(
+                                    ctx.source,
+                                    StringArgumentType.getString(ctx, "corePartId"),
+                                    "운영진 초기 보급 코어 변경"
+                                )
+                            }
+                            .then(
+                                Commands.argument("reason", StringArgumentType.greedyString())
+                                    .executes { ctx ->
+                                        adminSetStarterCore(
+                                            ctx.source,
+                                            StringArgumentType.getString(ctx, "corePartId"),
+                                            StringArgumentType.getString(ctx, "reason")
+                                        )
+                                    }
+                            )
                     )
             )
 
@@ -476,6 +592,224 @@ object SuitArmorySubcommand {
             } catch (ex: Exception) {
                 server.execute {
                     source.sendFailure(Component.literal("[Suit Admin] 부품 JSON 임포트 실패: ${ex.message}"))
+                }
+            }
+        }
+        return 1
+    }
+
+    private fun adminGiveStarterTerminal(source: CommandSourceStack): Int {
+        val player = source.playerOrException
+        if (!ServerSessionGuard.isLivePlayer(player)) {
+            source.sendFailure(Component.literal("[Suit Admin] 사망 상태에서는 코어 단말기를 지급받을 수 없습니다."))
+            return 0
+        }
+        val stack = ItemStack(SuitItems.STARTER_CORE_TERMINAL_ITEM, 1)
+        val result = InventoryDelivery.insertUpTo(player.inventory, stack, 1)
+        if (result.inserted == 0) {
+            source.sendFailure(Component.literal("[Suit Admin] 인벤토리에 빈 공간이 없습니다."))
+            return 0
+        }
+        player.inventory.setChanged()
+        player.sendSystemMessage(
+            Component.literal("[Suit Admin] 초기 슈트 코어 지급 단말기(Starter Core Terminal) 지급 완료")
+                .withStyle(ChatFormatting.AQUA)
+        )
+        return 1
+    }
+
+    private fun adminGrantStarterCore(
+        source: CommandSourceStack,
+        rawTarget: String,
+        count: Int,
+        reason: String
+    ): Int {
+        val handle = DatabaseManager.handleOrNull()
+        if (handle == null) {
+            source.sendFailure(Component.literal("[Suit Admin] 데이터베이스가 준비되지 않았습니다."))
+            return 0
+        }
+        val targetUuid = SuitCommandAuthz.resolvePlayerUuid(source, rawTarget)
+        if (targetUuid == null) {
+            source.sendFailure(Component.literal("[Suit Admin] 대상 플레이어를 찾을 수 없습니다: $rawTarget"))
+            return 0
+        }
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source)
+        val server = source.server
+        val trimmedReason = reason.trim().ifEmpty { "운영진 초기 코어 수령권 부여" }
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val (remaining, total) = SuitArmoryService(handle).grantStarterCoreAllowance(
+                    targetUuid = targetUuid,
+                    delta = count,
+                    actorUuid = actorUuid,
+                    reason = trimmedReason
+                )
+                server.execute {
+                    source.sendSuccess(
+                        {
+                            Component.literal(
+                                "[Suit Admin] ${rawTarget}(${targetUuid.toString().take(8)})에게 초기 코어 수령권 +${count}회 부여 완료 (잔여 ${remaining}회 / 누적 ${total}회)"
+                            )
+                        },
+                        true
+                    )
+                    val targetPlayer = server.playerList.getPlayer(targetUuid)
+                    if (targetPlayer != null && ServerSessionGuard.isLivePlayer(targetPlayer)) {
+                        targetPlayer.sendSystemMessage(
+                            Component.literal("[코어 단말기] 초기 슈트 코어 수령권 ${count}회가 지급되었습니다. (잔여 ${remaining}회)")
+                                .withStyle(ChatFormatting.AQUA)
+                        )
+                    }
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error("Failed starter-grant for {}", targetUuid, ex)
+                server.execute {
+                    source.sendFailure(Component.literal("[Suit Admin] 초기 코어 수령권 부여 실패: ${ex.message}"))
+                }
+            }
+        }
+        return 1
+    }
+
+    private fun adminGrantStarterCoreOnline(
+        source: CommandSourceStack,
+        count: Int,
+        reason: String
+    ): Int {
+        val handle = DatabaseManager.handleOrNull()
+        if (handle == null) {
+            source.sendFailure(Component.literal("[Suit Admin] 데이터베이스가 준비되지 않았습니다."))
+            return 0
+        }
+        val server = source.server
+        // INV-THR-002: capture online player UUIDs on the server thread before dispatching to ioScope.
+        val targets = server.playerList.players.map { it.uuid to it.name.string }
+        if (targets.isEmpty()) {
+            source.sendFailure(Component.literal("[Suit Admin] 현재 접속 중인 플레이어가 없습니다."))
+            return 0
+        }
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source)
+        val trimmedReason = reason.trim().ifEmpty { "운영진 전체 접속자 코어 수령권 배포" }
+        SuitCoreRuntime.ioScope.launch {
+            var succeeded = 0
+            val armoryService = SuitArmoryService(handle)
+            val grantedList = mutableListOf<Pair<java.util.UUID, Int>>()
+            try {
+                for ((targetUuid, _) in targets) {
+                    val (remaining, _) = armoryService.grantStarterCoreAllowance(
+                        targetUuid = targetUuid,
+                        delta = count,
+                        actorUuid = actorUuid,
+                        reason = trimmedReason
+                    )
+                    grantedList.add(targetUuid to remaining)
+                    succeeded++
+                }
+                server.execute {
+                    for ((targetUuid, remaining) in grantedList) {
+                        val livePlayer = server.playerList.getPlayer(targetUuid)
+                        if (livePlayer != null && ServerSessionGuard.isLivePlayer(livePlayer)) {
+                            livePlayer.sendSystemMessage(
+                                Component.literal("[코어 단말기] 전체 접속자 보상: 초기 슈트 코어 수령권 +${count}회 (잔여 ${remaining}회)")
+                                    .withStyle(ChatFormatting.AQUA)
+                            )
+                        }
+                    }
+                    source.sendSuccess(
+                        {
+                            Component.literal(
+                                "[Suit Admin] 접속자 ${succeeded}/${targets.size}명에게 초기 코어 수령권 +${count}회 부여 완료"
+                            )
+                        },
+                        true
+                    )
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error("Failed online starter-grant batch (succeeded={})", succeeded, ex)
+                server.execute {
+                    source.sendFailure(
+                        Component.literal("[Suit Admin] 접속자 일괄 수령권 부여 중 오류 발생 (${succeeded}/${targets.size}명 완료): ${ex.message}")
+                    )
+                }
+            }
+        }
+        return 1
+    }
+
+    private fun adminStarterCoreStatus(source: CommandSourceStack): Int {
+        val snap = DynamicParameterRegistry.snapshot()
+        val corePartId = snap.starterCorePartId
+        val coreDef = SuitPartRegistry.findCore(corePartId)
+        val reqNode = snap.starterCoreRequiredResearchNode
+        val unlocked = reqNode.equals("NONE", ignoreCase = true) || SuitResearchApi.isUnlocked(reqNode)
+        val defaultGrants = snap.starterCoreDefaultGrants
+        val coreLabel = coreDef?.let { "${it.displayName} (${it.partId})" } ?: "$corePartId [미등록]"
+        val researchLabel = if (reqNode.equals("NONE", ignoreCase = true)) {
+            "없음 (NONE)"
+        } else {
+            "$reqNode (${if (unlocked) "해금됨" else "미해금"})"
+        }
+        source.sendSuccess(
+            {
+                Component.literal(
+                    "[Suit Admin] 초기 코어 정책 — 지급 코어: $coreLabel | 기본 횟수: ${defaultGrants}회 | 연구 조건: $researchLabel"
+                )
+            },
+            false
+        )
+        return 1
+    }
+
+    private fun adminSetStarterCore(
+        source: CommandSourceStack,
+        corePartId: String,
+        reason: String
+    ): Int {
+        val trimmedId = corePartId.trim()
+        val coreDef = SuitPartRegistry.findCore(trimmedId)
+        if (coreDef == null) {
+            source.sendFailure(Component.literal("[Suit Admin] 유효한 코어 부품 ID가 아닙니다: $corePartId"))
+            return 0
+        }
+        val handle = DatabaseManager.handleOrNull()
+        if (handle == null) {
+            source.sendFailure(Component.literal("[Suit Admin] 데이터베이스가 준비되지 않았습니다."))
+            return 0
+        }
+        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source)
+        val server = source.server
+        val trimmedReason = reason.trim().ifEmpty { "운영진 초기 보급 코어 변경" }
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                val updated = DynamicParameterRegistry.updateParameter(
+                    db = handle,
+                    paramKey = "suit.starter_core.part_id",
+                    newValue = coreDef.partId,
+                    actorUuid = actorUuid,
+                    reason = trimmedReason,
+                    allowedTiers = setOf(ParameterAccessTier.COUNCIL, ParameterAccessTier.DEV_DEBUG)
+                )
+                server.execute {
+                    source.sendSuccess(
+                        {
+                            Component.literal(
+                                "[Suit Admin] 초기 보급 코어 변경 완료: ${updated.paramValue} (${coreDef.displayName}, rev.${coreDef.revision})"
+                            )
+                        },
+                        true
+                    )
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.error("Failed starter-core set to {}", trimmedId, ex)
+                server.execute {
+                    source.sendFailure(Component.literal("[Suit Admin] 초기 보급 코어 변경 실패: ${ex.message}"))
                 }
             }
         }

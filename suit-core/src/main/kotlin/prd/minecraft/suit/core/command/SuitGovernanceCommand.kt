@@ -143,6 +143,10 @@ object SuitGovernanceCommand {
     }
 
     private fun setMasterModeCmd(source: CommandSourceStack, mode: GovernanceMasterMode, reason: String): Int {
+        if (SuitCoreRuntime.isShuttingDown) {
+            source.sendFailure(Component.literal("[Ops 거버넌스] 서버 종료 중에는 거버넌스 모드를 변경할 수 없습니다."))
+            return 0
+        }
         val handle = DatabaseManager.handleOrNull() ?: run {
             source.sendFailure(Component.literal("[Ops 거버넌스] 데이터베이스가 준비되지 않았습니다."))
             return 0
@@ -160,6 +164,7 @@ object SuitGovernanceCommand {
                     allowedTiers = null
                 )
                 server.execute {
+                    VanillaCommandManager.syncPlayerCommandTrees(server)
                     source.sendSuccess(
                         { Component.literal("[Ops 거버넌스] 마스터 모드 -> ${mode.name} 반영 완료").withStyle(ChatFormatting.GREEN) },
                         true
@@ -183,6 +188,10 @@ object SuitGovernanceCommand {
         mode: GovernanceMode,
         reason: String
     ): Int {
+        if (SuitCoreRuntime.isShuttingDown) {
+            source.sendFailure(Component.literal("[Ops 거버넌스] 서버 종료 중에는 거버넌스 모드를 변경할 수 없습니다."))
+            return 0
+        }
         val handle = DatabaseManager.handleOrNull() ?: run {
             source.sendFailure(Component.literal("[Ops 거버넌스] 데이터베이스가 준비되지 않았습니다."))
             return 0
@@ -205,6 +214,7 @@ object SuitGovernanceCommand {
                     allowedTiers = null
                 )
                 server.execute {
+                    VanillaCommandManager.syncPlayerCommandTrees(server)
                     source.sendSuccess(
                         {
                             Component.literal(

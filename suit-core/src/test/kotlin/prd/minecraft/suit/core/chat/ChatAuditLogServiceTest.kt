@@ -137,4 +137,47 @@ class ChatAuditLogServiceTest {
         val invalidFallback = ChatAuditRuntime.resolveLogPath(dir, "bad\u0000path.jsonl")
         assertEquals(dir.resolve("logs").resolve("suit-chat-events.jsonl"), invalidFallback)
     }
+
+    @Test
+    fun `M-06 filterWhisperTargetIds drops blocked recipients and H-07 mc_teammsg serializes cleanly`(@TempDir dir: Path) {
+        val sender = UUID.randomUUID()
+        val blockedTarget = UUID.randomUUID()
+        val allowedTarget = UUID.randomUUID()
+        val filter = object : SocialWhisperFilterPort {
+            override fun isBlockedBy(recipientUuid: UUID, senderUuid: UUID): Boolean =
+                recipientUuid == blockedTarget && senderUuid == sender
+        }
+
+        val filtered = ChatAuditRuntime.filterWhisperTargetIds(
+            senderUuid = sender,
+            recipientUuids = listOf(blockedTarget, allowedTarget, sender),
+            filterPort = filter
+        )
+        assertEquals(setOf(allowedTarget, sender), filtered)
+
+        val teamFile = dir.resolve("teammsg-audit.jsonl")
+        val svc = ChatAuditLogService(teamFile, maxQueueCapacity = 16)
+        svc.start()
+        try {
+            assertTrue(
+                svc.enqueue(
+                    ChatAuditRecord(
+                        ts = 5_000L,
+                        channelType = "mc_teammsg",
+                        channelId = "team:alpha",
+                        senderId = sender.toString(),
+                        senderName = "TeamLeader",
+                        recipientId = null,
+                        content = "집결!"
+                    )
+                )
+            )
+        } finally {
+            svc.stop()
+        }
+        val lines = Files.readAllLines(teamFile)
+        assertEquals(1, lines.size)
+        assertTrue(lines[0].contains("\"channel_type\":\"mc_teammsg\""))
+        assertTrue(lines[0].contains("\"channel_id\":\"team:alpha\""))
+    }
 }

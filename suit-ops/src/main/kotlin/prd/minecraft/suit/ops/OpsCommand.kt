@@ -726,7 +726,7 @@ object OpsCommand {
             (SuitCommandAuthz.isJudiciary(source) &&
                 prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
                     prd.minecraft.suit.config.MothershipGovernanceService.CIVIC_SANCTIONS
-                ) != prd.minecraft.suit.config.GovernanceMode.OPERATOR)
+                ) == prd.minecraft.suit.config.GovernanceMode.COUNCIL)
 
     private fun listCircuitBreakers(source: CommandSourceStack): Int {
         source.sendSuccess({ Component.literal("[Ops] 서킷 브레이커 현황:").withStyle(ChatFormatting.AQUA) }, false)

@@ -34,7 +34,7 @@ suspend fun BazaarService.registerItem(
             stmt.executeUpdate()
         }
     }
-    BazaarReadGuard.invalidateActiveItemCache(itemId)
+    BazaarReadGuard.invalidateActiveItemCache(itemId, activeHint = active)
     BazaarReadGuard.invalidateMarketCache()
 }
 

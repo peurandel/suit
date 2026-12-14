@@ -22,6 +22,7 @@ object SuitItems {
     val SUIT_CORE_ID: Identifier = Identifier.parse("suit:suit_core")
     val SUIT_PART_ID: Identifier = Identifier.parse("suit:suit_part")
     val ARMORY_STATION_ID: Identifier = Identifier.parse("suit:armory_station")
+    val STARTER_CORE_TERMINAL_ID: Identifier = Identifier.parse("suit:starter_core_terminal")
 
     @Volatile
     var isRegistered: Boolean = false
@@ -48,6 +49,12 @@ object SuitItems {
     lateinit var ARMORY_STATION_ITEM: ArmoryStationBlockItem
         private set
 
+    lateinit var STARTER_CORE_TERMINAL_BLOCK: StarterCoreTerminalBlock
+        private set
+
+    lateinit var STARTER_CORE_TERMINAL_ITEM: StarterCoreTerminalBlockItem
+        private set
+
     internal fun carrierItemOrTestFallback(): Item =
         if (isRegistered) EXOSUIT_CARRIER else Items.NETHERITE_CHESTPLATE
 
@@ -59,6 +66,9 @@ object SuitItems {
 
     internal fun armoryItemOrTestFallback(): Item =
         if (isRegistered) ARMORY_STATION_ITEM else Items.ANVIL
+
+    internal fun starterCoreTerminalItemOrTestFallback(): Item =
+        if (isRegistered) STARTER_CORE_TERMINAL_ITEM else Items.BEACON
 
     internal fun isCarrierItemType(stack: ItemStack): Boolean =
         if (isRegistered) stack.item is ExosuitCarrierItem
@@ -153,15 +163,39 @@ object SuitItems {
             ArmoryStationBlockItem(ARMORY_STATION_BLOCK, armoryItemProps)
         )
 
+        val starterTerminalBlockKey = ResourceKey.create(Registries.BLOCK, STARTER_CORE_TERMINAL_ID)
+        val starterTerminalBlockProps = BlockBehaviour.Properties.of()
+            .setId(starterTerminalBlockKey)
+            .mapColor(MapColor.DIAMOND)
+            .pushReaction(PushReaction.IMMOVEABLE)
+            .strength(4.0f, 12.0f)
+        STARTER_CORE_TERMINAL_BLOCK = Registry.register(
+            BuiltInRegistries.BLOCK,
+            starterTerminalBlockKey,
+            StarterCoreTerminalBlock(starterTerminalBlockProps)
+        )
+
+        val starterTerminalItemKey = ResourceKey.create(Registries.ITEM, STARTER_CORE_TERMINAL_ID)
+        val starterTerminalItemProps = Item.Properties()
+            .setId(starterTerminalItemKey)
+            .useBlockDescriptionPrefix()
+            .stacksTo(16)
+        STARTER_CORE_TERMINAL_ITEM = Registry.register(
+            BuiltInRegistries.ITEM,
+            starterTerminalItemKey,
+            StarterCoreTerminalBlockItem(STARTER_CORE_TERMINAL_BLOCK, starterTerminalItemProps)
+        )
+
         isRegistered = true
 
         SuitCoreRuntime.logger.info(
-            "Registered Polymer items & blocks: {}, {}, {}, {}, {}",
+            "Registered Polymer items & blocks: {}, {}, {}, {}, {}, {}",
             EXOSUIT_CARRIER_ID,
             CIPHER_KEY_ID,
             SUIT_CORE_ID,
             SUIT_PART_ID,
-            ARMORY_STATION_ID
+            ARMORY_STATION_ID,
+            STARTER_CORE_TERMINAL_ID
         )
     }
 }

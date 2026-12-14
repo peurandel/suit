@@ -58,9 +58,9 @@ class AuctionService(
         if (tripped) {
             return "경매장 거래가 일시 중단되었습니다${if (!reason.isNullOrBlank()) ": $reason" else "."}"
         }
-        val specific = checkPlayerTradeSanctionReason(actorUuid)
-        if (specific != null) return specific
-        if (isSanctionedChecker(actorUuid)) {
+        if (isSanctionedChecker === Companion::defaultIsSanctioned) {
+            checkPlayerTradeSanctionReason(actorUuid)?.let { return it }
+        } else if (isSanctionedChecker(actorUuid)) {
             return "거래 제한 상태에서는 경매장을 이용할 수 없습니다."
         }
         return null

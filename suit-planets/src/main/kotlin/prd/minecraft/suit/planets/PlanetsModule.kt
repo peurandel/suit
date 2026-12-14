@@ -314,6 +314,17 @@ class PlanetsModuleBootstrap : SuitModuleBootstrap {
                 dimensionId: String,
                 effectiveSecurityMilli: Int
             ) {
+                if (helperUuid == criminalUuid) return
+                if (!PlanetsRuntime.evaluator.isOrbitalSecurityActive()) return
+                val law = SecurityLawConfig.from(DynamicParameterRegistry.snapshot())
+                if (effectiveSecurityMilli < law.lowSecMinMilli) return
+                val targetStanding = PlanetsRuntime.evaluator.playerStanding(criminalUuid)
+                if (!targetStanding.isCriminalFlagged &&
+                    !targetStanding.isOutlaw &&
+                    !targetStanding.isMothershipHostile
+                ) {
+                    return
+                }
                 val handle = DatabaseManager.handleOrNull() ?: return
                 SuitCoreRuntime.ioScope.launch {
                     try {
@@ -495,7 +506,12 @@ class PlanetsModuleBootstrap : SuitModuleBootstrap {
                 reason: String
             ): Pair<Boolean, String> {
                 val h = DatabaseManager.handleOrNull() ?: return false to "DB가 초기화되지 않았습니다."
-                val r = PlanetRegistryService(h, PlanetsRuntime.snapshotCache).operatorSetPlanetSecurity(planetKey, baseSecurityMilli)
+                val r = PlanetRegistryService(h, PlanetsRuntime.snapshotCache).operatorSetPlanetSecurity(
+                    planetKey = planetKey,
+                    newBaseSecurityMilli = baseSecurityMilli,
+                    actorUuid = actorUuid,
+                    reason = reason
+                )
                 return r.success to r.message
             }
         })

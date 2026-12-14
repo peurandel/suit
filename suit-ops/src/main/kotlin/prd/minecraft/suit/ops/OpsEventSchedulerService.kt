@@ -170,9 +170,9 @@ class OpsEventSchedulerService(
         val authorized = bypassAuthCheckForConsole || when (hostTier) {
             EventHostTier.SYSTEM_ADMIN -> SuitAuthzEngine.check(subj, "server", "global", "staff_admin")
             EventHostTier.COUNCIL -> when (treasuryMode) {
-                prd.minecraft.suit.config.GovernanceMode.OPERATOR ->
+                prd.minecraft.suit.config.GovernanceMode.OPERATOR,
+                prd.minecraft.suit.config.GovernanceMode.SUPERVISED ->
                     SuitAuthzEngine.check(subj, "server", "global", "staff_admin")
-                prd.minecraft.suit.config.GovernanceMode.SUPERVISED,
                 prd.minecraft.suit.config.GovernanceMode.COUNCIL ->
                     SuitAuthzEngine.check(subj, "mothership", "main", "council_member") ||
                         SuitAuthzEngine.check(subj, "server", "global", "staff_admin")

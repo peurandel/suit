@@ -907,8 +907,7 @@ class SecurityStandingService(
         return res
     }
 
-    suspend fun listAmnestyDealsForUser(userUuid: UUID): List<SecurityAmnestyDealRecord> = db.dbQuery {
-        val conn = jdbcConnection()
+    suspend fun listAmnestyDealsForUser(userUuid: UUID): List<SecurityAmnestyDealRecord> = db.readOnlyJdbc { conn ->
         conn.prepareStatement(
             "SELECT * FROM security_amnesty_deals WHERE user_uuid = ? ORDER BY created_at DESC LIMIT 10"
         ).use { st ->

@@ -187,6 +187,9 @@ class AuditBatch3BazaarArmoryPostgresIntegrationTest {
         val rollbackZoneV2 = readClasspathResource("db/rollback/zone/V2__rollback_zone_shield_epoch_and_param_seed.sql")
         val forwardEconV2 = readClasspathResource("db/migration/economy/V2__bazaar_sell_idempotency_and_indexes.sql")
         val forwardZoneV2 = readClasspathResource("db/migration/zone/V2__zone_shield_epoch_and_param_seed.sql")
+        val rollbackExosuitV6 = readClasspathResource("db/rollback/exosuit/V6__rollback_starter_core_grants.sql")
+        val rollbackExosuitV5 = readClasspathResource("db/rollback/exosuit/V5__rollback_loadout_blueprints_and_expand_slots.sql")
+        val rollbackExosuitV4 = readClasspathResource("db/rollback/exosuit/V4__rollback_phase3a2_nanoparticles_docks_and_utilities.sql")
         val rollbackV6 = readClasspathResource("db/rollback/exosuit/V3__rollback_harden_armory_integrity_and_deliveries.sql")
         val rollbackV5 = readClasspathResource("db/rollback/exosuit/V2__rollback_suit_cores_and_armory.sql")
 
@@ -214,13 +217,16 @@ class AuditBatch3BazaarArmoryPostgresIntegrationTest {
             assertTrue(activeBuyIndexExists, "O-04 idx_bazaar_orders_active_buy must exist")
         }
 
-        // Verify V6 and V5 rollbacks execute cleanly in a rolled-back transaction (no FK 23503 on parameter_audit_log!)
+        // Verify exosuit V6 -> V5 -> V4 -> V3 -> V2 rollbacks execute cleanly in a rolled-back transaction
         val env = isolated!!
         env.openRawConnection().use { conn ->
             conn.autoCommit = false
             try {
                 conn.createStatement().use { stmt ->
                     stmt.execute("SET search_path TO \"${env.schemaName}\"")
+                    stmt.execute(rollbackExosuitV6)
+                    stmt.execute(rollbackExosuitV5)
+                    stmt.execute(rollbackExosuitV4)
                     stmt.execute(rollbackV6)
                     stmt.execute(rollbackV5)
                 }
