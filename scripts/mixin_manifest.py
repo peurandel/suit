@@ -57,6 +57,7 @@ INJECTOR_KINDS = (
 # Key: Mixin simple class name -> (status, notes_inv)
 MIXIN_METADATA: dict[str, tuple[str, str]] = {
     "HelpCommandMixin": ("No event", "M-04: suppresses vanilla `/help`; replaces `removeRootLiteral` reflection"),
+    "MsgCommandMixin": ("No event", "enforces `CHAT_MUTE` and records `mc_whisper` JSONL audit entries on vanilla `/msg`/`/tell`/`/w`"),
     "CoreCombatTagMixin": ("Replaceable (M-09)", "Legacy; replaced by `AFTER_DAMAGE` + `AFTER_DEATH`"),
     "CombatBallisticIframeMixin": ("No event", "`INV-CMB-002`: saves/restores `damageCooldownTime` & `lastHurt` around ballistic hits"),
     "CombatWeaponInputMixin": ("Partial (keep Mixin)", "`INV-CMB-001`: priority=1100 packet input (`F`/`Q`/`Ctrl+Q`/`handlePunch` + `ackBlockChangesUpTo`)"),

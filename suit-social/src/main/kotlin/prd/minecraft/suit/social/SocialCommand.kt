@@ -119,6 +119,31 @@ object SocialCommand {
                         runAsyncSocial(actor) { svc, p -> svc.disbandGuild(p, guildId) }
                     }
             )
+            then(
+                Commands.literal("chat")
+                    .then(
+                        Commands.argument("message", StringArgumentType.greedyString())
+                            .executes { ctx ->
+                                SocialChatRouter.sendGuildChat(
+                                    ctx.source.playerOrException,
+                                    StringArgumentType.getString(ctx, "message")
+                                )
+                            }
+                    )
+            )
+        }
+
+        // /gc <message>
+        SuitCommandRegistry.registerWithAliases(dispatcher, "gc", emptyList()) {
+            then(
+                Commands.argument("message", StringArgumentType.greedyString())
+                    .executes { ctx ->
+                        SocialChatRouter.sendGuildChat(
+                            ctx.source.playerOrException,
+                            StringArgumentType.getString(ctx, "message")
+                        )
+                    }
+            )
         }
 
         // /party (/p)
@@ -183,6 +208,31 @@ object SocialCommand {
             then(
                 Commands.literal("disband")
                     .executes { ctx -> replyParty(ctx.source, SocialRuntime.partyManager.disbandParty(ctx.source.playerOrException.uuid)) }
+            )
+            then(
+                Commands.literal("chat")
+                    .then(
+                        Commands.argument("message", StringArgumentType.greedyString())
+                            .executes { ctx ->
+                                SocialChatRouter.sendPartyChat(
+                                    ctx.source.playerOrException,
+                                    StringArgumentType.getString(ctx, "message")
+                                )
+                            }
+                    )
+            )
+        }
+
+        // /pc <message>
+        SuitCommandRegistry.registerWithAliases(dispatcher, "pc", emptyList()) {
+            then(
+                Commands.argument("message", StringArgumentType.greedyString())
+                    .executes { ctx ->
+                        SocialChatRouter.sendPartyChat(
+                            ctx.source.playerOrException,
+                            StringArgumentType.getString(ctx, "message")
+                        )
+                    }
             )
         }
 
@@ -299,11 +349,13 @@ object SocialCommand {
             HelpTopic(
                 topic = "social",
                 title = "소셜 (/guild, /party, /friend)",
-                summary = "길드(/g), 파티(/p), 친구(/f)를 관리합니다. 아군 보호는 파티·길드·동맹·용병에 적용됩니다.",
+                summary = "길드(/g, /gc), 파티(/p, /pc), 친구(/f)를 관리합니다. 아군 보호는 파티·길드·동맹·용병에 적용됩니다.",
                 examples = listOf(
                     "/guild" to "소셜 요약 창 열기 (별칭: /g)",
                     "/guild create " to "길드 창설: /guild create \"이름\" 태그",
+                    "/gc " to "길드 채팅 (/guild chat <메시지>)",
                     "/party create" to "파티 생성 (별칭: /p)",
+                    "/pc " to "파티 채팅 (/party chat <메시지>)",
                     "/party invite " to "파티 초대",
                     "/friend" to "친구 목록 및 대기 요청 확인 (별칭: /f)",
                     "/friend add " to "친구 요청 보내기"

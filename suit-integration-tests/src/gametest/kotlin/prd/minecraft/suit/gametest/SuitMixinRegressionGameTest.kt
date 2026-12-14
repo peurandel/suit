@@ -63,10 +63,10 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Headless Minecraft 26.3 Server GameTest & 29-Mixin regression suite (`ADR-020` M2, `AUD-45`, `AUD-46`, `ADR-026`).
+ * Headless Minecraft 26.3 Server GameTest & 30-Mixin regression suite (`ADR-020` M2, `AUD-45`, `AUD-46`, `ADR-026`).
  *
  * Runs without a client or external server via `./gradlew :suit-integration-tests:runGameTest`:
- * - Audits all 29 Mixins (`suit-core` 1 + `suit-zone` 20 + `suit-combat` 2 + `suit-storage` 1 + `suit-exosuit` 5) via [MixinEnvironment.audit]
+ * - Audits all 30 Mixins (`suit-core` 2 + `suit-zone` 20 + `suit-combat` 2 + `suit-storage` 1 + `suit-exosuit` 5) via [MixinEnvironment.audit]
  *   and verifies all 15 standalone Fabric JAR modules are loaded in topological order.
  * - Exercises live 20 TPS server tick + world Mixin behavior across `HelpCommandMixin`, pistons, explosions,
  *   Wither grief, fluids, hoppers, minecart hoppers, droppers, fire, lava, dispensers, falling blocks,
@@ -140,7 +140,7 @@ class SuitMixinRegressionGameTest {
     }
 
     @GameTest(maxTicks = 20)
-    fun auditAll29MixinsAnd15Modules(helper: GameTestHelper) {
+    fun auditAll30MixinsAnd15Modules(helper: GameTestHelper) {
         // 1. Force Sponge Mixin to transform & verify EVERY Mixin across all 15 mods (defaultRequire = 1)
         MixinEnvironment.getCurrentEnvironment().audit()
 
@@ -1027,9 +1027,13 @@ class SuitMixinRegressionGameTest {
     private fun mockConnectedServerPlayer(helper: GameTestHelper): ServerPlayer =
         helper.makeMockServerPlayerInLevel()
 
-    private fun mockSurvivalServerPlayer(helper: GameTestHelper, relPos: BlockPos): ServerPlayer {
+    private fun mockSurvivalServerPlayer(
+        helper: GameTestHelper,
+        relPos: BlockPos,
+        playerName: String = "gt-survival"
+    ): ServerPlayer {
         val level = helper.level
-        val cookie = CommonListenerCookie.createInitial(GameProfile(UUID.randomUUID(), "gt-survival"), false)
+        val cookie = CommonListenerCookie.createInitial(GameProfile(UUID.randomUUID(), playerName), false)
         val player = object : ServerPlayer(level.server, level, cookie.gameProfile(), cookie.clientInformation()) {
             override fun gameMode(): GameType = GameType.SURVIVAL
             override fun canHarmPlayer(other: Player): Boolean = true
@@ -1191,6 +1195,110 @@ class SuitMixinRegressionGameTest {
             if (stand.isAlive) {
                 prd.minecraft.suit.mothership.MothershipSuitShowroomRuntime.despawnBoothSafely(stand)
             }
+        }
+    }
+
+    @GameTest(maxTicks = 40)
+    fun chatAuditAndSocialChatCommandsEndToEnd(helper: GameTestHelper) {
+        val level = helper.level
+        val server = level.server
+        val dispatcher = server.commands.dispatcher
+
+        for (literal in listOf("gc", "pc")) {
+            if (dispatcher.root.getChild(literal) == null) {
+                helper.fail(Component.literal("Expected root command '/$literal' to be registered"))
+            }
+        }
+        if (dispatcher.root.getChild("guild")?.getChild("chat") == null ||
+            dispatcher.root.getChild("party")?.getChild("chat") == null
+        ) {
+            helper.fail(Component.literal("Expected '/guild chat' and '/party chat' subcommands to be registered"))
+        }
+
+        val tempDir = java.nio.file.Files.createTempDirectory("suit-chat-gametest")
+        val tempJsonl = tempDir.resolve("suit-chat-events.jsonl")
+        val prevSocial = prd.minecraft.suit.social.SocialRuntime.snapshotCache.snapshot()
+        var playerA: ServerPlayer? = null
+        var playerB: ServerPlayer? = null
+        var guildMembersSeeded = false
+
+        try {
+            prd.minecraft.suit.core.chat.ChatAuditRuntime.start(tempJsonl)
+            val pA = mockSurvivalServerPlayer(helper, BlockPos(1, 2, 1), "gt-chat-a")
+            val pB = mockSurvivalServerPlayer(helper, BlockPos(2, 2, 1), "gt-chat-b")
+            playerA = pA
+            playerB = pB
+
+            val guildId = UUID.randomUUID()
+            val roleId = UUID.randomUUID()
+            prd.minecraft.suit.social.SocialRuntime.snapshotCache.publish(
+                prd.minecraft.suit.social.SocialSnapshot(
+                    guildMemberByUser = mapOf(
+                        pA.uuid to prd.minecraft.suit.social.GuildMemberSnapshot(pA.uuid, guildId, roleId, 0L, true, guildTag = "NOVA"),
+                        pB.uuid to prd.minecraft.suit.social.GuildMemberSnapshot(pB.uuid, guildId, roleId, 0L, false, guildTag = "NOVA")
+                    )
+                )
+            )
+            guildMembersSeeded = true
+
+            val created = prd.minecraft.suit.social.SocialRuntime.partyManager.createParty(pA.uuid)
+            val partyId = created.data?.partyId
+                ?: return helper.fail(Component.literal("Failed creating party for chat GameTest: ${created.message}"))
+            val invited = prd.minecraft.suit.social.SocialRuntime.partyManager.invite(pA.uuid, pB.uuid)
+            val joined = prd.minecraft.suit.social.SocialRuntime.partyManager.acceptInvite(pB.uuid, partyId)
+            if (!invited.success || !joined.success) {
+                helper.fail(Component.literal("Failed joining party for chat GameTest"))
+            }
+
+            server.commands.performPrefixedCommand(pA.createCommandSourceStack(), "gc 길드 채팅 테스트")
+            server.commands.performPrefixedCommand(pA.createCommandSourceStack(), "pc 파티 채팅 테스트")
+            server.commands.performPrefixedCommand(pA.createCommandSourceStack(), "msg ${pB.scoreboardName} 귓속말 테스트")
+
+            net.fabricmc.fabric.api.message.v1.ServerMessageEvents.CHAT_MESSAGE.invoker().onChatMessage(
+                net.minecraft.network.chat.PlayerChatMessage.unsigned(pA.uuid, "공개 채팅 테스트"),
+                pA,
+                net.minecraft.network.chat.ChatType.bind(net.minecraft.network.chat.ChatType.CHAT, pA)
+            )
+
+            // Stop flushes the async queue synchronously to disk before cleanup
+            prd.minecraft.suit.core.chat.ChatAuditRuntime.stop()
+
+            if (!java.nio.file.Files.exists(tempJsonl)) {
+                helper.fail(Component.literal("Expected chat audit JSONL file to be created at $tempJsonl"))
+            }
+            val lines = java.nio.file.Files.readAllLines(tempJsonl)
+            val checks = listOf(
+                "\"channel_type\":\"mc_guild\"" to "길드 채팅 테스트",
+                "\"channel_type\":\"mc_party\"" to "파티 채팅 테스트",
+                "\"channel_type\":\"mc_whisper\"" to "귓속말 테스트",
+                "\"channel_type\":\"mc_public\"" to "공개 채팅 테스트"
+            )
+            for ((chanMarker, msgText) in checks) {
+                if (lines.none { it.contains(chanMarker) && it.contains(msgText) }) {
+                    helper.fail(Component.literal("Missing JSONL audit entry ($chanMarker / $msgText) in:\n${lines.joinToString("\n")}"))
+                }
+            }
+
+            helper.succeed()
+        } finally {
+            prd.minecraft.suit.core.chat.ChatAuditRuntime.stop()
+            if (guildMembersSeeded) {
+                prd.minecraft.suit.social.SocialRuntime.snapshotCache.publish(prevSocial)
+            }
+            playerB?.let {
+                prd.minecraft.suit.social.SocialRuntime.partyManager.leaveParty(it.uuid)
+                CombatTagTracker.clearPlayer(it.uuid)
+                server.playerList.remove(it)
+            }
+            playerA?.let {
+                prd.minecraft.suit.social.SocialRuntime.partyManager.disbandParty(it.uuid)
+                CombatTagTracker.clearPlayer(it.uuid)
+                server.playerList.remove(it)
+            }
+            tempDir.toFile().deleteRecursively()
+            prd.minecraft.suit.core.chat.ChatAuditRuntime.start(
+                prd.minecraft.suit.core.chat.ChatAuditRuntime.resolveLogPath(server.serverDirectory)
+            )
         }
     }
 }

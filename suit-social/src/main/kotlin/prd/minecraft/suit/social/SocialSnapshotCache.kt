@@ -17,7 +17,8 @@ data class GuildMemberSnapshot(
     val guildId: UUID,
     val roleId: UUID,
     val permissionsMask: Long,
-    val isLeader: Boolean
+    val isLeader: Boolean,
+    val guildTag: String = ""
 ) {
     fun hasPermission(permission: GuildPermission): Boolean =
         isLeader || GuildPermission.hasPermission(permissionsMask, permission)
@@ -43,8 +44,9 @@ data class SocialSnapshot(
     val loadedAt: Instant = Instant.EPOCH,
     val diplomacyByGuild: Map<UUID, Map<UUID, DiplomacyStatus>> = buildDiplomacyAdjacency(diplomacyByPair),
     val mercenaryExpiresByUser: Map<UUID, Map<UUID, Instant>> = buildMercenaryExpiresMap(mercenaryByUser),
-    val version: Long = 0L,
-    val guildInfoById: Map<UUID, GuildSummarySnapshot> = emptyMap()
+    val guildMembersByGuild: Map<UUID, Set<UUID>> = buildGuildMembersMap(guildMemberByUser),
+    val guildInfoById: Map<UUID, GuildSummarySnapshot> = emptyMap(),
+    val version: Long = 0L
 ) {
     fun areFriends(a: UUID, b: UUID): Boolean =
         acceptedFriendsByUser[a]?.contains(b) == true
@@ -58,6 +60,8 @@ data class SocialSnapshot(
     fun memberOf(userUuid: UUID): GuildMemberSnapshot? = guildMemberByUser[userUuid]
 
     fun guildIdOf(userUuid: UUID): UUID? = guildMemberByUser[userUuid]?.guildId
+
+    fun membersOfGuild(guildId: UUID): Set<UUID> = guildMembersByGuild[guildId] ?: emptySet()
 
     fun hasGuildPermission(userUuid: UUID, guildId: UUID, permission: GuildPermission): Boolean {
         val member = guildMemberByUser[userUuid] ?: return false
@@ -114,6 +118,21 @@ data class SocialSnapshot(
                     }
                 }
                 result[userUuid] = Collections.unmodifiableMap(byGuild)
+            }
+            return Collections.unmodifiableMap(result)
+        }
+
+        fun buildGuildMembersMap(
+            guildMemberByUser: Map<UUID, GuildMemberSnapshot>
+        ): Map<UUID, Set<UUID>> {
+            if (guildMemberByUser.isEmpty()) return emptyMap()
+            val byGuild = HashMap<UUID, HashSet<UUID>>()
+            for ((userUuid, member) in guildMemberByUser) {
+                byGuild.computeIfAbsent(member.guildId) { HashSet() }.add(userUuid)
+            }
+            val result = HashMap<UUID, Set<UUID>>(byGuild.size)
+            for ((guildId, members) in byGuild) {
+                result[guildId] = Collections.unmodifiableSet(members)
             }
             return Collections.unmodifiableMap(result)
         }
@@ -261,6 +280,7 @@ class SocialSnapshotCache {
 
             val members = HashMap<UUID, GuildMemberSnapshot>()
             val guildInfos = HashMap<UUID, GuildSummarySnapshot>()
+            val guildMembersByGuild = HashMap<UUID, Set<UUID>>()
             jdbc.prepareStatement(
                 """
                 SELECT gm.user_uuid, gm.guild_id, gm.role_id, gr.permissions_mask,
@@ -280,7 +300,8 @@ class SocialSnapshotCache {
                             guildId = guildId,
                             roleId = rs.getObject("role_id", UUID::class.java),
                             permissionsMask = rs.getLong("permissions_mask"),
-                            isLeader = rs.getBoolean("is_leader")
+                            isLeader = rs.getBoolean("is_leader"),
+                            guildTag = rs.getString("guild_tag") ?: ""
                         )
                         guildInfos.putIfAbsent(
                             guildId,
@@ -290,9 +311,11 @@ class SocialSnapshotCache {
                                 tag = rs.getString("guild_tag") ?: ""
                             )
                         )
+                        (guildMembersByGuild.computeIfAbsent(guildId) { HashSet() } as MutableSet<UUID>).add(userUuid)
                     }
                 }
             }
+            guildMembersByGuild.replaceAll { _, v -> Collections.unmodifiableSet(v) }
 
             val diplomacy = HashMap<CanonicalUuidPair, DiplomacyStatus>()
             val diplomacyAdj = HashMap<UUID, Map<UUID, DiplomacyStatus>>()
@@ -344,6 +367,7 @@ class SocialSnapshotCache {
                 loadedAt = Instant.now(),
                 diplomacyByGuild = Collections.unmodifiableMap(diplomacyAdj),
                 mercenaryExpiresByUser = Collections.unmodifiableMap(mercenaryExpires),
+                guildMembersByGuild = Collections.unmodifiableMap(guildMembersByGuild),
                 guildInfoById = Collections.unmodifiableMap(guildInfos)
             )
         }
