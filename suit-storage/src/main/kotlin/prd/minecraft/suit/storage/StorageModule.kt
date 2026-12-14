@@ -52,6 +52,21 @@ class StorageModuleBootstrap : SuitModuleBootstrap {
     override fun onInitialize(context: SuitModuleContext) {
         registerStorageCrossModuleBridges(context.capabilities)
         NbtStorageGui.register()
+        context.capabilities.registerCapability<prd.minecraft.suit.core.persistence.StarterSupplyProviderPort>(
+            object : prd.minecraft.suit.core.persistence.StarterSupplyProviderPort {
+                override fun listOffers(): List<prd.minecraft.suit.core.persistence.StarterSupplyOffer> = listOf(
+                    prd.minecraft.suit.core.persistence.StarterSupplyOffer(
+                        id = "storage_nbt_crate",
+                        category = "설비·보관",
+                        displayName = "보급용 디지털 보관함 블록",
+                        description = "개인 거점·기지에 설치하는 27칸 보관 설비",
+                        priceCoins = 400L,
+                        icon = { NbtStorageItems.itemOrTestFallback() },
+                        createStack = { net.minecraft.world.item.ItemStack(NbtStorageItems.itemOrTestFallback(), 1) }
+                    )
+                )
+            }
+        )
         context.capabilities.registerCapability<StaleDeliveryAuditor>(object : StaleDeliveryAuditor {
             override val domainName: String = "storage-delivery"
 

@@ -100,6 +100,8 @@ interface SuitLoadoutImportPort {
     fun importLoadoutToPlayer(player: ServerPlayer, title: String, loadoutCode: String)
 
     fun resolveReferencedBazaarItems(loadoutCode: String): List<Pair<String, Int>>
+
+    fun describeLoadoutParts(loadoutCode: String): List<Pair<String, Int>> = emptyList()
 }
 
 /**

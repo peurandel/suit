@@ -23,6 +23,7 @@ object SuitConfigCommand {
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         SuitCommandRegistry.registerOpsBranch { buildSubcommand() }
         SuitCommandRegistry.registerOpsBranch { SuitCorePermCommand.buildSubcommand() }
+        SuitCommandRegistry.registerOpsBranch { SuitGovernanceCommand.buildSubcommand() }
     }
 
     fun buildSubcommand(): LiteralArgumentBuilder<CommandSourceStack> =
@@ -42,6 +43,13 @@ object SuitConfigCommand {
                 Commands.literal("get")
                     .then(
                         Commands.argument("paramKey", StringArgumentType.string())
+                            .suggests { ctx, builder ->
+                                val showDevDebug = hasFullAdminPermission(ctx.source)
+                                val keys = DynamicParameterRegistry.listCachedParameters()
+                                    .filter { showDevDebug || it.accessTier != ParameterAccessTier.DEV_DEBUG }
+                                    .map { it.paramKey }
+                                SuitCommandAuthz.suggestMatches(builder, keys)
+                            }
                             .executes { ctx ->
                                 getParameter(ctx.source, StringArgumentType.getString(ctx, "paramKey"))
                             }
@@ -49,9 +57,15 @@ object SuitConfigCommand {
             )
             .then(
                 Commands.literal("set")
-                    .requires(::hasOperatorPermission)
+                    .requires(::hasFullAdminPermission)
                     .then(
                         Commands.argument("paramKey", StringArgumentType.string())
+                            .suggests { _, builder ->
+                                SuitCommandAuthz.suggestMatches(
+                                    builder,
+                                    DynamicParameterRegistry.listCachedParameters().map { it.paramKey }
+                                )
+                            }
                             .then(
                                 Commands.argument("value", StringArgumentType.string())
                                     .then(
@@ -176,6 +190,10 @@ object SuitConfigCommand {
         rawValue: String,
         reason: String
     ): Int {
+        if (!hasFullAdminPermission(source)) {
+            source.sendFailure(Component.literal("[Suit Config] 직접 설정 변경은 운영 관리자만 가능하며, 의회는 /hub council propose policy 투표를 통해 요청해야 합니다."))
+            return 0
+        }
         if (SuitCoreRuntime.isShuttingDown) {
             source.sendFailure(Component.literal("[Suit Config] 서버 종료 중에는 설정을 변경할 수 없습니다."))
             return 0
@@ -185,11 +203,7 @@ object SuitConfigCommand {
             source.sendFailure(Component.literal("[Suit Config] 데이터베이스가 아직 준비되지 않았습니다."))
             return 0
         }
-        val allowedTiers = if (hasFullAdminPermission(source)) {
-            setOf(ParameterAccessTier.COUNCIL, ParameterAccessTier.DEV_DEBUG)
-        } else {
-            setOf(ParameterAccessTier.COUNCIL)
-        }
+        val allowedTiers = setOf(ParameterAccessTier.COUNCIL, ParameterAccessTier.DEV_DEBUG)
         val actorUuid = source.player?.uuid
         val server = source.server
         SuitCoreRuntime.ioScope.launch {

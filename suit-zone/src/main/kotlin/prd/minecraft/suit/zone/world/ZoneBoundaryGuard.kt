@@ -35,6 +35,7 @@ import net.minecraft.world.phys.EntityHitResult
 import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
 import prd.minecraft.suit.zone.BoundaryActionKind
 import prd.minecraft.suit.zone.ContainerAccessDecision
 import prd.minecraft.suit.zone.ZoneBounds
@@ -44,6 +45,19 @@ import prd.minecraft.suit.zone.ZoneShieldDamageKind
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Translates internal policy reason codes into user-friendly Korean strings strictly at the UI/ActionBar layer.
+ */
+internal fun localizeZoneReason(raw: String): String {
+    val trimmed = raw.trim()
+    return when {
+        trimmed == "shield_absorbed" -> "플라즈마 방어막이 피해를 흡수했습니다."
+        trimmed.startsWith("WITHDRAW_ONLY") -> "임대 만료 유예 기간 중입니다. 물품 회수만 가능합니다."
+        trimmed.contains("TRESPASSER", ignoreCase = true) -> trimmed.replace("TRESPASSER", "무단 침입")
+        else -> trimmed.removePrefix("[Zone]").trim()
+    }
+}
 
 /**
  * Pure deterministic click & expiry filter enforcing `WITHDRAW_ONLY` container access during
@@ -690,7 +704,12 @@ object ZoneBoundaryGuard {
         )
         if (!decision.allowed) {
             if (ZoneEnforcementController.isZoneAdmin(player)) return true
-            player.sendOverlayMessage(Component.literal("[Zone] ${decision.reason}").withStyle(ChatFormatting.YELLOW))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal(localizeZoneReason(decision.reason)).withStyle(ChatFormatting.YELLOW)
+            )
         }
         return decision.allowed
     }
@@ -718,7 +737,12 @@ object ZoneBoundaryGuard {
             )
             if (!check.allowed) {
                 if (ZoneEnforcementController.isZoneAdmin(player)) return true
-                player.sendOverlayMessage(Component.literal("[Zone] ${check.reason}").withStyle(ChatFormatting.YELLOW))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal(localizeZoneReason(check.reason)).withStyle(ChatFormatting.YELLOW)
+                )
                 return false
             }
         }
@@ -743,7 +767,12 @@ object ZoneBoundaryGuard {
         )
         if (!decision.allowed) {
             if (ZoneEnforcementController.isZoneAdmin(player)) return true
-            player.sendOverlayMessage(Component.literal("[Zone] ${decision.reason}").withStyle(ChatFormatting.YELLOW))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal(localizeZoneReason(decision.reason)).withStyle(ChatFormatting.YELLOW)
+            )
         }
         return decision.allowed
     }
@@ -782,8 +811,11 @@ object ZoneBoundaryGuard {
                         graceEndsAt = decision.graceEndsAt
                     )
                 )
-                player.sendOverlayMessage(
-                    Component.literal("[Zone] 반출 유예 모드(WITHDRAW_ONLY): 컨테이너에서 물품 회수만 가능합니다.")
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    SuitTelemetryApi.HudChannelPriority.SHIELD_COMBAT,
+                    2_000L,
+                    Component.literal("임대 만료 유예 중입니다. 컨테이너에서 물품 회수만 가능합니다.")
                         .withStyle(ChatFormatting.GOLD)
                 )
                 true
@@ -794,7 +826,12 @@ object ZoneBoundaryGuard {
                     ZoneEnforcementController.trackOpenContainerSession(player.uuid, dimId, listOf(pos))
                     return true
                 }
-                player.sendOverlayMessage(Component.literal("[Zone] ${decision.reason}").withStyle(ChatFormatting.YELLOW))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal(localizeZoneReason(decision.reason)).withStyle(ChatFormatting.YELLOW)
+                )
                 false
             }
         }
@@ -815,7 +852,12 @@ object ZoneBoundaryGuard {
         if (!decision.allowed) {
             if (ZoneEnforcementController.isZoneAdmin(player)) return true
             if (notify) {
-                player.sendOverlayMessage(Component.literal("[Zone] ${decision.reason}").withStyle(ChatFormatting.YELLOW))
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal(localizeZoneReason(decision.reason)).withStyle(ChatFormatting.YELLOW)
+                )
             }
         }
         return decision.allowed
@@ -853,8 +895,11 @@ object ZoneBoundaryGuard {
         if (!ZoneWithdrawOnlyGuard.isSessionActive(session.graceEndsAt, now)) {
             ZoneEnforcementController.clearOpenContainerSessions(player.uuid)
             player.closeContainer()
-            player.sendOverlayMessage(
-                Component.literal("[Zone] 반출 유예 기간이 만료되어 컨테이너가 닫혔습니다.")
+            SuitTelemetryApi.publishActionBar(
+                player,
+                SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                3_000L,
+                Component.literal("반출 유예 기간이 만료되어 컨테이너가 닫혔습니다.")
                     .withStyle(ChatFormatting.RED)
             )
             return false
@@ -868,8 +913,11 @@ object ZoneBoundaryGuard {
             isCarriedNonEmpty = isCarriedNonEmpty
         )
         if (!allowed) {
-            player.sendOverlayMessage(
-                Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 컨테이너에서 꺼내기만 가능합니다.")
+            SuitTelemetryApi.publishActionBar(
+                player,
+                SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("임대 만료 유예 기간에는 컨테이너에서 꺼내기만 가능합니다.")
                     .withStyle(ChatFormatting.YELLOW)
             )
         }

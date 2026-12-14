@@ -246,9 +246,16 @@ class EconomyModuleBootstrap : SuitModuleBootstrap {
         AuctionCommand.register(dispatcher)
     }
 
+    override suspend fun onPreloadDatabase(handle: DatabaseHandle, prodMode: Boolean) {
+        val activeItems = BazaarService(handle).listActiveItems()
+        BazaarReadGuard.seedActiveItemsSnapshot(activeItems)
+    }
+
     override fun onServerStarted(server: MinecraftServer, context: SuitModuleContext) {
         val job = SuitCoreRuntime.ioScope.launch {
             var cycle = 0
+            var cachedHandle: DatabaseHandle? = null
+            var marketMaker: ColdStartMarketMaker? = null
             while (isActive && !SuitCoreRuntime.isShuttingDown) {
                 val handle = DatabaseManager.handleOrNull()
                 if (handle != null && handle.isOpen) {
@@ -268,6 +275,34 @@ class EconomyModuleBootstrap : SuitModuleBootstrap {
                             SuitCoreRuntime.logger.warn("BazaarTreasurySweepService error", ex)
                         }
                     }
+                    if (cycle % 6 == 0) {
+                        try {
+                            BazaarService(handle).expireDueOrders(50)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (ex: Exception) {
+                            SuitCoreRuntime.logger.warn("Bazaar expireDueOrders sweep error", ex)
+                        }
+                    }
+                    if (cycle % 12 == 0 &&
+                        prd.minecraft.suit.config.DynamicParameterRegistry.snapshot().booleanOr("bazaar.cold_start_mm.enabled", true)
+                    ) {
+                        try {
+                            if (cachedHandle !== handle || marketMaker == null) {
+                                cachedHandle = handle
+                                marketMaker = ColdStartMarketMaker(
+                                    bazaar = BazaarService(handle),
+                                    users = prd.minecraft.suit.database.UserRepository(handle),
+                                    rules = DEFAULT_STARTER_MM_RULES
+                                )
+                            }
+                            marketMaker.runCycle()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (ex: Exception) {
+                            SuitCoreRuntime.logger.warn("ColdStartMarketMaker cycle error", ex)
+                        }
+                    }
                 }
                 cycle++
                 delay(5_000L)
@@ -283,5 +318,20 @@ class EconomyModuleBootstrap : SuitModuleBootstrap {
     override fun onServerStoppingAfterDrain(server: MinecraftServer, context: SuitModuleContext) {
         BazaarCoordinator.clearInFlightForShutdown()
         AuctionCoordinator.clearInFlightForShutdown()
+    }
+
+    companion object {
+        val DEFAULT_STARTER_MM_RULES: List<MarketMakerRule> = listOf(
+            MarketMakerRule("minecraft:iron_ingot", referencePrice = 150L, spreadBps = 500, targetDepth = 64, dailyBuyCoinBudget = 80_000L),
+            MarketMakerRule("minecraft:copper_ingot", referencePrice = 60L, spreadBps = 500, targetDepth = 64, dailyBuyCoinBudget = 50_000L),
+            MarketMakerRule("minecraft:gold_ingot", referencePrice = 300L, spreadBps = 500, targetDepth = 64, dailyBuyCoinBudget = 100_000L),
+            MarketMakerRule("minecraft:coal", referencePrice = 50L, spreadBps = 500, targetDepth = 64, dailyBuyCoinBudget = 50_000L),
+            MarketMakerRule("minecraft:redstone", referencePrice = 120L, spreadBps = 500, targetDepth = 64, dailyBuyCoinBudget = 60_000L),
+            MarketMakerRule("minecraft:diamond", referencePrice = 1_200L, spreadBps = 500, targetDepth = 64, dailyBuyCoinBudget = 150_000L),
+            MarketMakerRule("minecraft:oak_log", referencePrice = 40L, spreadBps = 500, targetDepth = 64, dailyBuyCoinBudget = 40_000L),
+            MarketMakerRule("minecraft:cobblestone", referencePrice = 15L, spreadBps = 500, targetDepth = 64, dailyBuyCoinBudget = 30_000L),
+            MarketMakerRule("minecraft:glass", referencePrice = 45L, spreadBps = 500, targetDepth = 64, dailyBuyCoinBudget = 40_000L),
+            MarketMakerRule("minecraft:cooked_beef", referencePrice = 80L, spreadBps = 500, targetDepth = 64, dailyBuyCoinBudget = 50_000L)
+        )
     }
 }

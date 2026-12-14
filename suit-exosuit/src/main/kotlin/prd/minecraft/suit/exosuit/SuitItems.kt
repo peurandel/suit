@@ -57,6 +57,9 @@ object SuitItems {
     internal fun partItemOrTestFallback(): Item =
         if (isRegistered) SUIT_PART else Items.IRON_INGOT
 
+    internal fun armoryItemOrTestFallback(): Item =
+        if (isRegistered) ARMORY_STATION_ITEM else Items.ANVIL
+
     internal fun isCarrierItemType(stack: ItemStack): Boolean =
         if (isRegistered) stack.item is ExosuitCarrierItem
         else !stack.isEmpty && SuitCarrierCodec.readFromStack(stack) != null

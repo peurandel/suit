@@ -12,7 +12,14 @@ import net.minecraft.network.chat.HoverEvent
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.Items
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.gui.SuitUiSounds
+import prd.minecraft.suit.database.DatabaseHandle
+import prd.minecraft.suit.database.DatabaseManager
+import prd.minecraft.suit.database.jdbcConnection
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -22,8 +29,8 @@ data class PlayerUiSettings(
 )
 
 /**
- * Lightweight thread-safe per-player preference store backing `/settings` (`/opt`).
- * Evicted on player disconnect and cleared on server shutdown.
+ * Thread-safe per-player preference store backing `/settings` (`/opt`), persisted in `player_ui_settings` (`core V3`, `ADR-028`).
+ * Keeps existing synchronous in-memory accessors for 20 TPS reads (`INV-THR-001`) and unit tests, while persisting changes asynchronously on `ioScope`.
  */
 object PlayerSettingsStore {
     private val byPlayer = ConcurrentHashMap<UUID, PlayerUiSettings>()
@@ -42,6 +49,54 @@ object PlayerSettingsStore {
     fun clear() {
         byPlayer.clear()
     }
+
+    suspend fun loadFromDatabase(handle: DatabaseHandle, playerUuid: UUID): PlayerUiSettings {
+        val loaded = handle.readOnlyJdbc { conn ->
+            conn.prepareStatement("SELECT recoil_kick FROM player_ui_settings WHERE player_uuid = ?").use { st ->
+                st.setObject(1, playerUuid)
+                st.executeQuery().use { rs ->
+                    if (rs.next()) PlayerUiSettings(recoilKick = rs.getBoolean("recoil_kick"))
+                    else PlayerUiSettings()
+                }
+            }
+        }
+        byPlayer[playerUuid] = loaded
+        return loaded
+    }
+
+    suspend fun saveToDatabase(handle: DatabaseHandle, playerUuid: UUID, settings: PlayerUiSettings) {
+        handle.dbQuery {
+            val conn = jdbcConnection()
+            SuitEconomyApi.ensureUserRow(conn, playerUuid)
+            conn.prepareStatement(
+                """
+                INSERT INTO player_ui_settings (player_uuid, recoil_kick, updated_at)
+                VALUES (?, ?, NOW())
+                ON CONFLICT (player_uuid) DO UPDATE
+                    SET recoil_kick = EXCLUDED.recoil_kick,
+                        updated_at = NOW()
+                """.trimIndent()
+            ).use { st ->
+                st.setObject(1, playerUuid)
+                st.setBoolean(2, settings.recoilKick)
+                st.executeUpdate()
+            }
+        }
+    }
+
+    fun saveToDatabaseAsync(playerUuid: UUID, settings: PlayerUiSettings) {
+        if (SuitCoreRuntime.isShuttingDown) return
+        val handle = DatabaseManager.handleOrNull() ?: return
+        SuitCoreRuntime.ioScope.launch {
+            try {
+                saveToDatabase(handle, playerUuid, settings)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ex: Exception) {
+                SuitCoreRuntime.logger.warn("Failed to persist player_ui_settings for {}", playerUuid, ex)
+            }
+        }
+    }
 }
 
 enum class HelpTier {
@@ -57,7 +112,8 @@ data class HelpTopic(
     val title: String,
     val summary: String,
     val examples: List<Pair<String, String>>,
-    val tier: HelpTier = HelpTier.PLAYER
+    val tier: HelpTier = HelpTier.PLAYER,
+    val visible: (CommandSourceStack) -> Boolean = { true }
 )
 
 data class MenuEntry(
@@ -151,7 +207,7 @@ object SuitCommandRegistry {
         devEnvValue: String? = System.getenv(SuitCommandAuthz.DEV_ENV_VAR)
     ): List<HelpTopic> =
         helpTopics.values
-            .filter { canSeeHelpTier(source, it.tier, prodMode, devEnvValue) }
+            .filter { canSeeHelpTier(source, it.tier, prodMode, devEnvValue) && it.visible(source) }
             .sortedWith(compareBy<HelpTopic> { it.tier.ordinal }.thenBy { it.topic })
 
     private fun canSeeHelpTier(
@@ -385,50 +441,74 @@ object SuitCommandRegistry {
     }
 
     private fun setRecoil(player: ServerPlayer, enabled: Boolean): Int {
-        PlayerSettingsStore.update(player.uuid) { it.copy(recoilKick = enabled) }
+        val updated = PlayerSettingsStore.update(player.uuid) { it.copy(recoilKick = enabled) }
+        PlayerSettingsStore.saveToDatabaseAsync(player.uuid, updated)
+        SuitUiSounds.playToggle(player, enabled)
         player.sendSystemMessage(
-            Component.literal("[Settings] 카메라 반동 킥: ${if (enabled) "켜짐" else "꺼짐"} (서버 집탄/스프레이는 동일 유지)")
+            Component.literal("[설정] 카메라 반동 킥: ${if (enabled) "켜짐" else "꺼짐"} (서버 집탄은 동일 유지)")
                 .withStyle(ChatFormatting.AQUA)
         )
         return 1
     }
 
+    private fun helpGroupForTopic(topic: HelpTopic): String = when {
+        topic.tier != HelpTier.PLAYER -> "운영 · 관리"
+        topic.topic in setOf("menu", "hub", "discord") -> "기본 · 허브"
+        topic.topic in setOf("bazaar", "auction", "claim", "cargo") -> "경제 · 보관"
+        topic.topic in setOf("suit", "combat", "quest", "research", "ship") -> "슈트 · 탐험"
+        else -> "소셜 · 구역"
+    }
+
     private fun showHelpOverview(source: CommandSourceStack, prodMode: Boolean, devEnvValue: String?): Int {
         val visible = snapshotHelpTopics(source, prodMode, devEnvValue)
         source.sendSuccess(
-            { Component.literal("━━━ Suit 도움말 (항목 클릭 시 명령 자동 입력) ━━━").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD) },
+            { Component.literal("━━ Suit 도움말 (항목 클릭 시 상세 보기) ━━").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD) },
             false
         )
-        for (t in visible) {
-            val badge = when (t.tier) {
-                HelpTier.PLAYER -> ChatFormatting.AQUA
-                HelpTier.COUNCIL -> ChatFormatting.LIGHT_PURPLE
-                HelpTier.MODERATOR -> ChatFormatting.YELLOW
-                HelpTier.ADMIN -> ChatFormatting.RED
-                HelpTier.DEV -> ChatFormatting.DARK_RED
-            }
-            val line = Component.literal("  [${t.topic}] ")
-                .withStyle { s ->
-                    s.withColor(badge)
-                        .withBold(true)
-                        .withClickEvent(ClickEvent.RunCommand("/help ${t.topic}"))
-                        .withHoverEvent(HoverEvent.ShowText(Component.literal("클릭하여 ${t.title} 상세 보기")))
+        val groupOrder = listOf("기본 · 허브", "경제 · 거래 · 보관", "슈트 · 탐험", "소셜 · 구역", "운영 · 관리")
+        val grouped = visible.groupBy { topic ->
+            val raw = helpGroupForTopic(topic)
+            if (raw == "경제 · 보관") "경제 · 거래 · 보관" else raw
+        }
+        for (groupName in groupOrder) {
+            val topics = grouped[groupName] ?: continue
+            val line = Component.literal("  [$groupName] ").withStyle(ChatFormatting.YELLOW)
+            topics.forEachIndexed { idx, t ->
+                val badgeColor = when (t.tier) {
+                    HelpTier.PLAYER -> ChatFormatting.AQUA
+                    HelpTier.COUNCIL -> ChatFormatting.LIGHT_PURPLE
+                    HelpTier.MODERATOR -> ChatFormatting.YELLOW
+                    HelpTier.ADMIN -> ChatFormatting.RED
+                    HelpTier.DEV -> ChatFormatting.DARK_RED
                 }
-                .append(Component.literal("${t.title} — ${t.summary}").withStyle(ChatFormatting.GRAY))
+                if (idx > 0) line.append(Component.literal(" ").withStyle(ChatFormatting.DARK_GRAY))
+                line.append(
+                    Component.literal("[/${t.topic}]").withStyle { s ->
+                        s.withColor(badgeColor)
+                            .withClickEvent(ClickEvent.RunCommand("/help ${t.topic}"))
+                            .withHoverEvent(HoverEvent.ShowText(Component.literal("${t.title}\n${t.summary}")))
+                    }
+                )
+            }
             source.sendSuccess({ line }, false)
         }
         return 1
     }
 
-    private fun showHelpTopic(source: CommandSourceStack, rawTopic: String, prodMode: Boolean, devEnvValue: String?): Int {
+    fun showHelpTopic(
+        source: CommandSourceStack,
+        rawTopic: String,
+        prodMode: Boolean = SuitCoreRuntime.isProdMode,
+        devEnvValue: String? = System.getenv(SuitCommandAuthz.DEV_ENV_VAR)
+    ): Int {
         val key = rawTopic.trim().lowercase()
         val topic = helpTopics[key]
-        if (topic == null || !canSeeHelpTier(source, topic.tier, prodMode, devEnvValue)) {
-            source.sendFailure(Component.literal("[Help] 알 수 없거나 권한이 없는 도움말 주제입니다: $rawTopic"))
+        if (topic == null || !canSeeHelpTier(source, topic.tier, prodMode, devEnvValue) || !topic.visible(source)) {
+            source.sendFailure(Component.literal("[도움말] 알 수 없거나 권한이 없는 도움말 주제입니다: $rawTopic"))
             return 0
         }
         source.sendSuccess(
-            { Component.literal("━━━ ${topic.title} (/help ${topic.topic}) ━━━").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD) },
+            { Component.literal("━━ ${topic.title} (/help ${topic.topic}) ━━").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD) },
             false
         )
         source.sendSuccess({ Component.literal(topic.summary).withStyle(ChatFormatting.GRAY) }, false)

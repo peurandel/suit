@@ -108,10 +108,25 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
         schemasToDrop.clear()
     }
 
+    private suspend fun enableCouncilGovernanceForTest(handle: DatabaseHandle) {
+        DynamicParameterRegistry.loadFromDatabase(handle)
+        DynamicParameterRegistry.updateParametersBatch(
+            db = handle,
+            updates = mapOf(
+                "mothership.governance.master_mode" to "PER_SERVICE",
+                "mothership.governance.mode.navigation_security" to "COUNCIL",
+                "mothership.governance.mode.council_appointments" to "COUNCIL",
+                "mothership.governance.mode.treasury_events" to "COUNCIL"
+            ),
+            reason = "test setup: enable council autonomy",
+            allowedTiers = null
+        )
+    }
+
     @Test
     fun `INV-MSH-002 and INV-SEC-001 Council MOVE_MOTHERSHIP auto-enacts once under concurrency and AMEND_SECURITY_LAW waits for ops review`() = runBlocking {
         openIsolatedHandle("suit_adr024_msh").use { handle ->
-            DynamicParameterRegistry.loadFromDatabase(handle)
+            enableCouncilGovernanceForTest(handle)
             val caps = CapabilityRegistry()
             val eventBus = SuitEventBus { SuitCoreRuntime.ioScope }
             val cache = PlanetSecuritySnapshotCache()
@@ -264,7 +279,7 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
     @Test
     fun `INV-MSH-002 and INV-CNC-002 symmetric AMNESTY_DEAL enactments lock payload targets first, roll back failed decrees, and isolate deferred Savepoints`() = runBlocking {
         openIsolatedHandle("suit_adr024_amn").use { handle ->
-            DynamicParameterRegistry.loadFromDatabase(handle)
+            enableCouncilGovernanceForTest(handle)
             val caps = CapabilityRegistry()
             val cache = PlanetSecuritySnapshotCache()
             caps.registerCapability<MothershipTreasuryPort>(MothershipTreasuryService(handle))
@@ -685,7 +700,7 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
         prd.minecraft.suit.core.authz.SuitAuthzEngine.registerCoreNamespaces()
         prd.minecraft.suit.ops.OpsModule.registerZanzibarNamespaces()
         openIsolatedHandle("suit_sec_hard").use { handle ->
-            DynamicParameterRegistry.loadFromDatabase(handle)
+            enableCouncilGovernanceForTest(handle)
             val socialCache = SocialSnapshotCache()
             val social = SocialService(handle, socialCache)
             val users = UserRepository(handle)

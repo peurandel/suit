@@ -39,12 +39,12 @@ object AuctionCommand {
             HelpTopic(
                 topic = "auction",
                 title = "비대체 경매장 (/ah, /auction)",
-                summary = "바자에서 취급하지 않는 슈트·SF 무기·청사진·특수/희귀 장비를 입찰(AUCTION) 또는 즉시구매(BIN)로 거래합니다.",
+                summary = "바자에서 취급하지 않는 슈트·SF 무기·청사진·희귀 장비를 입찰 또는 즉시구매로 거래합니다.",
                 examples = listOf(
                     "/ah" to "경매장 탐색 GUI 열기 (별칭: /auction)",
                     "/ah sell" to "오른손 아이템 경매 등록 GUI 열기",
                     "/ah my" to "내가 등록한 활성 경매 보기",
-                    "/ah claim" to "경매 대금 및 낙찰/반환 아이템 수령 (/claim 통합)"
+                    "/ah claim" to "경매 대금 및 낙찰/반환 아이템 수령"
                 )
             )
         )
@@ -53,6 +53,12 @@ object AuctionCommand {
                 AuctionHouseGui.openFor(ctx.source.playerOrException)
                 1
             }
+            .then(
+                Commands.literal("help").executes { ctx ->
+                    ctx.source.server.commands.performPrefixedCommand(ctx.source, "help auction")
+                    1
+                }
+            )
             .then(
                 Commands.literal("sell").executes { ctx ->
                     AuctionListingCreateGui.openFor(ctx.source.playerOrException)

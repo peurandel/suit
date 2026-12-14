@@ -28,6 +28,8 @@ import net.minecraft.world.phys.AABB
 import net.minecraft.world.phys.Vec3
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
 import prd.minecraft.suit.social.IffContext
 import prd.minecraft.suit.social.SocialRuntime
 import prd.minecraft.suit.zone.ZoneOperationalState
@@ -618,7 +620,12 @@ object CombatWorldRuntime {
         val level = player.level()
         val dimId = level.dimension().identifier().toString()
         if (isShooterBlockedBySafezone(player, dimId)) {
-            player.sendOverlayMessage(Component.literal("[Combat] 안전구역 내에서는 발사할 수 없습니다.").withStyle(ChatFormatting.YELLOW))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                1_500L,
+                Component.literal("[전투] 안전구역 내에서는 발사할 수 없습니다.").withStyle(ChatFormatting.YELLOW)
+            )
             return false
         }
         val ammoPort = PlayerInventoryAmmoPort(player.inventory)
@@ -1236,8 +1243,17 @@ object CombatWorldRuntime {
         val cap = sm.stats.magazineCapacity
         val suffix = if (status != null) " | $status" else ""
         val heatPart = if (sm.stats.weapon.maxHeat > 0.0) " | 열 ${sm.heat.toInt()}/${sm.stats.weapon.maxHeat.toInt()}" else ""
-        player.sendOverlayMessage(
-            Component.literal("[${sm.stats.weapon.displayName}] ${sm.roundsInMagazine}/$cap [${sm.fireMode.name}]$heatPart$suffix")
+        val fireModeLabel = when (sm.fireMode) {
+            FireMode.SEMI -> "단발"
+            FireMode.BURST -> "점사"
+            FireMode.AUTO -> "연발"
+        }
+        val priority = if (status != null) HudChannelPriority.SHIELD_COMBAT else HudChannelPriority.EXOSUIT_TELEMETRY
+        SuitTelemetryApi.publishActionBar(
+            player,
+            priority,
+            1_200L,
+            Component.literal("[${sm.stats.weapon.displayName}] ${sm.roundsInMagazine}/$cap [$fireModeLabel]$heatPart$suffix")
                 .withStyle(ChatFormatting.AQUA)
         )
     }

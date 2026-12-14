@@ -14,6 +14,8 @@ import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.item.Item
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
+import prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority
 import prd.minecraft.suit.core.inventory.InventoryDelivery
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -222,20 +224,29 @@ object SuitCombatModeController {
         val chest = player.getItemBySlot(EquipmentSlot.CHEST)
         val carrier = SuitFlightController.getCachedWornCarrier(player, chest) ?: return false
         if (carrier.loadout == null) {
-            player.sendOverlayMessage(
-                Component.literal("[Suit] 무기고에서 조립된 슈트만 전투 모드를 활성화할 수 있습니다.").withStyle(ChatFormatting.YELLOW)
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 무기고에서 조립된 슈트만 전투 모드를 활성화할 수 있습니다.").withStyle(ChatFormatting.YELLOW)
             )
             return true
         }
         if (!SuitFlightController.isActiveAuthorizedWearer(player, carrier.identity.suitUuid)) {
-            player.sendOverlayMessage(
-                Component.literal("[Suit] 중복 식별자 슈트는 전투/운용 모드를 열 수 없습니다.").withStyle(ChatFormatting.RED)
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 중복 식별자 슈트는 전투/운용 모드를 열 수 없습니다.").withStyle(ChatFormatting.RED)
             )
             return true
         }
         if (!CipherKeyAuthorization.canOperateSuit(carrier.cipher, CipherKeyAuthorization.collectHeldKeyUuids(player))) {
-            player.sendOverlayMessage(
-                Component.literal("[Suit] 암호화 키가 없어 전투/운용 모드를 열 수 없습니다.").withStyle(ChatFormatting.RED)
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 암호화 키가 없어 전투/운용 모드를 열 수 없습니다.").withStyle(ChatFormatting.RED)
             )
             return true
         }
@@ -249,8 +260,11 @@ object SuitCombatModeController {
             isAdminBypass = prd.minecraft.suit.zone.world.ZoneEnforcementController.isZoneAdmin(player)
         )
         if (!suitZonePolicy.combatModeAllowed) {
-            player.sendOverlayMessage(
-                Component.literal("[${suitZonePolicy.primaryZone?.displayName ?: "Zone"}] 무장 해제 구역에서는 전투 모드를 켤 수 없습니다.")
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[${suitZonePolicy.primaryZone?.displayName ?: "보안 구역"}] 무장 해제 구역에서는 전투 모드를 켤 수 없습니다.")
                     .withStyle(ChatFormatting.YELLOW)
             )
             return true
@@ -261,8 +275,11 @@ object SuitCombatModeController {
         sendVirtualHotbar(player, carrier)
         val activeCount = carrier.loadout.installedActiveSlotParts().size
         val weaponCount = carrier.loadout.equippedWeaponCount()
-        player.sendOverlayMessage(
-            Component.literal("[Suit 운용 모드 ON] 1..${carrier.loadout.activeSlotCapacity}=액티브(${activeCount} 장착 · 무장 ${weaponCount}) | 9=해제 (웅크리기+F 해제)")
+        SuitTelemetryApi.publishActionBar(
+            player,
+            HudChannelPriority.SHIELD_COMBAT,
+            2_000L,
+            Component.literal("[전투 모드 ON] 1..${carrier.loadout.activeSlotCapacity}=활성(${activeCount} 장착 · 무장 ${weaponCount}) | 9=해제 (웅크리기+F 해제)")
                 .withStyle(ChatFormatting.GOLD)
         )
         return true
@@ -274,8 +291,11 @@ object SuitCombatModeController {
         lastCombatExitTick[player.uuid] = player.level().server.tickCount
         restoreRealHotbar(player)
         if (notify) {
-            player.sendOverlayMessage(
-                Component.literal("[Suit 전투 모드 OFF] 일반 야생 핫바로 복원되었습니다.").withStyle(ChatFormatting.AQUA)
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.SHIELD_COMBAT,
+                1_800L,
+                Component.literal("[전투 모드 OFF] 일반 야생 핫바로 복원되었습니다.").withStyle(ChatFormatting.AQUA)
             )
         }
     }
@@ -338,8 +358,11 @@ object SuitCombatModeController {
                 net.minecraft.world.item.enchantment.EnchantmentEffectComponents.PREVENT_ARMOR_CHANGE
             )
         ) {
-            player.sendOverlayMessage(
-                Component.literal("[Suit] 귀속 저주가 부여된 슈트는 직접 해제할 수 없습니다.").withStyle(ChatFormatting.RED)
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 귀속 저주가 부여된 슈트는 직접 해제할 수 없습니다.").withStyle(ChatFormatting.RED)
             )
             sendSingleVirtualHotbarSlot(player, carrier, player.inventory.selectedSlot)
             return
@@ -353,8 +376,11 @@ object SuitCombatModeController {
             return
         }
         if (!InventoryDelivery.canFitAll(player.inventory, chestStack, 1)) {
-            player.sendOverlayMessage(
-                Component.literal("[Suit] 인벤토리에 빈 슬롯이 1칸 이상 있어야 슈트를 해제할 수 있습니다.").withStyle(ChatFormatting.RED)
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[슈트] 인벤토리에 빈 슬롯이 1칸 이상 있어야 슈트를 해제할 수 있습니다.").withStyle(ChatFormatting.RED)
             )
             sendSingleVirtualHotbarSlot(player, carrier, player.inventory.selectedSlot)
             return
@@ -381,8 +407,11 @@ object SuitCombatModeController {
         player.inventory.setChanged()
         SuitFlightController.onSuitUnequipped(player)
         exitCombatMode(player, notify = false)
-        player.sendOverlayMessage(
-            Component.literal("[Suit] ${carrier.identity.displayName} 해제 완료 (${carrier.deploymentMode.displayName}$nanoNotice)")
+        SuitTelemetryApi.publishActionBar(
+            player,
+            HudChannelPriority.SHIELD_COMBAT,
+            1_800L,
+            Component.literal("[슈트] ${carrier.identity.displayName} 해제 완료 (${carrier.deploymentMode.displayName}$nanoNotice)")
                 .withStyle(ChatFormatting.YELLOW)
         )
     }

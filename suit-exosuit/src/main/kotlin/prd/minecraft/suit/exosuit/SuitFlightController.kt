@@ -13,6 +13,8 @@ import net.minecraft.world.item.ItemStack
 import net.minecraft.world.phys.Vec3
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
+import prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority
 import prd.minecraft.suit.database.DatabaseManager
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -134,7 +136,12 @@ object SuitFlightController {
                 SuitUnequipBlockReason.MidAir ->
                     "[Suit] 공중에서는 슈트를 탈착·교체할 수 없습니다. 착지 후 시도하세요."
             }
-            player.sendOverlayMessage(Component.literal(msg).withStyle(ChatFormatting.RED))
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal(msg).withStyle(ChatFormatting.RED)
+            )
         }
         return false
     }
@@ -362,8 +369,11 @@ object SuitFlightController {
         if (rawCarrier == null || rawCarrier.destroyed) {
             SuitWornStateRegistry.clearArmorScale(player)
             evictPlayer(player.uuid)
-            val name = SuitCarrierCodec.readFromStack(chest)?.identity?.displayName ?: "Suit"
-            player.sendOverlayMessage(
+            val name = SuitCarrierCodec.readFromStack(chest)?.identity?.displayName ?: "슈트"
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
                 Component.literal("[$name] 유효하지 않거나 파괴된 슈트입니다.").withStyle(ChatFormatting.RED)
             )
             return false
@@ -375,8 +385,11 @@ object SuitFlightController {
             if (cached?.reconcileState == SuitReconcileState.UNREGISTERED_BLOCKED) {
                 SuitWornStateRegistry.warnUnregisteredSuit(player, rawCarrier.identity.displayName, rawCarrier.identity.suitUuid)
             } else {
-                player.sendOverlayMessage(
-                    Component.literal("[${rawCarrier.identity.displayName}] 슈트 식별자 DB 검증 중... 잠시 후 다시 시도하세요.")
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    HudChannelPriority.CRITICAL_ALERT,
+                    1_500L,
+                    Component.literal("[${rawCarrier.identity.displayName}] 슈트 정보 검증 중... 잠시 후 다시 시도하세요.")
                         .withStyle(ChatFormatting.YELLOW)
                 )
             }
@@ -393,8 +406,11 @@ object SuitFlightController {
             isAdminBypass = prd.minecraft.suit.zone.world.ZoneEnforcementController.isZoneAdmin(player)
         )
         if (!suitZonePolicy.flightAllowed) {
-            player.sendOverlayMessage(
-                Component.literal("[${suitZonePolicy.primaryZone?.displayName ?: "Zone"}] 비행 제한 구역에서는 추진기를 점화할 수 없습니다.")
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
+                Component.literal("[${suitZonePolicy.primaryZone?.displayName ?: "보안 구역"}] 비행 제한 구역에서는 추진기를 점화할 수 없습니다.")
                     .withStyle(ChatFormatting.YELLOW)
             )
             return false
@@ -404,7 +420,10 @@ object SuitFlightController {
         val warmupRemaining = getRemainingEquipWarmupMs(player, monoMs)
         if (warmupRemaining > 0L) {
             val sec = String.format("%.1f", warmupRemaining / 1000.0)
-            player.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                1_500L,
                 Component.literal("[${rawCarrier.identity.displayName}] 기동 워밍업 중... (${sec}초)")
                     .withStyle(ChatFormatting.YELLOW)
             )
@@ -422,7 +441,10 @@ object SuitFlightController {
         val heldKeys = if (rawCarrier.cipher.isEncrypted) CipherKeyAuthorization.collectHeldKeyUuids(player) else emptySet()
         if (!CipherKeyAuthorization.canOperateSuit(rawCarrier.cipher, heldKeys)) {
             val shortKey = rawCarrier.cipher.encryptionUuid.toString().take(8)
-            player.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                2_000L,
                 Component.literal("[${rawCarrier.identity.displayName}] 암호 잠금: 키 [$shortKey]가 필요합니다.")
                     .withStyle(ChatFormatting.LIGHT_PURPLE)
             )
@@ -457,12 +479,15 @@ object SuitFlightController {
                     val recoveryTarget = (rawCarrier.bakedSpec.maxHeat * ImpulseThrusterPhysics.OVERHEAT_RECOVERY_RATIO).toInt()
                     if (evaluation.state.overheated) "과열 잠금! ${recoveryTarget}°C 이하로 냉각 필요" else "과열 임계 초과! 냉각 대기 중"
                 }
-                ImpulseFailureReason.NO_CHARGES -> "Impulse 충전 대기 중"
+                ImpulseFailureReason.NO_CHARGES -> "추진 충전 대기 중"
                 ImpulseFailureReason.INSUFFICIENT_FUEL -> "연료 부족"
                 ImpulseFailureReason.CIPHER_LOCKED -> "암호 키 필요"
                 null -> "추진 불가"
             }
-            player.sendOverlayMessage(
+            SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.CRITICAL_ALERT,
+                1_500L,
                 Component.literal("[${rawCarrier.identity.displayName}] $reasonText").withStyle(ChatFormatting.RED)
             )
             return false
@@ -581,8 +606,13 @@ object SuitFlightController {
         }
         val overheatTag = if (state.overheated) " [과열 잠금]" else ""
         val hud = Component.literal(
-            "[${identity.displayName}] 연료 ${state.fuel}/${bakedSpec.maxFuel} | 발열 ${state.heat.toInt()}°C/${bakedSpec.maxHeat.toInt()}°C$overheatTag | Impulse ${state.charges}/${bakedSpec.maxImpulseCharges}"
+            "[${identity.displayName}] 연료 ${state.fuel}/${bakedSpec.maxFuel} | 발열 ${state.heat.toInt()}°C/${bakedSpec.maxHeat.toInt()}°C$overheatTag | 추진 ${state.charges}/${bakedSpec.maxImpulseCharges}"
         ).withStyle(heatColor)
-        player.sendOverlayMessage(hud)
+        SuitTelemetryApi.publishActionBar(
+            player,
+            HudChannelPriority.EXOSUIT_TELEMETRY,
+            500L,
+            hud
+        )
     }
 }

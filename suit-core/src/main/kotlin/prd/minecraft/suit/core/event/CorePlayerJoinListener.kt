@@ -4,10 +4,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
+import net.minecraft.ChatFormatting
+import net.minecraft.network.chat.ClickEvent
 import net.minecraft.network.chat.Component
+import net.minecraft.network.chat.HoverEvent
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
+import prd.minecraft.suit.core.command.PlayerSettingsStore
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.database.UserRepository
 import prd.minecraft.suit.thread.ServerSessionGuard
@@ -26,7 +31,7 @@ object CorePlayerJoinListener {
 
             if (SuitAuthzEngine.check(AuthzSubject.user(playerUuid), "server", "global", "banned")) {
                 SuitCoreRuntime.logger.info("Blocking join for sanctioned player {} ({}) via server:global#banned", username, playerUuid)
-                handler.disconnect(Component.literal("[Suit] 시스템 제재(SYSTEM_BAN)로 인해 서버 접속이 차단되었습니다."))
+                handler.disconnect(Component.literal("[Suit] 운영 정책에 따라 서버 이용이 제한되어 접속할 수 없습니다."))
                 return@register
             }
 
@@ -57,14 +62,32 @@ object CorePlayerJoinListener {
             SuitCoreRuntime.ioScope.launch {
                 try {
                     val user = UserRepository(handle).upsertOnJoin(playerUuid, username)
-                    // INV-THR-002 & INV-THR-003: re-enter server thread and revalidate exact player session.
-                    ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) {
-                        val message = if (user.isFirstJoin) {
-                            "[Suit] 환영합니다, ${user.username}! 계정이 등록되었습니다. (잔고: ${user.balance})"
-                        } else {
-                            "[Suit] 다시 오신 것을 환영합니다, ${user.username}! (잔고: ${user.balance})"
+                    runCatching { PlayerSettingsStore.loadFromDatabase(handle, playerUuid) }
+                        .onFailure { ex ->
+                            if (ex is CancellationException) throw ex
+                            SuitCoreRuntime.logger.warn("Failed to load player_ui_settings on join for {}", playerUuid, ex)
                         }
-                        player.sendSystemMessage(Component.literal(message))
+                    // INV-THR-002 & INV-THR-003: re-enter server thread and revalidate exact player session.
+                    ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                        val headerText = if (user.isFirstJoin) {
+                            "━━━ [Suit 궤도 네트워크] 첫 탑승을 환영합니다, ${user.username}! ━━━"
+                        } else {
+                            "━━━ [Suit 궤도 네트워크] 복귀를 환영합니다, ${user.username}! ━━━"
+                        }
+                        live.sendSystemMessage(SuitTelemetryApi.styled(headerText, SuitTelemetryApi.COLOR_PRIMARY).copy().withStyle(ChatFormatting.BOLD))
+                        live.sendSystemMessage(
+                            Component.literal("  현재 보유 크레딧: ${String.format("%,d", user.balance)} 코인")
+                                .withStyle(ChatFormatting.GOLD)
+                                .append(Component.literal("  |  도움말: /help").withStyle(ChatFormatting.GRAY))
+                        )
+                        val navBar = Component.literal("  바로가기: ")
+                            .withStyle(ChatFormatting.GRAY)
+                            .append(clickableChip("[메인 메뉴]", "/menu", "전체 시스템 메뉴 열기", ChatFormatting.AQUA))
+                            .append(Component.literal(" "))
+                            .append(clickableChip("[초보자 퀘스트]", "/quest", "진행 가능한 퀘스트 열기", ChatFormatting.GREEN))
+                            .append(Component.literal(" "))
+                            .append(clickableChip("[모선 허브]", "/hub", "모선 허브 및 보급소 열기", ChatFormatting.YELLOW))
+                        live.sendSystemMessage(navBar)
                     }
                 } catch (ex: CancellationException) {
                     throw ex
@@ -77,13 +100,14 @@ object CorePlayerJoinListener {
         ServerPlayConnectionEvents.DISCONNECT.register { handler, server ->
             val player = handler.player
             prd.minecraft.suit.core.command.OpsConfirmRegistry.clearActor(player.uuid)
-            prd.minecraft.suit.core.command.PlayerSettingsStore.remove(player.uuid)
+            PlayerSettingsStore.remove(player.uuid)
+            SuitTelemetryApi.clearPlayer(player.uuid)
             SuitCoreRuntime.events.postSync(PlayerDisconnectedEvent(server, player, player.uuid))
         }
 
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register { _, sender, _ ->
             if (SuitAuthzEngine.check(AuthzSubject.user(sender.uuid), "server", "global", "muted")) {
-                sender.sendSystemMessage(Component.literal("[Suit] 채팅 제한(CHAT_MUTE) 상태에서는 채팅을 보낼 수 없습니다."))
+                sender.sendSystemMessage(Component.literal("[Suit] 현재 채팅 이용이 제한된 상태입니다."))
                 false
             } else {
                 true
@@ -93,7 +117,7 @@ object CorePlayerJoinListener {
         ServerMessageEvents.ALLOW_COMMAND_MESSAGE.register { _, source, _ ->
             val sender = source.player
             if (sender != null && SuitAuthzEngine.check(AuthzSubject.user(sender.uuid), "server", "global", "muted")) {
-                sender.sendSystemMessage(Component.literal("[Suit] 채팅 제한(CHAT_MUTE) 상태에서는 채팅을 보낼 수 없습니다."))
+                sender.sendSystemMessage(Component.literal("[Suit] 현재 채팅 이용이 제한된 상태입니다."))
                 false
             } else {
                 true
@@ -106,5 +130,17 @@ object CorePlayerJoinListener {
                 prd.minecraft.suit.core.combat.CombatTagTracker.clearPlayer(entity.uuid)
             }
         }
+    }
+
+    private fun clickableChip(
+        label: String,
+        command: String,
+        hover: String,
+        color: ChatFormatting
+    ): Component = Component.literal(label).withStyle { style ->
+        style.withColor(color)
+            .withBold(true)
+            .withClickEvent(ClickEvent.RunCommand(command))
+            .withHoverEvent(HoverEvent.ShowText(Component.literal(hover)))
     }
 }

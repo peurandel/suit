@@ -8,15 +8,20 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.inventory.MenuType
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
+import prd.minecraft.suit.auction.AuctionCategory
 import prd.minecraft.suit.auction.AuctionConfigSnapshot
 import prd.minecraft.suit.auction.AuctionCoordinator
 import prd.minecraft.suit.auction.AuctionDurationBucket
+import prd.minecraft.suit.auction.AuctionEligibilityGuard
 import prd.minecraft.suit.auction.AuctionListingMode
 import prd.minecraft.suit.auction.auctionConfig
+import prd.minecraft.suit.bazaar.BazaarReadGuard
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.gui.SuitGuiApi
+import prd.minecraft.suit.core.gui.SuitGuiLayout
 import prd.minecraft.suit.core.gui.SuitInputGui
+import prd.minecraft.suit.core.gui.SuitUiSounds
 import prd.minecraft.suit.thread.ServerSessionGuard
 
 /**
@@ -26,6 +31,7 @@ import prd.minecraft.suit.thread.ServerSessionGuard
 class AuctionListingCreateGui private constructor(
     private val viewer: ServerPlayer,
     private val heldItemSnapshot: ItemStack,
+    private val category: AuctionCategory,
     initialMode: AuctionListingMode = AuctionListingMode.BIN,
     initialStartPrice: Long,
     initialBinPrice: Long?,
@@ -37,7 +43,7 @@ class AuctionListingCreateGui private constructor(
     private var startPrice: Long = initialStartPrice
     private var binPrice: Long? = initialBinPrice
     private var duration: AuctionDurationBucket = initialDuration
-    private var requestShowroom: Boolean = initialShowroom
+    private var requestShowroom: Boolean = initialShowroom && category == AuctionCategory.SUIT
 
     init {
         setLockPlayerInventory(true)
@@ -65,14 +71,15 @@ class AuctionListingCreateGui private constructor(
             AuctionListingMode.BOTH -> startPrice.coerceAtLeast(cfg.minStartPrice)
         }
         val listingFee = cfg.computeListingFee(basePrice, duration)
-        val showroomFee = if (requestShowroom) cfg.showroomSuitListingFee else 0L
+        val effectiveShowroom = category == AuctionCategory.SUIT && requestShowroom
+        val showroomFee = if (effectiveShowroom) cfg.showroomSuitListingFee else 0L
         val totalUpfrontFee = listingFee + showroomFee
 
         setSlot(
             4,
             GuiElementBuilder.from(heldItemSnapshot.copy())
-                .addLoreLine(Component.literal("등록 방식: ${mode.displayName}").withStyle(ChatFormatting.AQUA))
-                .addLoreLine(Component.literal("선차감 수수료: $totalUpfrontFee 코인 (유찰/취소 미환불)").withStyle(ChatFormatting.YELLOW))
+                .addLoreLine(Component.literal("분류: ${category.displayName} | 방식: ${mode.displayName}").withStyle(ChatFormatting.AQUA))
+                .addLoreLine(Component.literal("선차감 수수료: ${String.format("%,d", totalUpfrontFee)} 코인 (유찰/취소 미환불)").withStyle(ChatFormatting.YELLOW))
                 .build()
         )
 
@@ -81,8 +88,9 @@ class AuctionListingCreateGui private constructor(
             10,
             GuiElementBuilder(Items.COMPASS)
                 .setName(Component.literal("거래 방식: ${mode.displayName}").withStyle(ChatFormatting.AQUA))
-                .addLoreLine(Component.literal("BIN / AUCTION / BOTH 순환").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("클릭하여 거래 방식 순환 전환").withStyle(ChatFormatting.GRAY))
                 .setCallback(Runnable {
+                    SuitUiSounds.playToggle(viewer)
                     val all = AuctionListingMode.entries
                     mode = all[(mode.ordinal + 1) % all.size]
                     when (mode) {
@@ -113,8 +121,9 @@ class AuctionListingCreateGui private constructor(
             setSlot(
                 11,
                 GuiElementBuilder(Items.GOLD_INGOT)
-                    .setName(Component.literal("시작가 설정: $startPrice 코인").withStyle(ChatFormatting.GOLD))
+                    .setName(Component.literal("시작가 설정: ${String.format("%,d", startPrice)} 코인").withStyle(ChatFormatting.GOLD))
                     .setCallback(Runnable {
+                        SuitUiSounds.playClick(viewer)
                         SuitInputGui.promptPositiveLong(
                             player = viewer,
                             label = "경매 시작가",
@@ -125,10 +134,10 @@ class AuctionListingCreateGui private constructor(
                                     val curBin = binPrice ?: (entered * 2L)
                                     if (curBin <= entered) entered + cfg.minStartPrice else curBin
                                 } else null
-                                openWithState(viewer, heldItemSnapshot, mode, entered, adjustedBin, duration, requestShowroom)
+                                openWithState(viewer, heldItemSnapshot, category, mode, entered, adjustedBin, duration, requestShowroom)
                             },
                             onCancel = {
-                                openWithState(viewer, heldItemSnapshot, mode, startPrice, binPrice, duration, requestShowroom)
+                                openWithState(viewer, heldItemSnapshot, category, mode, startPrice, binPrice, duration, requestShowroom)
                             },
                             onTickGuard = {
                                 SuitGuiApi.reevaluateContainerAccess(viewer) == SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL
@@ -145,8 +154,9 @@ class AuctionListingCreateGui private constructor(
             setSlot(
                 12,
                 GuiElementBuilder(Items.EMERALD)
-                    .setName(Component.literal("즉시구매가(BIN): $shownBin 코인").withStyle(ChatFormatting.GREEN))
+                    .setName(Component.literal("즉시구매가: ${String.format("%,d", shownBin)} 코인").withStyle(ChatFormatting.GREEN))
                     .setCallback(Runnable {
+                        SuitUiSounds.playClick(viewer)
                         val minRequired = if (mode == AuctionListingMode.BOTH) startPrice + 1L else cfg.minStartPrice
                         SuitInputGui.promptPositiveLong(
                             player = viewer,
@@ -154,10 +164,10 @@ class AuctionListingCreateGui private constructor(
                             min = minRequired,
                             max = 100_000_000_000L,
                             onSubmit = { entered ->
-                                openWithState(viewer, heldItemSnapshot, mode, startPrice, entered, duration, requestShowroom)
+                                openWithState(viewer, heldItemSnapshot, category, mode, startPrice, entered, duration, requestShowroom)
                             },
                             onCancel = {
-                                openWithState(viewer, heldItemSnapshot, mode, startPrice, binPrice, duration, requestShowroom)
+                                openWithState(viewer, heldItemSnapshot, category, mode, startPrice, binPrice, duration, requestShowroom)
                             },
                             onTickGuard = {
                                 SuitGuiApi.reevaluateContainerAccess(viewer) == SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL
@@ -173,8 +183,13 @@ class AuctionListingCreateGui private constructor(
             14,
             GuiElementBuilder(Items.CLOCK)
                 .setName(Component.literal("경매 기간: ${duration.label}").withStyle(ChatFormatting.YELLOW))
-                .addLoreLine(Component.literal("수수료율 ${(cfg.feeRateFor(duration) * 100.0)}% (최소 ${cfg.minListingFee})").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(
+                    Component.literal(
+                        "수수료율 ${String.format("%.1f%%", cfg.feeRateFor(duration) * 100.0)} (최소 ${String.format("%,d", cfg.minListingFee)} 코인)"
+                    ).withStyle(ChatFormatting.GRAY)
+                )
                 .setCallback(Runnable {
+                    SuitUiSounds.playClick(viewer)
                     val all = AuctionDurationBucket.entries
                     duration = all[(duration.ordinal + 1) % all.size]
                     render()
@@ -182,34 +197,54 @@ class AuctionListingCreateGui private constructor(
                 .build()
         )
 
-        // Slot 15: Luxury Showroom opt-in
-        val eligiblePriceForShowroom = basePrice >= cfg.showroomSuitMinPrice
-        setSlot(
-            15,
-            GuiElementBuilder(if (requestShowroom) Items.BEACON else Items.PAPER)
-                .setName(Component.literal("모선 전시장 홍보: ${if (requestShowroom) "신청" else "안함"}").withStyle(ChatFormatting.LIGHT_PURPLE))
-                .addLoreLine(Component.literal("슈트 최소가: ${cfg.showroomSuitMinPrice} / 추가비: ${cfg.showroomSuitListingFee}").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal(if (eligiblePriceForShowroom) "클릭하여 홍보 토글" else "가격이 최소 기준(${cfg.showroomSuitMinPrice}) 미만입니다").withStyle(ChatFormatting.DARK_GRAY))
-                .setCallback(Runnable {
-                    if (!eligiblePriceForShowroom && !requestShowroom) {
-                        viewer.sendSystemMessage(Component.literal("[Auction] 전시장 홍보는 ${cfg.showroomSuitMinPrice} 코인 이상 슈트 매물만 가능합니다.").withStyle(ChatFormatting.YELLOW))
-                    } else {
-                        requestShowroom = !requestShowroom
-                        render()
-                    }
-                })
-                .build()
-        )
+        // Slot 15: Luxury Showroom opt-in (ONLY shown for SUIT listings)
+        if (category == AuctionCategory.SUIT) {
+            val eligiblePriceForShowroom = basePrice >= cfg.showroomSuitMinPrice
+            setSlot(
+                15,
+                GuiElementBuilder(if (requestShowroom) Items.BEACON else Items.PAPER)
+                    .setName(Component.literal("모선 전시장 홍보: ${if (requestShowroom) "신청" else "안함"}").withStyle(ChatFormatting.LIGHT_PURPLE))
+                    .addLoreLine(
+                        Component.literal(
+                            "최소가 ${String.format("%,d", cfg.showroomSuitMinPrice)} 코인 / 추가비 ${String.format("%,d", cfg.showroomSuitListingFee)} 코인"
+                        ).withStyle(ChatFormatting.GRAY)
+                    )
+                    .addLoreLine(
+                        Component.literal(
+                            if (eligiblePriceForShowroom) "클릭하여 전시장 홍보 전환" else "가격이 최소 기준 미만입니다"
+                        ).withStyle(ChatFormatting.DARK_GRAY)
+                    )
+                    .setCallback(Runnable {
+                        if (!eligiblePriceForShowroom && !requestShowroom) {
+                            SuitUiSounds.playError(viewer)
+                            viewer.sendSystemMessage(
+                                Component.literal("[경매장] 전시장 홍보는 ${String.format("%,d", cfg.showroomSuitMinPrice)} 코인 이상 슈트 매물만 신청할 수 있습니다.")
+                                    .withStyle(ChatFormatting.YELLOW)
+                            )
+                        } else {
+                            SuitUiSounds.playToggle(viewer, !requestShowroom)
+                            requestShowroom = !requestShowroom
+                            render()
+                        }
+                    })
+                    .build()
+            )
+        }
 
-        // Slot 22: Confirm submit
-        setSlot(
-            22,
-            GuiElementBuilder(Items.EMERALD_BLOCK)
-                .setName(Component.literal("경매 등록 확정 (수수료 $totalUpfrontFee 코인)").withStyle(ChatFormatting.GREEN))
-                .addLoreLine(Component.literal("등록 후 입찰 0건 시 취소 가능하나 수수료는 환불되지 않습니다.").withStyle(ChatFormatting.GRAY))
-                .addLoreLine(Component.literal("동시 활성 ${cfg.maxActivePerPlayer}칸 / 24h ${cfg.maxDailyListingsPerPlayer}회 제한").withStyle(ChatFormatting.DARK_GRAY))
+        SuitGuiLayout.renderBottomBar(
+            gui = this,
+            backLabel = "경매장으로 돌아가기",
+            onBack = {
+                SuitUiSounds.playClick(viewer)
+                AuctionHouseGui.openFor(viewer)
+            },
+            centerItem = GuiElementBuilder(Items.EMERALD_BLOCK)
+                .setName(Component.literal("경매 등록 확정 (수수료 ${String.format("%,d", totalUpfrontFee)} 코인)").withStyle(ChatFormatting.GREEN))
+                .addLoreLine(Component.literal("입찰 0건일 때만 취소 가능하며 등록 수수료는 환불되지 않습니다.").withStyle(ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("동시 활성 ${cfg.maxActivePerPlayer}칸 / 24시간 ${cfg.maxDailyListingsPerPlayer}회 제한").withStyle(ChatFormatting.DARK_GRAY))
                 .glow()
                 .setCallback(Runnable {
+                    SuitUiSounds.playClick(viewer)
                     close()
                     AuctionCoordinator.submitListingFromMainHand(
                         player = viewer,
@@ -218,18 +253,13 @@ class AuctionListingCreateGui private constructor(
                         startingPrice = if (mode == AuctionListingMode.BIN) (binPrice ?: cfg.minStartPrice) else startPrice,
                         binPrice = if (mode == AuctionListingMode.AUCTION) null else (binPrice ?: startPrice),
                         duration = duration,
-                        requestShowroom = requestShowroom
+                        requestShowroom = effectiveShowroom
                     )
-                })
-                .build()
-        )
-
-        setSlot(
-            26,
-            GuiElementBuilder(Items.ARROW)
-                .setName(Component.literal("경매장으로 돌아가기").withStyle(ChatFormatting.YELLOW))
-                .setCallback(Runnable { AuctionHouseGui.openFor(viewer) })
-                .build()
+                }),
+            onClose = {
+                SuitUiSounds.playClick(viewer)
+                close()
+            }
         )
     }
 
@@ -237,22 +267,48 @@ class AuctionListingCreateGui private constructor(
         fun openFor(player: ServerPlayer) {
             if (SuitCoreRuntime.isShuttingDown || !ServerSessionGuard.isLivePlayer(player)) return
             if (SuitGuiApi.reevaluateContainerAccess(player) != SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL) {
-                player.sendSystemMessage(Component.literal("[Auction] 현재 보안 구역 상태에서는 경매를 등록할 수 없습니다.").withStyle(ChatFormatting.RED))
+                SuitUiSounds.playError(player)
+                player.sendSystemMessage(Component.literal("[경매장] 현재 보안 구역 상태에서는 경매를 등록할 수 없습니다.").withStyle(ChatFormatting.RED))
                 return
             }
             val hand = player.mainHandItem
             if (hand.isEmpty) {
-                player.sendSystemMessage(Component.literal("[Auction] 오른손에 경매에 등록할 아이템을 먼저 들고 실행하세요.").withStyle(ChatFormatting.YELLOW))
+                SuitUiSounds.playError(player)
+                player.sendSystemMessage(Component.literal("[경매장] 오른손에 경매에 등록할 아이템을 먼저 들고 실행하세요.").withStyle(ChatFormatting.YELLOW))
+                return
+            }
+            val itemId = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(hand.item).toString().lowercase()
+            val (verdict, _) = AuctionEligibilityGuard.evaluateItemStack(
+                stack = hand,
+                lookup = player.level().registryAccess(),
+                isActiveBazaarItem = BazaarReadGuard.isItemKnownActiveCached(itemId)
+            )
+            if (!verdict.allowed) {
+                SuitUiSounds.playError(player)
+                player.sendSystemMessage(
+                    Component.literal("[경매장] 등록할 수 없는 아이템입니다: ${verdict.rejectReason.replace("`", "")}")
+                        .withStyle(ChatFormatting.RED)
+                )
                 return
             }
             val cfg: AuctionConfigSnapshot = DynamicParameterRegistry.snapshot().auctionConfig
             val defaultPrice = cfg.minStartPrice.coerceAtLeast(100L)
-            openWithState(player, hand.copy(), AuctionListingMode.BIN, defaultPrice, defaultPrice, AuctionDurationBucket.H24, false)
+            openWithState(
+                player = player,
+                snapshot = hand.copy(),
+                category = verdict.category,
+                mode = AuctionListingMode.BIN,
+                startPrice = defaultPrice,
+                binPrice = defaultPrice,
+                duration = AuctionDurationBucket.H24,
+                showroom = false
+            )
         }
 
         private fun openWithState(
             player: ServerPlayer,
             snapshot: ItemStack,
+            category: AuctionCategory,
             mode: AuctionListingMode,
             startPrice: Long,
             binPrice: Long?,
@@ -261,14 +317,15 @@ class AuctionListingCreateGui private constructor(
         ) {
             if (SuitCoreRuntime.isShuttingDown || !ServerSessionGuard.isLivePlayer(player)) return
             if (SuitGuiApi.reevaluateContainerAccess(player) != SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL) {
-                player.sendSystemMessage(Component.literal("[Auction] 현재 보안 구역 상태에서는 경매를 등록할 수 없습니다.").withStyle(ChatFormatting.RED))
+                SuitUiSounds.playError(player)
+                player.sendSystemMessage(Component.literal("[경매장] 현재 보안 구역 상태에서는 경매를 등록할 수 없습니다.").withStyle(ChatFormatting.RED))
                 return
             }
             val cfg: AuctionConfigSnapshot = DynamicParameterRegistry.snapshot().auctionConfig
             val basePrice = if (mode == AuctionListingMode.BIN) (binPrice ?: cfg.minStartPrice) else startPrice
-            val effectiveShowroom = showroom && basePrice >= cfg.showroomSuitMinPrice
+            val effectiveShowroom = category == AuctionCategory.SUIT && showroom && basePrice >= cfg.showroomSuitMinPrice
             SuitGuiApi.prepareGuiOpen(player, "suit_auction_create")
-            AuctionListingCreateGui(player, snapshot, mode, startPrice, binPrice, duration, effectiveShowroom).open()
+            AuctionListingCreateGui(player, snapshot, category, mode, startPrice, binPrice, duration, effectiveShowroom).open()
         }
     }
 }

@@ -48,6 +48,12 @@ object SuitArmorySubcommand {
                     .executes { ctx -> buyCore(ctx.source, SuitPartCatalog.CORE_STANDARD_MK1_ID) }
                     .then(
                         Commands.argument("corePartId", StringArgumentType.word())
+                            .suggests { _, builder ->
+                                prd.minecraft.suit.core.command.SuitCommandAuthz.suggestMatches(
+                                    builder,
+                                    SuitPartRegistry.activePartsBySlot(SuitPartSlot.CORE).map { it.partId }
+                                )
+                            }
                             .executes { ctx ->
                                 buyCore(ctx.source, StringArgumentType.getString(ctx, "corePartId"))
                             }
@@ -61,6 +67,12 @@ object SuitArmorySubcommand {
                     .executes { ctx -> listParts(ctx.source, null) }
                     .then(
                         Commands.argument("slot", StringArgumentType.word())
+                            .suggests { _, builder ->
+                                prd.minecraft.suit.core.command.SuitCommandAuthz.suggestMatches(
+                                    builder,
+                                    SuitPartSlot.entries.filter { it != SuitPartSlot.CORE }.map { it.name.lowercase() }
+                                )
+                            }
                             .executes { ctx ->
                                 listParts(ctx.source, StringArgumentType.getString(ctx, "slot"))
                             }
@@ -168,16 +180,16 @@ object SuitArmorySubcommand {
         val player = source.playerOrException
         if (SuitPartRegistry.isUsingFallbackDefaults()) {
             player.sendSystemMessage(
-                Component.literal("[Suit Core] 주의: DB 부품 레지스트리 대신 기본 카탈로그 폴백 모드로 동작 중입니다.")
+                Component.literal("[슈트 코어] 기본 부품 카탈로그로 표시 중입니다.")
                     .withStyle(ChatFormatting.YELLOW)
             )
         }
         val cores = SuitPartRegistry.activePartsBySlot(SuitPartSlot.CORE)
-        player.sendSystemMessage(Component.literal("[Suit Core] 구매 가능한 물리 코어 (${cores.size}종):").withStyle(ChatFormatting.GOLD))
+        player.sendSystemMessage(Component.literal("[슈트 코어] 구매 가능한 물리 코어 (${cores.size}종):").withStyle(ChatFormatting.GOLD))
         for (core in cores) {
             player.sendSystemMessage(
                 Component.literal(
-                    "  - ${core.partId} (rev.${core.revision}): ${core.displayName} (${core.costCoins} 코인, ${core.deploymentMode.displayName}, 전술 ${core.tacticalSlotCount}/SW ${core.softwareSlotCount})"
+                    "  - ${core.displayName} [${core.partId}] (${core.costCoins} 코인, ${core.deploymentMode.displayName}, 활성 ${core.effectiveActiveSlotCount()}칸 · SW ${core.softwareSlotCount}칸)"
                 ).withStyle(ChatFormatting.GRAY)
             )
         }
@@ -188,7 +200,7 @@ object SuitArmorySubcommand {
         val player = source.playerOrException
         if (SuitPartRegistry.isUsingFallbackDefaults()) {
             player.sendSystemMessage(
-                Component.literal("[Suit Part] 주의: DB 부품 레지스트리 대신 기본 카탈로그 폴백 모드로 동작 중입니다.")
+                Component.literal("[슈트 부품] 기본 부품 카탈로그로 표시 중입니다.")
                     .withStyle(ChatFormatting.YELLOW)
             )
         }
@@ -196,8 +208,8 @@ object SuitArmorySubcommand {
             runCatching { SuitPartSlot.valueOf(it.uppercase()) }.getOrNull()
         }
         if (rawSlot != null && slotFilter == null) {
-            val valid = SuitPartSlot.entries.joinToString(", ") { it.name }
-            source.sendFailure(Component.literal("[Suit Part] 알 수 없는 슬롯입니다: $rawSlot (가능: $valid)"))
+            val valid = SuitPartSlot.entries.filter { it != SuitPartSlot.CORE }.joinToString(", ") { it.name.lowercase() }
+            source.sendFailure(Component.literal("[슈트 부품] 알 수 없는 슬롯입니다: $rawSlot (가능: $valid)"))
             return 0
         }
         val parts = if (slotFilter != null) {
@@ -205,10 +217,19 @@ object SuitArmorySubcommand {
         } else {
             SuitPartRegistry.allActiveParts().filter { it.slot != SuitPartSlot.CORE }
         }
-        player.sendSystemMessage(Component.literal("[Suit Part] 등록된 부품 목록 (${parts.size}종):").withStyle(ChatFormatting.AQUA))
+        player.sendSystemMessage(Component.literal("[슈트 부품] 등록된 부품 목록 (${parts.size}종):").withStyle(ChatFormatting.AQUA))
         for (p in parts) {
+            val slotKr = when (p.slot) {
+                SuitPartSlot.CORE -> "코어"
+                SuitPartSlot.ARMOR -> "장갑"
+                SuitPartSlot.PROPULSION -> "추진"
+                SuitPartSlot.FRAME -> "프레임"
+                SuitPartSlot.MUZZLE -> "무장"
+                SuitPartSlot.TACTICAL -> "전술"
+                SuitPartSlot.SOFTWARE -> "소프트웨어"
+            }
             player.sendSystemMessage(
-                Component.literal("  - [${p.slot.name}] ${p.partId} (rev.${p.revision}): ${p.displayName} — ${p.summary}")
+                Component.literal("  - [$slotKr] ${p.displayName} (${p.costCoins} 코인) — ${p.summary}")
                     .withStyle(ChatFormatting.GRAY)
             )
         }
@@ -273,13 +294,13 @@ object SuitArmorySubcommand {
                     if (deliveredCount > 0) {
                         player.sendSystemMessage(
                             Component.literal(
-                                "[Suit Core] 물리 코어 ${coreDef.displayName} 구매 완료! (-${coreDef.costCoins} 코인, UUID: $shortId) 무기고 설비 블록에 투입하세요."
+                                "[슈트 코어] 물리 코어 ${coreDef.displayName} 구매 완료! (-${coreDef.costCoins} 코인, 코드 $shortId) 무기고 설비 블록에 투입하세요."
                             ).withStyle(ChatFormatting.GREEN)
                         )
                     } else {
                         player.sendSystemMessage(
                             Component.literal(
-                                "[Suit Core] 물리 코어 ${coreDef.displayName} 구매 완료(-${coreDef.costCoins} 코인). 인벤토리 부족으로 보관 중이니 `/suit claim`으로 수령하세요. (UUID: $shortId)"
+                                "[슈트 코어] 물리 코어 ${coreDef.displayName} 구매 완료(-${coreDef.costCoins} 코인). 인벤토리 부족으로 보관 중이니 /suit claim 으로 수령하세요. (코드 $shortId)"
                             ).withStyle(ChatFormatting.YELLOW)
                         )
                     }
@@ -289,7 +310,7 @@ object SuitArmorySubcommand {
             } catch (ex: Exception) {
                 SuitCoreRuntime.logger.error("Failed to purchase core {} for {}", corePartId, playerUuid, ex)
                 ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) {
-                    player.sendSystemMessage(Component.literal("[Suit Core] 코어 구매 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
+                    player.sendSystemMessage(Component.literal("[슈트 코어] 코어 구매 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
                 }
             }
         }

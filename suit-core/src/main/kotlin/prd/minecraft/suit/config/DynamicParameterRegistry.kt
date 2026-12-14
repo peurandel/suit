@@ -323,6 +323,23 @@ object DynamicParameterRegistry {
         return updatedRecords
     }
 
+    suspend fun updateParametersBatch(
+        db: DatabaseHandle,
+        updates: Map<String, String>,
+        actorUuid: UUID? = null,
+        reason: String = "batch update",
+        allowedTiers: Set<ParameterAccessTier>? = null
+    ): List<SystemParameterRecord> = snapshotRefreshMutex.withLock {
+        val (updatedRecords, allRows, nextSnapshot) = db.dbQuery {
+            val conn = jdbc()
+            val updated = updateParametersBatchInConnection(conn, updates, actorUuid, reason, allowedTiers)
+            val latestRows = loadAllRows(conn)
+            Triple(updated, latestRows, buildSnapshot(latestRows))
+        }
+        stateRef.set(RegistryState(nextSnapshot, allRows))
+        updatedRecords
+    }
+
     suspend fun upsertParameter(
         db: DatabaseHandle,
         paramKey: String,
@@ -526,6 +543,7 @@ object DynamicParameterRegistry {
                 require(rawValue.isNotBlank() && rawValue.length <= 256) {
                     "$paramKey STRING value must be non-blank and <= 256 characters"
                 }
+                MothershipGovernanceRegistry.validateGovernanceParamValue(paramKey, rawValue)
             }
         }
     }

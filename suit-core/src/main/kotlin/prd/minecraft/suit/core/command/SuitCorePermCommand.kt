@@ -168,6 +168,11 @@ object SuitCorePermCommand {
                 else -> actorRank >= 2
             }
         }
+        if (obj.namespace == "mothership" && obj.objectId == "main" &&
+            relation in setOf("council_member", "judiciary", "exiled")
+        ) {
+            return actorRank >= 2
+        }
         if (obj.namespace == "command") {
             val node = obj.objectId.trim().lowercase()
             if (node == "*" ||

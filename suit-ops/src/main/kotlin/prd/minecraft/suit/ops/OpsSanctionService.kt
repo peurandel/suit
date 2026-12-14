@@ -99,9 +99,14 @@ class OpsSanctionService(
         val subj = AuthzSubject.user(actorUuid)
         return when (track) {
             SanctionTrack.SYSTEM -> SuitAuthzEngine.check(subj, "server", "global", "staff_moderator")
-            SanctionTrack.CIVIC ->
-                SuitAuthzEngine.check(subj, "mothership", "main", "judiciary") ||
-                    SuitAuthzEngine.check(subj, "server", "global", "staff_admin")
+            SanctionTrack.CIVIC -> {
+                if (SuitAuthzEngine.check(subj, "server", "global", "staff_admin")) return true
+                val civicMode = prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
+                    prd.minecraft.suit.config.MothershipGovernanceService.CIVIC_SANCTIONS
+                )
+                civicMode != prd.minecraft.suit.config.GovernanceMode.OPERATOR &&
+                    SuitAuthzEngine.check(subj, "mothership", "main", "judiciary")
+            }
         }
     }
 

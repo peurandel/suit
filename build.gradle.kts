@@ -127,7 +127,9 @@ subprojects {
                 "**/Audit2026HardeningAndOptTest*.class",
                 "**/AuditBatch5SocialOptTest*.class",
                 "**/AuditHardeningExosuitTest*.class",
-                "**/SuitMetricsAndAlertSpiTest*.class"
+                "**/SuitMetricsAndAlertSpiTest*.class",
+                "**/MothershipGovernanceModeTest*.class",
+                "**/StarterSupplyAndOnboardingTest*.class"
             )
         }
     }

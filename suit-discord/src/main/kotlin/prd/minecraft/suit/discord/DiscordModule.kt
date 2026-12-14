@@ -10,13 +10,17 @@ import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
+import net.minecraft.network.chat.ClickEvent
 import net.minecraft.network.chat.Component
+import net.minecraft.network.chat.Style
 import net.minecraft.server.MinecraftServer
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.combat.CombatTagTracker
 import prd.minecraft.suit.core.command.CommandCooldownThrottle
+import prd.minecraft.suit.core.command.HelpTopic
+import prd.minecraft.suit.core.command.SuitCommandRegistry
 import prd.minecraft.suit.core.module.ModuleMigrationSpec
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
@@ -92,7 +96,7 @@ object DiscordCommand {
         val player = source.player ?: return true
         val wait = cooldown.tryAcquire(player.uuid)
         if (wait > 0L) {
-            source.sendFailure(Component.literal("[Discord] 잠시 후 다시 시도하세요."))
+            source.sendFailure(Component.literal("[디스코드] 잠시 후 다시 시도하세요."))
             return false
         }
         return true
@@ -101,6 +105,7 @@ object DiscordCommand {
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         dispatcher.register(
             Commands.literal("discord")
+                .executes { ctx -> executeStatus(ctx.source) }
                 .then(
                     Commands.literal("link")
                         .executes { ctx -> executeLink(ctx.source) }
@@ -113,17 +118,36 @@ object DiscordCommand {
                     Commands.literal("unlink")
                         .executes { ctx -> executeUnlink(ctx.source) }
                 )
+                .then(
+                    Commands.literal("help")
+                        .executes { ctx ->
+                            SuitCommandRegistry.showHelpTopic(ctx.source, "discord")
+                            1
+                        }
+                )
+        )
+        SuitCommandRegistry.registerHelpTopic(
+            HelpTopic(
+                topic = "discord",
+                title = "디스코드 계정 연동 (/discord)",
+                summary = "마인크래프트 계정과 디스코드 계정을 1회용 인증 코드로 연동합니다.",
+                examples = listOf(
+                    "/discord" to "내 디스코드 연동 상태 확인",
+                    "/discord link" to "5분 유효 연동 코드 발급",
+                    "/discord unlink" to "디스코드 계정 연동 해제"
+                )
+            )
         )
     }
 
     private fun executeLink(source: CommandSourceStack): Int {
         if (!tryAcquirePlayerCooldown(source)) return 0
         val player = source.player ?: run {
-            source.sendFailure(Component.literal("[Discord] 플레이어만 연동 코드를 발급할 수 있습니다."))
+            source.sendFailure(Component.literal("[디스코드] 플레이어만 연동 코드를 발급할 수 있습니다."))
             return 0
         }
         val handle = DatabaseManager.handleOrNull() ?: run {
-            source.sendFailure(Component.literal("[Discord] DB가 초기화되지 않았습니다."))
+            source.sendFailure(Component.literal("[디스코드] 데이터베이스가 초기화되지 않았습니다."))
             return 0
         }
         val server = source.server
@@ -132,8 +156,24 @@ object DiscordCommand {
             try {
                 val res = DiscordAccountLinkService(handle).issueOtpChallenge(playerUuid)
                 ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
-                    val color = if (res.success) ChatFormatting.AQUA else ChatFormatting.RED
-                    live.sendSystemMessage(Component.literal("[Discord] ${res.message}").withStyle(color))
+                    val issuedCode = res.code
+                    if (res.success && issuedCode != null) {
+                        val copyBtn = Component.literal("[코드 복사: $issuedCode]")
+                            .withStyle(
+                                Style.EMPTY
+                                    .withColor(ChatFormatting.GREEN)
+                                    .withUnderlined(true)
+                                    .withClickEvent(ClickEvent.CopyToClipboard(issuedCode))
+                            )
+                        live.sendSystemMessage(
+                            Component.literal("[디스코드] 5분간 유효한 연동 코드가 발급되었습니다. ")
+                                .withStyle(ChatFormatting.AQUA)
+                                .append(copyBtn)
+                                .append(Component.literal(" (디스코드 봇 /link 에 입력)").withStyle(ChatFormatting.GRAY))
+                        )
+                    } else {
+                        live.sendSystemMessage(Component.literal("[디스코드] ${res.message}").withStyle(ChatFormatting.RED))
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -141,7 +181,7 @@ object DiscordCommand {
                 logger.error("Failed to issue Discord OTP challenge for {}", playerUuid, ex)
                 ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
                     live.sendSystemMessage(
-                        Component.literal("[Discord] 연동 코드 발급 중 오류가 발생했습니다. 잠시 후 다시 시도하세요.")
+                        Component.literal("[디스코드] 연동 코드 발급 중 오류가 발생했습니다. 잠시 후 다시 시도하세요.")
                             .withStyle(ChatFormatting.RED)
                     )
                 }
@@ -160,8 +200,24 @@ object DiscordCommand {
             try {
                 val linked = DiscordAccountLinkService(handle).findDiscordIdByMinecraftUuid(playerUuid)
                 ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
-                    val msg = if (linked != null) "[Discord] 연동된 Discord ID: $linked" else "[Discord] 연동된 계정이 없습니다 (/discord link)."
-                    live.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.YELLOW))
+                    if (linked != null) {
+                        live.sendSystemMessage(
+                            Component.literal("[디스코드] 연동된 계정 ID: $linked").withStyle(ChatFormatting.GREEN)
+                        )
+                    } else {
+                        val linkBtn = Component.literal("[연동 코드 발급]")
+                            .withStyle(
+                                Style.EMPTY
+                                    .withColor(ChatFormatting.AQUA)
+                                    .withBold(true)
+                                    .withClickEvent(ClickEvent.RunCommand("/discord link"))
+                            )
+                        live.sendSystemMessage(
+                            Component.literal("[디스코드] 연동된 계정이 없습니다. ")
+                                .withStyle(ChatFormatting.YELLOW)
+                                .append(linkBtn)
+                        )
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -169,7 +225,7 @@ object DiscordCommand {
                 logger.error("Failed to query Discord link status for {}", playerUuid, ex)
                 ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
                     live.sendSystemMessage(
-                        Component.literal("[Discord] 연동 상태 조회 중 오류가 발생했습니다.")
+                        Component.literal("[디스코드] 연동 상태 조회 중 오류가 발생했습니다.")
                             .withStyle(ChatFormatting.RED)
                     )
                 }
@@ -189,7 +245,7 @@ object DiscordCommand {
                 val (ok, msg) = DiscordAccountLinkService(handle).unlinkAccount(playerUuid)
                 ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
                     val color = if (ok) ChatFormatting.YELLOW else ChatFormatting.RED
-                    live.sendSystemMessage(Component.literal("[Discord] $msg").withStyle(color))
+                    live.sendSystemMessage(Component.literal("[디스코드] $msg").withStyle(color))
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -197,7 +253,7 @@ object DiscordCommand {
                 logger.error("Failed to unlink Discord account for {}", playerUuid, ex)
                 ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
                     live.sendSystemMessage(
-                        Component.literal("[Discord] 연동 해제 중 오류가 발생했습니다.")
+                        Component.literal("[디스코드] 연동 해제 중 오류가 발생했습니다.")
                             .withStyle(ChatFormatting.RED)
                     )
                 }

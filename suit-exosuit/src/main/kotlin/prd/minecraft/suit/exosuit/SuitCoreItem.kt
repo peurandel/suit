@@ -67,7 +67,7 @@ class SuitCoreItem(properties: Properties) : Item(properties), PolymerItem {
         }
         val def = core.bakedDefinition
         tooltip.add(
-            Component.literal("코어 ID: ${def.partId} (rev.${def.revision}) | UUID: ${core.coreUuid.toString().take(8)}")
+            Component.literal("${def.displayName} (식별코드 ${core.coreUuid.toString().take(8)})")
                 .withStyle(ChatFormatting.GOLD)
         )
         tooltip.add(Component.literal(def.summary).withStyle(ChatFormatting.GRAY))
@@ -76,7 +76,7 @@ class SuitCoreItem(properties: Properties) : Item(properties), PolymerItem {
                 .withStyle(ChatFormatting.AQUA)
         )
         tooltip.add(
-            Component.literal("가변 슬롯: 전술 ${def.tacticalSlotCount}칸 / 소프트웨어 ${def.softwareSlotCount}칸")
+            Component.literal("가변 슬롯: 활성 ${def.effectiveActiveSlotCount()}칸 / 소프트웨어 ${def.softwareSlotCount}칸")
                 .withStyle(ChatFormatting.LIGHT_PURPLE)
         )
         if (def.armorConstraint.mode != ArmorConstraintMode.ANY) {
@@ -88,7 +88,7 @@ class SuitCoreItem(properties: Properties) : Item(properties), PolymerItem {
             }
             tooltip.add(Component.literal("갑옷 제약: $detail").withStyle(ChatFormatting.YELLOW))
         }
-        tooltip.add(Component.literal("무기고 설비 블록(Armory Station)에 투입해 조립 가능 (거래 가능)").withStyle(ChatFormatting.DARK_AQUA))
+        tooltip.add(Component.literal("무기고 설비 블록에 투입해 슈트를 조립할 수 있습니다 (거래 가능)").withStyle(ChatFormatting.DARK_AQUA))
     }
 
     companion object {

@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -61,8 +62,9 @@ class BazaarQueryIntegrationTest {
         bazaar.registerItem("minecraft:coal", "Coal", "FUEL", active = false)
 
         val activeItems = bazaar.listActiveItems()
-        assertEquals(1, activeItems.size)
-        assertEquals("minecraft:iron_ingot", activeItems.single().itemId)
+        assertEquals(9, activeItems.size)
+        assertTrue(activeItems.any { it.itemId == "minecraft:iron_ingot" })
+        assertTrue(activeItems.none { it.itemId == "minecraft:coal" })
 
         val emptySummary = bazaar.getOrderBookSummary("minecraft:iron_ingot")
         assertNull(emptySummary.bestBuyPrice)

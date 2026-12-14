@@ -220,6 +220,19 @@ class SocialModuleBootstrap : SuitModuleBootstrap {
             }
         )
 
+        context.capabilities.registerCapability<prd.minecraft.suit.core.gui.TabSummaryContributorPort>(
+            object : prd.minecraft.suit.core.gui.TabSummaryContributorPort {
+                override val order: Int = 10
+
+                override fun contributeSegment(player: net.minecraft.server.level.ServerPlayer): net.minecraft.network.chat.Component? {
+                    val snap = SocialRuntime.snapshotCache.snapshot()
+                    val member = snap.memberOf(player.uuid) ?: return null
+                    val tag = snap.guildInfoById[member.guildId]?.tag?.takeIf { it.isNotBlank() } ?: return null
+                    return net.minecraft.network.chat.Component.literal("[$tag]").withStyle(net.minecraft.ChatFormatting.GOLD)
+                }
+            }
+        )
+
         context.events.subscribeSync<PlayerJoinedEvent> { ev ->
             SocialRuntime.partyManager.onPlayerReconnect(ev.playerUuid)
         }

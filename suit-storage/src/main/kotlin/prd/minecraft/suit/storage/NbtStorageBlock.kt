@@ -593,12 +593,7 @@ class NbtStorageGui private constructor(
         for (i in 0 until NbtStorageItems.SLOTS) {
             val stack = blockEntity.snapshotSlot(i)
             if (stack.isEmpty) {
-                setSlot(
-                    i,
-                    GuiElementBuilder(Items.GLASS_PANE)
-                        .setName(Component.literal("빈 슬롯 (인벤토리 클릭으로 수납)").withStyle(ChatFormatting.DARK_GRAY))
-                        .build()
-                )
+                clearSlot(i)
             } else {
                 setSlot(
                     i,
@@ -616,9 +611,15 @@ class NbtStorageGui private constructor(
                             viewer.inventory.add(taken)
                             if (!taken.isEmpty) {
                                 blockEntity.putBackSlot(i, taken)
-                                viewer.sendOverlayMessage(
-                                    Component.literal("[Storage] 인벤토리가 가득 차 일부만 회수했습니다.").withStyle(ChatFormatting.YELLOW)
+                                prd.minecraft.suit.core.gui.SuitTelemetryApi.publishActionBar(
+                                    viewer,
+                                    prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                                    1_500L,
+                                    Component.literal("[휴대 보관함] 인벤토리가 가득 차 일부만 회수했습니다.").withStyle(ChatFormatting.YELLOW)
                                 )
+                                prd.minecraft.suit.core.gui.SuitUiSounds.playError(viewer)
+                            } else {
+                                prd.minecraft.suit.core.gui.SuitUiSounds.playClick(viewer)
                             }
                             viewer.inventory.setChanged()
                             renderSlots()
@@ -643,9 +644,13 @@ class NbtStorageGui private constructor(
         if (action != ContainerInput.PICKUP && action != ContainerInput.QUICK_MOVE) return true
         if (index >= NbtStorageItems.SLOTS) {
             if (zoneAccess == SuitGuiApi.ZoneContainerAccessState.WITHDRAW_ONLY) {
-                viewer.sendOverlayMessage(
-                    Component.literal("[Zone] 반출 유예(WITHDRAW_ONLY) 기간에는 물품을 수납할 수 없습니다.").withStyle(ChatFormatting.RED)
+                prd.minecraft.suit.core.gui.SuitTelemetryApi.publishActionBar(
+                    viewer,
+                    prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal("[보안 구역] 반출 유예 기간에는 물품을 수납할 수 없습니다.").withStyle(ChatFormatting.RED)
                 )
+                prd.minecraft.suit.core.gui.SuitUiSounds.playError(viewer)
                 return true
             }
             val nowTick = viewer.level().server.tickCount
@@ -660,12 +665,14 @@ class NbtStorageGui private constructor(
             if (stack.isEmpty) return true
             val (res, moved) = blockEntity.tryDeposit(stack, viewer.level().registryAccess())
             if (!res.allowed || moved <= 0) {
-                viewer.sendSystemMessage(Component.literal("[Storage] ${res.reason}").withStyle(ChatFormatting.RED))
+                viewer.sendSystemMessage(Component.literal("[휴대 보관함] ${res.reason}").withStyle(ChatFormatting.RED))
+                prd.minecraft.suit.core.gui.SuitUiSounds.playError(viewer)
                 return true
             }
             stack.shrink(moved)
             if (stack.isEmpty) viewer.inventory.setItem(invSlot, ItemStack.EMPTY)
             viewer.inventory.setChanged()
+            prd.minecraft.suit.core.gui.SuitUiSounds.playClick(viewer)
             renderSlots()
             return true
         }

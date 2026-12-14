@@ -1,5 +1,8 @@
 package prd.minecraft.suit.zone
 
+import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.module.getCapability
+import prd.minecraft.suit.core.persistence.PlanetarySecurityPolicyPort
 import prd.minecraft.suit.social.DiplomacyStatus
 import prd.minecraft.suit.social.GuildPermission
 import prd.minecraft.suit.social.IffContext
@@ -66,7 +69,11 @@ enum class BoundaryActionKind {
  */
 class ZonePolicyEvaluator(
     private val snapshotCache: ZoneSnapshotCache,
-    private val iffResolver: SocialIffResolver
+    private val iffResolver: SocialIffResolver,
+    private val cataclysmVulnerableCheck: (UUID) -> Boolean = { zoneId ->
+        val port = SuitCoreRuntime.capabilities.getCapability<PlanetarySecurityPolicyPort>()
+        port != null && port.isOrbitalSecurityActive() && port.isCataclysmSupplyOutpostVulnerable(zoneId)
+    }
 ) {
     fun primaryZoneAt(dimensionId: String, x: Double, y: Double, z: Double): ZoneRecord? =
         snapshotCache.snapshot()
@@ -135,9 +142,18 @@ class ZonePolicyEvaluator(
         var bestRank = -1
         var bestReason: ZoneStateReason? = null
         forEachZoneInHierarchy(zone, snapshot) { cur ->
+            val cataclysmVulnerable = cur.zoneType.isGuildOwned() && cataclysmVulnerableCheck(cur.zoneId)
             val expired = cur.stateExpiresAt != null && !now.isBefore(cur.stateExpiresAt)
-            val curState = if (expired) ZoneOperationalState.SAFE_HARBOR else cur.operationalState
-            val curReason = if (expired) null else cur.stateReason
+            val curState = when {
+                cataclysmVulnerable -> ZoneOperationalState.BREACHED
+                expired -> ZoneOperationalState.SAFE_HARBOR
+                else -> cur.operationalState
+            }
+            val curReason = when {
+                cataclysmVulnerable -> ZoneStateReason.ADMIN_OVERRIDE
+                expired -> null
+                else -> cur.stateReason
+            }
             val curRank = statePrecedence(curState)
             if (curRank > bestRank) {
                 bestState = curState
@@ -157,10 +173,12 @@ class ZonePolicyEvaluator(
         var best = ZoneOperationalState.SAFE_HARBOR
         var bestRank = -1
         forEachZoneInHierarchy(zone, snapshot) { cur ->
-            val curState = if (cur.stateExpiresAt != null && !now.isBefore(cur.stateExpiresAt)) {
-                ZoneOperationalState.SAFE_HARBOR
-            } else {
-                cur.operationalState
+            val cataclysmVulnerable = cur.zoneType.isGuildOwned() && cataclysmVulnerableCheck(cur.zoneId)
+            val expired = cur.stateExpiresAt != null && !now.isBefore(cur.stateExpiresAt)
+            val curState = when {
+                cataclysmVulnerable -> ZoneOperationalState.BREACHED
+                expired -> ZoneOperationalState.SAFE_HARBOR
+                else -> cur.operationalState
             }
             val curRank = statePrecedence(curState)
             if (curRank > bestRank) {

@@ -11,11 +11,14 @@ import net.minecraft.world.inventory.MenuType
 import net.minecraft.world.item.Items
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.gui.SuitGuiApi
+import prd.minecraft.suit.core.gui.SuitGuiLayout
+import prd.minecraft.suit.core.gui.SuitUiSounds
 import prd.minecraft.suit.bazaar.BazaarCoordinator
 import prd.minecraft.suit.bazaar.BazaarItemResolver
 import prd.minecraft.suit.bazaar.BazaarReadGuard
 import prd.minecraft.suit.bazaar.BazaarSettlementRecord
 import prd.minecraft.suit.bazaar.SettlementKind
+import prd.minecraft.suit.bazaar.SettlementReason
 import prd.minecraft.suit.bazaar.SettlementStatus
 import prd.minecraft.suit.thread.ServerSessionGuard
 import prd.minecraft.suit.bazaar.claimAllSettlements
@@ -24,11 +27,6 @@ import prd.minecraft.suit.bazaar.listSettlementsForInbox
 
 /**
  * Server-side sgui Settlement Inbox / Trade Log UI (`/bazaar history`).
- *
- * UX Spec (`.agent/specs/feature_bazaar_consistency.md`):
- * - Displays item, quantity/coins, reason, order/trade reference, timestamp, and state.
- * - Completed (DELIVERED) entries remain visible as history.
- * - Clicking an AVAILABLE entry claims that single entry; dedicated button claims all deliverable entries.
  */
 class BazaarSettlementGui private constructor(
     private val viewer: ServerPlayer
@@ -40,7 +38,8 @@ class BazaarSettlementGui private constructor(
     private var refreshGeneration: Long = 0L
 
     init {
-        title = Component.literal("Suit Bazaar - 정산함 & 거래 내역")
+        setLockPlayerInventory(true)
+        title = Component.literal("Suit 바자 — 정산함 & 거래 내역")
         renderLoading()
     }
 
@@ -66,7 +65,7 @@ class BazaarSettlementGui private constructor(
         }
         val service = BazaarCoordinator.serviceOrNull()
         if (service == null) {
-            viewer.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
+            viewer.sendSystemMessage(Component.literal("[바자] 서버 저장소가 아직 준비되지 않았습니다.").withStyle(ChatFormatting.RED))
             if (isOpen) close()
             return
         }
@@ -78,7 +77,8 @@ class BazaarSettlementGui private constructor(
             )
         ) {
             if (settlements.isEmpty()) {
-                viewer.sendSystemMessage(Component.literal("[Bazaar] 잠시 후 다시 시도하세요 (조회 쿨다운)."))
+                SuitUiSounds.playError(viewer)
+                viewer.sendSystemMessage(Component.literal("[바자] 잠시 후 다시 시도하세요.").withStyle(ChatFormatting.YELLOW))
                 if (isOpen) close()
             }
             return
@@ -88,7 +88,6 @@ class BazaarSettlementGui private constructor(
 
         SuitCoreRuntime.ioScope.launch {
             try {
-                // M-06: Prioritize AVAILABLE/DELIVERING ahead of DELIVERED and fetch exact COUNT(*) of AVAILABLE.
                 val (rows, exactAvailableCount) = service.listSettlementsForInbox(playerUuid, limit = 225)
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
                     if (!isOpen || gen != refreshGeneration) return@runOnValidatedPlayer
@@ -102,7 +101,7 @@ class BazaarSettlementGui private constructor(
                 SuitCoreRuntime.logger.error("Failed to load BazaarSettlementGui for {}", playerUuid, ex)
                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, viewer) {
                     if (!isOpen || gen != refreshGeneration) return@runOnValidatedPlayer
-                    viewer.sendSystemMessage(Component.literal("[Bazaar] 정산 내역을 불러오지 못했습니다."))
+                    viewer.sendSystemMessage(Component.literal("[바자] 정산 내역을 불러오지 못했습니다.").withStyle(ChatFormatting.RED))
                     close()
                 }
             } finally {
@@ -136,60 +135,48 @@ class BazaarSettlementGui private constructor(
             }
         }
 
-        if (page > 0) {
-            setSlot(
-                45,
-                GuiElementBuilder(Items.ARROW)
-                    .setName(Component.literal("이전 페이지").withStyle(ChatFormatting.YELLOW))
-                    .setCallback(Runnable {
-                        page--
-                        renderPage()
-                    })
-                    .build()
-            )
-        }
-
-        setSlot(
-            47,
-            GuiElementBuilder(Items.EMERALD_BLOCK)
-                .setName(Component.literal("모두 수령 (${availableCount}건)").withStyle(ChatFormatting.GREEN))
-                .addLoreLine(Component.literal("현재 수령 가능한 모든 코인·아이템 정산을 수령합니다.").withStyle(ChatFormatting.GRAY))
+        SuitGuiLayout.renderBottomBar(
+            gui = this,
+            page = page,
+            totalPages = totalPages,
+            backLabel = "바자 마켓으로",
+            onBack = {
+                SuitUiSounds.playClick(viewer)
+                BazaarMarketGui.openFor(viewer)
+            },
+            extraLeft = GuiElementBuilder(if (availableCount > 0) Items.EMERALD_BLOCK else Items.COAL_BLOCK)
+                .setName(Component.literal("모두 수령 (${availableCount}건)").withStyle(if (availableCount > 0) ChatFormatting.GREEN else ChatFormatting.GRAY))
+                .addLoreLine(Component.literal("수령 가능한 코인·아이템 정산을 한 번에 수령합니다.").withStyle(ChatFormatting.GRAY))
+                .apply {
+                    if (availableCount > 0) glow()
+                }
                 .setCallback(Runnable {
+                    SuitUiSounds.playClick(viewer)
                     BazaarCoordinator.claimAllSettlements(viewer) {
                         if (isOpen) refreshAsync(bypassCooldown = true)
                     }
-                })
-                .build()
-        )
-
-        setSlot(
-            49,
-            GuiElementBuilder(Items.SUNFLOWER)
+                }),
+            onPrev = {
+                SuitUiSounds.playClick(viewer)
+                page--
+                renderPage()
+            },
+            onNext = {
+                SuitUiSounds.playClick(viewer)
+                page++
+                renderPage()
+            },
+            extraRight = GuiElementBuilder(Items.SUNFLOWER)
                 .setName(Component.literal("새로고침").withStyle(ChatFormatting.YELLOW))
-                .setCallback(Runnable { refreshAsync() })
-                .build()
+                .setCallback(Runnable {
+                    SuitUiSounds.playClick(viewer)
+                    refreshAsync()
+                }),
+            onClose = {
+                SuitUiSounds.playClick(viewer)
+                close()
+            }
         )
-
-        setSlot(
-            51,
-            GuiElementBuilder(Items.COMPASS)
-                .setName(Component.literal("마켓으로 이동").withStyle(ChatFormatting.AQUA))
-                .setCallback(Runnable { BazaarMarketGui.openFor(viewer) })
-                .build()
-        )
-
-        if (page + 1 < totalPages) {
-            setSlot(
-                53,
-                GuiElementBuilder(Items.ARROW)
-                    .setName(Component.literal("다음 페이지").withStyle(ChatFormatting.YELLOW))
-                    .setCallback(Runnable {
-                        page++
-                        renderPage()
-                    })
-                    .build()
-            )
-        }
     }
 
     private fun buildSettlementElement(record: BazaarSettlementRecord) =
@@ -200,26 +187,38 @@ class BazaarSettlementGui private constructor(
             }
 
             val titleText = when (record.kind) {
-                SettlementKind.COIN -> "#${record.id} 코인 +${record.coinAmount}"
-                SettlementKind.ITEM -> "#${record.id} ${record.itemId ?: "item"} x${record.itemAmount}"
+                SettlementKind.COIN -> "#${record.id} 코인 +${String.format("%,d", record.coinAmount)}"
+                SettlementKind.ITEM -> "#${record.id} ${record.itemId ?: "아이템"} x${record.itemAmount}"
             }
 
-            val statusColor = when (record.status) {
-                SettlementStatus.AVAILABLE -> ChatFormatting.GREEN
-                SettlementStatus.DELIVERING -> ChatFormatting.YELLOW
-                SettlementStatus.DELIVERED -> ChatFormatting.GRAY
+            val (statusColor, statusLabel) = when (record.status) {
+                SettlementStatus.AVAILABLE -> ChatFormatting.GREEN to "수령 가능"
+                SettlementStatus.DELIVERING -> ChatFormatting.YELLOW to "지급 확인 중"
+                SettlementStatus.DELIVERED -> ChatFormatting.GRAY to "수령 완료"
+            }
+
+            val reasonLabel = when (record.reason) {
+                SettlementReason.MAKER_SELL_PROCEEDS -> "지정가 매도 대금"
+                SettlementReason.MAKER_BUY_ITEMS -> "지정가 매수 물품"
+                SettlementReason.CANCEL_BUY_REFUND -> "매수 주문 취소 환불"
+                SettlementReason.CANCEL_SELL_RETURN -> "매도 주문 취소 반환"
+                SettlementReason.EXPIRE_BUY_REFUND -> "기간 만료 매수 환불"
+                SettlementReason.EXPIRE_SELL_RETURN -> "기간 만료 매도 반환"
+                SettlementReason.PRICE_IMPROVEMENT_REFUND -> "단가 차액 환불"
+                SettlementReason.INSTANT_BUY_REMAINDER -> "즉시 구매 미지급분"
+                SettlementReason.INSTANT_SELL_RETURN -> "즉시 판매 미거래 반환"
             }
 
             val builder = GuiElementBuilder(iconItem)
                 .setName(Component.literal(titleText).withStyle(statusColor))
-                .addLoreLine(Component.literal("상태: ${record.status}").withStyle(statusColor))
-                .addLoreLine(Component.literal("사유: ${record.reason}").withStyle(ChatFormatting.AQUA))
+                .addLoreLine(Component.literal("상태: $statusLabel").withStyle(statusColor))
+                .addLoreLine(Component.literal("사유: $reasonLabel").withStyle(ChatFormatting.AQUA))
                 .addLoreLine(
-                    Component.literal("참조: 주문 #${record.orderId ?: "-"} / 체결 #${record.tradeId ?: "-"}")
+                    Component.literal("참조: 주문 #${record.orderId ?: "-"} / 거래 #${record.tradeId ?: "-"}")
                         .withStyle(ChatFormatting.GRAY)
                 )
                 .addLoreLine(
-                    Component.literal("시각: ${BazaarMarketGui.TIMESTAMP_FORMATTER.format(record.createdAt)}")
+                    Component.literal("시각: ${BazaarMarketGui.KST_TIMESTAMP_FORMATTER.format(record.createdAt)}")
                         .withStyle(ChatFormatting.DARK_GRAY)
                 )
 
@@ -234,12 +233,13 @@ class BazaarSettlementGui private constructor(
                 builder.glow()
                 builder.addLoreLine(Component.literal("클릭하여 수령").withStyle(ChatFormatting.YELLOW))
                 builder.setCallback(Runnable {
+                    SuitUiSounds.playClick(viewer)
                     BazaarCoordinator.claimSingleSettlement(viewer, record.id) {
                         if (isOpen) refreshAsync(bypassCooldown = true)
                     }
                 })
             } else if (record.status == SettlementStatus.DELIVERING) {
-                builder.addLoreLine(Component.literal("지급 처리 중 (자동 재지급 금지)").withStyle(ChatFormatting.RED))
+                builder.addLoreLine(Component.literal("지급 처리 확인 중 (자동 재지급 금지)").withStyle(ChatFormatting.RED))
             } else {
                 builder.addLoreLine(Component.literal("수령 완료 기록").withStyle(ChatFormatting.DARK_GRAY))
             }
@@ -250,12 +250,12 @@ class BazaarSettlementGui private constructor(
     companion object {
         fun openFor(player: ServerPlayer) {
             if (SuitCoreRuntime.isShuttingDown) {
-                player.sendSystemMessage(Component.literal("[Bazaar] 서버 종료 중에는 정산함을 열 수 없습니다."))
+                player.sendSystemMessage(Component.literal("[바자] 서버 종료 중에는 정산함을 열 수 없습니다.").withStyle(ChatFormatting.RED))
                 return
             }
             if (!ServerSessionGuard.isLivePlayer(player)) return
             if (BazaarCoordinator.serviceOrNull() == null) {
-                player.sendSystemMessage(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았습니다."))
+                player.sendSystemMessage(Component.literal("[바자] 서버 저장소가 아직 준비되지 않았습니다.").withStyle(ChatFormatting.RED))
                 return
             }
             SuitGuiApi.prepareGuiOpen(player, "bazaar_settlement")

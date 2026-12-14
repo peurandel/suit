@@ -67,7 +67,7 @@ object SuitPartCatalog {
     val PRESET_MOBILITY = SuitArmoryPreset(
         presetId = "mobility",
         displayName = "기동형 인터셉터 슈트",
-        description = "STF 나노메쉬 + TVC 가변 노즐 + ETC 레일 포구 + 위상 점멸",
+        description = "충격경화 나노메쉬 + 가변 노즐 + 전열화학 레일 포구 + 위상 점멸",
         corePartId = CORE_STANDARD_MK1_ID,
         armorPartId = ARMOR_STF_NANOMESH_ID,
         propulsionPartId = PROP_TVC_VECTOR_ID,
@@ -81,7 +81,7 @@ object SuitPartCatalog {
     val PRESET_HEAVY = SuitArmoryPreset(
         presetId = "heavy",
         displayName = "중장갑 돌격 슈트",
-        description = "공간 장갑(Scale 1.35) + MHD 플라즈마 코어 + 자이로 댐퍼 + 로터리 포구",
+        description = "공간 장갑(Scale 1.35) + 플라즈마 코어 + 자이로 댐퍼 + 로터리 포구",
         corePartId = CORE_MHD_PLASMA_ID,
         armorPartId = ARMOR_SPACED_HULL_ID,
         propulsionPartId = PROP_REAPER_IMPULSE_ID,
@@ -95,7 +95,7 @@ object SuitPartCatalog {
     val PRESET_SUPPORT = SuitArmoryPreset(
         presetId = "support",
         displayName = "공병·지원형 슈트",
-        description = "크라이오 저발열 코어 + ERA 반응장갑 + 나노 용해 스트림 + 응급 코팅",
+        description = "크라이오 저발열 코어 + 폭발 반응장갑 + 나노 용해 스트림 + 응급 코팅",
         corePartId = CORE_CRYO_ENDOTHERMIC_ID,
         armorPartId = ARMOR_ERA_CASSETTE_ID,
         propulsionPartId = PROP_REAPER_IMPULSE_ID,

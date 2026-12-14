@@ -55,8 +55,19 @@ class SfWeaponItem(properties: Properties) : SimplePolymerItem(properties, Items
             Component.literal("탄약: ${state.rounds}/$cap (${ammo?.displayName ?: state.ammoKey})")
                 .withStyle(ChatFormatting.AQUA)
         )
+        val fireModeLabel = when (state.fireMode) {
+            FireMode.SEMI -> "단발"
+            FireMode.BURST -> "점사"
+            FireMode.AUTO -> "연발"
+        }
+        val feedTypeLabel = when (weapon?.feedType) {
+            FeedType.MAGAZINE -> "탄창식"
+            FeedType.ROUND_BY_ROUND -> "단발 삽탄"
+            FeedType.BELT_FED_DIRECT -> "직결 급탄"
+            null -> "?"
+        }
         tooltip.add(
-            Component.literal("모드: ${state.fireMode.name} | 급탄: ${weapon?.feedType?.name ?: "?"}")
+            Component.literal("모드: $fireModeLabel | 급탄: $feedTypeLabel")
                 .withStyle(ChatFormatting.GRAY)
         )
         if (weapon != null && weapon.maxHeat > 0.0) {

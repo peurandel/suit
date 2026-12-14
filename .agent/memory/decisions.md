@@ -34,6 +34,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-025 | Exposed ORM 제거 → `:suit-core` 순수 JDBC `SuitTransaction` (`READ COMMITTED`, pre-commit `40001` 한정 재시도 · 중첩 가드) | Accepted & Implemented | 본 문서 하단 |
 | ADR-026 | Mixin 현대화(`@Redirect` 0 · `HelpCommandMixin` · Option-B `14 Java + 15 legacy Kotlin`) · `javap` 베이스라인 · 동일 Primary R/W 벌크헤드 · 단일 JVM 캐시 정합성 · 6대 서킷 브레이커 배선 & 관측성 | Accepted & Implemented (`15 JARs`, `393/393`, `20/20 GameTest`, `65/65 INV`) | 본 문서 하단 |
 | ADR-027 | 비대체 경매장(`BIN`+`AUCTION`, `COUNCIL` 가변 수수료·상한) · 모선 국고(`mothership_treasury`) 수수료 통합(바자 무손실 스윕) · 슈트 럭셔리/트렌드 전시장 & Phase 2 BPO/BPC 건축 홀로그램 탐방장(`0`-Mixin) · 운영/수령함 3종 | Accepted & Implemented (Phase 1 — Phase 2 `:suit-construction` Deferred) | 본 문서 하단 |
+| ADR-028 | 모선 8대 서비스 3-모드 거버넌스(`OPERATOR`/`SUPERVISED`/`COUNCIL`) + 전역 `OPERATOR` 마스터 스위치 · Day-1 온보딩/`/hub supply`/바자 14d TTL(`core V3`·`economy V4`) · `SuitTelemetryApi`/TAB/한국어 로컬라이징 UX 정렬 (`0`-Mixin) | Accepted & Implemented (`15 JARs`, `439/439`, `22/22 GameTest`, `74/74 INV`) | 본 문서 하단 |
 
 ---
 
@@ -330,3 +331,22 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
      - **1단계 (`W1`–`W6` 구현·검증 완료)**: 운영/UX 3종(5분 `readOnlyJdbc` + 60분 중복 억제 **경보 전용** Discord 이상치 감시, `/ops audit <player>`, `UnifiedClaimPort` `/claim` + `/menu` 연동), 7대 서킷 브레이커 `GATE_AUCTION_TRADING`(`0` 마이그레이션), 바자(`bazaar_trades.treasury_swept` + `bazaar_treasury_sweeps` `FOR UPDATE SKIP LOCKED` 무손실 커서 스윕) + 경매장(`MothershipTreasuryPort` 직접 입금) **모선 국고 귀속 일원화**, `BIN`+`AUCTION`(스나이핑 방지 연장·잡템/저주/암호화/16 KiB NBT 차단·`COUNCIL` 조정 가능 수수료/상한/기간) `economy V3`, 모선 슈트 럭셔리 경매 부스 + 자동 트렌드/추천 메타 부스(`SLB1:` 가져오기 & 파츠 시세 조회, `mothership V5`).
      - **2단계 (`:suit-construction` 16번째 독립 JAR — Deferred)**: 원작자 마스터 BPO 보유 + 재복사 불가 BPC 에디션(`construction V1`), 모선 외부 `SAFE_HARBOR`/`ADMIN_PUBLIC` 공용 패드 위 **정화 실블록 틱 배치** 기반 "홀로그램" 탐방장(대량 엔티티 랙 방지, `:suit-zone` 20 Mixin으로 기반암 수준 무파괴 강제).
   2. **0-Mixin · 전역 락 DAG 유지**: 전 영역 신규 Mixin `0`건(`ADR-026` 29종 유지)으로 설계하고, 입찰 상회 시에도 `lockUsersCanonical(UUID 오름차순)` → `mothership_treasury` → `auction_listings` 단조 DAG로 `40P01` 데드락을 배제한다.
+
+---
+
+## ADR-028: 모선 8대 서비스 3-모드 거버넌스(OPERATOR/SUPERVISED/COUNCIL) · Day-1 코어 루프 · 시스템 UX 정합화
+
+- **상태**: Accepted & Implemented (`feature/adr028-governance-and-day1-ux`, **0`-Mixin** · `core V3` + `economy V4`, [mothership_governance_and_day1_ux_spec.md](../specs/mothership_governance_and_day1_ux_spec.md))
+- **결정 요약**:
+  1. **모선 8대 공공 서비스 3단계 거버넌스 전환 & 마스터 스위치 (`INV-GOV-001`, `INV-GOV-002`)**:
+     - 초저인구 오픈 초기(의회 부재)와 대규모 성장 이후에도 전문성·긴급 대응이 필요한 구간을 구분하기 위해 `MothershipGovernanceService` 8대 도메인(`bazaar`, `auction`, `showroom`, `treasury_events`, `safezone_armory`, `civic_sanctions`, `navigation_security`, `council_appointments`) 각각을 `OPERATOR`(기본값 · 운영자 직할) / `SUPERVISED`(의회 발의·가결 후 `AWAITING_OPS_REVIEW` 운영자 승인) / `COUNCIL`(의회 자치 `AUTO_ENACT`; 단 궤도 보안 법률 `planets.law.*`는 `INV-MSH-002` 불변조건상 항상 `OPS_MANUAL_REVIEW` 유지)로 독립 전환한다.
+     - `mothership.governance.master_mode` (`PER_SERVICE` / `OPERATOR`) 비상 마스터 스위치로 개별 서비스 설정값을 보존한 채 전 도메인을 즉시 `OPERATOR`로 오버라이드할 수 있으며, `MothershipGovernanceRegistry`가 `AtomicReference<SystemParameterSnapshot>` 위에서 무잠금 $O(1)$으로 판정한다.
+     - 운영자는 `/ops governance status|master|set` (`OpsConfirmRegistry` 2단계 확인 + 감사 로그), `/ops council veto|approve|reject`, `/ops hub move|security|config`로 모든 모선 정책을 직접 제어할 수 있다.
+  2. **Day-1 코어 플레이 루프 & 바자 14일 TTL (`INV-BAZ-TTL`, `core V3` · `economy V4`)**:
+     - `core V3`: `mothership.governance.*` / `mothership.starter_supply.enabled` / `bazaar.order_ttl_days`(`14`) 시드 및 `player_ui_settings` 테이블(`/settings` 반동 킥 DB 영속화) 추가; `CorePlayerJoinListener`가 `isFirstJoin` 기반으로 신규·복귀 환영 메시지와 클릭형 `[메인 메뉴]`/`[초보자 퀘스트]`/`[모선 허브]` 칩 제공.
+     - `StarterSupplyProviderPort` SPI(`:suit-core` ↔ `:suit-exosuit`·`:suit-combat`·`:suit-storage` ↔ `/hub supply` `MothershipStarterSupplyGui`): 구매 대금을 `users` → `mothership_treasury('MAIN')`로 원자 이체하고 인벤토리 만석/세션 종료 시 `STARTER_REFUND`로 즉시 전액 자동 환불.
+     - `economy V4`: `bazaar_orders.expires_at` + `idx_bazaar_orders_active_expires` + `EXPIRED` + `EXPIRE_BUY_REFUND`/`EXPIRE_SELL_RETURN` + Day-1 기초 원자재 10종 시드(`A-06`). `BazaarService.expireDueOrders`는 `FOR UPDATE SKIP LOCKED`로 `users` 잠금 없이 보관료 `0` 만료 환불·반환을 수행한다.
+  3. **시스템 UX·디자인 철학 정렬 & 무기고 개인 작업대 보호**:
+     - `SuitTelemetryApi.publishActionBar` (`CRITICAL_ALERT > SHIELD_COMBAT > EXOSUIT_TELEMETRY > STATUS_PASSIVE`)로 전체 프로덕션 ActionBar 중재를 일원화(직접 `sendOverlayMessage` 호출 `0`건), `SuitTabListUpdater` (`40`틱 무잠금 `TabSummaryContributorPort` 집계), `SuitGuiLayout`/`SuitUiSounds` 전 GUI 통일, 전 모듈 한국어 로컬라이징·도움말·TAB 완성·클릭형 채팅 버튼 정비.
+     - `ArmoryStationBlockEntity`에 `ownerUuid` 소유권 보호를 추가(비소유자 열람 차단, 공용 `MOTHERSHIP`/`ADMIN_PUBLIC` 설비는 닫기 시 인벤토리 자동 반환).
+  4. **향후 2차 Deferred**: 물리 실물 UX·`SuitPostEffectAdapter`, 인벤토리 직접 입출고 GUI(`/cargo`), 의회 전용 GUI.

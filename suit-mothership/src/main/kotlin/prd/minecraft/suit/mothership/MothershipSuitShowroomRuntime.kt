@@ -547,6 +547,7 @@ class ShowroomCuratedGui private constructor(
                 if (target != null) {
                     val importPort = SuitCoreRuntime.capabilities.getCapability<SuitLoadoutImportPort>()
                     val quotePort = SuitCoreRuntime.capabilities.getCapability<BazaarPartQuotePort>()
+                    val partDescriptions = importPort?.describeLoadoutParts(target.loadoutCode).orEmpty()
                     val refs = importPort?.resolveReferencedBazaarItems(target.loadoutCode).orEmpty()
                     val quotes = if (refs.isNotEmpty() && quotePort != null) {
                         quotePort.quoteLowestSellPrices(handle, refs.map { it.first }.distinct())
@@ -555,7 +556,7 @@ class ShowroomCuratedGui private constructor(
                     }
                     ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, viewer) {
                         if (!isOpen || gen != generation) return@runOnValidatedPlayer
-                        renderDetail(target, refs, quotes)
+                        renderDetail(target, partDescriptions, refs, quotes)
                     }
                 } else {
                     val curated = MothershipShowroomService(handle).listActiveCurated(18)
@@ -661,6 +662,7 @@ class ShowroomCuratedGui private constructor(
 
     private fun renderDetail(
         entry: ShowroomDisplayTarget.CuratedOrTrend,
+        partDescriptions: List<Pair<String, Int>>,
         refs: List<Pair<String, Int>>,
         quotes: Map<String, Long>
     ) {
@@ -670,23 +672,34 @@ class ShowroomCuratedGui private constructor(
         val summaryItem = GuiElementBuilder(if (entry.isTrendAuto) Items.BEACON else Items.NETHERITE_CHESTPLATE)
             .setName(Component.literal(entry.title).withStyle(ChatFormatting.GOLD))
             .addLoreLine(Component.literal(entry.note.ifBlank { "전시장 슈트 로드아웃" }).withStyle(ChatFormatting.GRAY))
-            .addLoreLine(Component.literal("부품 구성 (${refs.size}종):").withStyle(ChatFormatting.YELLOW))
-        var estimatedTotal = 0L
-        var missingQuotes = 0
-        for ((itemId, count) in refs.take(8)) {
-            val ask = quotes[itemId]
-            if (ask != null) {
-                estimatedTotal += ask * count
-                summaryItem.addLoreLine(Component.literal(" - $itemId x$count (바자 최저가 ${ask}C)").withStyle(ChatFormatting.GREEN))
-            } else {
-                missingQuotes++
-                summaryItem.addLoreLine(Component.literal(" - $itemId x$count (바자 최저 매물 없음)").withStyle(ChatFormatting.DARK_GRAY))
+            .addLoreLine(Component.literal("부품 구성 (${partDescriptions.size}종):").withStyle(ChatFormatting.YELLOW))
+        if (partDescriptions.isEmpty()) {
+            summaryItem.addLoreLine(Component.literal(" - 부품 구성을 불러오지 못했습니다.").withStyle(ChatFormatting.DARK_GRAY))
+        } else {
+            for ((partName, count) in partDescriptions.take(8)) {
+                val suffix = if (count > 1) " x$count" else ""
+                summaryItem.addLoreLine(Component.literal(" - $partName$suffix").withStyle(ChatFormatting.GREEN))
+            }
+            if (partDescriptions.size > 8) {
+                summaryItem.addLoreLine(Component.literal(" ... 외 ${partDescriptions.size - 8}종").withStyle(ChatFormatting.DARK_GRAY))
             }
         }
-        summaryItem.addLoreLine(
-            Component.literal("추정 재료 바자 총액: ${estimatedTotal} 코인" + if (missingQuotes > 0) " (+미등록 ${missingQuotes}종)" else "")
-                .withStyle(ChatFormatting.AQUA)
-        )
+        if (refs.isNotEmpty()) {
+            var estimatedTotal = 0L
+            var missingQuotes = 0
+            for ((itemId, count) in refs.take(8)) {
+                val ask = quotes[itemId]
+                if (ask != null) {
+                    estimatedTotal += ask * count
+                } else {
+                    missingQuotes++
+                }
+            }
+            summaryItem.addLoreLine(
+                Component.literal("추정 재료 바자 총액: ${estimatedTotal} 코인" + if (missingQuotes > 0) " (+미등록 ${missingQuotes}종)" else "")
+                    .withStyle(ChatFormatting.AQUA)
+            )
+        }
         setSlot(11, summaryItem.build())
 
         setSlot(
@@ -698,7 +711,7 @@ class ShowroomCuratedGui private constructor(
                 .setCallback(Runnable {
                     val importPort = SuitCoreRuntime.capabilities.getCapability<SuitLoadoutImportPort>()
                     if (importPort == null) {
-                        viewer.sendSystemMessage(Component.literal("[Showroom] :suit-exosuit 모듈이 로드되지 않았습니다.").withStyle(ChatFormatting.RED))
+                        viewer.sendSystemMessage(Component.literal("[전시장] 슈트 모듈이 활성화되지 않았습니다.").withStyle(ChatFormatting.RED))
                     } else {
                         close()
                         importPort.importLoadoutToPlayer(viewer, entry.title, entry.loadoutCode)

@@ -477,6 +477,27 @@ class PlanetsModuleBootstrap : SuitModuleBootstrap {
                 )
                 return true to "모선 궤도 보안 체계가 ${if (enabled) "활성화(ON)" else "비활성화(OFF)"}되었습니다."
             }
+
+            override suspend fun listPlanetsSummary(): List<String> {
+                val h = DatabaseManager.handleOrNull() ?: return emptyList()
+                val planets = PlanetRegistryService(h, PlanetsRuntime.snapshotCache).listPlanets()
+                val orbitedKey = PlanetsRuntime.snapshotCache.snapshot().orbitedPlanetKey
+                return planets.map { p ->
+                    val star = if (p.planetKey == orbitedKey) " ★모선정박" else ""
+                    "[${p.planetKey}] ${p.displayName} (${p.dimensionId}) | ${p.resourceTier} | ${p.baseSecurityMilli}m (${p.minSecurityMilli}..${p.maxSecurityMilli})$star"
+                }
+            }
+
+            override suspend fun setPlanetSecurityByOps(
+                actorUuid: UUID,
+                planetKey: String,
+                baseSecurityMilli: Int,
+                reason: String
+            ): Pair<Boolean, String> {
+                val h = DatabaseManager.handleOrNull() ?: return false to "DB가 초기화되지 않았습니다."
+                val r = PlanetRegistryService(h, PlanetsRuntime.snapshotCache).operatorSetPlanetSecurity(planetKey, baseSecurityMilli)
+                return r.success to r.message
+            }
         })
 
         // Mount Security Office into Mothership Hub
@@ -487,6 +508,29 @@ class PlanetsModuleBootstrap : SuitModuleBootstrap {
                 displayName = "보안 사무소",
                 commandHint = "/security status"
             )
+        )
+
+        context.capabilities.registerCapability<prd.minecraft.suit.core.gui.TabSummaryContributorPort>(
+            object : prd.minecraft.suit.core.gui.TabSummaryContributorPort {
+                override val order: Int = 30
+
+                override fun contributeSegment(player: net.minecraft.server.level.ServerPlayer): net.minecraft.network.chat.Component? {
+                    if (!PlanetsRuntime.evaluator.isOrbitalSecurityActive()) return null
+                    val dimId = player.level().dimension().identifier().toString()
+                    val sec = PlanetsRuntime.evaluator.resolveSecurityAt(dimId, player.x, player.y, player.z)
+                    val st = PlanetsRuntime.evaluator.playerStanding(player.uuid)
+                    val secVal = String.format("%.1f", sec.effectiveSecurityMilli / 1000.0)
+                    val stVal = String.format("%.1f", st.standingMilli / 1000.0)
+                    val prefix = if (st.isOutlaw || st.isMothershipHostile) "[수배] " else ""
+                    val color = when {
+                        st.isOutlaw || st.isMothershipHostile -> net.minecraft.ChatFormatting.RED
+                        sec.effectiveSecurityMilli >= 500 -> net.minecraft.ChatFormatting.AQUA
+                        sec.effectiveSecurityMilli >= 0 -> net.minecraft.ChatFormatting.YELLOW
+                        else -> net.minecraft.ChatFormatting.GOLD
+                    }
+                    return net.minecraft.network.chat.Component.literal("${prefix}보안 $secVal (내 등급 $stVal)").withStyle(color)
+                }
+            }
         )
 
         context.events.subscribeAsync<MothershipOrbitedPlanetChangedEvent> { _ ->

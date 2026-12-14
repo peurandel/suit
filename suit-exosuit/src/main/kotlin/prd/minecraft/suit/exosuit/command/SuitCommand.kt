@@ -2,6 +2,8 @@ package prd.minecraft.suit.exosuit.command
 
 import com.mojang.brigadier.CommandDispatcher
 import com.mojang.brigadier.arguments.StringArgumentType
+import eu.pb4.sgui.api.elements.GuiElementBuilder
+import eu.pb4.sgui.api.gui.SimpleGui
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.minecraft.ChatFormatting
@@ -11,7 +13,12 @@ import net.minecraft.network.chat.Component
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.EquipmentSlot
+import net.minecraft.world.inventory.MenuType
+import net.minecraft.world.item.Items
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.gui.SuitGuiApi
+import prd.minecraft.suit.core.gui.SuitGuiLayout
+import prd.minecraft.suit.core.gui.SuitUiSounds
 import prd.minecraft.suit.core.inventory.InventoryDelivery
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.database.DatabaseHandle
@@ -34,7 +41,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * `/suit` player command tree + `/ops suit` admin branch + `/suitdev suit` dev branch (`ADR-023`):
- * - `/suit buy|claim|info|blueprint|cipher|core|part`
+ * - `/suit|buy|claim|info|blueprint|cipher|core|part|help`
  * - `/ops suit mint|blueprint|cipher|armory|core|part|stale split`
  * - `/suitdev suit impulse|armory|fire|tactical` (non-PROD / `SUIT_DEV_COMMANDS=true`)
  */
@@ -44,23 +51,27 @@ object SuitCommand {
     fun register(dispatcher: CommandDispatcher<CommandSourceStack>) {
         dispatcher.register(
             Commands.literal("suit")
+                .executes { ctx ->
+                    openSuitOverviewGui(ctx.source.playerOrException)
+                    1
+                }
                 .then(
                     Commands.literal("buy")
                         .executes { ctx ->
                             val player = ctx.source.playerOrException
                             if (SuitCoreRuntime.isShuttingDown) {
-                                ctx.source.sendFailure(Component.literal("[Suit] 서버 종료 중에는 슈트를 구매할 수 없습니다."))
+                                ctx.source.sendFailure(Component.literal("[슈트] 서버 종료 중에는 슈트를 구매할 수 없습니다."))
                                 return@executes 0
                             }
                             if (!ServerSessionGuard.isLivePlayer(player)) {
-                                ctx.source.sendFailure(Component.literal("[Suit] 사망 상태에서는 슈트를 구매할 수 없습니다. 리스폰 후 다시 시도하세요."))
+                                ctx.source.sendFailure(Component.literal("[슈트] 사망 상태에서는 슈트를 구매할 수 없습니다. 리스폰 후 다시 시도하세요."))
                                 return@executes 0
                             }
                             val params = DynamicParameterRegistry.snapshot()
                             if (!params.legacyDirectBuyEnabled) {
                                 player.sendSystemMessage(
                                     Component.literal(
-                                        "[Suit] 완제품 직구매가 비활성화되어 있습니다. `/suit core buy`로 물리 코어를 구매한 뒤 무기고 설비 블록(Armory Station)에서 조립하세요."
+                                        "[슈트] 완제품 직구매가 비활성화되어 있습니다. /suit core buy 로 물리 코어를 구매한 뒤 무기고 설비 블록에서 조립하세요."
                                     ).withStyle(ChatFormatting.YELLOW)
                                 )
                                 return@executes 0
@@ -109,7 +120,7 @@ object SuitCommand {
                                         ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) {
                                             player.sendSystemMessage(
                                                 Component.literal(
-                                                    "[Suit] ${spec.displayName} 구매가 완료되었습니다. `/suit claim`으로 수령하세요. (UUID: ${suit.suitUuid.toString().take(8)})"
+                                                    "[슈트] ${spec.displayName} 구매가 완료되었습니다. /suit claim 으로 수령하세요. (코드 ${suit.suitUuid.toString().take(8)})"
                                                 ).withStyle(ChatFormatting.YELLOW)
                                             )
                                         }
@@ -120,13 +131,13 @@ object SuitCommand {
                                         if (delivered) {
                                             player.sendSystemMessage(
                                                 Component.literal(
-                                                    "[Suit] ${spec.displayName} 구매 및 지급 완료! (-${spec.purchasePrice} 코인, UUID: ${suit.suitUuid.toString().take(8)})"
+                                                    "[슈트] ${spec.displayName} 구매 및 지급 완료! (-${spec.purchasePrice} 코인, 코드 ${suit.suitUuid.toString().take(8)})"
                                                 ).withStyle(ChatFormatting.GREEN)
                                             )
                                         } else {
                                             player.sendSystemMessage(
                                                 Component.literal(
-                                                    "[Suit] ${spec.displayName} 구매 완료(-${spec.purchasePrice} 코인). 인벤토리 공간 부족으로 보관 중이니 `/suit claim`으로 수령하세요. (UUID: ${suit.suitUuid.toString().take(8)})"
+                                                    "[슈트] ${spec.displayName} 구매 완료(-${spec.purchasePrice} 코인). 인벤토리 공간 부족으로 보관 중이니 /suit claim 으로 수령하세요. (코드 ${suit.suitUuid.toString().take(8)})"
                                                 ).withStyle(ChatFormatting.YELLOW)
                                             )
                                         }
@@ -136,7 +147,7 @@ object SuitCommand {
                                 } catch (ex: Exception) {
                                     SuitCoreRuntime.logger.error("Failed to purchase suit for {}", playerUuid, ex)
                                     ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) {
-                                        player.sendSystemMessage(Component.literal("[Suit] 슈트 구매 중 오류가 발생했습니다."))
+                                        player.sendSystemMessage(Component.literal("[슈트] 슈트 구매 중 오류가 발생했습니다."))
                                     }
                                 }
                             }
@@ -150,6 +161,13 @@ object SuitCommand {
                         }
                 )
                 .then(
+                    Commands.literal("help")
+                        .executes { ctx ->
+                            prd.minecraft.suit.core.command.SuitCommandRegistry.showHelpTopic(ctx.source, "suit")
+                            1
+                        }
+                )
+                .then(
                     Commands.literal("info")
                         .executes { ctx ->
                             val player = ctx.source.playerOrException
@@ -160,16 +178,16 @@ object SuitCommand {
                                 ?: carrier?.runtimeState
                             if (carrier != null && equippedUuid != null) {
                                 val fuelInfo = runtime?.let {
-                                    "연료 ${it.fuel}/${carrier.bakedSpec.maxFuel}, 발열 ${it.heat.toInt()}°C, 스택 ${it.charges}/${carrier.bakedSpec.maxImpulseCharges}"
+                                    "연료 ${it.fuel}/${carrier.bakedSpec.maxFuel}, 발열 ${it.heat.toInt()}°C, 추진 ${it.charges}/${carrier.bakedSpec.maxImpulseCharges}"
                                 } ?: "대기 중"
                                 val cipherInfo = if (carrier.cipher.isEncrypted) {
-                                    "암호 ${carrier.cipher.encryptionUuid.toString().take(8)} (${carrier.cipher.decryptionProgress}/${carrier.cipher.encryptionStrength})"
+                                    "암호 잠금 (${carrier.cipher.decryptionProgress}/${carrier.cipher.encryptionStrength})"
                                 } else {
                                     "비암호화"
                                 }
                                 player.sendSystemMessage(
                                     Component.literal(
-                                        "[Suit] 장착 중: ${carrier.identity.displayName} [${carrier.identity.blueprintId} rev.${carrier.identity.blueprintRevision}] (${equippedUuid.toString().take(8)}) | $fuelInfo | $cipherInfo"
+                                        "[슈트] 장착 중: ${carrier.identity.displayName} (${equippedUuid.toString().take(8)}) | $fuelInfo | $cipherInfo"
                                     ).withStyle(ChatFormatting.AQUA)
                                 )
                                 carrier.loadout?.let { loadout ->
@@ -179,15 +197,15 @@ object SuitCommand {
                                         carrier.armorSnapshot?.legsSnbt,
                                         carrier.armorSnapshot?.feetSnbt
                                     ).size
-                                    val sealLabel = if (carrier.sealed) "영구봉인" else "재튜닝가능(${carrier.tuningCount}회)"
+                                    val sealLabel = if (carrier.sealed) "영구 봉인" else "재튜닝 가능(${carrier.tuningCount}회)"
                                     player.sendSystemMessage(
                                         Component.literal(
-                                            "  ↳ 전개: ${carrier.deploymentMode.displayName} | $sealLabel | 실물갑옷 ${armorCount}/4 | 실탄 -${(loadout.ballisticMitigation * 100).toInt()}% / 폭발 -${(loadout.explosionMitigation * 100).toInt()}% / 반동 -${(loadout.recoilReduction * 100).toInt()}%"
+                                            "  ↳ 전개: ${carrier.deploymentMode.displayName} | $sealLabel | 실물 갑옷 ${armorCount}/4 | 실탄 -${(loadout.ballisticMitigation * 100).toInt()}% / 폭발 -${(loadout.explosionMitigation * 100).toInt()}% / 반동 -${(loadout.recoilReduction * 100).toInt()}%"
                                         ).withStyle(ChatFormatting.GRAY)
                                     )
                                 }
                             } else {
-                                player.sendSystemMessage(Component.literal("[Suit] 현재 장착 중인 슈트가 없습니다."))
+                                player.sendSystemMessage(Component.literal("[슈트] 현재 장착 중인 슈트가 없습니다."))
                             }
 
                             val handle = DatabaseManager.handleOrNull() ?: return@executes 1
@@ -198,12 +216,23 @@ object SuitCommand {
                                     val records = SuitService(handle).listSuitsForOwner(playerUuid, limit = 5)
                                     ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) {
                                         if (records.isNotEmpty()) {
-                                            player.sendSystemMessage(Component.literal("[Suit] 최근 슈트 이력 (${records.size}건):"))
+                                            player.sendSystemMessage(Component.literal("[슈트] 최근 슈트 이력 (${records.size}건):"))
                                             for (r in records) {
-                                                val cause = r.destructionCause?.let { " (원인: $it)" } ?: ""
+                                                val stateKr = when (r.status.name) {
+                                                    "ACTIVE" -> "가동 중"
+                                                    "DESTROYED" -> "파괴됨"
+                                                    else -> r.status.name
+                                                }
+                                                val delivKr = when (r.deliveryStatus.name) {
+                                                    "AVAILABLE" -> "수령 대기"
+                                                    "DELIVERING" -> "지급 확인 중"
+                                                    "DELIVERED" -> "지급 완료"
+                                                    else -> r.deliveryStatus.name
+                                                }
+                                                val cause = r.destructionCause?.let { " (사유: $it)" } ?: ""
                                                 player.sendSystemMessage(
                                                     Component.literal(
-                                                        "  - ${r.suitUuid.toString().take(8)} [${r.modelId}] ${r.status}/${r.deliveryStatus}$cause"
+                                                        "  - ${r.suitUuid.toString().take(8)} | $stateKr / $delivKr$cause"
                                                     )
                                                 )
                                             }
@@ -287,29 +316,156 @@ object SuitCommand {
             prd.minecraft.suit.core.command.HelpTopic(
                 topic = "suit",
                 title = "엑소슈트 & 청사진 (/suit)",
-                summary = "슈트 상태 조회, 미수령 슈트 수령, 코어/부품 목록, 로드아웃 청사진(UUID/SLB1:) 가져오기입니다.",
+                summary = "슈트 상태 조회, 미수령 슈트 수령, 코어/부품 목록, 로드아웃 청사진 가져오기를 관리합니다.",
                 examples = listOf(
+                    "/suit" to "엑소슈트 통합 관리 GUI 열기",
                     "/suit info" to "장착 중 슈트 상태 및 최근 이력",
-                    "/suit claim" to "미수령 슈트/무기고 패키지 수령",
+                    "/suit claim" to "미수령 슈트 및 무기고 부품 수령",
                     "/suit core list" to "슈트 코어 목록 조회",
                     "/suit part list" to "기능 부품 목록 조회",
-                    "/suit blueprint info " to "설계도 또는 공유 청사진 UUID 조회",
-                    "/suit blueprint import " to "클립보드 청사진(UUID / SLB1:) 가져오기"
+                    "/suit blueprint info " to "설계도 또는 공유 청사진 ID 조회",
+                    "/suit blueprint import " to "공유받은 청사진 ID 또는 공유 코드 가져오기"
                 )
             )
         )
         prd.minecraft.suit.core.command.SuitCommandRegistry.registerMenuEntry(
             prd.minecraft.suit.core.command.MenuEntry(
                 id = "suit",
-                label = "엑소슈트 정보 (/suit)",
-                description = "장착 상태 · 미수령 수령 · 청사진",
-                icon = { net.minecraft.world.item.Items.NETHERITE_CHESTPLATE },
+                label = "엑소슈트 관리 (/suit)",
+                description = "장착 상태 · 미수령 수령 · 코어 · 부품 · 청사진",
+                icon = { Items.NETHERITE_CHESTPLATE },
                 order = 20,
-                onClick = { p ->
-                    p.level().server.commands.performPrefixedCommand(p.createCommandSourceStack(), "suit info")
-                }
+                onClick = { p -> openSuitOverviewGui(p) }
             )
         )
+    }
+
+    private fun openSuitOverviewGui(player: ServerPlayer) {
+        SuitGuiApi.prepareGuiOpen(player, "suit_overview")
+        val chest = player.getItemBySlot(EquipmentSlot.CHEST)
+        val carrier = SuitCarrierCodec.readActiveFromStack(chest)
+        val equippedUuid = carrier?.identity?.suitUuid
+        val runtime = equippedUuid?.let { SuitFlightController.getStateSnapshot(it) } ?: carrier?.runtimeState
+        val starterEnabled = runCatching {
+            DynamicParameterRegistry.snapshot().rawValueOrNull("mothership.starter_supply.enabled")?.toBooleanStrictOrNull() ?: true
+        }.getOrDefault(true)
+
+        val gui = object : SimpleGui(MenuType.GENERIC_9x3, player, false) {
+            init {
+                setLockPlayerInventory(true)
+                title = Component.literal("엑소슈트 관리 (/suit)")
+
+                val equippedItem = if (carrier != null && equippedUuid != null) {
+                    val fuelStr = runtime?.let {
+                        "연료 ${it.fuel}/${carrier.bakedSpec.maxFuel} · 발열 ${it.heat.toInt()}°C · 추진 ${it.charges}/${carrier.bakedSpec.maxImpulseCharges}"
+                    } ?: "대기 중"
+                    val armorCount = listOfNotNull(
+                        carrier.armorSnapshot?.headSnbt,
+                        carrier.armorSnapshot?.chestSnbt,
+                        carrier.armorSnapshot?.legsSnbt,
+                        carrier.armorSnapshot?.feetSnbt
+                    ).size
+                    val sealLabel = if (carrier.sealed) "영구 봉인" else "재튜닝 가능"
+                    GuiElementBuilder(Items.NETHERITE_CHESTPLATE)
+                        .setName(Component.literal("장착 중: ${carrier.identity.displayName}").withStyle(ChatFormatting.AQUA))
+                        .addLoreLine(Component.literal(fuelStr).withStyle(ChatFormatting.DARK_AQUA))
+                        .addLoreLine(Component.literal("전개: ${carrier.deploymentMode.displayName} · $sealLabel · 갑옷 ${armorCount}/4").withStyle(ChatFormatting.GRAY))
+                        .addLoreLine(Component.literal("클릭 시 상세 정보 및 최근 이력을 채팅에 표시합니다.").withStyle(ChatFormatting.YELLOW))
+                } else {
+                    GuiElementBuilder(Items.IRON_CHESTPLATE)
+                        .setName(Component.literal("장착 중인 슈트가 없습니다").withStyle(ChatFormatting.YELLOW))
+                        .addLoreLine(Component.literal("물리 코어를 구매해 무기고 설비에서 슈트를 조립하세요.").withStyle(ChatFormatting.GRAY))
+                        .addLoreLine(
+                            Component.literal(
+                                if (starterEnabled) "초보자는 /hub supply 에서 초기 보급을 받을 수 있습니다."
+                                else "클릭 시 최근 슈트 이력을 조회합니다."
+                            ).withStyle(ChatFormatting.AQUA)
+                        )
+                }
+                setSlot(
+                    10,
+                    equippedItem
+                        .setCallback(Runnable {
+                            SuitUiSounds.playClick(player)
+                            close()
+                            player.level().server.commands.performPrefixedCommand(player.createCommandSourceStack(), "suit info")
+                        })
+                        .build()
+                )
+
+                setSlot(
+                    11,
+                    GuiElementBuilder(Items.CHEST)
+                        .setName(Component.literal("대기 슈트·부품 수령").withStyle(ChatFormatting.GREEN))
+                        .addLoreLine(Component.literal("미수령 슈트와 반환 부품을 인벤토리로 수령합니다.").withStyle(ChatFormatting.GRAY))
+                        .setCallback(Runnable {
+                            SuitUiSounds.playClick(player)
+                            close()
+                            triggerClaimAll(player)
+                        })
+                        .build()
+                )
+
+                setSlot(
+                    12,
+                    GuiElementBuilder(Items.HEART_OF_THE_SEA)
+                        .setName(Component.literal("슈트 코어 목록").withStyle(ChatFormatting.GOLD))
+                        .addLoreLine(Component.literal("구매 가능한 코어 종류와 슬롯 사양을 확인합니다.").withStyle(ChatFormatting.GRAY))
+                        .setCallback(Runnable {
+                            SuitUiSounds.playClick(player)
+                            close()
+                            player.level().server.commands.performPrefixedCommand(player.createCommandSourceStack(), "suit core list")
+                        })
+                        .build()
+                )
+
+                setSlot(
+                    13,
+                    GuiElementBuilder(Items.COMPARATOR)
+                        .setName(Component.literal("기능 부품 목록").withStyle(ChatFormatting.AQUA))
+                        .addLoreLine(Component.literal("장갑 · 추진 · 무장 · 전술 · 소프트웨어 부품을 조회합니다.").withStyle(ChatFormatting.GRAY))
+                        .setCallback(Runnable {
+                            SuitUiSounds.playClick(player)
+                            close()
+                            player.level().server.commands.performPrefixedCommand(player.createCommandSourceStack(), "suit part list")
+                        })
+                        .build()
+                )
+
+                setSlot(
+                    14,
+                    GuiElementBuilder(Items.FILLED_MAP)
+                        .setName(Component.literal("내 청사진 목록").withStyle(ChatFormatting.LIGHT_PURPLE))
+                        .addLoreLine(Component.literal("저장된 슈트 로드아웃 청사진을 확인합니다.").withStyle(ChatFormatting.GRAY))
+                        .setCallback(Runnable {
+                            SuitUiSounds.playClick(player)
+                            close()
+                            player.level().server.commands.performPrefixedCommand(player.createCommandSourceStack(), "suit blueprint list")
+                        })
+                        .build()
+                )
+
+                setSlot(
+                    16,
+                    GuiElementBuilder(Items.BOOK)
+                        .setName(Component.literal("운용 조작 안내").withStyle(ChatFormatting.WHITE))
+                        .addLoreLine(Component.literal("1. 웅크리기 + F: 슈트 전투/운용 모드 전환").withStyle(ChatFormatting.GRAY))
+                        .addLoreLine(Component.literal("2. 웅크리기 + 점프: 추진 도약 발동").withStyle(ChatFormatting.GRAY))
+                        .addLoreLine(Component.literal("3. 무기고 설비 블록을 설치해 슈트를 조립·튜닝하세요.").withStyle(ChatFormatting.AQUA))
+                        .build()
+                )
+
+                SuitGuiLayout.renderBottomBar(
+                    gui = this,
+                    onClose = {
+                        SuitUiSounds.playClick(player)
+                        close()
+                    }
+                )
+            }
+        }
+        SuitUiSounds.playClick(player)
+        gui.open()
     }
 
     fun triggerClaimAll(player: ServerPlayer, onComplete: () -> Unit = {}): Int {
@@ -413,7 +569,7 @@ object SuitCommand {
                     ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) {
                         player.sendSystemMessage(
                             Component.literal(
-                                "[Suit Admin] ${blueprint.displayName} 생성 완료 (UUID: ${suit.suitUuid}). `/suit claim`으로 수령하세요."
+                                "[슈트 관리] ${blueprint.displayName} 지급 등록이 완료되었습니다. /suit claim 으로 수령하세요."
                             ).withStyle(ChatFormatting.YELLOW)
                         )
                     }
@@ -423,7 +579,7 @@ object SuitCommand {
                     val statusMsg = if (delivered) "지급 완료" else "인벤토리 부족 — /suit claim 으로 수령 가능"
                     player.sendSystemMessage(
                         Component.literal(
-                            "[Suit Admin] ${blueprint.displayName} [${blueprint.blueprintId} rev.${blueprint.revision}] $statusMsg (UUID: ${suit.suitUuid})"
+                            "[슈트 관리] ${blueprint.displayName} $statusMsg"
                         ).withStyle(if (delivered) ChatFormatting.GREEN else ChatFormatting.YELLOW)
                     )
                 }
@@ -526,7 +682,7 @@ object SuitCommand {
                                     onDisconnected()
                                     player.sendSystemMessage(
                                         Component.literal(
-                                            "[Suit] DB 지급 상태 확정이 지연되었습니다(보존됨). 중복 지급 방지를 위해 관리자에게 suitUuid=${reservation.suitUuid} 감사를 요청하세요."
+                                            "[슈트] 지급 상태 확정이 지연되어 보류 상태로 안전하게 보존되었습니다. 중복 지급 방지를 위해 관리자에게 문의해 주세요."
                                         ).withStyle(ChatFormatting.RED)
                                     )
                                 }

@@ -16,6 +16,8 @@ import prd.minecraft.suit.core.command.HelpTopic
 import prd.minecraft.suit.core.command.MenuEntry
 import prd.minecraft.suit.core.command.SuitCommandRegistry
 import prd.minecraft.suit.core.gui.SuitGuiApi
+import prd.minecraft.suit.core.gui.SuitGuiLayout
+import prd.minecraft.suit.core.gui.SuitUiSounds
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.thread.ServerSessionGuard
 
@@ -30,6 +32,12 @@ object ResearchCommand {
             Commands.literal("research")
                 .executes { ctx -> showNodes(ctx.source.playerOrException, openGui = true) }
                 .then(Commands.literal("list").executes { ctx -> showNodes(ctx.source.playerOrException, openGui = false) })
+                .then(
+                    Commands.literal("help").executes { ctx ->
+                        SuitCommandRegistry.showHelpTopic(ctx.source, "research")
+                        1
+                    }
+                )
         }
         SuitCommandRegistry.registerMenuEntry(
             MenuEntry(
@@ -54,13 +62,19 @@ object ResearchCommand {
         )
     }
 
+    private fun statusLabel(status: ResearchNodeStatus): Pair<String, ChatFormatting> = when (status) {
+        ResearchNodeStatus.UNLOCKED -> "해금 완료" to ChatFormatting.GREEN
+        ResearchNodeStatus.ACTIVE -> "진행 중" to ChatFormatting.GOLD
+        ResearchNodeStatus.LOCKED -> "잠김" to ChatFormatting.DARK_GRAY
+    }
+
     private fun showNodes(player: ServerPlayer, openGui: Boolean): Int {
         if (cooldown.tryAcquire(player.uuid) > 0L) {
-            player.sendSystemMessage(Component.literal("[Research] 잠시 후 다시 시도하세요.").withStyle(ChatFormatting.YELLOW))
+            player.sendSystemMessage(Component.literal("[연구] 잠시 후 다시 시도하세요.").withStyle(ChatFormatting.YELLOW))
             return 0
         }
         val handle = DatabaseManager.handleOrNull() ?: run {
-            player.sendSystemMessage(Component.literal("[Research] DB가 준비되지 않았습니다.").withStyle(ChatFormatting.RED))
+            player.sendSystemMessage(Component.literal("[연구] 데이터베이스가 준비되지 않았습니다.").withStyle(ChatFormatting.RED))
             return 0
         }
         val server = player.level().server
@@ -71,13 +85,14 @@ object ResearchCommand {
                 ServerSessionGuard.runOnValidatedPlayer(server, uuid, player) { live ->
                     if (!openGui) {
                         if (nodes.isEmpty()) {
-                            live.sendSystemMessage(Component.literal("[Research] 등록된 연구 노드가 없습니다.").withStyle(ChatFormatting.YELLOW))
+                            live.sendSystemMessage(Component.literal("[연구] 등록된 연구 노드가 없습니다.").withStyle(ChatFormatting.YELLOW))
                         } else {
-                            live.sendSystemMessage(Component.literal("[Research] 연구 노드 (${nodes.size}개):").withStyle(ChatFormatting.AQUA))
+                            live.sendSystemMessage(Component.literal("[연구] 연구 노드 (${nodes.size}개):").withStyle(ChatFormatting.AQUA))
                             for (n in nodes.take(20)) {
+                                val (statusKr, color) = statusLabel(n.status)
                                 live.sendSystemMessage(
-                                    Component.literal("  - [T${n.tier}] ${n.nodeKey}: ${n.status} (${n.currentPoints}/${n.requiredPoints})")
-                                        .withStyle(ChatFormatting.GRAY)
+                                    Component.literal("  - [${n.tier}단계] ${n.nodeKey}: $statusKr (${n.currentPoints}/${n.requiredPoints})")
+                                        .withStyle(color)
                                 )
                             }
                         }
@@ -85,23 +100,43 @@ object ResearchCommand {
                         SuitGuiApi.prepareGuiOpen(live, "suit_research_board")
                         val gui = object : SimpleGui(MenuType.GENERIC_9x3, live, false) {
                             init {
+                                setLockPlayerInventory(true)
                                 title = Component.literal("글로벌 연구 현황 (${nodes.size})")
-                                for ((idx, n) in nodes.take(27).withIndex()) {
-                                    val icon = when (n.status) {
-                                        ResearchNodeStatus.UNLOCKED -> Items.EMERALD_BLOCK
-                                        ResearchNodeStatus.ACTIVE -> Items.GOLD_INGOT
-                                        ResearchNodeStatus.LOCKED -> Items.COAL
-                                    }
+                                if (nodes.isEmpty()) {
                                     setSlot(
-                                        idx,
-                                        GuiElementBuilder(icon)
-                                            .setName(Component.literal("[T${n.tier}] ${n.nodeKey}").withStyle(ChatFormatting.AQUA))
-                                            .addLoreLine(Component.literal("상태: ${n.status} | ${n.currentPoints}/${n.requiredPoints}").withStyle(ChatFormatting.GRAY))
+                                        13,
+                                        GuiElementBuilder(Items.BOOK)
+                                            .setName(Component.literal("등록된 연구 노드가 없습니다").withStyle(ChatFormatting.YELLOW))
+                                            .addLoreLine(Component.literal("시즌 글로벌 연구 과제가 개방되면 이곳에 표시됩니다.").withStyle(ChatFormatting.GRAY))
                                             .build()
                                     )
+                                } else {
+                                    for ((idx, n) in nodes.take(18).withIndex()) {
+                                        val icon = when (n.status) {
+                                            ResearchNodeStatus.UNLOCKED -> Items.EMERALD_BLOCK
+                                            ResearchNodeStatus.ACTIVE -> Items.GOLD_INGOT
+                                            ResearchNodeStatus.LOCKED -> Items.COAL
+                                        }
+                                        val (statusKr, color) = statusLabel(n.status)
+                                        setSlot(
+                                            idx,
+                                            GuiElementBuilder(icon)
+                                                .setName(Component.literal("[${n.tier}단계] ${n.nodeKey}").withStyle(ChatFormatting.AQUA))
+                                                .addLoreLine(Component.literal("상태: $statusKr | ${n.currentPoints}/${n.requiredPoints}").withStyle(color))
+                                                .build()
+                                        )
+                                    }
                                 }
+                                SuitGuiLayout.renderBottomBar(
+                                    gui = this,
+                                    onClose = {
+                                        SuitUiSounds.playClick(live)
+                                        close()
+                                    }
+                                )
                             }
                         }
+                        SuitUiSounds.playClick(live)
                         gui.open()
                     }
                 }
@@ -110,7 +145,7 @@ object ResearchCommand {
             } catch (ex: Exception) {
                 SuitCoreRuntime.logger.error("Failed to list research nodes", ex)
                 ServerSessionGuard.runOnValidatedPlayer(server, uuid, player) { live ->
-                    live.sendSystemMessage(Component.literal("[Research] 조회 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
+                    live.sendSystemMessage(Component.literal("[연구] 조회 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
                 }
             }
         }

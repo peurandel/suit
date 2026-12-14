@@ -14,6 +14,15 @@ import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
+data class TreasuryLedgerRecord(
+    val id: Long,
+    val delta: Long,
+    val balanceAfter: Long,
+    val sourceTag: String,
+    val reason: String,
+    val createdAt: Instant
+)
+
 /**
  * Non-inflationary Mothership public treasury & council governance role appointment helper (`mothership V3`, `REQ-EVT-001`, `REQ-AUTHZ-005`).
  */
@@ -24,6 +33,31 @@ class MothershipTreasuryService(
     override suspend fun balance(): Long = db.readOnlyJdbc { conn ->
         conn.prepareStatement("SELECT balance FROM mothership_treasury WHERE treasury_id = 'MAIN'").use { st ->
             st.executeQuery().use { rs -> if (rs.next()) rs.getLong("balance") else 0L }
+        }
+    }
+
+    suspend fun listRecentLedger(limit: Int = 10): List<TreasuryLedgerRecord> = db.readOnlyJdbc { conn ->
+        val bounded = limit.coerceIn(1, 50)
+        conn.prepareStatement(
+            "SELECT id, delta, balance_after, source_tag, reason, created_at FROM mothership_treasury_ledger WHERE treasury_id = 'MAIN' ORDER BY id DESC LIMIT ?"
+        ).use { st ->
+            st.setInt(1, bounded)
+            st.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) {
+                        add(
+                            TreasuryLedgerRecord(
+                                id = rs.getLong("id"),
+                                delta = rs.getLong("delta"),
+                                balanceAfter = rs.getLong("balance_after"),
+                                sourceTag = rs.getString("source_tag"),
+                                reason = rs.getString("reason"),
+                                createdAt = rs.getTimestamp("created_at").toInstant()
+                            )
+                        )
+                    }
+                }
+            }
         }
     }
 

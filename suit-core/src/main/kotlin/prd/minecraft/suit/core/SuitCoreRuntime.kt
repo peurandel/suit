@@ -68,6 +68,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
         SuitAuthzEngine.registerCoreNamespaces()
         FabricPermissionsBridge.register()
         CorePlayerJoinListener.register()
+        prd.minecraft.suit.core.gui.SuitTabListUpdater.register()
         if (combatTagEventsRegistered.compareAndSet(false, true)) {
             ServerLivingEntityEvents.AFTER_DAMAGE.register { entity, source, _, damageTaken, blocked ->
                 CombatTagTracker.onLivingDamaged(entity, source, damageTaken, blocked)
@@ -121,9 +122,11 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
 
     override fun onServerStarted(server: MinecraftServer, context: SuitModuleContext) {
         StaleDeliveryMonitor.start()
+        prd.minecraft.suit.core.gui.SuitTabListUpdater.onServerStarted(server)
     }
 
     override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {
+        prd.minecraft.suit.core.gui.SuitTabListUpdater.onServerStopping(server)
         StaleDeliveryMonitor.stop()
     }
 
@@ -131,6 +134,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
         CombatTagTracker.clearAll()
         prd.minecraft.suit.core.command.OpsConfirmRegistry.clear()
         prd.minecraft.suit.core.command.PlayerSettingsStore.clear()
+        prd.minecraft.suit.core.gui.SuitTelemetryApi.clearAll()
         SuitAuthzEngine.snapshotCache.clear()
     }
 

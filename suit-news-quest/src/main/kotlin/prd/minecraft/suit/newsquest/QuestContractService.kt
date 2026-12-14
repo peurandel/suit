@@ -414,6 +414,72 @@ class QuestContractService(private val db: DatabaseHandle) {
         }
     }
 
+    suspend fun listActiveClaimsForPlayer(
+        claimerUuid: UUID,
+        limit: Int = 50
+    ): List<ActivePlayerQuest> = db.readOnlyJdbc { conn ->
+        val safeLimit = limit.coerceIn(1, 200)
+        conn.prepareStatement(
+            """
+            SELECT
+                c.claim_id AS cl_id, c.contract_id AS cl_contract_id, c.claimer_uuid AS cl_claimer_uuid,
+                c.progress_amount AS cl_progress_amount, c.status AS cl_status,
+                c.payout_coins AS cl_payout_coins, c.claimed_at AS cl_claimed_at, c.paid_at AS cl_paid_at,
+                q.*
+            FROM quest_claims c
+            JOIN quest_contracts q ON q.contract_id = c.contract_id
+            WHERE c.claimer_uuid = ?
+              AND c.status = 'ACTIVE'
+              AND q.status = 'OPEN'
+              AND (q.expires_at IS NULL OR q.expires_at > NOW())
+            ORDER BY c.claimed_at ASC
+            LIMIT ?
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, claimerUuid)
+            stmt.setInt(2, safeLimit)
+            stmt.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) {
+                        val claim = QuestClaimRecord(
+                            claimId = rs.getObject("cl_id", UUID::class.java),
+                            contractId = rs.getObject("cl_contract_id", UUID::class.java),
+                            claimerUuid = rs.getObject("cl_claimer_uuid", UUID::class.java),
+                            progressAmount = rs.getLong("cl_progress_amount"),
+                            status = QuestClaimStatus.valueOf(rs.getString("cl_status")),
+                            payoutCoins = rs.getLong("cl_payout_coins"),
+                            claimedAt = rs.getTimestamp("cl_claimed_at").toInstant(),
+                            paidAt = rs.getTimestamp("cl_paid_at")?.toInstant()
+                        )
+                        add(ActivePlayerQuest(claim = claim, contract = rs.toContractRecord()))
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun abandonClaim(
+        contractId: UUID,
+        claimerUuid: UUID
+    ): QuestActionResult<QuestClaimRecord> = db.dbQuery {
+        val conn = jdbcConnection()
+        SuitEconomyApi.ensureUserRow(conn, claimerUuid)
+        SuitEconomyApi.lockUserForNoKeyUpdate(conn, claimerUuid)
+        val abandoned = conn.prepareStatement(
+            """
+            UPDATE quest_claims
+            SET status = 'ABANDONED'
+            WHERE contract_id = ? AND claimer_uuid = ? AND status = 'ACTIVE'
+            RETURNING *
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.setObject(1, contractId)
+            stmt.setObject(2, claimerUuid)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.toClaimRecord() else null }
+        } ?: return@dbQuery QuestActionResult.fail("포기할 수 있는 진행 중 계약이 없습니다.")
+        QuestActionResult.ok(abandoned, "퀘스트 계약을 포기했습니다.")
+    }
+
     private fun isCampaignOrFactoryAi(contract: QuestContractRecord): Boolean =
         contract.issuerType == QuestIssuerType.FACTORY_AI || contract.campaignMode != CampaignMode.INDIVIDUAL
 

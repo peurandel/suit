@@ -43,7 +43,7 @@ val SystemParameterSnapshot.bazaarPricing: BazaarPricingConfig
 
 enum class OrderSide { BUY, SELL }
 
-enum class OrderStatus { ACTIVE, FILLED, CANCELLED }
+enum class OrderStatus { ACTIVE, FILLED, CANCELLED, EXPIRED }
 
 enum class EscrowStatus { LOCKED, RELEASED, CONSUMED }
 
@@ -54,6 +54,8 @@ enum class SettlementReason {
     MAKER_BUY_ITEMS,
     CANCEL_BUY_REFUND,
     CANCEL_SELL_RETURN,
+    EXPIRE_BUY_REFUND,
+    EXPIRE_SELL_RETURN,
     PRICE_IMPROVEMENT_REFUND,
     INSTANT_BUY_REMAINDER,
     INSTANT_SELL_RETURN
@@ -86,7 +88,8 @@ data class BazaarOrderRecord(
     val filledAmount: Int,
     val status: OrderStatus,
     val createdAt: Instant,
-    val updatedAt: Instant
+    val updatedAt: Instant,
+    val expiresAt: Instant? = null
 ) {
     val remainingAmount: Int
         get() = initialAmount - filledAmount

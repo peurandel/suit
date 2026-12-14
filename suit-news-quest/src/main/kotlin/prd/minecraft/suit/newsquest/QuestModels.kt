@@ -72,6 +72,11 @@ data class QuestProgressOutcome(
     val settledNow: Boolean
 )
 
+data class ActivePlayerQuest(
+    val claim: QuestClaimRecord,
+    val contract: QuestContractRecord
+)
+
 data class QuestCancelOutcome(
     val contract: QuestContractRecord,
     val refundedCoins: Long

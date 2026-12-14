@@ -152,6 +152,8 @@ class DatabasePostgresIntegrationTest {
         val rbHandle = DatabaseHandle.connect(cfg.copy(schema = rollbackSchema), runMigrations = true)
         try {
             val cl = javaClass.classLoader
+            val v3RollbackSql = cl.getResourceAsStream("db/rollback/core/V3__rollback_governance_modes_and_player_settings.sql")!!
+                .bufferedReader().use { it.readText() }
             val v2RollbackSql = cl.getResourceAsStream("db/rollback/core/V2__rollback.sql")!!
                 .bufferedReader().use { it.readText() }
             val v1RollbackSql = cl.getResourceAsStream("db/rollback/core/V1__rollback_core_users_and_parameters.sql")!!
@@ -160,14 +162,18 @@ class DatabasePostgresIntegrationTest {
                 .bufferedReader().use { it.readText() }
             val v2ForwardSql = cl.getResourceAsStream("db/migration/core/V2__create_zanzibar_authz_tables.sql")!!
                 .bufferedReader().use { it.readText() }
+            val v3ForwardSql = cl.getResourceAsStream("db/migration/core/V3__governance_modes_and_player_settings.sql")!!
+                .bufferedReader().use { it.readText() }
 
             rbHandle.dbQuery {
                 val conn = connection
                 conn.createStatement().use { stmt ->
+                    stmt.execute(v3RollbackSql)
                     stmt.execute(v2RollbackSql)
                     stmt.execute(v1RollbackSql)
                     stmt.execute(v1ForwardSql)
                     stmt.execute(v2ForwardSql)
+                    stmt.execute(v3ForwardSql)
                 }
             }
             val snap = DynamicParameterRegistry.loadFromDatabase(rbHandle)

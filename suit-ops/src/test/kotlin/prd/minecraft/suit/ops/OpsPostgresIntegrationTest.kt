@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import prd.minecraft.suit.core.CoreModuleBootstrap
+import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.authz.AuthzObject
 import prd.minecraft.suit.core.authz.AuthzSubject
 import prd.minecraft.suit.core.authz.SuitAuthzEngine
@@ -46,6 +47,7 @@ class OpsPostgresIntegrationTest {
     @AfterEach
     fun tearDown() {
         OpsRuntime.resetForShutdown()
+        DynamicParameterRegistry.resetToDefaults()
         SuitAuthzEngine.snapshotCache.clear()
         SuitAuthzEngine.registry.clearForTest()
         SuitAuthzEngine.registerCoreNamespaces()
@@ -95,6 +97,25 @@ class OpsPostgresIntegrationTest {
             SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
 
             val svc = OpsSanctionService(handle)
+
+            // 0. Default OPERATOR mode blocks civic judiciary until CIVIC_SANCTIONS is opened
+            DynamicParameterRegistry.loadFromDatabase(handle)
+            val blockedByOperator = svc.issueSanction(judgeUuid, targetUuid, SanctionType.MOTHERSHIP_EXILE, Duration.ofHours(1), "operator mode check")
+            assertFalse(blockedByOperator.success, "Civic judiciary must be blocked while governance mode is OPERATOR")
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = "mothership.governance.master_mode",
+                newValue = "PER_SERVICE",
+                reason = "test setup: enable per-service governance for civic sanctions",
+                allowedTiers = null
+            )
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = "mothership.governance.mode.civic_sanctions",
+                newValue = "COUNCIL",
+                reason = "test setup: enable council/judiciary civic sanctions",
+                allowedTiers = null
+            )
 
             // 1. Civic judiciary CANNOT issue SYSTEM_BAN (strict track isolation)
             val deniedSys = svc.issueSanction(judgeUuid, targetUuid, SanctionType.SYSTEM_BAN, Duration.ofHours(1), "overreach")
@@ -275,6 +296,21 @@ class OpsPostgresIntegrationTest {
                     )
                 }
                 SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+                DynamicParameterRegistry.loadFromDatabase(handle)
+                DynamicParameterRegistry.updateParameter(
+                    db = handle,
+                    paramKey = "mothership.governance.master_mode",
+                    newValue = "PER_SERVICE",
+                    reason = "test setup: enable per-service governance for council treasury event",
+                    allowedTiers = null
+                )
+                DynamicParameterRegistry.updateParameter(
+                    db = handle,
+                    paramKey = "mothership.governance.mode.treasury_events",
+                    newValue = "COUNCIL",
+                    reason = "test setup: enable council treasury events",
+                    allowedTiers = null
+                )
 
                 val treasuryBal = AtomicLong(2_000L)
                 val fakeTreasury = object : MothershipTreasuryPort {

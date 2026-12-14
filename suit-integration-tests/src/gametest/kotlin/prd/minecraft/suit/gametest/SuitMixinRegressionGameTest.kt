@@ -83,7 +83,8 @@ class SuitMixinRegressionGameTest {
             helper: GameTestHelper,
             relMin: BlockPos,
             relMax: BlockPos,
-            flags: Map<ZoneFlag, FlagValue>
+            flags: Map<ZoneFlag, FlagValue>,
+            zoneType: ZoneType = ZoneType.ADMIN_PUBLIC
         ): UUID {
             val a = helper.absolutePos(relMin)
             val b = helper.absolutePos(relMax)
@@ -93,7 +94,7 @@ class SuitMixinRegressionGameTest {
                 zoneId = zoneId,
                 zoneKey = "gt_${zoneId.toString().take(8)}",
                 displayName = "GameTest Protected Box",
-                zoneType = ZoneType.ADMIN_PUBLIC,
+                zoneType = zoneType,
                 subzoneRole = null,
                 parentZoneId = null,
                 ownerGuildId = null,
@@ -716,20 +717,25 @@ class SuitMixinRegressionGameTest {
         if (be.editorLock.activeEditorUuid != p1.uuid) {
             helper.fail(Component.literal("Armory single-editor lock failed: holder became ${be.editorLock.activeEditorUuid}"))
         }
-        // Normal close persists items back into BE & releases lock
+        // Normal close persists items back into BE with ownerUuid == p1.uuid & releases lock
         p1.closeContainer()
-        if (be.isEmpty() || be.editorLock.activeEditorUuid != null) {
-            helper.fail(Component.literal("Normal close failed to persist workspace back to BE or release lock"))
+        if (be.isEmpty() || be.editorLock.activeEditorUuid != null || be.peekOwnerUuid() != p1.uuid) {
+            helper.fail(Component.literal("Normal close failed to persist owner-bound workspace back to BE or release lock"))
         }
-        // Reopen by Player 2 now succeeds and takes workspace into session
+        // Non-owner Player 2 is rejected while Player 1's uncommitted workspace is persisted
         prd.minecraft.suit.exosuit.gui.SuitArmoryGui.open(p2, stationPos = absPos, stationLevelKey = helper.level.dimension())
-        if (!be.isEmpty() || be.editorLock.activeEditorUuid != p2.uuid) {
-            helper.fail(Component.literal("Reopen by Player 2 failed to restore workspace"))
+        if (be.isEmpty() || be.editorLock.activeEditorUuid != null || be.peekOwnerUuid() != p1.uuid) {
+            helper.fail(Component.literal("Non-owner Player 2 unexpectedly took over Player 1's persisted workspace"))
+        }
+        // Reopen by owner Player 1 succeeds and takes workspace into session
+        prd.minecraft.suit.exosuit.gui.SuitArmoryGui.open(p1, stationPos = absPos, stationLevelKey = helper.level.dimension())
+        if (!be.isEmpty() || be.editorLock.activeEditorUuid != p1.uuid) {
+            helper.fail(Component.literal("Reopen by owner Player 1 failed to restore workspace"))
         }
 
-        val allowZone = registerProtectedBox(helper, relPos, relPos, mapOf(ZoneFlag.CONTAINER_ACCESS to FlagValue.ALLOW))
-        prd.minecraft.suit.core.gui.SuitGuiApi.reattachBlockContainer(p2, absPos)
-        if (prd.minecraft.suit.core.gui.SuitGuiApi.reevaluateContainerAccess(p2) !=
+        val allowZone = registerProtectedBox(helper, relPos, relPos, mapOf(ZoneFlag.CONTAINER_ACCESS to FlagValue.ALLOW), ZoneType.GUILD_OUTPOST)
+        prd.minecraft.suit.core.gui.SuitGuiApi.reattachBlockContainer(p1, absPos)
+        if (prd.minecraft.suit.core.gui.SuitGuiApi.reevaluateContainerAccess(p1) !=
             prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.ALLOW_FULL
         ) {
             unregisterZone(allowZone)
@@ -737,9 +743,9 @@ class SuitMixinRegressionGameTest {
         }
         unregisterZone(allowZone)
 
-        val denyZone = registerProtectedBox(helper, relPos, relPos, mapOf(ZoneFlag.CONTAINER_ACCESS to FlagValue.DENY))
-        prd.minecraft.suit.core.gui.SuitGuiApi.reattachBlockContainer(p2, absPos)
-        if (prd.minecraft.suit.core.gui.SuitGuiApi.reevaluateContainerAccess(p2) !=
+        val denyZone = registerProtectedBox(helper, relPos, relPos, mapOf(ZoneFlag.CONTAINER_ACCESS to FlagValue.DENY), ZoneType.GUILD_OUTPOST)
+        prd.minecraft.suit.core.gui.SuitGuiApi.reattachBlockContainer(p1, absPos)
+        if (prd.minecraft.suit.core.gui.SuitGuiApi.reevaluateContainerAccess(p1) !=
             prd.minecraft.suit.core.gui.SuitGuiApi.ZoneContainerAccessState.DENY_CLOSED
         ) {
             unregisterZone(denyZone)
@@ -747,14 +753,14 @@ class SuitMixinRegressionGameTest {
         }
         unregisterZone(denyZone)
 
-        // Reopen p2 so destroyBlock still tests breaking while GUI is actively held open
-        prd.minecraft.suit.exosuit.gui.SuitArmoryGui.open(p2, stationPos = absPos, stationLevelKey = helper.level.dimension())
-        if (!be.isEmpty() || be.editorLock.activeEditorUuid != p2.uuid) {
-            helper.fail(Component.literal("Expected Player 2 reopen after zone restore to hold items & lock"))
+        // Reopen owner p1 so destroyBlock still tests breaking while GUI is actively held open
+        prd.minecraft.suit.exosuit.gui.SuitArmoryGui.open(p1, stationPos = absPos, stationLevelKey = helper.level.dimension())
+        if (!be.isEmpty() || be.editorLock.activeEditorUuid != p1.uuid) {
+            helper.fail(Component.literal("Expected owner Player 1 reopen after zone restore to hold items & lock"))
         }
 
-        // Break station while Player 2 has GUI open -> drops stored parts ONCE on ground (no dupe!)
-        helper.level.destroyBlock(absPos, false, p1)
+        // Break station while Player 1 has GUI open -> drops stored parts ONCE on ground (no dupe!)
+        helper.level.destroyBlock(absPos, false, p2)
         val drops = helper.level.getEntitiesOfClass(
             net.minecraft.world.entity.item.ItemEntity::class.java,
             net.minecraft.world.phys.AABB(absPos).inflate(2.0)

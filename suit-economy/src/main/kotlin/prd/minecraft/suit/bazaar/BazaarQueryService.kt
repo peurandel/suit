@@ -399,7 +399,7 @@ suspend fun BazaarService.sumCommittedBuyCoinsByItem(
             JOIN bazaar_orders bo ON bo.id = bs.order_id
             WHERE bs.owner_uuid = ?
               AND bs.kind = 'COIN'
-              AND bs.reason = 'CANCEL_BUY_REFUND'
+              AND bs.reason IN ('CANCEL_BUY_REFUND', 'EXPIRE_BUY_REFUND')
               AND bs.created_at >= ?
               AND bs.created_at < ?
             GROUP BY bo.item_id

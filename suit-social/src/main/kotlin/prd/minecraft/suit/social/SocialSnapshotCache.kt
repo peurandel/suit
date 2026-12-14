@@ -43,7 +43,8 @@ data class SocialSnapshot(
     val loadedAt: Instant = Instant.EPOCH,
     val diplomacyByGuild: Map<UUID, Map<UUID, DiplomacyStatus>> = buildDiplomacyAdjacency(diplomacyByPair),
     val mercenaryExpiresByUser: Map<UUID, Map<UUID, Instant>> = buildMercenaryExpiresMap(mercenaryByUser),
-    val version: Long = 0L
+    val version: Long = 0L,
+    val guildInfoById: Map<UUID, GuildSummarySnapshot> = emptyMap()
 ) {
     fun areFriends(a: UUID, b: UUID): Boolean =
         acceptedFriendsByUser[a]?.contains(b) == true
@@ -259,10 +260,12 @@ class SocialSnapshotCache {
             blocks.replaceAll { _, v -> Collections.unmodifiableSet(v) }
 
             val members = HashMap<UUID, GuildMemberSnapshot>()
+            val guildInfos = HashMap<UUID, GuildSummarySnapshot>()
             jdbc.prepareStatement(
                 """
                 SELECT gm.user_uuid, gm.guild_id, gm.role_id, gr.permissions_mask,
-                       (g.leader_uuid = gm.user_uuid) AS is_leader
+                       (g.leader_uuid = gm.user_uuid) AS is_leader,
+                       g.name AS guild_name, g.tag AS guild_tag
                 FROM guild_members gm
                 JOIN guild_roles gr ON gr.guild_id = gm.guild_id AND gr.role_id = gm.role_id
                 JOIN guilds g ON g.guild_id = gm.guild_id
@@ -271,12 +274,21 @@ class SocialSnapshotCache {
                 stmt.executeQuery().use { rs ->
                     while (rs.next()) {
                         val userUuid = rs.getObject("user_uuid", UUID::class.java)
+                        val guildId = rs.getObject("guild_id", UUID::class.java)
                         members[userUuid] = GuildMemberSnapshot(
                             userUuid = userUuid,
-                            guildId = rs.getObject("guild_id", UUID::class.java),
+                            guildId = guildId,
                             roleId = rs.getObject("role_id", UUID::class.java),
                             permissionsMask = rs.getLong("permissions_mask"),
                             isLeader = rs.getBoolean("is_leader")
+                        )
+                        guildInfos.putIfAbsent(
+                            guildId,
+                            GuildSummarySnapshot(
+                                guildId = guildId,
+                                name = rs.getString("guild_name") ?: "",
+                                tag = rs.getString("guild_tag") ?: ""
+                            )
                         )
                     }
                 }
@@ -331,7 +343,8 @@ class SocialSnapshotCache {
                 mercenaryByUser = emptyMap(),
                 loadedAt = Instant.now(),
                 diplomacyByGuild = Collections.unmodifiableMap(diplomacyAdj),
-                mercenaryExpiresByUser = Collections.unmodifiableMap(mercenaryExpires)
+                mercenaryExpiresByUser = Collections.unmodifiableMap(mercenaryExpires),
+                guildInfoById = Collections.unmodifiableMap(guildInfos)
             )
         }
     }

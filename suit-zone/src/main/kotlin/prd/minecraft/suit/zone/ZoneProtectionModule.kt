@@ -10,6 +10,7 @@ import prd.minecraft.suit.core.module.ModuleMigrationSpec
 import prd.minecraft.suit.core.module.ModuleTier
 import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
+import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.social.GuildPermission
 import prd.minecraft.suit.social.SocialModule
@@ -105,6 +106,26 @@ class ZoneModuleBootstrap : SuitModuleBootstrap {
         }
 
         ZoneEnforcementController.register()
+        context.capabilities.registerCapability<prd.minecraft.suit.core.gui.TabSummaryContributorPort>(
+            object : prd.minecraft.suit.core.gui.TabSummaryContributorPort {
+                override val order: Int = 20
+
+                override fun contributeSegment(player: net.minecraft.server.level.ServerPlayer): net.minecraft.network.chat.Component? {
+                    val snap = ZoneRuntime.snapshotCache.snapshot()
+                    val dimId = player.level().dimension().identifier().toString()
+                    val zone = ZoneRuntime.policyEvaluator.primaryZoneAt(dimId, player.x, player.y, player.z) ?: return null
+                    val state = ZoneRuntime.policyEvaluator.effectiveOperationalState(zone, snap, java.time.Instant.now())
+                    val color = when (state) {
+                        ZoneOperationalState.SAFE_HARBOR -> net.minecraft.ChatFormatting.AQUA
+                        ZoneOperationalState.RESTRICTED -> net.minecraft.ChatFormatting.YELLOW
+                        ZoneOperationalState.SHIELD_ENGAGED -> net.minecraft.ChatFormatting.BLUE
+                        ZoneOperationalState.DUEL_COMBAT -> net.minecraft.ChatFormatting.GOLD
+                        ZoneOperationalState.BREACHED -> net.minecraft.ChatFormatting.RED
+                    }
+                    return net.minecraft.network.chat.Component.literal(zone.displayName).withStyle(color)
+                }
+            }
+        )
     }
 
     override fun onRegisterCommands(

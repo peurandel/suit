@@ -288,7 +288,7 @@ object SuitPartRegistry {
         SuitPartDefinition(
             partId = SuitPartCatalog.CORE_MHD_PLASMA_ID,
             slot = SuitPartSlot.CORE,
-            displayName = "MHD 펄스 플라즈마 코어",
+            displayName = "전자유체 펄스 플라즈마 코어",
             summary = "고출력(+400 연료, 추력 +20%) 대신 발열 누적 +45%, 중장갑(다이아/네더라이트) 전용",
             costCoins = 9_500L,
             projectionItemId = "minecraft:nether_star",
@@ -385,7 +385,7 @@ object SuitPartRegistry {
         SuitPartDefinition(
             partId = SuitPartCatalog.ARMOR_ERA_CASSETTE_ID,
             slot = SuitPartSlot.ARMOR,
-            displayName = "방향성 폭발 반응장갑 (ERA)",
+            displayName = "방향성 폭발 반응장갑",
             summary = "폭발 -45% / 실탄 -25% 방호, 질량 증가로 연료 소모 +10% (탈착 시 소각)",
             detachPolicy = PartDetachPolicy.DESTROY_ON_REMOVE,
             costCoins = 3_000L,
@@ -399,7 +399,7 @@ object SuitPartRegistry {
         SuitPartDefinition(
             partId = SuitPartCatalog.ARMOR_STF_NANOMESH_ID,
             slot = SuitPartSlot.ARMOR,
-            displayName = "전단농화 유체(STF) 나노메쉬",
+            displayName = "충격경화 유체 나노메쉬",
             summary = "체적 페널티 0(Scale 1.0), 고속탄 -35% 방호 및 경량 기동(+5% 추력)",
             costCoins = 3_200L,
             projectionItemId = "minecraft:chainmail_chestplate",
@@ -425,7 +425,7 @@ object SuitPartRegistry {
         SuitPartDefinition(
             partId = SuitPartCatalog.PROP_TVC_VECTOR_ID,
             slot = SuitPartSlot.PROPULSION,
-            displayName = "3차원 추력편향 가변 노즐 (TVC)",
+            displayName = "3차원 추력편향 가변 노즐",
             summary = "3스택 고기동 도약(+15% 추력), 선회 연료 소모 +35%",
             costCoins = 4_000L,
             projectionItemId = "minecraft:breeze_rod",
@@ -488,7 +488,7 @@ object SuitPartRegistry {
         SuitPartDefinition(
             partId = SuitPartCatalog.MUZZLE_ETC_RAIL_ID,
             slot = SuitPartSlot.MUZZLE,
-            displayName = "ETC 전열화학 차징 포구",
+            displayName = "전열화학 차징 포구",
             summary = "장거리 고속 관통탄(고피해, 높은 발열/연료 소모)",
             behaviorKey = "RAYCAST_RAIL",
             costCoins = 3_500L,

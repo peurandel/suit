@@ -15,7 +15,11 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.BossEvent
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.combat.CombatTagTracker
+import prd.minecraft.suit.core.gui.SuitTelemetryApi
 import prd.minecraft.suit.core.module.getCapability
+import prd.minecraft.suit.core.persistence.OrbitalEnforcementPort
+import prd.minecraft.suit.core.persistence.PlanetarySecurityPolicyPort
+import prd.minecraft.suit.core.persistence.SecurityAccessOutcome
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.zone.EntryDecision
 import prd.minecraft.suit.zone.TrespassPolicy
@@ -24,6 +28,7 @@ import prd.minecraft.suit.zone.ZoneOperationalState
 import prd.minecraft.suit.zone.ZoneRecord
 import prd.minecraft.suit.zone.ZoneRuntime
 import prd.minecraft.suit.zone.ZoneSuitEnforcementHook
+import prd.minecraft.suit.zone.ZoneType
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -48,6 +53,13 @@ internal object ZoneEnforcementTicker {
         val monoNowMs = CombatTagTracker.monotonicMillis()
         val evaluator = ZoneRuntime.policyEvaluator
         val snapshot = ZoneRuntime.snapshotCache.snapshot()
+        val secPort = SuitCoreRuntime.capabilities.getCapability<PlanetarySecurityPolicyPort>()
+        val orbitalSecurityOn = secPort?.isOrbitalSecurityActive() == true
+        val enforcementPort = if (orbitalSecurityOn) {
+            SuitCoreRuntime.capabilities.getCapability<OrbitalEnforcementPort>()
+        } else {
+            null
+        }
 
         for (player in server.playerList.players) {
             if (!player.isAlive || player.isSpectator) continue
@@ -73,9 +85,11 @@ internal object ZoneEnforcementTicker {
                 } else if (!ZoneWithdrawOnlyGuard.isSessionActive(withdrawSession.graceEndsAt, now)) {
                     ZoneEnforcementController.clearOpenContainerSessions(uuid)
                     player.closeContainer()
-                    player.sendOverlayMessage(
-                        Component.literal("[Zone] 반출 유예 기간이 만료되어 컨테이너가 닫혔습니다.")
-                            .withStyle(ChatFormatting.RED)
+                    SuitTelemetryApi.publishActionBar(
+                        player,
+                        SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                        2_500L,
+                        SuitTelemetryApi.styled("반출 유예 기간이 만료되어 보관함이 닫혔습니다.", SuitTelemetryApi.COLOR_DANGER)
                     )
                 }
             }
@@ -115,15 +129,18 @@ internal object ZoneEnforcementTicker {
                             sendZoneTransitionBadge(player, zone, evaluator.effectiveOperationalState(zone, snapshot, now))
                         } else {
                             ZoneEnforcementController.lastPrimaryZoneId.remove(uuid)
-                            player.sendOverlayMessage(
-                                Component.literal("[Wilderness] 무법지대 진입 — 보호 없음").withStyle(ChatFormatting.GRAY)
+                            SuitTelemetryApi.publishActionBar(
+                                player,
+                                SuitTelemetryApi.HudChannelPriority.STATUS_PASSIVE,
+                                2_000L,
+                                SuitTelemetryApi.styled("무법지대 진입 — 구역 보호 없음", SuitTelemetryApi.COLOR_MUTED)
                             )
                         }
                     }
                     zone
                 }
                 is EntryDecision.DenyCombatTag -> {
-                    pushBackOrEvict(server, player, entry.zone, "전투 태그 활성 중에는 [${entry.zone.displayName}] 안전구역에 진입할 수 없습니다!")
+                    pushBackOrEvict(server, player, entry.zone, "전투 중에는 [${entry.zone.displayName}] 안전구역에 진입할 수 없습니다.")
                     continue
                 }
                 is EntryDecision.DenyBanned -> {
@@ -133,10 +150,34 @@ internal object ZoneEnforcementTicker {
                     entry.zone
                 }
                 is EntryDecision.DenyUnauthorized -> {
-                    if (handleUnauthorizedPresence(server, player, entry.zone, "[${entry.zone.displayName}] 승선권/출입 권한이 없는 구역입니다.", monoNowMs, isBanned = false)) {
+                    if (handleUnauthorizedPresence(server, player, entry.zone, "[${entry.zone.displayName}] 출입 권한이 없는 구역입니다.", monoNowMs, isBanned = false)) {
                         continue
                     }
                     entry.zone
+                }
+            }
+
+            if (orbitalSecurityOn && !isAdmin()) {
+                val access = secPort.evaluateAreaAccess(
+                    playerUuid = uuid,
+                    dimensionId = dimId,
+                    x = player.x,
+                    y = player.y,
+                    z = player.z,
+                    isMothershipInterior = (primaryZone?.zoneType == ZoneType.MOTHERSHIP),
+                    now = now
+                )
+                if (access.outcome == SecurityAccessOutcome.INTERCEPT_WARNING) {
+                    SuitTelemetryApi.publishActionBar(
+                        player,
+                        SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                        3_000L,
+                        SuitTelemetryApi.styled(access.reason, SuitTelemetryApi.COLOR_DANGER)
+                    )
+                    enforcementPort?.dispatchHighSecInterception(
+                        uuid, dimId, player.x, player.y, player.z,
+                        access.effectiveSecurityMilli, access.reason
+                    )
                 }
             }
 
@@ -146,7 +187,7 @@ internal object ZoneEnforcementTicker {
                 val suitPolicy = evaluator.evaluateSuitPolicyForZone(uuid, primaryZone, snapshot, isAdminBypass = false, now)
                 if (!suitPolicy.combatModeAllowed && suitHook.isInCombatMode(uuid) && !isAdmin()) {
                     suitHook.exitCombatMode(player, notify = false)
-                    ZoneEnforcementController.warnPlayer(player, "[${suitPolicy.primaryZone?.displayName ?: "Zone"}] 무장 해제 구역: 전투 모드가 안전하게 종료되었습니다.")
+                    ZoneEnforcementController.warnPlayer(player, "[${suitPolicy.primaryZone?.displayName ?: "안전구역"}] 무장 해제 구역: 전투 모드가 안전하게 종료되었습니다.")
                 }
                 // M-10: Only dampen active Suit propulsion / elytra gliding (never clamp normal vanilla jumps ~0.42 y-vel)
                 if (!suitPolicy.flightAllowed &&
@@ -161,7 +202,7 @@ internal object ZoneEnforcementTicker {
                     player.needsSync = true
                     player.syncVelocity = true
                     ZoneEnforcementController.flightDisarmFallGraceUntilMs[uuid] = monoNowMs + FLIGHT_DISARM_FALL_GRACE_MS
-                    ZoneEnforcementController.warnPlayer(player, "[${suitPolicy.primaryZone?.displayName ?: "Zone"}] 비행 제한 구역: 추진 감속 및 안전 착륙 유도 중.")
+                    ZoneEnforcementController.warnPlayer(player, "[${suitPolicy.primaryZone?.displayName ?: "안전구역"}] 비행 제한 구역: 추진 감속 및 안전 착륙 유도 중.")
                 }
             }
         }
@@ -205,8 +246,11 @@ internal object ZoneEnforcementTicker {
         val remainingMs = tracker.deadlineMs - nowMs
         if (remainingMs > 0L) {
             val sec = ((remainingMs + 999L) / 1_000L).toInt()
-            val actionText = if (effectivePolicy == TrespassPolicy.EVICT_TO_POINT) "강제 퇴거" else "적대(TRESPASSER) 전환"
-            player.sendOverlayMessage(
+            val actionText = if (effectivePolicy == TrespassPolicy.EVICT_TO_POINT) "강제 퇴거" else "무단 침입 지정"
+            SuitTelemetryApi.publishActionBar(
+                player,
+                SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                1_500L,
                 Component.literal("[경고] $message (${sec}초 후 $actionText)").withStyle(ChatFormatting.RED)
             )
             return false
@@ -229,12 +273,15 @@ internal object ZoneEnforcementTicker {
             TrespassPolicy.MARK_TRESPASSER -> {
                 if (ZoneEnforcementController.markedTrespassers.put(uuid, zone.zoneId) != zone.zoneId) {
                     player.sendSystemMessage(
-                        Component.literal("[Zone] [${zone.displayName}] 무단 침입자(TRESPASSER)로 지정되었습니다! 방어측 교전이 허용됩니다.")
+                        Component.literal("[보안 구역] [${zone.displayName}] 무단 침입자로 지정되었습니다! 방어측 교전이 허용됩니다.")
                             .withStyle(ChatFormatting.DARK_RED)
                     )
                 }
-                player.sendOverlayMessage(
-                    Component.literal("[TRESPASSER] [${zone.displayName}] 방어측 교전 허용 상태").withStyle(ChatFormatting.DARK_RED)
+                SuitTelemetryApi.publishActionBar(
+                    player,
+                    SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
+                    2_000L,
+                    Component.literal("[무단 침입] [${zone.displayName}] 방어측 교전 허용 상태").withStyle(ChatFormatting.DARK_RED)
                 )
                 return false
             }
@@ -272,14 +319,17 @@ internal object ZoneEnforcementTicker {
 
     private fun sendZoneTransitionBadge(player: ServerPlayer, zone: ZoneRecord, state: ZoneOperationalState) {
         val (color, badge) = when (state) {
-            ZoneOperationalState.SAFE_HARBOR -> ChatFormatting.AQUA to "SAFE HARBOR"
-            ZoneOperationalState.RESTRICTED -> ChatFormatting.YELLOW to "RESTRICTED"
-            ZoneOperationalState.SHIELD_ENGAGED -> ChatFormatting.BLUE to "SHIELD ENGAGED"
-            ZoneOperationalState.DUEL_COMBAT -> ChatFormatting.GOLD to "DUEL COMBAT"
-            ZoneOperationalState.BREACHED -> ChatFormatting.RED to "BREACHED"
+            ZoneOperationalState.SAFE_HARBOR -> ChatFormatting.AQUA to "안전지대"
+            ZoneOperationalState.RESTRICTED -> ChatFormatting.YELLOW to "제한구역"
+            ZoneOperationalState.SHIELD_ENGAGED -> ChatFormatting.BLUE to "방어막 가동"
+            ZoneOperationalState.DUEL_COMBAT -> ChatFormatting.GOLD to "결투 구역"
+            ZoneOperationalState.BREACHED -> ChatFormatting.RED to "방어막 붕괴"
         }
-        player.sendOverlayMessage(
-            Component.literal("[$badge] ${zone.displayName} (${zone.zoneKey})").withStyle(color)
+        SuitTelemetryApi.publishActionBar(
+            player,
+            SuitTelemetryApi.HudChannelPriority.STATUS_PASSIVE,
+            2_500L,
+            Component.literal("[$badge] ${zone.displayName}").withStyle(color)
         )
     }
 

@@ -46,7 +46,7 @@ object BazaarCommand {
             prd.minecraft.suit.core.command.HelpTopic(
                 topic = "bazaar",
                 title = "바자 거래소 (/bazaar, /bz)",
-                summary = "PostgreSQL 단일 원장 기반 즉시 거래 및 지정가 주문서입니다.",
+                summary = "즉시 구매/판매와 지정가 주문서를 제공하는 실시간 통합 거래소입니다.",
                 examples = listOf(
                     "/bazaar" to "바자 거래소 GUI 열기 (별칭: /bz)",
                     "/bazaar buy " to "즉시 구매: /bazaar buy <item> <qty> [maxPrice]",
@@ -64,9 +64,21 @@ object BazaarCommand {
                 1
             }
             .then(
+                Commands.literal("help").executes { ctx ->
+                    ctx.source.server.commands.performPrefixedCommand(ctx.source, "help bazaar")
+                    1
+                }
+            )
+            .then(
                 Commands.literal("buy")
                     .then(
                         Commands.argument("item", StringArgumentType.string())
+                            .suggests { _, builder ->
+                                prd.minecraft.suit.core.command.SuitCommandAuthz.suggestMatches(
+                                    builder,
+                                    BazaarReadGuard.cachedKnownItemIds()
+                                )
+                            }
                             .then(
                                 Commands.argument("qty", IntegerArgumentType.integer(1))
                                     .executes { ctx ->
@@ -94,6 +106,12 @@ object BazaarCommand {
                 Commands.literal("sell")
                     .then(
                         Commands.argument("item", StringArgumentType.string())
+                            .suggests { _, builder ->
+                                prd.minecraft.suit.core.command.SuitCommandAuthz.suggestMatches(
+                                    builder,
+                                    BazaarReadGuard.cachedKnownItemIds()
+                                )
+                            }
                             .then(
                                 Commands.argument("qty", IntegerArgumentType.integer(1))
                                     .executes { ctx ->
@@ -123,6 +141,12 @@ object BazaarCommand {
                         Commands.literal("buy")
                             .then(
                                 Commands.argument("item", StringArgumentType.string())
+                                    .suggests { _, builder ->
+                                        prd.minecraft.suit.core.command.SuitCommandAuthz.suggestMatches(
+                                            builder,
+                                            BazaarReadGuard.cachedKnownItemIds()
+                                        )
+                                    }
                                     .then(
                                         Commands.argument("qty", IntegerArgumentType.integer(1))
                                             .then(
@@ -145,6 +169,12 @@ object BazaarCommand {
                         Commands.literal("sell")
                             .then(
                                 Commands.argument("item", StringArgumentType.string())
+                                    .suggests { _, builder ->
+                                        prd.minecraft.suit.core.command.SuitCommandAuthz.suggestMatches(
+                                            builder,
+                                            BazaarReadGuard.cachedKnownItemIds()
+                                        )
+                                    }
                                     .then(
                                         Commands.argument("qty", IntegerArgumentType.integer(1))
                                             .then(
@@ -172,11 +202,11 @@ object BazaarCommand {
                         val server = ctx.source.server
                         val service = BazaarCoordinator.serviceOrNull()
                         if (service == null || SuitCoreRuntime.isShuttingDown) {
-                            ctx.source.sendFailure(Component.literal("[Bazaar] 데이터베이스가 아직 준비되지 않았거나 서버가 종료 중입니다."))
+                            ctx.source.sendFailure(Component.literal("[바자] 서버 저장소가 아직 준비되지 않았거나 서버가 종료 중입니다."))
                             return@executes 0
                         }
                         if (!BazaarReadGuard.tryAcquireRead(playerUuid)) {
-                            ctx.source.sendFailure(Component.literal("[Bazaar] 잠시 후 다시 시도하세요 (조회 쿨다운)."))
+                            ctx.source.sendFailure(Component.literal("[바자] 잠시 후 다시 시도하세요."))
                             return@executes 0
                         }
                         SuitCoreRuntime.ioScope.launch {
@@ -184,14 +214,16 @@ object BazaarCommand {
                                 val orders = service.listActiveOrdersForOwner(playerUuid)
                                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
                                     if (orders.isEmpty()) {
-                                        player.sendSystemMessage(Component.literal("[Bazaar] 진행 중인 주문이 없습니다."))
+                                        player.sendSystemMessage(Component.literal("[바자] 진행 중인 주문이 없습니다."))
                                     } else {
                                         val displayed = orders.take(20)
-                                        player.sendSystemMessage(Component.literal("[Bazaar] 활성 주문 (${orders.size}건, 최근 ${displayed.size}건 표시):"))
+                                        player.sendSystemMessage(Component.literal("[바자] 활성 주문 (${orders.size}건, 최근 ${displayed.size}건 표시):"))
                                         for (o in displayed) {
+                                            val sideLabel = if (o.side == prd.minecraft.suit.bazaar.OrderSide.BUY) "매수" else "매도"
+                                            val expText = o.expiresAt?.let { " | 만료 ${BazaarMarketGui.KST_TIMESTAMP_FORMATTER.format(it)}" } ?: ""
                                             player.sendSystemMessage(
                                                 Component.literal(
-                                                    "  #${o.id} [${o.side}] ${o.itemId} ${o.filledAmount}/${o.initialAmount} @ ${o.unitPrice} 코인"
+                                                    "  #${o.id} [$sideLabel] ${o.itemId} ${o.filledAmount}/${o.initialAmount} @ ${String.format("%,d", o.unitPrice)} 코인$expText"
                                                 )
                                             )
                                         }
@@ -207,7 +239,7 @@ object BazaarCommand {
                             } catch (ex: Exception) {
                                 SuitCoreRuntime.logger.error("Failed to list active orders for {}", playerUuid, ex)
                                 BazaarCoordinator.runOnValidatedPlayer(server, playerUuid, player) {
-                                    player.sendSystemMessage(Component.literal("[Bazaar] 주문 목록 조회 중 오류가 발생했습니다."))
+                                    player.sendSystemMessage(Component.literal("[바자] 주문 목록 조회 중 오류가 발생했습니다."))
                                 }
                             } finally {
                                 BazaarReadGuard.releaseRead(playerUuid)

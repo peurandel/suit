@@ -80,6 +80,53 @@ class ExosuitModuleBootstrap : SuitModuleBootstrap {
 
     override fun onInitialize(context: SuitModuleContext) {
         registerExosuitCrossModuleBridges(context.capabilities)
+        context.capabilities.registerCapability<prd.minecraft.suit.core.persistence.StarterSupplyProviderPort>(
+            object : prd.minecraft.suit.core.persistence.StarterSupplyProviderPort {
+                override fun listOffers(): List<prd.minecraft.suit.core.persistence.StarterSupplyOffer> {
+                    val offers = ArrayList<prd.minecraft.suit.core.persistence.StarterSupplyOffer>()
+                    fun addPartOffer(
+                        id: String,
+                        partId: String,
+                        price: Long,
+                        icon: () -> net.minecraft.world.item.Item,
+                        overrideDesc: String? = null
+                    ) {
+                        val def = SuitPartRegistry.findPart(partId) ?: return
+                        offers += prd.minecraft.suit.core.persistence.StarterSupplyOffer(
+                            id = id,
+                            category = "슈트·조립",
+                            displayName = def.displayName,
+                            description = overrideDesc ?: def.summary,
+                            priceCoins = price,
+                            icon = icon,
+                            createStack = {
+                                if (def.slot == SuitPartSlot.CORE) {
+                                    SuitCoreItem.createCoreStack(UUID.randomUUID(), def)
+                                } else {
+                                    SuitPartItem.createPartStack(def, 1)
+                                }
+                            }
+                        )
+                    }
+                    addPartOffer("suit_core_mk1", SuitPartCatalog.CORE_STANDARD_MK1_ID, 800L, { net.minecraft.world.item.Items.NETHER_STAR })
+                    addPartOffer("suit_armor_stf", SuitPartCatalog.ARMOR_STF_NANOMESH_ID, 400L, { net.minecraft.world.item.Items.CHAINMAIL_CHESTPLATE })
+                    addPartOffer("suit_prop_reaper", SuitPartCatalog.PROP_REAPER_IMPULSE_ID, 400L, { net.minecraft.world.item.Items.FIREWORK_ROCKET })
+                    addPartOffer("suit_frame_std", SuitPartCatalog.FRAME_STANDARD_ID, 300L, { net.minecraft.world.item.Items.PISTON })
+                    addPartOffer("suit_muzzle_rotary", SuitPartCatalog.MUZZLE_ROTARY_VENTURI_ID, 500L, { net.minecraft.world.item.Items.DISPENSER })
+                    addPartOffer("suit_muzzle_mining", "muzzle_mining_laser", 600L, { net.minecraft.world.item.Items.GOLDEN_PICKAXE })
+                    offers += prd.minecraft.suit.core.persistence.StarterSupplyOffer(
+                        id = "suit_armory_station",
+                        category = "설비·보관",
+                        displayName = "무기고 조립대 (Armory Station)",
+                        description = "거점에 설치해 슈트를 조립·튜닝하는 작업 설비",
+                        priceCoins = 500L,
+                        icon = { SuitItems.armoryItemOrTestFallback() },
+                        createStack = { net.minecraft.world.item.ItemStack(SuitItems.armoryItemOrTestFallback(), 1) }
+                    )
+                    return offers
+                }
+            }
+        )
         // Capability hook into suit-zone for graceful disarm on SUIT_COMBAT_MODE=DENY / SUIT_FLIGHT=DENY
         context.capabilities.registerCapability<ZoneSuitEnforcementHook>(object : ZoneSuitEnforcementHook {
             override fun isInCombatMode(playerUuid: UUID): Boolean =

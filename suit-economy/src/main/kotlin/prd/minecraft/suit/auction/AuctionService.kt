@@ -56,10 +56,12 @@ class AuctionService(
     private fun checkTradingAllowed(actorUuid: UUID): String? {
         val (tripped, reason) = circuitBreakerTrippedChecker()
         if (tripped) {
-            return "경매장 거래가 긴급 동결(TRIPPED) 상태입니다${if (!reason.isNullOrBlank()) ": $reason" else "."}"
+            return "경매장 거래가 일시 중단되었습니다${if (!reason.isNullOrBlank()) ": $reason" else "."}"
         }
+        val specific = checkPlayerTradeSanctionReason(actorUuid)
+        if (specific != null) return specific
         if (isSanctionedChecker(actorUuid)) {
-            return "제재(SYSTEM_BAN / TRADE_FREEZE) 상태에서는 경매장을 이용할 수 없습니다."
+            return "거래 제한 상태에서는 경매장을 이용할 수 없습니다."
         }
         return null
     }
@@ -1109,11 +1111,27 @@ class AuctionService(
         const val MAX_RETRY_ATTEMPTS: Int = 8
         const val MAX_STALE_MINUTES: Long = 525_600L
 
-        internal fun defaultIsSanctioned(actorUuid: UUID): Boolean {
+        internal fun checkPlayerTradeSanctionReason(actorUuid: UUID): String? {
             val subj = AuthzSubject.user(actorUuid)
-            return SuitAuthzEngine.check(subj, "server", "global", "banned") ||
-                SuitAuthzEngine.check(subj, "server", "global", "trade_frozen")
+            if (SuitAuthzEngine.check(subj, "server", "global", "banned")) {
+                return "서비스 이용 제한 상태에서는 경매장을 이용할 수 없습니다."
+            }
+            if (SuitAuthzEngine.check(subj, "server", "global", "trade_frozen")) {
+                return "거래 제한 상태에서는 경매장을 이용할 수 없습니다."
+            }
+            if (SuitAuthzEngine.check(subj, "mothership", "main", "exiled")) {
+                return "모선 추방 상태에서는 경매장을 이용할 수 없습니다."
+            }
+            val secPort = SuitCoreRuntime.capabilities
+                .getCapability<prd.minecraft.suit.core.persistence.PlanetarySecurityPolicyPort>()
+            if (secPort != null && secPort.isOrbitalSecurityActive() && secPort.isTradeSanctioned(actorUuid)) {
+                return "보안 등급 제재 상태에서는 경매장을 이용할 수 없습니다."
+            }
+            return null
         }
+
+        internal fun defaultIsSanctioned(actorUuid: UUID): Boolean =
+            checkPlayerTradeSanctionReason(actorUuid) != null
 
         internal fun defaultCircuitCheck(): Pair<Boolean, String?> =
             OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_AUCTION_TRADING) to

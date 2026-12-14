@@ -39,7 +39,8 @@ data class PersistedArmoryWorkspace(
     val clearedVirtualCoreParts: Set<SuitPartSlot> = emptySet(),
     val clearedVirtualActiveIndices: Set<Int> = emptySet(),
     val clearedVirtualSoftwareIndices: Set<Int> = emptySet(),
-    val movedVirtualActiveIndices: Map<Int, Int> = emptyMap()
+    val movedVirtualActiveIndices: Map<Int, Int> = emptyMap(),
+    val ownerUuid: UUID? = null
 ) {
     fun isEmpty(): Boolean =
         primary.isEmpty &&
@@ -59,6 +60,9 @@ data class PersistedArmoryWorkspace(
 
     fun toCompoundTag(lookup: HolderLookup.Provider?): CompoundTag {
         val root = CompoundTag()
+        if (ownerUuid != null) {
+            root.putString("owner_uuid", ownerUuid.toString())
+        }
         if (!primary.isEmpty) {
             SuitArmorSnapshot.encodeStack(primary, lookup)?.let { root.putString("primary", it) }
         }
@@ -107,11 +111,16 @@ data class PersistedArmoryWorkspace(
         const val KEY_CLEARED_CORE: String = "armory_cleared_core"
         const val KEY_CLEARED_ACTIVE: String = "armory_cleared_active"
         const val KEY_CLEARED_SOFTWARE: String = "armory_cleared_software"
+        const val KEY_OWNER_UUID: String = "armory_owner_uuid"
 
         private fun parseCsvSet(raw: String): Set<String> =
             raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
 
         fun fromCompoundTag(root: CompoundTag, lookup: HolderLookup.Provider?): PersistedArmoryWorkspace {
+            val ownerUuid = root.getString("owner_uuid").orElse("")
+                .trim()
+                .takeIf { it.isNotEmpty() }
+                ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
             val primarySnbt = root.getString("primary").orElse("")
             val primary = if (primarySnbt.isNotBlank()) SuitArmorSnapshot.decodeStack(primarySnbt, lookup) else ItemStack.EMPTY
             val armor = linkedMapOf<EquipmentSlot, ItemStack>()
@@ -149,14 +158,14 @@ data class PersistedArmoryWorkspace(
                     val orig = parts[1].toIntOrNull() ?: return@mapNotNull null
                     target to orig
                 }.toMap()
-            return PersistedArmoryWorkspace(primary, armor, coreParts, active, software, cArmor, cCore, cActive, cSoftware, mActive)
+            return PersistedArmoryWorkspace(primary, armor, coreParts, active, software, cArmor, cCore, cActive, cSoftware, mActive, ownerUuid)
         }
 
         /**
          * Captures ONLY player-owned physical items (`!fromExistingSuit` when editing an existing carrier)
          * plus removed/moved virtual slot markers directly from [escrow] without modifying slot contents.
          */
-        fun captureFromEscrow(escrow: WorkbenchEscrow): PersistedArmoryWorkspace {
+        fun captureFromEscrow(escrow: WorkbenchEscrow, ownerUuid: UUID? = null): PersistedArmoryWorkspace {
             val isExisting = escrow.isEditingExistingSuit()
             val primary = if (!escrow.primaryStack.isEmpty) escrow.primaryStack.copy() else ItemStack.EMPTY
             val armor = linkedMapOf<EquipmentSlot, ItemStack>()
@@ -240,7 +249,8 @@ data class PersistedArmoryWorkspace(
                 clearedVirtualCoreParts = clearedCore,
                 clearedVirtualActiveIndices = clearedActive,
                 clearedVirtualSoftwareIndices = clearedSoftware,
-                movedVirtualActiveIndices = movedActive
+                movedVirtualActiveIndices = movedActive,
+                ownerUuid = ownerUuid
             )
         }
 
@@ -373,6 +383,12 @@ class ArmoryStationBlockEntity(
     private var workspace: PersistedArmoryWorkspace = PersistedArmoryWorkspace.EMPTY
     val editorLock: ArmoryEditorLock = ArmoryEditorLock()
 
+    @Synchronized
+    fun peekOwnerUuid(): UUID? = workspace.ownerUuid
+
+    @Synchronized
+    fun hasPersistedWorkspace(): Boolean = !workspace.isEmpty()
+
     /** Atomically moves persisted items OUT of the block entity into a newly opened editor session. */
     @Synchronized
     fun takeWorkspace(): PersistedArmoryWorkspace {
@@ -436,7 +452,13 @@ class ArmoryStationBlockEntity(
             output.discard(PersistedArmoryWorkspace.KEY_CLEARED_CORE)
             output.discard(PersistedArmoryWorkspace.KEY_CLEARED_ACTIVE)
             output.discard(PersistedArmoryWorkspace.KEY_CLEARED_SOFTWARE)
+            output.discard(PersistedArmoryWorkspace.KEY_OWNER_UUID)
             return
+        }
+        if (snap.ownerUuid != null) {
+            output.putString(PersistedArmoryWorkspace.KEY_OWNER_UUID, snap.ownerUuid.toString())
+        } else {
+            output.discard(PersistedArmoryWorkspace.KEY_OWNER_UUID)
         }
         // Uses ValueOutput's bound RegistryOps so off-level saves (`level == null`) preserve enchanted/trimmed stacks.
         if (!snap.primary.isEmpty) {
@@ -504,7 +526,11 @@ class ArmoryStationBlockEntity(
                 .mapNotNull { it.toIntOrNull() }.toSet()
             val cSoftware = csv(PersistedArmoryWorkspace.KEY_CLEARED_SOFTWARE)
                 .mapNotNull { it.toIntOrNull() }.toSet()
-            workspace = PersistedArmoryWorkspace(primary, armor, coreParts, active, software, cArmor, cCore, cActive, cSoftware)
+            val ownerUuid = input.getStringOr(PersistedArmoryWorkspace.KEY_OWNER_UUID, "")
+                .trim()
+                .takeIf { it.isNotEmpty() }
+                ?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+            workspace = PersistedArmoryWorkspace(primary, armor, coreParts, active, software, cArmor, cCore, cActive, cSoftware, ownerUuid = ownerUuid)
             return
         }
         val legacyTag = input.read(PersistedArmoryWorkspace.ROOT_KEY, CompoundTag.CODEC).orElse(null)
