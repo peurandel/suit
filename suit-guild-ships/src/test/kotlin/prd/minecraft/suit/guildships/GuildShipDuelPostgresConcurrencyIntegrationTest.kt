@@ -468,6 +468,11 @@ class GuildShipDuelPostgresConcurrencyIntegrationTest {
                 ownerGuildId = defenderGuild.guildId
             ).data
         )
+        // S4-10: DISABLED registered guild ship cannot be targeted for a duel
+        assertFalse(
+            testGuildShips.proposeDuel(outsider, defenderGuild.guildId, guild.guildId, shipZone.zoneId).success,
+            "Duel targeting DISABLED registered guild ship must be rejected"
+        )
         val proposed = requireNotNull(testGuildShips.proposeDuel(leader, guild.guildId, defenderGuild.guildId, duelZone.zoneId).data)
         val accepted = requireNotNull(testGuildShips.acceptDuel(outsider, proposed.duelId).data)
         assertTrue(verifier.isMutualDuelAuthorized(duelZone.zoneId, outsider, accepted.startsAt!!.plusSeconds(1)))

@@ -83,6 +83,16 @@ class ZonePolicyEvaluator(
         snapshotCache.snapshot()
             .zonesAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
 
+    private fun isZoneProtectedSafezone(
+        zone: ZoneRecord,
+        snapshot: ZoneSnapshot,
+        now: Instant
+    ): Boolean {
+        val state = effectiveOperationalState(zone, snapshot, now)
+        return (state == ZoneOperationalState.SAFE_HARBOR || state == ZoneOperationalState.RESTRICTED) &&
+            !resolveFlag(zone, ZoneFlag.PVP_DAMAGE, snapshot)
+    }
+
     fun isOriginInProtectedSafezone(
         dimensionId: String,
         x: Double,
@@ -93,9 +103,7 @@ class ZonePolicyEvaluator(
         val snapshot = snapshotCache.snapshot()
         val primary = snapshot.primaryZoneAt(dimensionId, x, y, z, snapshotCache.currentVirtualMothership())
             ?: return false
-        val state = effectiveOperationalState(primary, snapshot, now)
-        return (state == ZoneOperationalState.SAFE_HARBOR || state == ZoneOperationalState.RESTRICTED) &&
-            !resolveFlag(primary, ZoneFlag.PVP_DAMAGE, snapshot)
+        return isZoneProtectedSafezone(primary, snapshot, now)
     }
 
     private fun statePrecedence(state: ZoneOperationalState): Int = when (state) {
@@ -298,17 +306,18 @@ class ZonePolicyEvaluator(
         return if (flagAllowed) {
             ZoneDecision(true, "flag_allow", primary)
         } else {
-            // BUG-08: Only exterior, non-friendly block strikes may emit "shield_absorbed" and drain the dome shield.
+            // BUG-08 / S3-02: Only exterior, non-friendly, non-safezone block strikes may emit "shield_absorbed" and drain the dome shield.
             val canDrainShield = if (state == ZoneOperationalState.SHIELD_ENGAGED) {
                 val primaryRootId = rootZoneIdOf(primary, snapshot)
                 val friendlyToShield = isFriendlyToShieldRoot(actorUuid, primary, snapshot, now)
-                val insideSameDome = if (actorX != null && actorY != null && actorZ != null) {
-                    val actorPrimary = snapshot.primaryZoneAt(dimensionId, actorX, actorY, actorZ, virtualFallback)
-                    actorPrimary != null && rootZoneIdOf(actorPrimary, snapshot) == primaryRootId
+                val actorPrimary = if (actorX != null && actorY != null && actorZ != null) {
+                    snapshot.primaryZoneAt(dimensionId, actorX, actorY, actorZ, virtualFallback)
                 } else {
-                    false
+                    null
                 }
-                !friendlyToShield && !insideSameDome
+                val insideSameDome = actorPrimary != null && rootZoneIdOf(actorPrimary, snapshot) == primaryRootId
+                val actorInSafezone = actorPrimary != null && isZoneProtectedSafezone(actorPrimary, snapshot, now)
+                !friendlyToShield && !insideSameDome && !actorInSafezone
             } else {
                 false
             }
@@ -554,8 +563,13 @@ class ZonePolicyEvaluator(
                 val allowedByOwner = !blockedByExclusiveLease && attackerUuid != null &&
                     hasZonePermission(attackerUuid, victimPrimary, ZonePermission.BUILD, GuildPermission.ZONE_BUILD, snapshot, now)
                 if (!allowedByOwner) {
-                    // Audit C-07: Never drain own Plasma Shield from environmental/non-player damage (attackerUuid == null)
-                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED && !sameShieldDome && attackerUuid != null) {
+                    val attackerInSafezone = attackerPrimary != null && isZoneProtectedSafezone(attackerPrimary, snapshot, now)
+                    // Audit C-07 / S3-02: Never drain own Plasma Shield from environmental/non-player damage or invulnerable safezone attackers
+                    val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED &&
+                        !sameShieldDome &&
+                        !attackerInSafezone &&
+                        attackerUuid != null
+                    ) {
                         "shield_absorbed"
                     } else if (blockedByExclusiveLease) {
                         "단독 임대 또는 반출 유예 중인 구획의 비적대 엔티티는 세입자 외 공격이 차단됩니다."
@@ -824,6 +838,7 @@ class ZonePolicyEvaluator(
             }
             BoundaryActionKind.EXPLOSION_BLOCK -> evaluateExplosionBoundary(
                 toPrimary = toPrimary,
+                fromPrimary = fromPrimary,
                 toHasProtectedExclusiveLease = toHasProtectedExclusiveLease,
                 sameDome = sameDome,
                 snapshot = snapshot,
@@ -834,6 +849,7 @@ class ZonePolicyEvaluator(
             )
             BoundaryActionKind.EXPLOSION_ENTITY -> evaluateExplosionBoundary(
                 toPrimary = toPrimary,
+                fromPrimary = fromPrimary,
                 toHasProtectedExclusiveLease = toHasProtectedExclusiveLease,
                 sameDome = sameDome,
                 snapshot = snapshot,
@@ -861,16 +877,6 @@ class ZonePolicyEvaluator(
                 ZoneDecision.ALLOWED
             }
             BoundaryActionKind.PROJECTILE_ENTRY -> {
-                if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.PROJECTILE_ENTRY, snapshot)) {
-                    val state = effectiveOperationalState(toPrimary, snapshot, now)
-                    if (state == ZoneOperationalState.SHIELD_ENGAGED) {
-                        if (!sameDome) {
-                            return ZoneDecision(false, "shield_absorbed", toPrimary)
-                        }
-                    } else if (state != ZoneOperationalState.BREACHED && state != ZoneOperationalState.DUEL_COMBAT) {
-                        return ZoneDecision(false, "안전구역으로의 투사체 진입이 차단됩니다.", toPrimary)
-                    }
-                }
                 if (fromPrimary != null && crossesDifferentZones && !resolveFlag(fromPrimary, ZoneFlag.PROJECTILE_ENTRY, snapshot)) {
                     val state = effectiveOperationalState(fromPrimary, snapshot, now)
                     if (state != ZoneOperationalState.BREACHED &&
@@ -878,6 +884,20 @@ class ZonePolicyEvaluator(
                         state != ZoneOperationalState.SHIELD_ENGAGED
                     ) {
                         return ZoneDecision(false, "안전구역에서 외부로의 투사체 발사가 차단됩니다.", fromPrimary)
+                    }
+                }
+                if (toPrimary != null && !resolveFlag(toPrimary, ZoneFlag.PROJECTILE_ENTRY, snapshot)) {
+                    val state = effectiveOperationalState(toPrimary, snapshot, now)
+                    val fromInSafezone = fromPrimary != null && isZoneProtectedSafezone(fromPrimary, snapshot, now)
+                    if (state == ZoneOperationalState.SHIELD_ENGAGED) {
+                        if (!sameDome && !fromInSafezone) {
+                            return ZoneDecision(false, "shield_absorbed", toPrimary)
+                        }
+                        if (fromInSafezone) {
+                            return ZoneDecision(false, "안전구역에서 방어막으로의 투사체 진입이 차단됩니다.", toPrimary)
+                        }
+                    } else if (state != ZoneOperationalState.BREACHED && state != ZoneOperationalState.DUEL_COMBAT) {
+                        return ZoneDecision(false, "안전구역으로의 투사체 진입이 차단됩니다.", toPrimary)
                     }
                 }
                 ZoneDecision.ALLOWED
@@ -1124,6 +1144,7 @@ class ZonePolicyEvaluator(
 
     private fun evaluateExplosionBoundary(
         toPrimary: ZoneRecord?,
+        fromPrimary: ZoneRecord?,
         toHasProtectedExclusiveLease: Boolean,
         sameDome: Boolean,
         snapshot: ZoneSnapshot,
@@ -1138,8 +1159,9 @@ class ZonePolicyEvaluator(
             else -> return ZoneDecision.ALLOWED
         }
         val state = effectiveOperationalState(blockedZone, snapshot, now)
-        // Audit H-18: Only exterior explosions (!sameDome) drain the Protoss Plasma Shield!
-        val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED && !sameDome) {
+        val fromInSafezone = fromPrimary != null && isZoneProtectedSafezone(fromPrimary, snapshot, now)
+        // Audit H-18 / S3-02: Only exterior explosions (!sameDome) from non-safezone origins may drain the Plasma Shield.
+        val reason = if (state == ZoneOperationalState.SHIELD_ENGAGED && !sameDome && !fromInSafezone) {
             "shield_absorbed"
         } else if (toHasProtectedExclusiveLease) {
             leaseDeniedMessage

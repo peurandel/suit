@@ -372,7 +372,9 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
     private val staleAlertDeduplicator = StaleDeliveryAlertDeduplicator()
 
     override fun onInitialize(context: SuitModuleContext) {
-        val alertChannelId = System.getenv("SUIT_DISCORD_STAFF_ALERT_CHANNEL_ID")?.trim()?.takeIf { it.isNotEmpty() }
+        val botTokenConfigured = !System.getenv("SUIT_DISCORD_BOT_TOKEN")?.trim().isNullOrEmpty()
+        val rawAlertChannelId = System.getenv("SUIT_DISCORD_STAFF_ALERT_CHANNEL_ID")?.trim()?.takeIf { it.isNotEmpty() }
+        val alertChannelId = if (botTokenConfigured) rawAlertChannelId else null
         val alertMapper = ObjectMapper()
         context.capabilities.registerCapability<StaleDeliveryAlertSink>(
             createStaleDeliveryAlertSink(alertChannelId, staleAlertDeduplicator, mapper = alertMapper)

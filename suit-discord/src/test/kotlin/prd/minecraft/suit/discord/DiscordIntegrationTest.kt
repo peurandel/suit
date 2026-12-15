@@ -552,4 +552,40 @@ class DiscordIntegrationTest {
             pushPromiseHandler: HttpResponse.PushPromiseHandler<T>?
         ): CompletableFuture<HttpResponse<T>> = throw UnsupportedOperationException()
     }
+
+    @Test
+    fun `C1-05 drainBatch samples clock after HTTP latency so Retry-After is never skewed backward`() = runBlocking {
+        val t0 = Instant.now().plusSeconds(60).truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+        var currentNow = t0
+        val mockServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        mockServer.createContext("/api/v10/channels/slow-rl/messages") { ex ->
+            currentNow = currentNow.plusSeconds(20)
+            ex.responseHeaders.add("Retry-After", "5")
+            val body = """{"message":"rate limited"}""".toByteArray()
+            ex.sendResponseHeaders(429, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        mockServer.start()
+        try {
+            val baseUrl = "http://127.0.0.1:${mockServer.address.port}/api/v10"
+            openDiscordDb("suit_dsc_clock").use { handle ->
+                val client = DiscordRestClient("test-token", baseUrl)
+                val worker = DiscordOutboxWorker(handle, client)
+                worker.enqueue("bucket-slow", "POST", "/channels/slow-rl/messages", """{"content":"hi"}""")
+                val summary = worker.drainBatch(5) { currentNow }
+                assertEquals(1, summary.retried)
+                val nextAttempt = handle.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT next_attempt_at FROM discord_outbox").use { st ->
+                        st.executeQuery().use { rs ->
+                            rs.next()
+                            rs.getTimestamp(1).toInstant()
+                        }
+                    }
+                }
+                assertEquals(t0.plusSeconds(25), nextAttempt, "Retry-After must be anchored to post-HTTP clock")
+            }
+        } finally {
+            mockServer.stop(0)
+        }
+    }
 }

@@ -190,7 +190,7 @@ object SuitConfigCommand {
     internal fun sensitiveRedirectCommand(paramKey: String): String? = when {
         paramKey.startsWith("mothership.governance.") -> "/ops governance"
         paramKey == VanillaCommandManager.PARAM_KEY_DISABLED -> "/ops vanilla"
-        paramKey == "planets.orbital_security_enabled" -> "/ops planets security"
+        paramKey == "planets.orbital_security_enabled" -> "/ops security"
         else -> null
     }
 
@@ -234,9 +234,6 @@ object SuitConfigCommand {
                     allowedTiers = allowedTiers
                 )
                 server.execute {
-                    if (updated.paramKey == VanillaCommandManager.PARAM_KEY_DISABLED) {
-                        VanillaCommandManager.syncWithSnapshot(server, clearMemoryOverride = true)
-                    }
                     source.sendSuccess(
                         {
                             Component.literal(

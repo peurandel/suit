@@ -19,6 +19,9 @@ class Audit20261206ExosuitHardeningTest {
         fun bootstrapMinecraft() {
             SharedConstants.tryDetectVersion()
             Bootstrap.bootStrap()
+            net.minecraft.core.registries.BuiltInRegistries.DATA_COMPONENT_INITIALIZERS
+                .build(net.minecraft.data.registries.VanillaRegistries.createWorldLookup())
+                .forEach { it.apply() }
             SuitPartRegistry.resetToDefaults()
         }
     }
@@ -176,5 +179,45 @@ class Audit20261206ExosuitHardeningTest {
         assertTrue(SuitWeaponController.isMiningLaserDeniedBlock(net.minecraft.world.level.block.Blocks.CAMPFIRE.defaultBlockState()))
         assertFalse(SuitWeaponController.isMiningLaserDeniedBlock(net.minecraft.world.level.block.Blocks.STONE.defaultBlockState()))
         assertFalse(SuitWeaponController.isMiningLaserDeniedBlock(net.minecraft.world.level.block.Blocks.DIAMOND_ORE.defaultBlockState()))
+    }
+
+    @Test
+    fun `S2-01 and S5-05 ExosuitAuctionInspector emits suitUuid and sanitizes color-coded display names in loadoutCode`() {
+        assertEquals(
+            "Orbital MK-1",
+            SuitLoadoutBlueprintPayload.sanitizeName(" §aOrbital\u0007 MK-1§r ", "fallback")
+        )
+        assertEquals(
+            "경매 슈트",
+            SuitLoadoutBlueprintPayload.sanitizeName("§k§l\u0000\u007F   ", "경매 슈트")
+        )
+
+        val nanoAssembly = composeSampleAssembly(SuitPartCatalog.CORE_NANO_MK61_ID)
+        val suitUuid = UUID.randomUUID()
+        val carrier = SuitCarrierData(
+            identity = SuitCarrierIdentity(
+                suitUuid = suitUuid,
+                blueprintId = nanoAssembly.modelId,
+                blueprintRevision = 1,
+                displayName = "§b테스트 §e슈트\u0007"
+            ),
+            bakedSpec = nanoAssembly.bakedSpec,
+            runtimeState = SuitFlightState.initial(nanoAssembly.bakedSpec, 1_000L),
+            cipher = SuitCipherSlot.UNENCRYPTED,
+            loadout = nanoAssembly.loadout,
+            armorSnapshot = nanoAssembly.armorSnapshot,
+            deploymentMode = nanoAssembly.deploymentMode,
+            nanoState = null
+        )
+        val stack = net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.NETHERITE_CHESTPLATE)
+        SuitCarrierCodec.writeToStack(stack, carrier)
+
+        val inspection = ExosuitAuctionInspector().inspect("suit:exosuit_carrier", stack)
+        assertTrue(inspection.accepted)
+        val parsed = com.google.gson.JsonParser.parseString(inspection.specSummaryJson).asJsonObject
+        assertEquals(suitUuid.toString(), parsed.get("suitUuid")?.asString)
+        assertNotNull(inspection.suitLoadoutCode)
+        val decoded = SuitLoadoutBlueprintCodec.decode(inspection.suitLoadoutCode!!)
+        assertEquals("테스트 슈트", decoded.name)
     }
 }

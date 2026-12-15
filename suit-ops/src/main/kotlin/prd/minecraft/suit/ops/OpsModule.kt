@@ -8,6 +8,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents
 import net.fabricmc.fabric.api.event.player.UseBlockCallback
 import net.fabricmc.fabric.api.event.player.UseEntityCallback
 import net.minecraft.commands.CommandSourceStack
@@ -252,6 +253,9 @@ class OpsModuleBootstrap : SuitModuleBootstrap {
         }
         UseEntityCallback.EVENT.register { player, _, _, _, _ ->
             if (OpsStaffTools.shouldBlockCombatOrInteraction(player.uuid)) InteractionResult.FAIL else InteractionResult.PASS
+        }
+        PlayerBlockBreakEvents.BEFORE.register { _, player, _, _, _ ->
+            !OpsStaffTools.shouldBlockCombatOrInteraction(player.uuid)
         }
         var tickCounter = 0
         ServerTickEvents.END_SERVER_TICK.register {

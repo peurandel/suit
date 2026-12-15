@@ -626,5 +626,235 @@ class CombatBallisticsV2Test {
         val wetProj = grazeProj.copy(position = Vec3d(0.0, 5.0, 0.0), velocity = Vec3d(4.0, 0.0, 0.0), inWater = true)
         val dryStep = VirtualProjectileEngine.simulateStep(wetProj, emptyList(), emptyList())
         assertFalse(dryStep.nextProjectile.inWater, "Projectile exiting water into air must clear inWater")
+
+        // S3-07: resetAccumulator clears locked-out hold accumulation cleanly
+        tracker.consumeSubTickOffsets(key, deltaMs = 45.0, shotIntervalMs = 50.0)
+        tracker.resetAccumulator(key)
+        assertTrue(
+            tracker.consumeSubTickOffsets(key, deltaMs = 10.0, shotIntervalMs = 50.0).isEmpty(),
+            "Accumulator reset during lockout must not emit banked shot on next tick"
+        )
+    }
+
+    @Test
+    fun `S3-05 analytical CylinderY and Polygon2DWithY intersection catches thin chord grazing shots`() {
+        val snap = registry.snapshot()
+        val now = Instant.now()
+        val socialCache = SocialSnapshotCache()
+        val iff = SocialIffResolver(PartyManager(), socialCache)
+
+        val cylId = UUID.randomUUID()
+        val cylZone = ZoneRecord(
+            zoneId = cylId,
+            zoneKey = "thin_cyl_shield",
+            displayName = "Cylinder Shield",
+            zoneType = ZoneType.GUILD_OUTPOST,
+            subzoneRole = null,
+            parentZoneId = null,
+            ownerGuildId = UUID.randomUUID(),
+            ownerUserUuid = null,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.CylinderY(centerX = 10.0, centerZ = 0.0, radius = 5.0, minY = 0, maxY = 128),
+            priority = 10,
+            operationalState = ZoneOperationalState.SHIELD_ENGAGED,
+            stateReason = null,
+            stateExpiresAt = now.plusSeconds(600),
+            trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0,
+            evictionPoint = null
+        )
+        val polyId = UUID.randomUUID()
+        val polyZone = ZoneRecord(
+            zoneId = polyId,
+            zoneKey = "thin_poly_shield",
+            displayName = "Polygon Shield",
+            zoneType = ZoneType.GUILD_OUTPOST,
+            subzoneRole = null,
+            parentZoneId = null,
+            ownerGuildId = UUID.randomUUID(),
+            ownerUserUuid = null,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Polygon2DWithY(
+                vertices = listOf(
+                    prd.minecraft.suit.zone.Point2D(30.0, -5.0),
+                    prd.minecraft.suit.zone.Point2D(40.0, -5.0),
+                    prd.minecraft.suit.zone.Point2D(35.0, 5.0)
+                ),
+                minY = 0,
+                maxY = 128
+            ),
+            priority = 10,
+            operationalState = ZoneOperationalState.SHIELD_ENGAGED,
+            stateReason = null,
+            stateExpiresAt = now.plusSeconds(600),
+            trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0,
+            evictionPoint = null
+        )
+        fun mkSchedule(id: UUID) = ZoneShieldScheduleRecord(
+            zoneId = id, activeDayMask = 127, activeStartMinuteUtc = 0, activeDurationMinutes = 60,
+            pendingDayMask = null, pendingStartMinuteUtc = null, pendingDurationMinutes = null,
+            pendingEffectiveAt = null, warGraceHours = 24,
+            shieldMaxHp = 1_000L, shieldHp = 1_000L, shieldEpoch = 1L, shieldInvulnerable = false
+        )
+        val zoneCache = ZoneSnapshotCache().apply {
+            publish(
+                ZoneSnapshot.buildFromRecords(
+                    zones = listOf(cylZone, polyZone),
+                    flagsByZone = mapOf(
+                        cylId to mapOf(ZoneFlag.PROJECTILE_ENTRY to FlagValue.DENY),
+                        polyId to mapOf(ZoneFlag.PROJECTILE_ENTRY to FlagValue.DENY)
+                    ),
+                    shieldSchedules = mapOf(cylId to mkSchedule(cylId), polyId to mkSchedule(polyId))
+                )
+            )
+        }
+        val eval = ZonePolicyEvaluator(zoneCache, iff)
+        val shieldEngine = ZoneShieldCombatEngine(zoneCache).apply { syncFromSnapshot(zoneCache.snapshot()) }
+        val pipeline = CombatResolutionPipeline(iff, zoneCache, eval, shieldEngine)
+        val hitscanAmmo = snap.ammoByKey["railgun_slug_hv"] ?: snap.ammoByKey["siege_charge_orbital"]!!
+        val falloff = snap.weaponsByKey["pulse_carbine_mk1"]!!.falloff
+
+        // Thin chord near CylinderY tangent: z = 4.95 over long X ray [-50..+50] -> chord length ~1.41m in 100m span (< 1/16 step!)
+        val cylShot = VirtualProjectileEngine.VirtualProjectile(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = UUID.randomUUID(),
+            dimensionId = "minecraft:overworld",
+            weaponKey = "siege_lance_mk1",
+            ammo = hitscanAmmo.copy(hitscan = true),
+            falloff = falloff,
+            origin = Vec3d(-50.0, 10.0, 4.95),
+            position = Vec3d(-50.0, 10.0, 4.95),
+            velocity = Vec3d(1.0, 0.0, 0.0)
+        )
+        val cylRes = pipeline.resolveStep(cylShot, emptyList(), emptyList(), now.toEpochMilli(), now = now)
+        assertTrue(
+            cylRes.outcomes.any { it is CombatResolutionPipeline.HitOutcome.AbsorbedByShield && it.zone.zoneId == cylId },
+            "Analytical CylinderY intersection must catch thin chord grazing shot"
+        )
+
+        // Thin chord near Polygon2DWithY apex at (35, 5): z = 4.9 over long X segment [20..50] -> chord width 0.1m
+        val polyShot = VirtualProjectileEngine.VirtualProjectile(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = UUID.randomUUID(),
+            dimensionId = "minecraft:overworld",
+            weaponKey = "siege_lance_mk1",
+            ammo = hitscanAmmo.copy(hitscan = true),
+            falloff = falloff,
+            origin = Vec3d(20.0, 10.0, 4.9),
+            position = Vec3d(20.0, 10.0, 4.9),
+            velocity = Vec3d(1.0, 0.0, 0.0)
+        )
+        val polyRes = pipeline.resolveStep(polyShot, emptyList(), emptyList(), now.toEpochMilli(), now = now)
+        assertTrue(
+            polyRes.outcomes.any { it is CombatResolutionPipeline.HitOutcome.AbsorbedByShield && it.zone.zoneId == polyId },
+            "Analytical Polygon2DWithY intersection must catch thin tip chord grazing shot"
+        )
+    }
+
+    @Test
+    fun `S3-08 TargetEntity trespassZoneId enables guild defenders to shoot marked trespassers`() {
+        val snap = registry.snapshot()
+        val now = Instant.now()
+        val defender = UUID.randomUUID()
+        val trespasser = UUID.randomUUID()
+        val bystander = UUID.randomUUID()
+        val guildId = UUID.randomUUID()
+        val roleId = UUID.randomUUID()
+
+        val socialCache = SocialSnapshotCache().apply {
+            publish(
+                SocialSnapshot(
+                    guildMemberByUser = mapOf(
+                        defender to GuildMemberSnapshot(defender, guildId, roleId, 0L, isLeader = true)
+                    )
+                )
+            )
+        }
+        val iff = SocialIffResolver(PartyManager(), socialCache)
+        val zoneId = UUID.randomUUID()
+        val base = ZoneRecord(
+            zoneId = zoneId,
+            zoneKey = "trespass_base",
+            displayName = "Trespass Base",
+            zoneType = ZoneType.GUILD_OUTPOST,
+            subzoneRole = null,
+            parentZoneId = null,
+            ownerGuildId = guildId,
+            ownerUserUuid = null,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 0, 0, 50, 100, 50),
+            priority = 10,
+            operationalState = ZoneOperationalState.SAFE_HARBOR,
+            stateReason = null,
+            stateExpiresAt = null,
+            trespassPolicy = TrespassPolicy.MARK_TRESPASSER,
+            trespassGraceSeconds = 0,
+            evictionPoint = null
+        )
+        val zoneCache = ZoneSnapshotCache().apply {
+            publish(
+                ZoneSnapshot.buildFromRecords(
+                    zones = listOf(base),
+                    flagsByZone = mapOf(zoneId to mapOf(ZoneFlag.PVP_DAMAGE to FlagValue.DENY))
+                )
+            )
+        }
+        val eval = ZonePolicyEvaluator(zoneCache, iff)
+        val shieldEngine = ZoneShieldCombatEngine(zoneCache)
+        val pipeline = CombatResolutionPipeline(iff, zoneCache, eval, shieldEngine)
+        val carbine = snap.weaponsByKey["pulse_carbine_mk1"]!!
+        val ammo = snap.ammoByKey["carbine_ap_556"] ?: snap.ammoByKey.values.first()
+
+        val projToTrespasser = VirtualProjectileEngine.VirtualProjectile(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = defender,
+            dimensionId = "minecraft:overworld",
+            weaponKey = carbine.weaponKey,
+            ammo = ammo,
+            falloff = carbine.falloff,
+            origin = Vec3d(10.0, 10.0, 10.0),
+            position = Vec3d(10.0, 10.0, 10.0),
+            velocity = Vec3d(10.0, 0.0, 0.0)
+        )
+        val hitTrespasser = pipeline.resolveStep(
+            projectile = projToTrespasser,
+            targets = listOf(
+                VirtualProjectileEngine.TargetEntity(
+                    entityId = trespasser,
+                    isPlayer = true,
+                    isNonHostile = false,
+                    box = AabbBox(14.5, 9.0, 9.5, 15.5, 10.8, 10.5),
+                    trespassZoneId = zoneId
+                )
+            ),
+            blocks = emptyList(),
+            nowMs = now.toEpochMilli(),
+            now = now
+        )
+        assertTrue(
+            hitTrespasser.outcomes.any { it is CombatResolutionPipeline.HitOutcome.DamageApplied && it.targetId == trespasser },
+            "Defender must be allowed to shoot marked trespasser inside MARK_TRESPASSER zone"
+        )
+
+        val blockedBystander = pipeline.resolveStep(
+            projectile = projToTrespasser.copy(projectileId = UUID.randomUUID()),
+            targets = listOf(
+                VirtualProjectileEngine.TargetEntity(
+                    entityId = bystander,
+                    isPlayer = true,
+                    isNonHostile = false,
+                    box = AabbBox(14.5, 9.0, 9.5, 15.5, 10.8, 10.5),
+                    trespassZoneId = null
+                )
+            ),
+            blocks = emptyList(),
+            nowMs = now.toEpochMilli(),
+            now = now
+        )
+        assertTrue(
+            blockedBystander.outcomes.any { it is CombatResolutionPipeline.HitOutcome.BlockedByZone && it.targetId == bystander },
+            "Defender shooting non-trespassing player must still be blocked when PVP_DAMAGE=DENY"
+        )
     }
 }

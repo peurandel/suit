@@ -229,16 +229,44 @@ class ZanzibarEvaluatorUnitTest {
         assertEquals(0, SuitAuthzEngine.rawStaffRank(plain, t0))
 
         val global = AuthzObject("server", "global")
-        // Moderator cannot mutate staff_moderator / staff_admin / staff_owner
+        // Moderator cannot mutate staff_moderator / staff_admin / staff_owner or arbitrary command nodes
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 1, global, "staff_moderator"))
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 1, global, "staff_admin"))
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 1, global, "staff_owner"))
-        assertTrue(SuitCorePermCommand.canMutateTuple(false, 1, AuthzObject("command", "suit.zone.tp"), "execute"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 1, AuthzObject("command", "suit.zone.tp"), "execute"))
 
-        // Admin can mutate staff_moderator, NOT staff_admin / staff_owner
+        // Admin can mutate staff_moderator and normal command nodes, NOT staff_admin / staff_owner / suit.dev* / other namespaces
         assertTrue(SuitCorePermCommand.canMutateTuple(false, 2, global, "staff_moderator"))
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "staff_admin"))
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "staff_owner"))
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.zone.tp"), "execute"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.dev"), "execute"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.dev.probe"), "execute"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("zone", "spawn"), "admin"))
+
+        // C1-01: server:global and mothership:main reject user:* wildcards and userset subjects
+        assertFalse(
+            SuitCorePermCommand.canMutateTuple(
+                false, 2, global, "banned", targetRank = 0, subject = AuthzSubject.WILDCARD_USER
+            )
+        )
+        assertFalse(
+            SuitCorePermCommand.canMutateTuple(
+                false, 2, global, "banned", targetRank = 0,
+                subject = AuthzSubject.userset("server", "global", "staff_owner")
+            )
+        )
+        assertFalse(
+            SuitCorePermCommand.canMutateTuple(
+                false, 2, AuthzObject("mothership", "main"), "council_member", targetRank = 0,
+                subject = AuthzSubject.WILDCARD_USER
+            )
+        )
+        assertTrue(
+            SuitCorePermCommand.canMutateTuple(
+                false, 2, global, "banned", targetRank = 1, subject = AuthzSubject.user(mod)
+            )
+        )
 
         // Admin cannot sanction same/higher-rank staff, nor grant/revoke high-privilege command nodes
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "banned", targetRank = 3))
@@ -252,6 +280,18 @@ class ZanzibarEvaluatorUnitTest {
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "*"), "execute"))
         assertTrue(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.ops.sanction"), "execute"))
         assertTrue(SuitCorePermCommand.canMutateTuple(false, 3, AuthzObject("command", "suit.ops.perm"), "execute"))
+
+        // C1-02: mothership:main#exiled immediately revokes council_member and judiciary privileges
+        val exiledCouncil = UUID.randomUUID()
+        SuitAuthzEngine.snapshotCache.replaceForTest(
+            listOf(
+                AuthzTuple("mothership", "main", "council_member", "user", exiledCouncil.toString()),
+                AuthzTuple("mothership", "main", "exiled", "user", exiledCouncil.toString())
+            ),
+            Zookie(26L)
+        )
+        assertFalse(SuitAuthzEngine.check(AuthzSubject.user(exiledCouncil), "mothership", "main", "council_member", t0))
+        assertFalse(SuitAuthzEngine.check(AuthzSubject.user(exiledCouncil), "mothership", "main", "judiciary", t0))
 
         // Owner & console can mutate all roles
         assertTrue(SuitCorePermCommand.canMutateTuple(false, 3, global, "staff_owner"))

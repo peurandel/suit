@@ -418,7 +418,8 @@ suspend fun ZoneService.persistShieldHpCheckpointsBatch(
  */
 suspend fun ZoneService.collapseShieldToBreached(
     zoneId: UUID,
-    nowOverride: Instant? = null
+    nowOverride: Instant? = null,
+    expectedEpoch: Long? = null
 ): ZoneActionResult<ZoneOperationalState> {
     val (result, committedEpoch) = db.dbQuery<Pair<ZoneActionResult<ZoneOperationalState>, Long?>> {
         val jdbc = jdbcConnection()
@@ -428,6 +429,11 @@ suspend fun ZoneService.collapseShieldToBreached(
             ?: return@dbQuery ZoneActionResult.fail<ZoneOperationalState>("존재하지 않는 구역입니다.") to null
         val schedule = ZoneSqlSupport.loadShieldScheduleForUpdate(jdbc, zoneId)
             ?: return@dbQuery ZoneActionResult.fail<ZoneOperationalState>("방어막 스케줄이 존재하지 않습니다.") to null
+        if (expectedEpoch != null && schedule.shieldEpoch != expectedEpoch) {
+            return@dbQuery ZoneActionResult.fail<ZoneOperationalState>(
+                "방어막 에폭이 변경되어 이전 붕괴 요청을 취소했습니다 (expected=$expectedEpoch, actual=${schedule.shieldEpoch})."
+            ) to null
+        }
         if (schedule.shieldInvulnerable) {
             return@dbQuery ZoneActionResult.fail<ZoneOperationalState>("무적 방어막 구역은 붕괴되지 않습니다.") to null
         }

@@ -25,11 +25,17 @@ import prd.minecraft.suit.core.registry.SuitContentRegistry
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
+import prd.minecraft.suit.exosuit.ExosuitAuctionInspector
+import prd.minecraft.suit.exosuit.ExosuitCarrierItem
 import prd.minecraft.suit.exosuit.ExosuitModule
 import prd.minecraft.suit.exosuit.ExosuitModuleBootstrap
 import prd.minecraft.suit.exosuit.SuitArmoryService
+import prd.minecraft.suit.exosuit.SuitCarrierCodec
 import prd.minecraft.suit.exosuit.SuitPartRegistry
 import prd.minecraft.suit.exosuit.SuitService
+import prd.minecraft.suit.newsquest.NewsQuestModule
+import prd.minecraft.suit.newsquest.NewsQuestModuleBootstrap
+import prd.minecraft.suit.newsquest.QuestDeliveryRefundService
 import prd.minecraft.suit.storage.StorageModule
 import prd.minecraft.suit.storage.StorageModuleBootstrap
 import prd.minecraft.suit.storage.StorageService
@@ -44,6 +50,18 @@ import java.util.UUID
 class UnifiedClaimIntegrationTest {
 
     private val schemasToDrop = mutableListOf<String>()
+
+    companion object {
+        @JvmStatic
+        @org.junit.jupiter.api.BeforeAll
+        fun bootstrapMinecraft() {
+            net.minecraft.SharedConstants.tryDetectVersion()
+            net.minecraft.server.Bootstrap.bootStrap()
+            net.minecraft.core.registries.BuiltInRegistries.DATA_COMPONENT_INITIALIZERS
+                .build(net.minecraft.data.registries.VanillaRegistries.createWorldLookup())
+                .forEach { it.apply() }
+        }
+    }
 
     @AfterEach
     fun tearDown() {
@@ -61,7 +79,7 @@ class UnifiedClaimIntegrationTest {
     }
 
     @Test
-    fun `INV-CLM-001 UnifiedClaimPort aggregates bazaar, auction, cargo, and exosuit while never auto-reissuing DELIVERING stale rows`() = runBlocking {
+    fun `INV-CLM-001 UnifiedClaimPort aggregates bazaar, auction, cargo, exosuit, and quest-refund while never auto-reissuing DELIVERING stale rows`() = runBlocking {
         val base = DatabaseConfig.fromTestEnv()
         assumeTrue(base != null, "SUIT_TEST_DB_* must be set")
         val schema = "suit_uclaim_${UUID.randomUUID().toString().replace("-", "").take(10)}"
@@ -71,7 +89,8 @@ class UnifiedClaimIntegrationTest {
             CoreModuleBootstrap.MIGRATION_SPEC,
             EconomyModule.MIGRATION_SPEC,
             StorageModule.MIGRATION_SPEC,
-            ExosuitModule.MIGRATION_SPEC
+            ExosuitModule.MIGRATION_SPEC,
+            NewsQuestModule.MIGRATION_SPEC
         )
         DatabaseHandle.connect(base!!.copy(schema = schema, maxPoolSize = 12), runMigrations = true, migrationSpecs = specs).use { db ->
             DynamicParameterRegistry.loadFromDatabase(db)
@@ -87,6 +106,7 @@ class UnifiedClaimIntegrationTest {
             EconomyModuleBootstrap().onInitialize(ctx)
             StorageModuleBootstrap().onInitialize(ctx)
             ExosuitModuleBootstrap().onInitialize(ctx)
+            NewsQuestModuleBootstrap().onInitialize(ctx)
 
             val users = UserRepository(db)
             val actor = UUID.randomUUID()
@@ -215,9 +235,15 @@ class UnifiedClaimIntegrationTest {
             assertNotNull(armorySvc.finishArmoryDelivery(coreAvail.delivery.deliveryId, coreAvail.delivery.deliveryToken, 0))
             assertNotNull(armorySvc.purchaseCoreAndReserve(actor, "core_standard_mk1"))
 
+            // 5. Seed NewsQuest quest_delivery_refunds (1 DELIVERING stale + 1 AVAILABLE)
+            val questRefundSvc = QuestDeliveryRefundService(db)
+            questRefundSvc.recordRefundAvailable(actor, null, "minecraft:emerald", 2, "stale refund")
+            assertNotNull(questRefundSvc.reserveNextAvailable(actor))
+            questRefundSvc.recordRefundAvailable(actor, null, "minecraft:diamond", 4, "available refund")
+
             // Aggregate via UnifiedClaimPort (/claim)
             val totals = SuitClaimCommand.collectUnifiedSummaries(db, actor, caps)
-            assertEquals(listOf("bazaar", "auction", "cargo", "exosuit"), totals.entries.map { it.first.domainId })
+            assertEquals(listOf("bazaar", "auction", "cargo", "exosuit", "quest-refund"), totals.entries.map { it.first.domainId })
 
             val byDomain = totals.entries.associate { it.first.domainId to it.second }
             assertEquals(1, byDomain["bazaar"]!!.availableItemCount)
@@ -236,15 +262,119 @@ class UnifiedClaimIntegrationTest {
             assertEquals(0L, byDomain["exosuit"]!!.availableCoinAmount)
             assertEquals(2, byDomain["exosuit"]!!.staleDeliveringCount)
 
-            assertEquals(5, totals.totalAvailableItems)
+            assertEquals(1, byDomain["quest-refund"]!!.availableItemCount)
+            assertEquals(0L, byDomain["quest-refund"]!!.availableCoinAmount)
+            assertEquals(1, byDomain["quest-refund"]!!.staleDeliveringCount)
+
+            assertEquals(6, totals.totalAvailableItems)
             assertEquals(19_600L, totals.totalAvailableCoins)
-            assertEquals(5, totals.totalStaleDelivering)
+            assertEquals(6, totals.totalStaleDelivering)
 
             // Re-reading NEVER mutates or auto-reissues DELIVERING stale rows (INV-CLM-001)
             val secondRead = SuitClaimCommand.collectUnifiedSummaries(db, actor, caps)
             assertEquals(totals.totalAvailableItems, secondRead.totalAvailableItems)
             assertEquals(totals.totalAvailableCoins, secondRead.totalAvailableCoins)
             assertEquals(totals.totalStaleDelivering, secondRead.totalStaleDelivering)
+        }
+    }
+
+    @Test
+    fun `S2-01 auction listing via ExosuitAuctionInspector transfers active suit ownership and logs suit_events on buyNow`() = runBlocking {
+        val base = DatabaseConfig.fromTestEnv()
+        assumeTrue(base != null, "SUIT_TEST_DB_* must be set")
+        val schema = "suit_s201_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+        schemasToDrop.add(schema)
+
+        val specs = listOf(
+            CoreModuleBootstrap.MIGRATION_SPEC,
+            EconomyModule.MIGRATION_SPEC,
+            ExosuitModule.MIGRATION_SPEC
+        )
+        DatabaseHandle.connect(base!!.copy(schema = schema, maxPoolSize = 12), runMigrations = true, migrationSpecs = specs).use { db ->
+            DynamicParameterRegistry.loadFromDatabase(db)
+            SuitPartRegistry.loadFromDatabaseOrFallback(db)
+
+            val caps = CapabilityRegistry()
+            val ctx = object : SuitModuleContext {
+                override val registry = SuitModuleRegistry()
+                override val capabilities = caps
+                override val events = SuitEventBus { SuitCoreRuntime.ioScope }
+                override val content = SuitContentRegistry()
+            }
+            EconomyModuleBootstrap().onInitialize(ctx)
+            ExosuitModuleBootstrap().onInitialize(ctx)
+
+            val users = UserRepository(db)
+            val seller = UUID.randomUUID()
+            val buyer = UUID.randomUUID()
+            users.upsertOnJoin(seller, "SuitSeller")
+            users.upsertOnJoin(buyer, "SuitBuyer")
+
+            val bazaar = BazaarService(db, BazaarPricingConfig())
+            bazaar.creditBalance(seller, 100_000L)
+            bazaar.creditBalance(buyer, 100_000L)
+
+            val suitSvc = SuitService(db)
+            val minted = suitSvc.mintSuit(seller)
+            val res = requireNotNull(suitSvc.reserveSuitDelivery(seller, minted.suitUuid))
+            assertTrue(suitSvc.finishSuitDelivery(minted.suitUuid, res.deliveryToken, delivered = true))
+
+            val carrierData = ExosuitCarrierItem.buildCarrierDataFromReservation(res, nowMs = 1_000L)
+            val carrierStack = net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.NETHERITE_CHESTPLATE)
+            SuitCarrierCodec.writeToStack(carrierStack, carrierData)
+
+            val inspection = ExosuitAuctionInspector().inspect("suit:exosuit_carrier", carrierStack)
+            assertTrue(inspection.accepted, inspection.rejectReason)
+            val parsedSpec = com.google.gson.JsonParser.parseString(inspection.specSummaryJson).asJsonObject
+            assertEquals(minted.suitUuid.toString(), parsedSpec.get("suitUuid")?.asString)
+
+            val auction = AuctionService(
+                db = db,
+                capabilities = caps,
+                isSanctionedChecker = { false },
+                circuitBreakerTrippedChecker = { false to null }
+            )
+            val listRes = auction.listItem(
+                AuctionListRequest(
+                    sellerUuid = seller,
+                    idempotencyKey = UUID.randomUUID(),
+                    category = AuctionCategory.SUIT,
+                    listingMode = AuctionListingMode.BIN,
+                    itemId = "suit:exosuit_carrier",
+                    itemCount = 1,
+                    itemDisplayName = inspection.displayName ?: "Auction Suit",
+                    itemPayloadBytes = """{id:"suit:exosuit_carrier",count:1}""".toByteArray(),
+                    specSummaryJson = inspection.specSummaryJson,
+                    suitLoadoutCode = inspection.suitLoadoutCode,
+                    cosmeticHintJson = inspection.cosmeticHintJson,
+                    startingPrice = 5_000L,
+                    binPrice = 5_000L,
+                    duration = AuctionDurationBucket.H12
+                )
+            )
+            assertTrue(listRes.success, listRes.message)
+            val listing = listRes.data!!
+
+            val buyRes = auction.buyNow(listing.listingId, buyer)
+            assertTrue(buyRes.success, buyRes.message)
+
+            val transferredSuit = requireNotNull(suitSvc.getSuit(minted.suitUuid))
+            assertEquals(buyer, transferredSuit.ownerUuid, "Auction purchase must transfer suits.owner_uuid to buyer")
+
+            val eventCount = db.readOnlyJdbc { conn ->
+                conn.prepareStatement(
+                    "SELECT COUNT(*) FROM suit_events WHERE suit_uuid = ? AND actor_uuid = ? AND detail LIKE ?"
+                ).use { st ->
+                    st.setObject(1, minted.suitUuid)
+                    st.setObject(2, buyer)
+                    st.setString(3, "Auction #${listing.listingId} ownership transfer%")
+                    st.executeQuery().use { rs ->
+                        rs.next()
+                        rs.getInt(1)
+                    }
+                }
+            }
+            assertEquals(1, eventCount)
         }
     }
 }

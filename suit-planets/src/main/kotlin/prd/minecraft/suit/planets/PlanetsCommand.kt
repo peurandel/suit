@@ -221,7 +221,10 @@ object PlanetsCommand {
     private fun currentPlanetInfoCmd(source: CommandSourceStack): Int {
         val player = source.player ?: return listPlanetsCmd(source)
         val dimId = player.level().dimension().identifier().toString()
-        val sec = PlanetsRuntime.evaluator.resolveSecurityAt(dimId, player.x, player.y, player.z)
+        val isMothership = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator
+            .primaryZoneAt(dimId, player.x, player.y, player.z)
+            ?.zoneType == prd.minecraft.suit.zone.ZoneType.MOTHERSHIP
+        val sec = PlanetsRuntime.evaluator.resolveSecurityAt(dimId, player.x, player.y, player.z, isMothershipInterior = isMothership)
         val zoneSpace = if (sec.isOrbitalSpace) "궤도 공간" else "행성 권역"
         source.sendSuccess(
             {
@@ -533,7 +536,9 @@ object PlanetsCommand {
         val server = source.server
         SuitCoreRuntime.ioScope.launch {
             try {
-                val summary = CataclysmService(handle, PlanetsRuntime.snapshotCache).getActiveCampaignSummary()
+                val cataclysm = CataclysmService(handle, PlanetsRuntime.snapshotCache)
+                cataclysm.evaluateAndAdvanceEligibility()
+                val summary = cataclysm.getActiveCampaignSummary()
                 val msg = if (summary == null) {
                     "[대격변] 현재 활성 캠페인이 없습니다 (평시)."
                 } else {

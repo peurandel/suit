@@ -37,7 +37,10 @@ object CorePlayerJoinListener {
             val playerUuid = player.uuid
             val username = player.name.string
 
-            if (SuitAuthzEngine.check(AuthzSubject.user(playerUuid), "server", "global", "banned")) {
+            val subj = AuthzSubject.user(playerUuid)
+            if (!SuitAuthzEngine.check(subj, "server", "global", "staff_owner") &&
+                SuitAuthzEngine.check(subj, "server", "global", "banned")
+            ) {
                 SuitCoreRuntime.logger.info("Blocking join for sanctioned player {} ({}) via server:global#banned", username, playerUuid)
                 handler.disconnect(Component.literal("[Suit] 운영 정책에 따라 서버 이용이 제한되어 접속할 수 없습니다."))
                 return@register

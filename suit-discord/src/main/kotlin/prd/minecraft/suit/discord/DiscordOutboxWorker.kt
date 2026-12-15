@@ -65,8 +65,12 @@ class DiscordOutboxWorker(
      * Claims up to [batchSize] ready rows using `FOR UPDATE SKIP LOCKED` so multiple workers
      * never send duplicate Discord requests (`INV-DSC-001`).
      */
-    suspend fun drainBatch(batchSize: Int = 10, now: Instant = Instant.now()): OutboxDrainSummary {
-        routeBlockedUntil.entries.removeIf { !now.isBefore(it.value) }
+    suspend fun drainBatch(batchSize: Int = 10, now: Instant): OutboxDrainSummary =
+        drainBatch(batchSize) { now }
+
+    suspend fun drainBatch(batchSize: Int = 10, nowProvider: () -> Instant = Instant::now): OutboxDrainSummary {
+        val batchStart = nowProvider()
+        routeBlockedUntil.entries.removeIf { !batchStart.isBefore(it.value) }
         val claimed = db.dbQuery {
             val jdbc = jdbcConnection()
             val rows = jdbc.prepareStatement(
@@ -79,7 +83,7 @@ class DiscordOutboxWorker(
                 FOR UPDATE SKIP LOCKED
                 """.trimIndent()
             ).use { st ->
-                st.setTimestamp(1, Timestamp.from(now))
+                st.setTimestamp(1, Timestamp.from(batchStart))
                 st.setInt(2, batchSize.coerceIn(1, 100))
                 st.executeQuery().use { rs ->
                     buildList {
@@ -120,8 +124,9 @@ class DiscordOutboxWorker(
         var deadLettered = 0
 
         for (row in claimed) {
+            val preCheckNow = nowProvider()
             val blockedUntil = routeBlockedUntil[row.routeBucket]
-            if (blockedUntil != null && now.isBefore(blockedUntil)) {
+            if (blockedUntil != null && preCheckNow.isBefore(blockedUntil)) {
                 markRetry(row.id, row.attemptCount, blockedUntil, "rate-limit bucket deferred")
                 retried++
                 continue
@@ -134,6 +139,7 @@ class DiscordOutboxWorker(
             } catch (ex: Exception) {
                 DiscordHttpResponse(statusCode = 599, body = ex.message.orEmpty())
             }
+            val afterHttpNow = nowProvider()
 
             if (resp.isSuccess) {
                 db.dbQuery {
@@ -151,7 +157,7 @@ class DiscordOutboxWorker(
                 val errorText = "HTTP ${resp.statusCode}: ${resp.body}".take(255)
                 if (resp.isRateLimited && resp.retryAfterSeconds != null) {
                     val clampedRetrySec = resp.retryAfterSeconds.coerceIn(1L, MAX_RETRY_AFTER_SECONDS)
-                    val resumeAt = now.plusSeconds(clampedRetrySec)
+                    val resumeAt = afterHttpNow.plusSeconds(clampedRetrySec)
                     routeBlockedUntil[row.routeBucket] = resumeAt
                     if (nextAttempts >= row.maxAttempts) {
                         markDeadLetter(row.id, nextAttempts, errorText)
@@ -165,7 +171,7 @@ class DiscordOutboxWorker(
                     deadLettered++
                 } else {
                     val backoffSec = (1L shl nextAttempts.coerceAtMost(6)) * 2L
-                    markRetry(row.id, nextAttempts, now.plusSeconds(backoffSec), errorText)
+                    markRetry(row.id, nextAttempts, afterHttpNow.plusSeconds(backoffSec), errorText)
                     retried++
                 }
             }

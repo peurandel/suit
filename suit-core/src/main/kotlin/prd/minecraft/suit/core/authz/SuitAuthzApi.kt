@@ -21,11 +21,22 @@ object SuitAuthzEngine {
     fun registerCoreNamespaces() {
         registry.register {
             namespace("mothership") {
+                relation("exiled") { set(thisUserset()) }
                 relation("council_member") {
-                    set(exclusion(thisUserset(), fixed("server", "global", "banned")))
+                    set(
+                        exclusion(
+                            thisUserset(),
+                            union(fixed("server", "global", "banned"), computed("exiled"))
+                        )
+                    )
                 }
                 relation("judiciary") {
-                    set(exclusion(union(thisUserset(), computed("council_member")), fixed("server", "global", "banned")))
+                    set(
+                        exclusion(
+                            union(thisUserset(), computed("council_member")),
+                            union(fixed("server", "global", "banned"), computed("exiled"))
+                        )
+                    )
                 }
             }
             namespace("server") {
@@ -75,8 +86,10 @@ object SuitAuthzEngine {
      * preventing a moderator from sanctioning or revoking a sanctioned admin/owner.
      * Returns `3 = staff_owner`, `2 = staff_admin`, `1 = staff_moderator`, `0 = non-staff`.
      */
-    fun rawStaffRank(userUuid: UUID, now: Instant = Instant.now()): Int {
-        val snap = snapshotCache.snapshot()
+    fun rawStaffRank(userUuid: UUID, now: Instant = Instant.now()): Int =
+        rawStaffRankInSnapshot(snapshotCache.snapshot(), userUuid, now)
+
+    fun rawStaffRankInSnapshot(snap: ZanzibarSnapshot, userUuid: UUID, now: Instant = Instant.now()): Int {
         val subj = AuthzSubject.user(userUuid)
         fun hasDirect(relation: String): Boolean = snap.tuplesFor("server", "global", relation).any { t ->
             t.isActiveAt(now) &&
@@ -142,6 +155,26 @@ object SuitAuthzEngine {
 
     fun currentZookie(): Zookie = snapshotCache.snapshot().zookie
 
+    suspend fun freshSnapshot(
+        handle: DatabaseHandle? = DatabaseManager.handleOrNull(),
+        minZookie: Zookie = Zookie.ZERO
+    ): ZanzibarSnapshot = if (handle != null) {
+        val latestSeq = handle.readOnlyJdbc { conn ->
+            conn.prepareStatement("SELECT COALESCE(MAX(zookie_seq), 0) FROM authz_changelog").use { st ->
+                st.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+            }
+        }
+        val requiredSeq = maxOf(latestSeq, minZookie.seq)
+        val cur = snapshotCache.snapshot()
+        if (cur.zookie.seq < requiredSeq || snapshotCache.isDirty()) {
+            snapshotCache.refreshFromDatabase(handle)
+        } else {
+            cur
+        }
+    } else {
+        snapshotCache.snapshot()
+    }
+
     suspend fun checkFresh(
         subject: AuthzSubject,
         namespace: String,
@@ -151,22 +184,7 @@ object SuitAuthzEngine {
         now: Instant = Instant.now(),
         handle: DatabaseHandle? = DatabaseManager.handleOrNull()
     ): Boolean {
-        val snap = if (handle != null) {
-            val latestSeq = handle.readOnlyJdbc { conn ->
-                conn.prepareStatement("SELECT COALESCE(MAX(zookie_seq), 0) FROM authz_changelog").use { st ->
-                    st.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
-                }
-            }
-            val requiredSeq = maxOf(latestSeq, minZookie.seq)
-            val cur = snapshotCache.snapshot()
-            if (cur.zookie.seq < requiredSeq || snapshotCache.isDirty()) {
-                snapshotCache.refreshFromDatabase(handle)
-            } else {
-                cur
-            }
-        } else {
-            snapshotCache.snapshot()
-        }
+        val snap = freshSnapshot(handle, minZookie)
         return snap.check(subject, namespace, objectId, relation, registry, now)
     }
 
@@ -224,6 +242,10 @@ object SuitAuthzEngine {
         if (mutations.isEmpty()) return currentZookie()
         if (actorUuid != null) {
             SuitEconomyApi.ensureUserRow(conn, actorUuid)
+        }
+        // Serialize changelog sequence allocation with transaction commit order (C1-03, INV-AUTHZ-002).
+        conn.prepareStatement("SELECT pg_advisory_xact_lock(hashtext('suit_authz_changelog'))").use { st ->
+            st.execute()
         }
         val sorted = mutations.sortedWith(tupleMutationComparator)
         val first = sorted.first()

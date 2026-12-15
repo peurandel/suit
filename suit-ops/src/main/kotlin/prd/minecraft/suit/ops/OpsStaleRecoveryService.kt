@@ -14,7 +14,7 @@ import prd.minecraft.suit.database.DatabaseHandle
 import java.util.UUID
 
 /**
- * Unified 4-domain stale `DELIVERING` inspection and manual operator resolution (`REQ-OPS-002`, `INV-CNC-005`).
+ * Unified 7-domain stale `DELIVERING` inspection and manual operator resolution (`REQ-OPS-002`, `INV-CNC-005`).
  *
  * Strictly requires `server:global#staff_admin`, a non-blank audit reason, and NEVER auto-reissues items.
  */

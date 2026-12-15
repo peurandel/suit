@@ -48,7 +48,7 @@ object GuildShipsModule {
         val hasActiveShip = jdbc.prepareStatement(
             """
             SELECT 1 FROM guild_ship_registry
-            WHERE guild_id = ? AND status IN ('ACTIVE', 'IN_DUEL')
+            WHERE guild_id = ? AND status = 'ACTIVE'
             LIMIT 1
             FOR UPDATE
             """.trimIndent()

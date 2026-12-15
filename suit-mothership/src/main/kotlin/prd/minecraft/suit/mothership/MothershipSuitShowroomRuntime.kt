@@ -5,6 +5,7 @@ import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback
 import net.fabricmc.fabric.api.event.player.UseEntityCallback
@@ -37,7 +38,6 @@ import prd.minecraft.suit.core.command.CommandCooldownThrottle
 import prd.minecraft.suit.core.gui.SuitGuiApi
 import prd.minecraft.suit.core.module.getCapability
 import prd.minecraft.suit.core.persistence.AuctionShowcaseProviderPort
-import prd.minecraft.suit.core.persistence.BazaarPartQuotePort
 import prd.minecraft.suit.core.persistence.SuitLoadoutImportPort
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.thread.ServerSessionGuard
@@ -116,6 +116,17 @@ object MothershipSuitShowroomRuntime {
             }
             handleBoothInteract(player, entity.entityTags())
             InteractionResult.CONSUME
+        }
+
+        ServerEntityEvents.ENTITY_LOAD.register { entity, _ ->
+            if (entity is ArmorStand &&
+                entity.entityTags().contains(SHOWROOM_ENTITY_TAG) &&
+                !entity.entityTags().contains(SHOWROOM_TEST_TAG) &&
+                spawnedBoothsBySlot.values.none { it.entityUuid == entity.uuid }
+            ) {
+                pendingDespawnRefs.remove(entity.uuid)
+                despawnBoothSafely(entity)
+            }
         }
 
         ServerTickEvents.END_SERVER_TICK.register { server ->
@@ -310,9 +321,11 @@ object MothershipSuitShowroomRuntime {
                 cosmeticHintJson = hintJson,
                 extraTags = listOf(targetTag)
             )
-            if (level.addFreshEntity(stand)) {
-                spawnedBoothsBySlot[slot.slotIndex] = SpawnedBoothRef(stand.uuid, dimKey, blockPos, pos)
-            } else {
+            val boothRef = SpawnedBoothRef(stand.uuid, dimKey, blockPos, pos)
+            spawnedBoothsBySlot[slot.slotIndex] = boothRef
+            pendingDespawnRefs.remove(stand.uuid)
+            if (!level.addFreshEntity(stand)) {
+                spawnedBoothsBySlot.remove(slot.slotIndex, boothRef)
                 despawnBoothSafely(stand)
             }
         }
@@ -546,17 +559,10 @@ class ShowroomCuratedGui private constructor(
             try {
                 if (target != null) {
                     val importPort = SuitCoreRuntime.capabilities.getCapability<SuitLoadoutImportPort>()
-                    val quotePort = SuitCoreRuntime.capabilities.getCapability<BazaarPartQuotePort>()
                     val partDescriptions = importPort?.describeLoadoutParts(target.loadoutCode).orEmpty()
-                    val refs = importPort?.resolveReferencedBazaarItems(target.loadoutCode).orEmpty()
-                    val quotes = if (refs.isNotEmpty() && quotePort != null) {
-                        quotePort.quoteLowestSellPrices(handle, refs.map { it.first }.distinct())
-                    } else {
-                        emptyMap()
-                    }
                     ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, viewer) {
                         if (!isOpen || gen != generation) return@runOnValidatedPlayer
-                        renderDetail(target, partDescriptions, refs, quotes)
+                        renderDetail(target, partDescriptions)
                     }
                 } else {
                     val curated = MothershipShowroomService(handle).listActiveCurated(18)
@@ -630,7 +636,7 @@ class ShowroomCuratedGui private constructor(
                                 .withStyle(if (entry.isTrendAuto) ChatFormatting.AQUA else ChatFormatting.GOLD)
                         )
                         .addLoreLine(Component.literal(entry.note.ifBlank { "표준 큐레이션 슈트" }).withStyle(ChatFormatting.GRAY))
-                        .addLoreLine(Component.literal("클릭하여 부품 바자 시세 확인 및 청사진 가져오기").withStyle(ChatFormatting.GREEN))
+                        .addLoreLine(Component.literal("클릭하여 부품 구성 확인 및 청사진 가져오기").withStyle(ChatFormatting.GREEN))
                         .setCallback(Runnable { refreshAsync(entry) })
                         .build()
                 )
@@ -662,9 +668,7 @@ class ShowroomCuratedGui private constructor(
 
     private fun renderDetail(
         entry: ShowroomDisplayTarget.CuratedOrTrend,
-        partDescriptions: List<Pair<String, Int>>,
-        refs: List<Pair<String, Int>>,
-        quotes: Map<String, Long>
+        partDescriptions: List<Pair<String, Int>>
     ) {
         for (i in 0 until 27) clearSlot(i)
         title = Component.literal("슈트 전시 상세: ${entry.title.take(20)}")
@@ -683,22 +687,6 @@ class ShowroomCuratedGui private constructor(
             if (partDescriptions.size > 8) {
                 summaryItem.addLoreLine(Component.literal(" ... 외 ${partDescriptions.size - 8}종").withStyle(ChatFormatting.DARK_GRAY))
             }
-        }
-        if (refs.isNotEmpty()) {
-            var estimatedTotal = 0L
-            var missingQuotes = 0
-            for ((itemId, count) in refs.take(8)) {
-                val ask = quotes[itemId]
-                if (ask != null) {
-                    estimatedTotal += ask * count
-                } else {
-                    missingQuotes++
-                }
-            }
-            summaryItem.addLoreLine(
-                Component.literal("추정 재료 바자 총액: ${estimatedTotal} 코인" + if (missingQuotes > 0) " (+미등록 ${missingQuotes}종)" else "")
-                    .withStyle(ChatFormatting.AQUA)
-            )
         }
         setSlot(11, summaryItem.build())
 

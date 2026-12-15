@@ -1108,14 +1108,22 @@ object SuitWeaponController {
                 val end = player.eyePosition.add(look.scale(range))
                 val box = player.boundingBox.expandTowards(look.scale(range)).inflate(1.0)
                 val friendCandidates = level.getEntitiesOfClass(ServerPlayer::class.java, box) { other ->
-                    other !== player && other.isAlive
-                }
+                    other !== player && other.isAlive && !other.isSpectator
+                }.sortedBy { player.eyePosition.distanceToSqr(it.boundingBox.center) }
                 val nowInstant = java.time.Instant.now()
                 val lookedAlly = friendCandidates.firstOrNull { other ->
-                    other.boundingBox.inflate(0.4).clip(player.eyePosition, end).isPresent &&
-                        prd.minecraft.suit.social.SocialRuntime.iffResolver
-                            .resolve(player.uuid, other.uuid, prd.minecraft.suit.social.IffContext.COMBAT_DAMAGE, nowInstant)
-                            .friendlyFireBlocked
+                    val hitOpt = other.boundingBox.inflate(0.4).clip(player.eyePosition, end)
+                    if (!hitOpt.isPresent) {
+                        false
+                    } else {
+                        val blockClip = level.clip(
+                            ClipContext(player.eyePosition, hitOpt.get(), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player)
+                        )
+                        blockClip.type == HitResult.Type.MISS &&
+                            prd.minecraft.suit.social.SocialRuntime.iffResolver
+                                .resolve(player.uuid, other.uuid, prd.minecraft.suit.social.IffContext.COMBAT_DAMAGE, nowInstant)
+                                .friendlyFireBlocked
+                    }
                 }
                 val repairTarget = lookedAlly ?: player
                 val targetDist = player.eyePosition.distanceTo(repairTarget.boundingBox.center)

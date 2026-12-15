@@ -28,12 +28,13 @@
    - `.agent/plans/roadmap.md` (단계별 로드맵 및 남은 태스크)
    - `.agent/architecture.md` (인증·스레드·트랜잭션·스키마·모듈 경계)
 2. **경제 / 바자 / 인벤토리 / 정산 / 에스크로 / 보호구역 / 전투 / 모듈 작업**:
-   - `.agent/invariants.md` (65개 `INV-*` 불변조건 및 추적표)
+   - `.agent/invariants.md` (75개 `INV-*` 불변조건 및 추적표)
    - `.agent/testing.md` (DoD 및 필수 동시성 테스트 트리거)
    - `.agent/audit/2026-09-06-bazaar-rules-vs-code.md` (초기 감사 기준선 및 전 항목 해결 이력)
    - `.agent/audit/2026-12-03-full-codebase-audit.md` (5모듈 전수 감사 57건 — 5인 검증 게이트 + Victory Audit 기준선 및 전 항목 57/57 해결 이력)
    - `.agent/audit/2026-12-05-full-codebase-audit.md` (12모듈 전수 감사 69건 — `AUD-01 ~ AUD-69` 전 항목 69/69 해결 이력)
    - `.agent/audit/2026-12-06-full-codebase-audit.md` (5인 스웜 전수 감사 20건 — `#1 ~ #20` 전 항목 해결 이력)
+   - `.agent/audit/2026-12-15-full-codebase-audit.md` (15모듈 전역 감사 46건 + 1건 병합 — `fix/audit-2026-12-15-hardening` 전 항목 해결·검증 이력)
 3. **Git 브랜치·커밋·동기화·릴리스 작업**:
    - `.agent/git/workflow.md`
 

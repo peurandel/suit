@@ -61,7 +61,6 @@ MIXIN_METADATA: dict[str, tuple[str, str]] = {
     "MsgCommandMixin": ("No event", "M-06: `@WrapMethod` filters blocked recipients via `SocialWhisperFilterPort`, enforces `CHAT_MUTE`, and records `mc_whisper` JSONL audit entries"),
     "TeamMsgCommandMixin": ("No event", "H-07: enforces `CHAT_MUTE` and records `mc_teammsg` JSONL audit entries on hot-reloaded `/teammsg`/`/tm`"),
     "VanillaCommandRegistryMixin": ("No event", "`INV-VCM-001`, H-05: exposes `CommandDispatcher`, `CommandBuildContext`, and `CommandSelection` for in-place `RootCommandNode` pruning & hot-reload"),
-    "CoreCombatTagMixin": ("Replaceable (M-09)", "Legacy; replaced by `AFTER_DAMAGE` + `AFTER_DEATH`"),
     "CombatBallisticIframeMixin": ("No event", "`INV-CMB-002`: saves/restores `damageCooldownTime` & `lastHurt` around ballistic hits"),
     "CombatWeaponInputMixin": ("Partial (keep Mixin)", "`INV-CMB-001`: priority=1100 packet input (`F`/`Q`/`Ctrl+Q`/`handlePunch` + `ackBlockChangesUpTo`)"),
     "ShulkerBoxNestingGuardMixin": ("No event", "`INV-STR-003` / 29-C2: blocks hopper insertion of non-nestable storage items"),

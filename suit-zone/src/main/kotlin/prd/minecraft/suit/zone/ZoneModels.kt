@@ -257,7 +257,8 @@ data class ShieldImpactResult(
     val damageDealt: Long,
     val remainingHp: Long,
     val maxHp: Long,
-    val collapsedToBreached: Boolean
+    val collapsedToBreached: Boolean,
+    val shieldEpoch: Long = 0L
 )
 
 data class ShieldCheckpoint(

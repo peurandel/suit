@@ -5,6 +5,7 @@ import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.LivingEntity
+import net.minecraft.world.entity.player.Inventory
 import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.ItemStack
 
@@ -29,7 +30,38 @@ object SuitMixinHooks {
     fun onArmorSlotSetByPlayer(slot: EquipmentSlot, owner: LivingEntity, newStack: ItemStack, oldStack: ItemStack) {
         if (slot != EquipmentSlot.CHEST || owner !is ServerPlayer) return
         if (!oldStack.isEmpty && oldStack !== newStack) {
+            val unequippedSuitUuid = SuitCarrierCodec.readActiveFromStack(oldStack)?.identity?.suitUuid
             clearAuthorizedWearerIfActive(oldStack)
+            if (unequippedSuitUuid != null &&
+                SuitCarrierCodec.readActiveFromStack(newStack)?.identity?.suitUuid != unequippedSuitUuid
+            ) {
+                for (i in 0 until Inventory.INVENTORY_SIZE) {
+                    val invStack = owner.inventory.getItem(i)
+                    if (!invStack.isEmpty &&
+                        invStack !== newStack &&
+                        invStack !== oldStack &&
+                        SuitCarrierCodec.readActiveFromStack(invStack)?.identity?.suitUuid == unequippedSuitUuid
+                    ) {
+                        SuitCarrierCodec.clearAuthorizedWearerUuid(invStack)
+                    }
+                }
+                val offhand = owner.offhandItem
+                if (!offhand.isEmpty &&
+                    offhand !== newStack &&
+                    offhand !== oldStack &&
+                    SuitCarrierCodec.readActiveFromStack(offhand)?.identity?.suitUuid == unequippedSuitUuid
+                ) {
+                    SuitCarrierCodec.clearAuthorizedWearerUuid(offhand)
+                }
+                val carried = owner.containerMenu.carried
+                if (!carried.isEmpty &&
+                    carried !== newStack &&
+                    carried !== oldStack &&
+                    SuitCarrierCodec.readActiveFromStack(carried)?.identity?.suitUuid == unequippedSuitUuid
+                ) {
+                    SuitCarrierCodec.clearAuthorizedWearerUuid(carried)
+                }
+            }
         }
         if (!newStack.isEmpty && newStack !== oldStack && ExosuitCarrierItem.isActiveSuitStack(newStack)) {
             val carrier = SuitCarrierCodec.readActiveFromStack(newStack)

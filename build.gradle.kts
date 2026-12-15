@@ -129,7 +129,9 @@ subprojects {
                 "**/AuditHardeningExosuitTest*.class",
                 "**/SuitMetricsAndAlertSpiTest*.class",
                 "**/MothershipGovernanceModeTest*.class",
-                "**/StarterSupplyAndOnboardingTest*.class"
+                "**/StarterSupplyAndOnboardingTest*.class",
+                "**/UnifiedClaimIntegrationTest*.class",
+                "**/AuctionCoordinatorAndGuiTest*.class"
             )
         }
     }

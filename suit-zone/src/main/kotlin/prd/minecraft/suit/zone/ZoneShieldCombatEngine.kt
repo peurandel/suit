@@ -328,26 +328,35 @@ class ZoneShieldCombatEngine(
         }
     }
 
+    data class StuckShieldCollapse(
+        val zone: ZoneRecord,
+        val shieldEpoch: Long
+    )
+
     /**
      * Releases `collapsePending` if async DB `collapseShieldToBreached` failed (`C-08`), allowing retry
      * so a 0-HP shield can NEVER stay permanently stuck in `SHIELD_ENGAGED`.
      */
-    fun markCollapseFailed(zoneId: UUID) {
+    fun markCollapseFailed(zoneId: UUID, expectedEpoch: Long? = null) {
         liveStates[zoneId]?.updateAndGet { cur ->
-            if (cur.collapsePending) cur.copy(collapsePending = false) else cur
+            if (cur.collapsePending && (expectedEpoch == null || cur.epoch == expectedEpoch)) {
+                cur.copy(collapsePending = false)
+            } else {
+                cur
+            }
         }
     }
 
     /**
      * Finds zones whose live shield HP is 0 while DB state is still `SHIELD_ENGAGED` (or `DUEL_COMBAT`)
-     * and atomically claims `collapsePending` for a retry (`C-08`).
+     * and atomically claims `collapsePending` for a retry (`C-08`) with the live epoch snapshot (`S3-01`).
      */
-    fun claimStuckZeroHpCollapseZones(
+    fun claimStuckZeroHpCollapseTargets(
         evaluator: ZonePolicyEvaluator,
         now: Instant = Instant.now()
-    ): List<ZoneRecord> {
+    ): List<StuckShieldCollapse> {
         val snapshot = snapshotCache.snapshot()
-        val stuck = mutableListOf<ZoneRecord>()
+        val stuck = mutableListOf<StuckShieldCollapse>()
         for ((zoneId, ref) in liveStates) {
             val cur = ref.get()
             if (cur.invulnerable || cur.maxHp <= 0L || cur.hp > 0L) continue
@@ -363,13 +372,19 @@ class ZoneShieldCombatEngine(
                 val latest = ref.get()
                 if (latest.invulnerable || latest.maxHp <= 0L || latest.hp > 0L || latest.collapsePending) break
                 if (ref.compareAndSet(latest, latest.copy(collapsePending = true))) {
-                    stuck.add(zone)
+                    stuck.add(StuckShieldCollapse(zone = zone, shieldEpoch = latest.epoch))
                     break
                 }
             }
         }
         return stuck
     }
+
+    fun claimStuckZeroHpCollapseZones(
+        evaluator: ZonePolicyEvaluator,
+        now: Instant = Instant.now()
+    ): List<ZoneRecord> =
+        claimStuckZeroHpCollapseTargets(evaluator, now).map { it.zone }
 
     fun currentHp(zoneId: UUID): Long {
         val live = liveStates[zoneId]
@@ -410,7 +425,7 @@ class ZoneShieldCombatEngine(
             ?: return ShieldImpactResult(false, root, 0L, 0L, 0L, false)
 
         if (state != ZoneOperationalState.SHIELD_ENGAGED && state != ZoneOperationalState.DUEL_COMBAT) {
-            return ShieldImpactResult(false, root, 0L, currentHp(root.zoneId), schedule.shieldMaxHp, false)
+            return ShieldImpactResult(false, root, 0L, currentHp(root.zoneId), schedule.shieldMaxHp, false, currentEpoch(root.zoneId))
         }
 
         val ref = liveStates.computeIfAbsent(root.zoneId) {
@@ -429,7 +444,7 @@ class ZoneShieldCombatEngine(
         while (true) {
             val cur = ref.get()
             if (cur.invulnerable || cur.maxHp <= 0L || dmg <= 0L) {
-                return ShieldImpactResult(true, root, 0L, cur.hp, cur.maxHp, false)
+                return ShieldImpactResult(true, root, 0L, cur.hp, cur.maxHp, false, cur.epoch)
             }
             val nextHp = (cur.hp - dmg).coerceAtLeast(0L)
             val actualDealt = (cur.hp - nextHp).coerceAtLeast(0L)
@@ -452,7 +467,8 @@ class ZoneShieldCombatEngine(
                     damageDealt = actualDealt,
                     remainingHp = nextHp,
                     maxHp = next.maxHp,
-                    collapsedToBreached = collapsed
+                    collapsedToBreached = collapsed,
+                    shieldEpoch = cur.epoch
                 )
             }
         }

@@ -365,7 +365,17 @@ class SuitArmoryGui internal constructor(
                 .setCallback(Runnable {
                     if (session.escrow.isEditable) {
                         SuitUiSounds.playClick(viewer)
-                        switchToSubGui(this, ArmoryBlueprintGui(viewer, session, stationPos, stationLevelKey, lockToken))
+                        switchToSubGui(
+                            this,
+                            ArmoryBlueprintGui(
+                                viewer,
+                                session,
+                                stationPos,
+                                stationLevelKey,
+                                lockToken,
+                                originalWorkspaceOwnerUuid
+                            )
+                        )
                     }
                 })
                 .build()
@@ -421,7 +431,17 @@ class SuitArmoryGui internal constructor(
                 .setCallback(Runnable {
                     if (session.escrow.isEditable) {
                         SuitUiSounds.playClick(viewer)
-                        switchToSubGui(this, ArmorySoftwareGui(viewer, session, stationPos, stationLevelKey, lockToken))
+                        switchToSubGui(
+                            this,
+                            ArmorySoftwareGui(
+                                viewer,
+                                session,
+                                stationPos,
+                                stationLevelKey,
+                                lockToken,
+                                originalWorkspaceOwnerUuid
+                            )
+                        )
                     }
                 })
                 .build()
@@ -771,7 +791,8 @@ class SuitArmoryGui internal constructor(
                     session = current.session,
                     stationPos = current.stationPos,
                     stationLevelKey = current.stationLevelKey,
-                    lockToken = current.lockToken
+                    lockToken = current.lockToken,
+                    originalWorkspaceOwnerUuid = current.originalWorkspaceOwnerUuid
                 )
             )
         }

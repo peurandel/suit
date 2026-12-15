@@ -217,7 +217,8 @@ object ZoneBoundaryGuard {
         blockPos: BlockPos,
         radius: Double = 4.0,
         shieldedZonesHit: MutableSet<UUID> = HashSet(),
-        causer: ServerPlayer? = null
+        causer: ServerPlayer? = null,
+        canDamageShield: Boolean = true
     ): Boolean {
         val dimId = dimId(level)
         val decision = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
@@ -226,7 +227,7 @@ object ZoneBoundaryGuard {
             blockPos.x + 0.5, blockPos.y + 0.5, blockPos.z + 0.5,
             BoundaryActionKind.EXPLOSION_BLOCK
         )
-        if (!decision.allowed && decision.reason == "shield_absorbed" && decision.zone != null) {
+        if (canDamageShield && !decision.allowed && decision.reason == "shield_absorbed" && decision.zone != null) {
             val friendly = causer != null && ZoneRuntime.policyEvaluator.isFriendlyToShieldRoot(causer.uuid, decision.zone)
             if (!friendly) {
                 val snapshot = ZoneRuntime.snapshotCache.snapshot()
@@ -253,7 +254,8 @@ object ZoneBoundaryGuard {
         radius: Double = 4.0,
         shieldedZonesHit: MutableSet<UUID> = HashSet(),
         inBlastRange: Boolean = true,
-        causer: ServerPlayer? = null
+        causer: ServerPlayer? = null,
+        canDamageShield: Boolean = true
     ): Boolean {
         val dimId = dimId(level)
         val decision = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
@@ -262,7 +264,7 @@ object ZoneBoundaryGuard {
             entity.x, entity.y, entity.z,
             BoundaryActionKind.EXPLOSION_ENTITY
         )
-        if (inBlastRange && !decision.allowed && decision.reason == "shield_absorbed" && decision.zone != null) {
+        if (canDamageShield && inBlastRange && !decision.allowed && decision.reason == "shield_absorbed" && decision.zone != null) {
             val friendly = causer != null && ZoneRuntime.policyEvaluator.isFriendlyToShieldRoot(causer.uuid, decision.zone)
             if (!friendly) {
                 val snapshot = ZoneRuntime.snapshotCache.snapshot()
@@ -327,13 +329,14 @@ object ZoneBoundaryGuard {
         val level = explosion.level()
         val center = explosion.center()
         val causer = explosion.indirectSourceEntity as? ServerPlayer
+        val canDamageShield = explosion.blockInteraction != net.minecraft.world.level.Explosion.BlockInteraction.TRIGGER_BLOCK
         return filterExplosionCandidates(
             candidates = candidates,
             rawRadius = explosion.radius(),
             ignoresExplosion = { it.ignoreExplosion(explosion) },
             distanceSq = { it.distanceToSqr(center) },
             allow = { entity, radius, inBlastRange ->
-                allowExplosionEntity(level, center, entity, radius, shieldedZonesHit, inBlastRange, causer)
+                allowExplosionEntity(level, center, entity, radius, shieldedZonesHit, inBlastRange, causer, canDamageShield)
             }
         )
     }
@@ -348,8 +351,9 @@ object ZoneBoundaryGuard {
         val center = explosion.center()
         val radius = effectiveExplosionRadius(explosion.radius())
         val causer = explosion.indirectSourceEntity as? ServerPlayer
+        val canDamageShield = explosion.blockInteraction != net.minecraft.world.level.Explosion.BlockInteraction.TRIGGER_BLOCK
         filterBlockPositions(blocks) { pos ->
-            allowExplosionBlock(level, center, pos, radius, shieldedZonesHit, causer)
+            allowExplosionBlock(level, center, pos, radius, shieldedZonesHit, causer, canDamageShield)
         }
     }
 
@@ -576,6 +580,7 @@ object ZoneBoundaryGuard {
         fun maybeApplyProjectileShieldImpact(targetZone: prd.minecraft.suit.zone.ZoneRecord) {
             if (!canDamageShield || level !is ServerLevel) return
             if (owner != null && ZoneRuntime.policyEvaluator.isFriendlyToShieldRoot(owner.uuid, targetZone)) return
+            if (ZoneRuntime.policyEvaluator.isOriginInProtectedSafezone(fromDim, fromX, fromY, fromZ)) return
             ZoneEnforcementController.handleShieldImpact(
                 level = level,
                 targetZone = targetZone,

@@ -331,16 +331,19 @@ object ZoneEnforcementController {
             }
             val handle = DatabaseManager.handleOrNull()
             if (handle == null || SuitCoreRuntime.isShuttingDown) {
-                ZoneRuntime.shieldCombatEngine.markCollapseFailed(root.zoneId)
+                ZoneRuntime.shieldCombatEngine.markCollapseFailed(root.zoneId, impact.shieldEpoch)
             } else {
                 SuitCoreRuntime.ioScope.launch {
                     val persisted = runCatching {
-                        ZoneRuntime.createService(handle).collapseShieldToBreached(root.zoneId).success
+                        ZoneRuntime.createService(handle).collapseShieldToBreached(
+                            root.zoneId,
+                            expectedEpoch = impact.shieldEpoch
+                        ).success
                     }.onFailure { ex ->
                         SuitCoreRuntime.logger.error("Failed to persist shield collapse for zone {}", root.zoneKey, ex)
                     }.getOrDefault(false)
                     if (!persisted) {
-                        ZoneRuntime.shieldCombatEngine.markCollapseFailed(root.zoneId)
+                        ZoneRuntime.shieldCombatEngine.markCollapseFailed(root.zoneId, impact.shieldEpoch)
                     }
                 }
             }
@@ -615,9 +618,14 @@ object ZoneEnforcementController {
                     withdrawOnlySessions.remove(player.uuid)
                     if (isMenuContainer) {
                         trackOpenContainerSession(player.uuid, dimId, checkPositions)
+                    } else {
+                        openContainerSessions.remove(player.uuid)
                     }
                     return@register InteractionResult.PASS
                 }
+            } else {
+                withdrawOnlySessions.remove(player.uuid)
+                openContainerSessions.remove(player.uuid)
             }
 
             // World-modifying item check (BlockItem, buckets, flint & steel, crystals, armor stands, boats, minecarts, tools, etc. — C-2)
@@ -684,39 +692,40 @@ object ZoneEnforcementController {
                 return@register InteractionResult.PASS
             }
 
+            val fluidMode = when {
+                item === net.minecraft.world.item.Items.BUCKET ||
+                    item is BottleItem ||
+                    item is PlaceOnWaterBlockItem -> ClipContext.Fluid.SOURCE_ONLY
+                item is BoatItem -> ClipContext.Fluid.ANY
+                else -> ClipContext.Fluid.NONE
+            }
             val reach = player.blockInteractionRange().coerceAtLeast(5.0)
             val eye = player.eyePosition
             val end = eye.add(player.lookAngle.scale(reach))
-            val hit = level.clip(ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player))
+            val hit = level.clip(ClipContext(eye, end, ClipContext.Block.OUTLINE, fluidMode, player))
             if (hit.type == HitResult.Type.BLOCK) {
                 val dimId = ZoneBoundaryGuard.dimId(level)
                 val hitPos = hit.blockPos
                 val adjPos = hitPos.relative(hit.direction)
-                val hitDecision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
-                    actorUuid = player.uuid,
-                    dimensionId = dimId,
-                    bx = hitPos.x,
-                    by = hitPos.y,
-                    bz = hitPos.z,
-                    isAdminBypass = false
-                )
-                if (!hitDecision.allowed) {
-                    if (isZoneAdmin(player)) return@register InteractionResult.PASS
-                    warnPlayer(player, hitDecision.reason)
-                    return@register InteractionResult.FAIL
+                val positionsToCheck = if (item is PlaceOnWaterBlockItem) {
+                    listOf(hitPos, adjPos, hitPos.above()).distinct()
+                } else {
+                    listOf(hitPos, adjPos).distinct()
                 }
-                val adjDecision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
-                    actorUuid = player.uuid,
-                    dimensionId = dimId,
-                    bx = adjPos.x,
-                    by = adjPos.y,
-                    bz = adjPos.z,
-                    isAdminBypass = false
-                )
-                if (!adjDecision.allowed) {
-                    if (isZoneAdmin(player)) return@register InteractionResult.PASS
-                    warnPlayer(player, adjDecision.reason)
-                    return@register InteractionResult.FAIL
+                for (checkPos in positionsToCheck) {
+                    val decision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
+                        actorUuid = player.uuid,
+                        dimensionId = dimId,
+                        bx = checkPos.x,
+                        by = checkPos.y,
+                        bz = checkPos.z,
+                        isAdminBypass = false
+                    )
+                    if (!decision.allowed) {
+                        if (isZoneAdmin(player)) return@register InteractionResult.PASS
+                        warnPlayer(player, decision.reason)
+                        return@register InteractionResult.FAIL
+                    }
                 }
             }
             InteractionResult.PASS
@@ -756,7 +765,11 @@ object ZoneEnforcementController {
                     BoundaryActionKind.EXPLOSION_ENTITY
                 )
                 if (!expDecision.allowed) {
-                    if (expDecision.reason == "shield_absorbed" && expDecision.zone != null && level is ServerLevel) {
+                    if (expDecision.reason == "shield_absorbed" &&
+                        expDecision.zone != null &&
+                        level is ServerLevel &&
+                        !ZoneRuntime.policyEvaluator.isOriginInProtectedSafezone(dimId, fromX, fromY, fromZ)
+                    ) {
                         val rootId = ZoneRuntime.shieldCombatEngine.resolveShieldRoot(
                             expDecision.zone,
                             ZoneRuntime.snapshotCache.snapshot()

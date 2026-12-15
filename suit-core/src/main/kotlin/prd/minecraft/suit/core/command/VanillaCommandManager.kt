@@ -129,7 +129,7 @@ object VanillaCommandManager {
         ?: throw IllegalStateException("CommandBuildContext is unavailable while loading vanilla command '/$cmdName'")
 
     val ALL_COMMANDS: List<ManagedVanillaCommand> = listOf(
-        // ── 26 Default-Disabled Commands (unloaded from Brigadier memory at boot) ──
+        // ── 27 Default-Disabled Commands (unloaded from Brigadier memory at boot) ──
         ManagedVanillaCommand(
             name = "execute",
             category = VanillaCommandCategory.SCRIPT_AND_DATAPACK,

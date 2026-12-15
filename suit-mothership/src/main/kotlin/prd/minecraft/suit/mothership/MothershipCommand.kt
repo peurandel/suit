@@ -223,7 +223,7 @@ object MothershipCommand {
                                                 .then(
                                                     Commands.argument("title", StringArgumentType.greedyString())
                                                         .executes { ctx ->
-                                                            val planetKey = StringArgumentType.getString(ctx, "planetKey")
+                                                            val planetKey = StringArgumentType.getString(ctx, "planetKey").trim().lowercase()
                                                             val hours = IntegerArgumentType.getInteger(ctx, "hours")
                                                             val title = StringArgumentType.getString(ctx, "title")
                                                             val payload = mapper.writeValueAsString(mapOf("planetKey" to planetKey))
@@ -860,6 +860,10 @@ object MothershipCommand {
             return 0
         }
         val isOperatorActor = SuitCommandAuthz.isAdmin(source)
+        if (!isOperatorActor && SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "mothership", "main", "exiled")) {
+            source.sendFailure(Component.literal("[Hub 의회] 추방 상태에서는 안건을 발의할 수 없습니다."))
+            return 0
+        }
         if (touchesOrbitalSecurityPayload(type, payloadJson) &&
             !isOperatorActor &&
             !DynamicParameterRegistry.snapshot().booleanOr("planets.orbital_security_enabled", false)
@@ -1195,7 +1199,7 @@ object MothershipCommand {
             .filter { entry ->
                 if (entry.id == "hub") return@filter false
                 val hinted = Regex("\\(/([^)]+)\\)").find(entry.label)?.groupValues?.getOrNull(1)?.lowercase()
-                hinted == null || hinted !in mountCmdSet
+                hinted == null || mountCmdSet.none { cmd -> cmd == hinted || cmd.startsWith("$hinted ") }
             }
 
         val gui = object : SimpleGui(MenuType.GENERIC_9x6, player, false) {

@@ -157,9 +157,19 @@ object SuitCorePermCommand {
         actorRank: Int,
         obj: AuthzObject,
         relation: String,
-        targetRank: Int = 0
+        targetRank: Int = 0,
+        subject: AuthzSubject? = null
     ): Boolean {
         if (isConsole) return true
+        if (subject != null &&
+            ((obj.namespace == "server" && obj.objectId == "global") ||
+                (obj.namespace == "mothership" && obj.objectId == "main"))
+        ) {
+            val isSingleUser = subject.namespace == "user" &&
+                subject.relation == null &&
+                runCatching { UUID.fromString(subject.id) }.isSuccess
+            if (!isSingleUser) return false
+        }
         if (obj.namespace == "server" && obj.objectId == "global") {
             return when (relation) {
                 "staff_owner", "staff_admin" -> actorRank >= 3
@@ -168,10 +178,12 @@ object SuitCorePermCommand {
                 else -> actorRank >= 2
             }
         }
-        if (obj.namespace == "mothership" && obj.objectId == "main" &&
-            relation in setOf("council_member", "judiciary", "exiled")
-        ) {
-            return actorRank >= 2
+        if (obj.namespace == "mothership" && obj.objectId == "main") {
+            return when (relation) {
+                "council_member", "judiciary" -> actorRank >= 2
+                "exiled" -> actorRank >= 2 && (targetRank == 0 || actorRank > targetRank)
+                else -> actorRank >= 3
+            }
         }
         if (obj.namespace == "command") {
             val node = obj.objectId.trim().lowercase()
@@ -179,6 +191,8 @@ object SuitCorePermCommand {
                 node == "suit.*" ||
                 node == "suit.owner" ||
                 node.startsWith("suit.owner.") ||
+                node == "suit.dev" ||
+                node.startsWith("suit.dev.") ||
                 node == "suit.ops.*" ||
                 node == "suit.ops.admin" ||
                 node.startsWith("suit.ops.admin.") ||
@@ -187,11 +201,9 @@ object SuitCorePermCommand {
             ) {
                 return actorRank >= 3
             }
-            if (node == "suit.ops" || node.startsWith("suit.ops.")) {
-                return actorRank >= 2
-            }
+            return actorRank >= 2
         }
-        return true
+        return actorRank >= 3
     }
 
     private fun resyncOnlineTargetCommands(source: CommandSourceStack, subject: AuthzSubject) {
@@ -219,13 +231,13 @@ object SuitCorePermCommand {
         }
         val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
         val actorRank = source.player?.uuid?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
-        val targetRank = if (subject.namespace == "user") {
+        val targetRank = if (subject.namespace == "user" && subject.relation == null) {
             runCatching { UUID.fromString(subject.id) }.getOrNull()?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
         } else {
             0
         }
-        if (!canMutateTuple(isConsole, actorRank, obj, relation, targetRank)) {
-            source.sendFailure(Component.literal("[Authz] 해당 상위 권한($obj#$relation)을 변경할 수 있는 직급이 아닙니다."))
+        if (!canMutateTuple(isConsole, actorRank, obj, relation, targetRank, subject)) {
+            source.sendFailure(Component.literal("[Authz] 해당 상위 권한($obj#$relation) 또는 subject($subject)를 변경할 수 있는 직급이 아닙니다."))
             return 0
         }
         val actorUuid = source.player?.uuid
@@ -276,13 +288,13 @@ object SuitCorePermCommand {
         }
         val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
         val actorRank = source.player?.uuid?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
-        val targetRank = if (subject.namespace == "user") {
+        val targetRank = if (subject.namespace == "user" && subject.relation == null) {
             runCatching { UUID.fromString(subject.id) }.getOrNull()?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
         } else {
             0
         }
-        if (!canMutateTuple(isConsole, actorRank, obj, relation, targetRank)) {
-            source.sendFailure(Component.literal("[Authz] 해당 상위 권한($obj#$relation)을 변경할 수 있는 직급이 아닙니다."))
+        if (!canMutateTuple(isConsole, actorRank, obj, relation, targetRank, subject)) {
+            source.sendFailure(Component.literal("[Authz] 해당 상위 권한($obj#$relation) 또는 subject($subject)를 변경할 수 있는 직급이 아닙니다."))
             return 0
         }
         val actorUuid = source.player?.uuid

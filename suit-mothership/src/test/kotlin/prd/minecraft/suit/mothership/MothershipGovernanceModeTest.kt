@@ -213,6 +213,46 @@ class MothershipGovernanceModeTest {
             assertTrue(councilMove.success, councilMove.message)
             assertEquals(CouncilExecutionMode.AUTO_ENACT, councilMove.data!!.executionMode)
 
+            handle.dbQuery {
+                connection.prepareStatement(
+                    """
+                    INSERT INTO system_parameters (
+                        param_key, category, access_tier, value_type, param_value, min_value, max_value, description
+                    ) VALUES (
+                        'planets.law.high_sec_min_milli', 'SECURITY_LAW', 'DEV_DEBUG', 'INT', '500', '100', '900',
+                        'test seed for orbital law council governance'
+                    )
+                    ON CONFLICT (param_key) DO NOTHING
+                    """.trimIndent()
+                ).use { st -> st.executeUpdate() }
+            }
+            DynamicParameterRegistry.loadFromDatabase(handle)
+
+            assertFalse(
+                service.createTypedProposal(
+                    proposerUuid = councilMember,
+                    proposalType = CouncilProposalType.AMEND_SECURITY_LAW,
+                    title = "Unregistered Law Change",
+                    description = "S4-08 fail-closed",
+                    quorumVotes = 1,
+                    closesAt = closesAt,
+                    payloadJson = """{"parameters":{"planets.law.nonexistent":"123"}}""",
+                    isOperatorActor = false
+                ).success
+            )
+            assertFalse(
+                service.createTypedProposal(
+                    proposerUuid = councilMember,
+                    proposalType = CouncilProposalType.AMEND_SECURITY_LAW,
+                    title = "Out of Range Law Change",
+                    description = "S4-08 range check",
+                    quorumVotes = 1,
+                    closesAt = closesAt,
+                    payloadJson = """{"parameters":{"planets.law.high_sec_min_milli":"99999"}}""",
+                    isOperatorActor = false
+                ).success
+            )
+
             val councilOrbitalLaw = service.createTypedProposal(
                 proposerUuid = councilMember,
                 proposalType = CouncilProposalType.AMEND_SECURITY_LAW,

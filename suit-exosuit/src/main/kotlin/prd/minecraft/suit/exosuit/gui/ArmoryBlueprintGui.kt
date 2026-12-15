@@ -54,7 +54,8 @@ class ArmoryBlueprintGui internal constructor(
     override val session: ArmoryWorkbenchSession,
     override val stationPos: BlockPos?,
     override val stationLevelKey: ResourceKey<Level>?,
-    override val lockToken: Long = 0L
+    override val lockToken: Long = 0L,
+    override val originalWorkspaceOwnerUuid: UUID? = null
 ) : SimpleGui(MenuType.GENERIC_9x6, viewer, false), ArmorySessionView {
 
     private var savedBlueprints: List<SuitLoadoutBlueprintRecord> = emptyList()
@@ -530,7 +531,17 @@ class ArmoryBlueprintGui internal constructor(
             )
             return
         }
-        SuitArmoryGui.switchToSubGui(this, ArmoryBlueprintGui(viewer, session, stationPos, stationLevelKey, lockToken))
+        SuitArmoryGui.switchToSubGui(
+            this,
+            ArmoryBlueprintGui(
+                viewer,
+                session,
+                stationPos,
+                stationLevelKey,
+                lockToken,
+                originalWorkspaceOwnerUuid
+            )
+        )
     }
 
     private fun savePayloadToDbAsync(

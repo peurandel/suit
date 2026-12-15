@@ -197,6 +197,17 @@ class QuestContractService(private val db: DatabaseHandle) {
         QuestActionResult.ok(claim)
     }
 
+    suspend fun hasDeliveryIdempotency(claimerUuid: UUID, idempotencyKey: UUID): Boolean =
+        db.readOnlyJdbc { conn ->
+            conn.prepareStatement(
+                "SELECT 1 FROM quest_delivery_idempotency WHERE claimer_uuid = ? AND idempotency_key = ?"
+            ).use { st ->
+                st.setObject(1, claimerUuid)
+                st.setObject(2, idempotencyKey)
+                st.executeQuery().use { it.next() }
+            }
+        }
+
     /**
      * Records verified progress delta for an `ACTIVE` claim and atomically pays out exactly once
      * when `progress_amount >= target_amount` (`INV-QST-001`).
@@ -205,7 +216,8 @@ class QuestContractService(private val db: DatabaseHandle) {
         contractId: UUID,
         claimerUuid: UUID,
         progressDelta: Long,
-        nowOverride: Instant? = null
+        nowOverride: Instant? = null,
+        idempotencyKey: UUID? = null
     ): QuestActionResult<QuestProgressOutcome> {
         if (progressDelta <= 0L) return QuestActionResult.fail("진행 증가량은 1 이상이어야 합니다.")
 
@@ -214,6 +226,19 @@ class QuestContractService(private val db: DatabaseHandle) {
             val now = nowOverride ?: conn.fetchDbNow()
             SuitEconomyApi.ensureUserRow(conn, claimerUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, claimerUuid)
+
+            if (idempotencyKey != null) {
+                val alreadyRecorded = conn.prepareStatement(
+                    "SELECT 1 FROM quest_delivery_idempotency WHERE claimer_uuid = ? AND idempotency_key = ?"
+                ).use { st ->
+                    st.setObject(1, claimerUuid)
+                    st.setObject(2, idempotencyKey)
+                    st.executeQuery().use { it.next() }
+                }
+                if (alreadyRecorded) {
+                    return@dbQuery QuestActionResult.fail("이미 처리된 퀘스트 납품 요청입니다.")
+                }
+            }
 
             // Non-locking pre-read under user lock to avoid FOR SHARE -> FOR UPDATE upgrade deadlocks on completion.
             val preContract = findContractTx(conn, contractId)
@@ -245,7 +270,11 @@ class QuestContractService(private val db: DatabaseHandle) {
                 ?: return@dbQuery QuestActionResult.fail("진행 중인 퀘스트 수락 내역이 없습니다.")
 
             val remainingNeeded = (contract.targetAmount - claim.progressAmount).coerceAtLeast(0L)
-            val nextProgress = claim.progressAmount + minOf(progressDelta, remainingNeeded)
+            val appliedDelta = minOf(progressDelta, remainingNeeded)
+            if (appliedDelta <= 0L) {
+                return@dbQuery QuestActionResult.fail("이미 목표 수량을 달성했습니다.")
+            }
+            val nextProgress = claim.progressAmount + appliedDelta
             if (nextProgress < contract.targetAmount) {
                 val updatedClaim = conn.prepareStatement(
                     "UPDATE quest_claims SET progress_amount = ? WHERE claim_id = ? RETURNING *"
@@ -256,6 +285,9 @@ class QuestContractService(private val db: DatabaseHandle) {
                         check(rs.next())
                         rs.toClaimRecord()
                     }
+                }
+                if (idempotencyKey != null) {
+                    recordDeliveryIdempotencyTx(conn, claimerUuid, idempotencyKey, contractId, appliedDelta, settledNow = false)
                 }
                 return@dbQuery QuestActionResult.ok(QuestProgressOutcome(updatedClaim, contract, settledNow = false))
             }
@@ -317,7 +349,34 @@ class QuestContractService(private val db: DatabaseHandle) {
             }
 
             SuitEconomyApi.creditLocked(conn, claimerUuid, contract.rewardCoins)
+            if (idempotencyKey != null) {
+                recordDeliveryIdempotencyTx(conn, claimerUuid, idempotencyKey, contractId, appliedDelta, settledNow = true)
+            }
             QuestActionResult.ok(QuestProgressOutcome(paidClaim, updatedContract, settledNow = true))
+        }
+    }
+
+    private fun recordDeliveryIdempotencyTx(
+        conn: Connection,
+        claimerUuid: UUID,
+        idempotencyKey: UUID,
+        contractId: UUID,
+        progressDelta: Long,
+        settledNow: Boolean
+    ) {
+        conn.prepareStatement(
+            """
+            INSERT INTO quest_delivery_idempotency (
+                claimer_uuid, idempotency_key, contract_id, progress_delta, settled_now
+            ) VALUES (?, ?, ?, ?, ?)
+            """.trimIndent()
+        ).use { st ->
+            st.setObject(1, claimerUuid)
+            st.setObject(2, idempotencyKey)
+            st.setObject(3, contractId)
+            st.setLong(4, progressDelta)
+            st.setBoolean(5, settledNow)
+            st.executeUpdate()
         }
     }
 

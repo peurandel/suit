@@ -367,24 +367,6 @@ object ChatAuditRuntime {
         }
     }
 
-    @JvmStatic
-    fun onVanillaWhisper(
-        source: CommandSourceStack,
-        targets: Collection<ServerPlayer>,
-        message: PlayerChatMessage
-    ): Boolean {
-        val sender = source.player
-        if (sender != null && isMuted(sender.uuid)) {
-            sender.sendSystemMessage(
-                Component.literal("[Suit] 현재 채팅 이용이 제한되어 귓속말을 보낼 수 없습니다.").withStyle(ChatFormatting.RED)
-            )
-            return false
-        }
-        if (targets.isEmpty()) return false
-        recordWhisperAudit(source, targets, message)
-        return true
-    }
-
     /**
      * Hooked from [prd.minecraft.suit.core.mixin.TeamMsgCommandMixin] (`HEAD`, cancellable).
      * Blocks `CHAT_MUTE` senders uniformly on hot-reloaded `/teammsg` (`/tm`) and emits `mc_teammsg` audit records (`H-07`).

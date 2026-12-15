@@ -768,4 +768,68 @@ class QuestContractPostgresConcurrencyIntegrationTest {
         refunds.recordRefundAvailable(owner, null, "minecraft:diamond", 2, "post_v4_rb")
         assertEquals(Triple(1, 2, 0), refunds.summarizeForOwner(owner))
     }
+
+    @Test
+    fun `S6-02 concurrent QuestDeliveryRefundService reserveNextAvailable claims each refund row once and respects S2-02 idempotency`() = runBlocking {
+        val handle = requireNotNull(db)
+        val refunds = QuestDeliveryRefundService(handle)
+        val service = QuestContractService(handle)
+        val owner = UUID.randomUUID()
+        val issuer = UUID.randomUUID()
+        users.upsertOnJoin(owner, "RefundRaceOwner")
+        users.upsertOnJoin(issuer, "RefundRaceIssuer")
+
+        // 1. 8-way concurrent reserveNextAvailable on a single AVAILABLE refund row
+        val refundId = refunds.recordRefundAvailable(owner, null, "minecraft:emerald", 5, "race_test")
+        val startGate = java.util.concurrent.CountDownLatch(1)
+        val reservedResults = (0 until 8).map {
+            async(Dispatchers.IO) {
+                startGate.await()
+                refunds.reserveNextAvailable(owner)
+            }
+        }
+        startGate.countDown()
+        val nonNullReserved = reservedResults.awaitAll().filterNotNull()
+        assertEquals(1, nonNullReserved.size, "Only one concurrent claimer may reserve the single refund row")
+        assertEquals(refundId, nonNullReserved.single().refundId)
+        assertTrue(refunds.finishDelivery(refundId, nonNullReserved.single().deliveryToken!!, 5))
+        assertEquals(Triple(0, 0, 0), refunds.summarizeForOwner(owner))
+
+        // 2. S2-02: recordProgressAndSettle idempotencyKey + hasDeliveryIdempotency probe + V5 rollback parity
+        handle.dbQuery {
+            SuitEconomyApi.creditLocked(connection, issuer, 5_000L)
+        }
+        val contract = service.publishEscrowedContract(
+            issuerType = QuestIssuerType.PLAYER,
+            issuerUuid = issuer,
+            title = "Idempotent Delivery Test",
+            objectiveType = QuestObjectiveType.DELIVERY,
+            objectiveTarget = "minecraft:iron_ingot",
+            targetAmount = 4L,
+            rewardCoins = 1_000L,
+            maxCompletions = 1
+        )
+        assertTrue(contract.success)
+        val cid = contract.data!!.contractId
+        assertTrue(service.acceptContract(cid, owner).success)
+
+        val key = UUID.randomUUID()
+        assertFalse(service.hasDeliveryIdempotency(owner, key))
+        val first = service.recordProgressAndSettle(cid, owner, 2L, idempotencyKey = key)
+        assertTrue(first.success)
+        assertTrue(service.hasDeliveryIdempotency(owner, key))
+        val duplicate = service.recordProgressAndSettle(cid, owner, 2L, idempotencyKey = key)
+        assertFalse(duplicate.success, "Duplicate idempotencyKey must be rejected")
+
+        val cl = Thread.currentThread().contextClassLoader
+        val rbV5 = cl.getResourceAsStream("db/rollback/news_quest/V5__rollback.sql")!!.bufferedReader().use { it.readText() }
+        val fwV5 = cl.getResourceAsStream("db/migration/news_quest/V5__quest_delivery_idempotency.sql")!!.bufferedReader().use { it.readText() }
+        handle.dbQuery {
+            connection.createStatement().use { st ->
+                st.execute(rbV5)
+                st.execute(fwV5)
+            }
+        }
+        assertFalse(service.hasDeliveryIdempotency(owner, key))
+    }
 }

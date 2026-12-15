@@ -1,5 +1,8 @@
 package prd.minecraft.suit.mothership
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import net.minecraft.SharedConstants
 import net.minecraft.server.Bootstrap
@@ -231,6 +234,128 @@ class StarterSupplyAndOnboardingTest {
             val r5 = MothershipStarterSupplyGui.reservePurchase(handle, buyer, "StarterSupplyBuyer", "post_rb", 100L)!!
             assertTrue(MothershipStarterSupplyGui.confirmDeliveredAndCreditTreasury(handle, treasury, r5, "after rollback"))
             assertEquals(1_200L, treasury.balance())
+        }
+    }
+
+    @Test
+    fun `S6-02 concurrent reservePurchase and confirm-vs-refund race conserve buyer balance and mothership treasury`() = runBlocking {
+        val base = DatabaseConfig.fromTestEnv()
+        assumeTrue(base != null, "SUIT_TEST_DB_* must be set for PostgreSQL StarterSupplyAndOnboardingTest")
+        val schema = "suit_sup_cnc_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+        schemasToDrop += schema
+        val cfg = base!!.copy(schema = schema, maxPoolSize = 12)
+
+        DatabaseHandle.connect(
+            cfg,
+            runMigrations = true,
+            migrationSpecs = listOf(
+                CoreModuleBootstrap.MIGRATION_SPEC,
+                VesselCoreModule.MIGRATION_SPEC,
+                MothershipModule.MIGRATION_SPEC
+            )
+        ).use { handle ->
+            val users = UserRepository(handle)
+            val treasury = MothershipTreasuryService(handle)
+            val initialTreasury = treasury.balance()
+            val buyer = UUID.randomUUID()
+            users.upsertOnJoin(buyer, "ConcurrentBuyer")
+            handle.dbQuery {
+                connection.prepareStatement("UPDATE users SET balance = ? WHERE uuid = ?").use { st ->
+                    st.setLong(1, 1_000L)
+                    st.setObject(2, buyer)
+                    st.executeUpdate()
+                }
+            }
+
+            val reserveBarrier = java.util.concurrent.CountDownLatch(1)
+            val reservations = coroutineScope {
+                val jobs = (1..8).map { idx ->
+                    async(Dispatchers.IO) {
+                        reserveBarrier.await()
+                        MothershipStarterSupplyGui.reservePurchase(
+                            handle = handle,
+                            buyerUuid = buyer,
+                            buyerName = "ConcurrentBuyer",
+                            offerId = "starter_pack_$idx",
+                            priceCoins = 300L
+                        )
+                    }
+                }
+                reserveBarrier.countDown()
+                jobs.map { it.await() }.filterNotNull()
+            }
+            assertEquals(3, reservations.size, "Only 3 x 300-coin purchases can succeed out of 1,000 coins")
+
+            val balanceAfterReserve = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT balance FROM users WHERE uuid = ?").use { st ->
+                    st.setObject(1, buyer)
+                    st.executeQuery().use { rs ->
+                        rs.next()
+                        rs.getLong(1)
+                    }
+                }
+            }
+            assertEquals(100L, balanceAfterReserve)
+            assertEquals(initialTreasury, treasury.balance(), "DELIVERING phase must not credit treasury prematurely")
+
+            val settleBarrier = java.util.concurrent.CountDownLatch(1)
+            val settleOutcomes = coroutineScope {
+                val jobs = reservations.map { res ->
+                    val confirmJob = async(Dispatchers.IO) {
+                        settleBarrier.await()
+                        MothershipStarterSupplyGui.confirmDeliveredAndCreditTreasury(
+                            handle = handle,
+                            treasuryPort = treasury,
+                            reservation = res,
+                            reason = "concurrency race confirm"
+                        )
+                    }
+                    val refundJob = async(Dispatchers.IO) {
+                        settleBarrier.await()
+                        MothershipStarterSupplyGui.refundReservedPurchase(
+                            handle = handle,
+                            reservation = res
+                        )
+                    }
+                    confirmJob to refundJob
+                }
+                settleBarrier.countDown()
+                jobs.map { (c, r) -> c.await() to r.await() }
+            }
+
+            settleOutcomes.forEachIndexed { idx, (confirmed, refunded) ->
+                assertTrue(
+                    confirmed xor refunded,
+                    "Reservation #$idx must settle cleanly once as either DELIVERED or REFUNDED (confirmed=$confirmed, refunded=$refunded)"
+                )
+            }
+
+            val finalBuyerBalance = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT balance FROM users WHERE uuid = ?").use { st ->
+                    st.setObject(1, buyer)
+                    st.executeQuery().use { rs ->
+                        rs.next()
+                        rs.getLong(1)
+                    }
+                }
+            }
+            val deliveringLeft = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement(
+                    "SELECT COUNT(*) FROM mothership_starter_deliveries WHERE buyer_uuid = ? AND delivery_status = 'DELIVERING'"
+                ).use { st ->
+                    st.setObject(1, buyer)
+                    st.executeQuery().use { rs ->
+                        rs.next()
+                        rs.getInt(1)
+                    }
+                }
+            }
+            assertEquals(0, deliveringLeft)
+            assertEquals(
+                1_000L + initialTreasury,
+                finalBuyerBalance + treasury.balance(),
+                "Strict zero-inflation/zero-loss conservation across buyer + mothership treasury"
+            )
         }
     }
 }

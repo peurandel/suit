@@ -846,63 +846,90 @@ class SecurityStandingService(
 
     // ---- Recovery Track 4: Council Diplomatic Deal & Statutory Fallback (-10.1 ~ -20.0 only) ----
 
+    private fun findAmnestyDealByIdempotencyTx(
+        conn: Connection,
+        userUuid: UUID,
+        idempotencyKey: UUID
+    ): SecurityAmnestyDealRecord? = conn.prepareStatement(
+        "SELECT * FROM security_amnesty_deals WHERE user_uuid = ? AND idempotency_key = ?"
+    ).use { st ->
+        st.setObject(1, userUuid)
+        st.setObject(2, idempotencyKey)
+        st.executeQuery().use { rs -> if (rs.next()) rs.toAmnestyDealRecord() else null }
+    }
+
     suspend fun openStatutoryAmnestyDeal(
         userUuid: UUID,
         useFallbackTrack: Boolean = false,
         idempotencyKey: UUID? = null
     ): PlanetsActionResult<SecurityAmnestyDealRecord> {
-        val res = db.dbQuery {
-            val conn = jdbcConnection()
-            SuitEconomyApi.ensureUserRow(conn, userUuid)
-            SuitEconomyApi.lockUserForNoKeyUpdate(conn, userUuid)
-            val standing = ensureAndLockStandingTx(conn, userUuid)
-            if (standing.standingMilli > SecurityLawConfig.MOTHERSHIP_HOSTILE_CEILING_MILLI) {
-                return@dbQuery PlanetsActionResult.fail("모선 직접 적대 구간(-10.1 ~ -20.0)만 의회 외교 거래 대상입니다.")
-            }
-
-            val desiredTrack = if (useFallbackTrack) "STATUTORY_FALLBACK" else "STANDARD_STATUTORY"
-            val tierRow = conn.prepareStatement(
-                """
-                SELECT indemnity_coins, material_quota_json::text AS mat_json, probation_hours
-                FROM security_statute_indemnity_tiers
-                WHERE track = ? AND ? BETWEEN min_standing_milli AND max_standing_milli
-                LIMIT 1
-                """.trimIndent()
-            ).use { st ->
-                st.setString(1, desiredTrack)
-                st.setInt(2, standing.standingMilli)
-                st.executeQuery().use { rs ->
-                    if (rs.next()) Triple(rs.getLong("indemnity_coins"), rs.getString("mat_json") ?: "{}", rs.getInt("probation_hours"))
-                    else null
+        val res = try {
+            db.dbQuery {
+                val conn = jdbcConnection()
+                SuitEconomyApi.ensureUserRow(conn, userUuid)
+                SuitEconomyApi.lockUserForNoKeyUpdate(conn, userUuid)
+                if (idempotencyKey != null) {
+                    findAmnestyDealByIdempotencyTx(conn, userUuid, idempotencyKey)?.let { existing ->
+                        return@dbQuery PlanetsActionResult.ok(existing, "의회 법정 외교 계약 개시 (idempotent replay)")
+                    }
                 }
-            } ?: return@dbQuery PlanetsActionResult.fail(
-                if (useFallbackTrack) "현재 보안 등급에 적용 가능한 법정 속죄 배상표가 없습니다."
-                else "-15.1 ~ -20.0 구간은 모선 의회 본회의 사면 안건(AMNESTY_DEAL) 또는 초고비용 법정 속죄(fallback)를 이용해야 합니다."
-            )
+                val standing = ensureAndLockStandingTx(conn, userUuid)
+                if (standing.standingMilli > SecurityLawConfig.MOTHERSHIP_HOSTILE_CEILING_MILLI) {
+                    return@dbQuery PlanetsActionResult.fail("모선 직접 적대 구간(-10.1 ~ -20.0)만 의회 외교 거래 대상입니다.")
+                }
 
-            val saved = conn.prepareStatement(
-                """
-                INSERT INTO security_amnesty_deals (
-                    deal_id, user_uuid, deal_track, proposal_id, status,
-                    indemnity_coins, paid_coins, material_quota_json, probation_hours,
-                    target_standing_milli, idempotency_key, created_at
-                ) VALUES (?, ?, ?, NULL, 'PENDING_PAYMENT', ?, 0, ?::jsonb, ?, -10000, ?, NOW())
-                RETURNING *
-                """.trimIndent()
-            ).use { st ->
-                st.setObject(1, UUID.randomUUID())
-                st.setObject(2, userUuid)
-                st.setString(3, desiredTrack)
-                st.setLong(4, tierRow.first)
-                st.setString(5, tierRow.second)
-                st.setInt(6, tierRow.third)
-                if (idempotencyKey != null) st.setObject(7, idempotencyKey) else st.setNull(7, Types.OTHER)
-                st.executeQuery().use { rs ->
-                    check(rs.next())
-                    rs.toAmnestyDealRecord()
+                val desiredTrack = if (useFallbackTrack) "STATUTORY_FALLBACK" else "STANDARD_STATUTORY"
+                val tierRow = conn.prepareStatement(
+                    """
+                    SELECT indemnity_coins, material_quota_json::text AS mat_json, probation_hours
+                    FROM security_statute_indemnity_tiers
+                    WHERE track = ? AND ? BETWEEN min_standing_milli AND max_standing_milli
+                    LIMIT 1
+                    """.trimIndent()
+                ).use { st ->
+                    st.setString(1, desiredTrack)
+                    st.setInt(2, standing.standingMilli)
+                    st.executeQuery().use { rs ->
+                        if (rs.next()) Triple(rs.getLong("indemnity_coins"), rs.getString("mat_json") ?: "{}", rs.getInt("probation_hours"))
+                        else null
+                    }
+                } ?: return@dbQuery PlanetsActionResult.fail(
+                    if (useFallbackTrack) "현재 보안 등급에 적용 가능한 법정 속죄 배상표가 없습니다."
+                    else "-15.1 ~ -20.0 구간은 모선 의회 본회의 사면 안건(AMNESTY_DEAL) 또는 초고비용 법정 속죄(fallback)를 이용해야 합니다."
+                )
+
+                val saved = conn.prepareStatement(
+                    """
+                    INSERT INTO security_amnesty_deals (
+                        deal_id, user_uuid, deal_track, proposal_id, status,
+                        indemnity_coins, paid_coins, material_quota_json, probation_hours,
+                        target_standing_milli, idempotency_key, created_at
+                    ) VALUES (?, ?, ?, NULL, 'PENDING_PAYMENT', ?, 0, ?::jsonb, ?, -10000, ?, NOW())
+                    RETURNING *
+                    """.trimIndent()
+                ).use { st ->
+                    st.setObject(1, UUID.randomUUID())
+                    st.setObject(2, userUuid)
+                    st.setString(3, desiredTrack)
+                    st.setLong(4, tierRow.first)
+                    st.setString(5, tierRow.second)
+                    st.setInt(6, tierRow.third)
+                    if (idempotencyKey != null) st.setObject(7, idempotencyKey) else st.setNull(7, Types.OTHER)
+                    st.executeQuery().use { rs ->
+                        check(rs.next())
+                        rs.toAmnestyDealRecord()
+                    }
+                }
+                PlanetsActionResult.ok(saved, "의회 법정 외교 계약 개시 (배상금 ${saved.indemnityCoins} 코인, 유예 ${saved.probationHours}시간)")
+            }
+        } catch (ex: Exception) {
+            if (idempotencyKey != null && isPostgresUniqueViolation(ex)) {
+                val existing = db.readOnlyJdbc { conn -> findAmnestyDealByIdempotencyTx(conn, userUuid, idempotencyKey) }
+                if (existing != null) {
+                    return PlanetsActionResult.ok(existing, "의회 법정 외교 계약 개시 (idempotent replay)")
                 }
             }
-            PlanetsActionResult.ok(saved, "의회 법정 외교 계약 개시 (배상금 ${saved.indemnityCoins} 코인, 유예 ${saved.probationHours}시간)")
+            throw ex
         }
         return res
     }

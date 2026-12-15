@@ -10,6 +10,11 @@ import java.util.UUID
  * and non-negative balance invariants (`INV-CONS-004`) uniformly across all Service and Feature modules.
  */
 object SuitEconomyApi {
+    fun compareUuidsUnsigned(a: UUID, b: UUID): Int {
+        val msb = java.lang.Long.compareUnsigned(a.mostSignificantBits, b.mostSignificantBits)
+        return if (msb != 0) msb else java.lang.Long.compareUnsigned(a.leastSignificantBits, b.leastSignificantBits)
+    }
+
     fun ensureUserRow(conn: Connection, userUuid: UUID, username: String? = null) {
         val safeName = (username?.takeIf { it.isNotBlank() } ?: "u_${userUuid.toString().replace("-", "").take(16)}").take(32)
         conn.prepareStatement(
@@ -23,6 +28,14 @@ object SuitEconomyApi {
             stmt.setString(2, safeName)
             stmt.executeUpdate()
         }
+    }
+
+    fun ensureUsersCanonical(conn: Connection, userUuids: Collection<UUID>): List<UUID> {
+        val ordered = userUuids.distinct().sortedWith(::compareUuidsUnsigned)
+        for (u in ordered) {
+            ensureUserRow(conn, u)
+        }
+        return ordered
     }
 
     /**

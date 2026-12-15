@@ -257,6 +257,72 @@ class PlanetarySecurityPolicyUnitTest {
     }
 
     @Test
+    fun `S4-01 OrbitalEnforcementRuntime replaces session on dimension hop or faster stage1At and escalates straight past stage2At`() {
+        var now = 10_000L
+        val law = SecurityLawConfig(
+            orbitalSecurityEnabled = true,
+            highSecDelay10Ms = 1_000L,
+            highSecDelay05Ms = 18_000L,
+            maxConcurrentInterceptions = 4
+        )
+        val runtime = OrbitalEnforcementRuntime(lawProvider = { law }, clockMs = { now })
+        val offender = UUID.randomUUID()
+
+        // 1. Dispatch slow High-Sec (0.5 -> +18,000ms)
+        assertTrue(runtime.dispatchHighSecInterception(offender, "suit:high_a", 0.0, 64.0, 0.0, 500, "slow"))
+        assertEquals("suit:high_a", runtime.sessionOf(offender)?.dimensionId)
+        assertEquals(28_000L, runtime.sessionOf(offender)?.stage1StartsAtMs)
+
+        // 2. Same dimension but faster response (1.0 -> +1,000ms) shortens stage1At instead of keeping slow timer
+        now += 500L
+        assertTrue(runtime.dispatchHighSecInterception(offender, "suit:high_a", 0.0, 64.0, 0.0, 1_000, "fast"))
+        assertEquals(11_500L, runtime.sessionOf(offender)?.stage1StartsAtMs)
+
+        // 3. Dimension hop replaces active session with the new dimension and updated timing
+        now += 500L
+        assertTrue(runtime.dispatchHighSecInterception(offender, "suit:high_b", 0.0, 64.0, 0.0, 500, "dim-hop"))
+        assertEquals("suit:high_b", runtime.sessionOf(offender)?.dimensionId)
+        assertEquals(29_000L, runtime.sessionOf(offender)?.stage1StartsAtMs)
+
+        // 4. Advance directly past stage2StartsAtMs -> reaches STAGE2_ORBITAL_WEAPON cleanly
+        now = 29_000L + OrbitalEnforcementRuntime.STAGE1_DURATION_MS
+        val transitions = runtime.advanceSessions(now)
+        assertTrue(transitions.any { it.targetUuid == offender && it.stage == InterceptionStage.STAGE2_ORBITAL_WEAPON })
+        assertEquals(InterceptionStage.STAGE2_ORBITAL_WEAPON, runtime.sessionOf(offender)?.stage)
+    }
+
+    @Test
+    fun `S4-05 PlanetSecuritySnapshotCache reset preserves monotonic version and never drops subsequent dirty state`() {
+        val cache = PlanetSecuritySnapshotCache()
+        val alpha = samplePlanet("alpha", "suit:alpha", PlanetResourceTier.LOW_TIER, 500)
+        cache.publish(
+            PlanetSecuritySnapshot(
+                planetsByKey = mapOf("alpha" to alpha),
+                planetsByDimension = mapOf(alpha.dimensionId to alpha)
+            )
+        )
+        val vPublished = cache.snapshot().version
+        assertTrue(vPublished > 0L)
+
+        cache.reset()
+        val vReset = cache.snapshot().version
+        assertTrue(vReset > vPublished, "reset() must monotonically advance snapshot version instead of resetting to 0")
+        assertTrue(cache.snapshot().planetsByKey.isEmpty())
+
+        cache.markDirty()
+        assertTrue(cache.isDirty())
+
+        cache.publish(
+            PlanetSecuritySnapshot(
+                planetsByKey = mapOf("alpha" to alpha),
+                planetsByDimension = mapOf(alpha.dimensionId to alpha)
+            )
+        )
+        assertTrue(cache.snapshot().version > vReset)
+        assertFalse(cache.isDirty())
+    }
+
+    @Test
     fun `C-02 accomplice repair support applies only on High or Low-Sec planetary surface for criminal, outlaw, or hostile targets`() {
         val cache = PlanetSecuritySnapshotCache()
         val high = samplePlanet("high", "suit:high", PlanetResourceTier.LOW_TIER, 700, orbitalY = 300.0)
