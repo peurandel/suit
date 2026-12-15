@@ -48,7 +48,8 @@ object VirtualProjectileEngine {
         val entityScale: Double = 1.0,
         val yawDeg: Double = 0.0,
         val isHorizontalFlight: Boolean = false,
-        val isTurret: Boolean = false
+        val isTurret: Boolean = false,
+        val trespassZoneId: UUID? = null
     )
 
     data class VirtualProjectile(

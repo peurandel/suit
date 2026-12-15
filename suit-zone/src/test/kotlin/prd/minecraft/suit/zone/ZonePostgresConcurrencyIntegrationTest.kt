@@ -12,9 +12,11 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import prd.minecraft.suit.core.economy.SuitEconomyApi
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.UserRepository
+import prd.minecraft.suit.database.jdbcConnection
 import prd.minecraft.suit.social.DiplomacyStatus
 import prd.minecraft.suit.social.PartyManager
 import prd.minecraft.suit.social.SocialIffResolver
@@ -1069,5 +1071,83 @@ class ZonePostgresConcurrencyIntegrationTest {
         assertEquals(ZoneOperationalState.DUEL_COMBAT, reboot.data!!.rebootedState)
         zoneCache.refreshFromDatabase(db!!)
         assertEquals(ZoneOperationalState.DUEL_COMBAT, zoneCache.snapshot().zonesById[ship.zoneId]!!.operationalState)
+    }
+
+    @Test
+    fun `S3-01 stale collapseShieldToBreached with old expectedEpoch cannot overwrite newer battery recharge`() = runBlocking {
+        val socialCache = SocialSnapshotCache()
+        val socialService = SocialService(db!!, socialCache)
+        val partyManager = PartyManager()
+        val iff = SocialIffResolver(partyManager, socialCache)
+        val zoneCache = ZoneSnapshotCache()
+        val evaluator = ZonePolicyEvaluator(zoneCache, iff)
+        val shieldEngine = ZoneShieldCombatEngine(zoneCache)
+        val wiredZoneService = ZoneService(db!!, zoneCache, shieldEngine)
+
+        val leader = UUID.randomUUID()
+        db!!.dbQuery {
+            val jdbc = jdbcConnection()
+            SuitEconomyApi.ensureUserRow(jdbc, leader)
+            jdbc.prepareStatement("UPDATE users SET balance = 5000000 WHERE uuid = ?").use {
+                it.setObject(1, leader)
+                it.executeUpdate()
+            }
+            Unit
+        }
+        val guild = socialService.createGuild(leader, "Epoch Shield Guild", "EPCH").data!!
+        val ship = wiredZoneService.createRootZone(
+            actorUuid = leader,
+            isAdmin = false,
+            rawZoneKey = "epoch_guard_ship",
+            rawDisplayName = "Epoch Guard Ship",
+            zoneType = ZoneType.GUILD_SHIP,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(200, 50, 200, 260, 120, 260),
+            ownerGuildId = guild.guildId
+        ).data!!
+
+        assertTrue(wiredZoneService.configureShieldParams(leader, true, ship.zoneId, maxHp = 5_000L, currentHp = 100L, invulnerable = false).success)
+        assertTrue(
+            wiredZoneService.transitionOperationalState(
+                leader, true, ship.zoneId,
+                ZoneOperationalState.SHIELD_ENGAGED, ZoneStateReason.ADMIN_OVERRIDE,
+                duration = Duration.ofMinutes(30)
+            ).success
+        )
+        zoneCache.refreshFromDatabase(db!!)
+        shieldEngine.syncFromSnapshot(zoneCache.snapshot())
+
+        val liveShip = zoneCache.snapshot().zonesById[ship.zoneId]!!
+        val killHit = shieldEngine.absorbHostileHit(liveShip, rawDamage = 200.0, kind = ZoneShieldDamageKind.SIEGE_EXPLOSION, evaluator = evaluator)
+        assertTrue(killHit.absorbed)
+        assertTrue(killHit.collapsedToBreached)
+        assertEquals(0L, killHit.remainingHp)
+
+        // Defender recharges shield in PostgreSQL BEFORE the async collapse task commits, advancing shield_epoch.
+        val recharge = wiredZoneService.rechargeShieldBattery(
+            actorUuid = leader,
+            isAdmin = false,
+            zoneId = ship.zoneId,
+            requestedHp = 2_000L
+        )
+        assertTrue(recharge.success, "Expected recharge before stale collapse to succeed: ${recharge.message}")
+        val newEpoch = recharge.data!!.shieldEpoch
+        assertTrue(newEpoch > killHit.shieldEpoch)
+
+        // Late async collapse carrying stale killHit.shieldEpoch must fail and leave SHIELD_ENGAGED + paid HP intact.
+        val staleCollapse = wiredZoneService.collapseShieldToBreached(
+            ship.zoneId,
+            expectedEpoch = killHit.shieldEpoch
+        )
+        assertFalse(staleCollapse.success, "Stale collapse must be rejected when shield_epoch advanced")
+
+        // Stale markCollapseFailed must not disturb newer epoch state either.
+        shieldEngine.markCollapseFailed(ship.zoneId, expectedEpoch = killHit.shieldEpoch)
+        zoneCache.refreshFromDatabase(db!!)
+        val reloaded = zoneCache.snapshot().zonesById[ship.zoneId]!!
+        val reloadedSchedule = zoneCache.snapshot().shieldSchedulesByZone[ship.zoneId]!!
+        assertEquals(ZoneOperationalState.SHIELD_ENGAGED, reloaded.operationalState)
+        assertEquals(newEpoch, reloadedSchedule.shieldEpoch)
+        assertTrue(reloadedSchedule.shieldHp >= 2_000L)
     }
 }

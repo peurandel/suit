@@ -571,10 +571,16 @@ object QuestCommand {
                         live.inventory.setChanged()
 
                         val canonicalItemId = BuiltInRegistries.ITEM.getKey(targetItem).toString()
+                        val deliveryKey = UUID.randomUUID()
                         SuitCoreRuntime.ioScope.launch {
                             var settled = false
                             try {
-                                val res = svc.recordProgressAndSettle(target.contract.contractId, uuid, toTake.toLong())
+                                val res = svc.recordProgressAndSettle(
+                                    contractId = target.contract.contractId,
+                                    claimerUuid = uuid,
+                                    progressDelta = toTake.toLong(),
+                                    idempotencyKey = deliveryKey
+                                )
                                 settled = res.success && res.data != null
                                 QuestLiveTracker.refreshPlayerAsync(handle, uuid)
                                 if (settled) {
@@ -610,30 +616,55 @@ object QuestCommand {
                                 }
                             } catch (ce: CancellationException) {
                                 if (!settled) {
-                                    returnRemovedOnFailure(
-                                        handle = handle,
-                                        contractId = target.contract.contractId,
-                                        canonicalItemId = canonicalItemId,
-                                        server = server,
-                                        playerUuid = uuid,
-                                        expectedPlayer = live,
-                                        removedStacks = removedStacks,
-                                        reason = "서버 종료/요청 취소"
+                                    SuitCoreRuntime.logger.error(
+                                        "Quest delivery cancelled before confirmation (withholding auto-refund, C-04): player={}, contract={}, key={}, item={} x{}",
+                                        uuid, target.contract.contractId, deliveryKey, canonicalItemId, toTake
                                     )
                                 }
                                 throw ce
                             } catch (ex: Exception) {
-                                SuitCoreRuntime.logger.error("Failed quest delivery DB commit for {} / {}", uuid, target.contract.contractId, ex)
-                                returnRemovedOnFailure(
-                                    handle = handle,
-                                    contractId = target.contract.contractId,
-                                    canonicalItemId = canonicalItemId,
-                                    server = server,
-                                    playerUuid = uuid,
-                                    expectedPlayer = live,
-                                    removedStacks = removedStacks,
-                                    reason = "저장소 오류"
-                                )
+                                SuitCoreRuntime.logger.error("Failed quest delivery DB commit for {} / {} (key={})", uuid, target.contract.contractId, deliveryKey, ex)
+                                val probeOutcome = runCatching {
+                                    withContext(NonCancellable) {
+                                        svc.hasDeliveryIdempotency(uuid, deliveryKey)
+                                    }
+                                }
+                                when {
+                                    probeOutcome.getOrNull() == true -> {
+                                        QuestLiveTracker.refreshPlayerAsync(handle, uuid)
+                                        ServerSessionGuard.runOnValidatedPlayer(server, uuid, live) { activeLive ->
+                                            SuitUiSounds.playSuccess(activeLive)
+                                            activeLive.sendSystemMessage(
+                                                Component.literal("[퀘스트] ${toTake}개 납품이 정상 반영되었습니다.").withStyle(ChatFormatting.GREEN)
+                                            )
+                                        }
+                                    }
+                                    probeOutcome.getOrNull() == false -> {
+                                        returnRemovedOnFailure(
+                                            handle = handle,
+                                            contractId = target.contract.contractId,
+                                            canonicalItemId = canonicalItemId,
+                                            server = server,
+                                            playerUuid = uuid,
+                                            expectedPlayer = live,
+                                            removedStacks = removedStacks,
+                                            reason = "저장소 오류"
+                                        )
+                                    }
+                                    else -> {
+                                        SuitCoreRuntime.logger.error(
+                                            "CRITICAL: quest delivery idempotency probe failed (manual audit required, C-04): player={}, contract={}, key={}, item={} x{}",
+                                            uuid, target.contract.contractId, deliveryKey, canonicalItemId, toTake, probeOutcome.exceptionOrNull()
+                                        )
+                                        ServerSessionGuard.runOnValidatedPlayer(server, uuid, live) { activeLive ->
+                                            SuitUiSounds.playError(activeLive)
+                                            activeLive.sendSystemMessage(
+                                                Component.literal("[퀘스트] 납품 결과 확인 중 일시적 오류가 발생했습니다. 운영진에게 문의해 주세요 (참조키: ${deliveryKey.toString().take(8)}).")
+                                                    .withStyle(ChatFormatting.RED)
+                                            )
+                                        }
+                                    }
+                                }
                             } finally {
                                 inFlightDeliveries.remove(uuid)
                             }
@@ -729,6 +760,13 @@ object QuestCommand {
         reason: String
     ) {
         if (quantity <= 0) return
+        if (SuitCoreRuntime.ioScope.coroutineContext[kotlinx.coroutines.Job]?.isActive != true) {
+            SuitCoreRuntime.logger.error(
+                "CRITICAL: ioScope inactive; unable to persist quest delivery refund ({} x{}, contract={}) for {} (reason={})",
+                canonicalItemId, quantity, contractId, playerUuid, reason
+            )
+            return
+        }
         SuitCoreRuntime.ioScope.launch {
             try {
                 withContext(NonCancellable) {

@@ -59,16 +59,12 @@ class OrbitalEnforcementRuntime(
         reason: String
     ): Boolean {
         val law = lawProvider()
-        if (sessions.containsKey(targetUuid)) return true
-        if (sessions.size >= law.maxConcurrentInterceptions) {
-            return false
-        }
         val now = clockMs()
         val delayMs = PlanetarySecurityEvaluator.computeHighSecResponseDelayMs(effectiveSecurityMilli, law)
         val stage1At = now + delayMs
         val stage2At = stage1At + STAGE1_DURATION_MS
         val expiresAt = stage2At + STAGE2_DURATION_MS
-        val session = ActiveInterceptionSession(
+        val newSession = ActiveInterceptionSession(
             targetUuid = targetUuid,
             dimensionId = dimensionId,
             effectiveSecurityMilli = effectiveSecurityMilli,
@@ -79,7 +75,20 @@ class OrbitalEnforcementRuntime(
             stage2StartsAtMs = stage2At,
             expiresAtMs = expiresAt
         )
-        return sessions.putIfAbsent(targetUuid, session) == null
+        while (true) {
+            val existing = sessions[targetUuid]
+            if (existing == null) {
+                if (sessions.size >= law.maxConcurrentInterceptions) return false
+                if (sessions.putIfAbsent(targetUuid, newSession) == null) return true
+            } else {
+                if (existing.dimensionId == dimensionId && existing.stage1StartsAtMs <= stage1At) {
+                    return true
+                }
+                if (sessions.replace(targetUuid, existing, newSession)) {
+                    return true
+                }
+            }
+        }
     }
 
     override fun activeInterceptionCount(): Int = sessions.size
@@ -161,10 +170,10 @@ class OrbitalEnforcementRuntime(
             }
         }
 
-        // Sustained Stage 1 AI Suit fire pressure every 1 second until target falls or Stage 2 triggers
+        // Sustained Stage 1 AI Suit fire pressure AND delayed Stage 2 orbital strike execution after relog/dim-hop
         for ((uuid, s) in sessions) {
             if (uuid in transitionedUuids) continue
-            if (s.stage != InterceptionStage.STAGE1_AI_SUIT) continue
+            if (s.stage != InterceptionStage.STAGE1_AI_SUIT && s.stage != InterceptionStage.STAGE2_ORBITAL_WEAPON) continue
             val player = server.playerList.getPlayer(uuid) ?: continue
             if (!player.isAlive || player.isSpectator) {
                 sessions.remove(uuid)
@@ -173,7 +182,16 @@ class OrbitalEnforcementRuntime(
             if (!isPlayerInTargetDimension(s.dimensionId, player.level().dimension().identifier().toString())) {
                 continue
             }
-            applyInterceptionDamage(player, STAGE1_PULSE_DAMAGE)
+            if (s.stage == InterceptionStage.STAGE2_ORBITAL_WEAPON) {
+                player.sendSystemMessage(
+                    Component.literal("[모선 궤도 병기] 1단계 생존 확인 — 모선 궤도 무기 직격 처형!")
+                        .withStyle(ChatFormatting.DARK_RED, ChatFormatting.BOLD)
+                )
+                applyInterceptionDamage(player, STAGE2_ORBITAL_STRIKE_DAMAGE)
+                sessions.remove(uuid)
+            } else {
+                applyInterceptionDamage(player, STAGE1_PULSE_DAMAGE)
+            }
         }
     }
 

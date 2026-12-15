@@ -80,23 +80,23 @@ class PlanetSecuritySnapshotCache {
 
     fun reset() {
         synchronized(publishLock) {
-            requestedVersion.set(0L)
-            loadedVersion.set(0L)
-            current.set(PlanetSecuritySnapshot())
+            val next = requestedVersion.incrementAndGet()
+            loadedVersion.updateAndGet { maxOf(it, next) }
+            current.set(PlanetSecuritySnapshot(version = next))
         }
     }
 
     suspend fun refreshFromDatabase(db: DatabaseHandle): PlanetSecuritySnapshot {
         val targetVersion = requestedVersion.incrementAndGet()
         return refreshMutex.withLock {
-            if (loadedVersion.get() >= targetVersion) {
-                return@withLock current.get()
+            var latestSnap = current.get()
+            while (loadedVersion.get() < maxOf(targetVersion, requestedVersion.get())) {
+                val versionAtStart = requestedVersion.get()
+                val loaded = db.readOnlyRepeatableReadJdbc { loadSnapshotFromConnection(it) }
+                latestSnap = publishLoaded(loaded, versionAtStart)
+                SuitMetricsRegistry.recordSnapshotRefresh("planets")
             }
-            val versionAtStart = requestedVersion.get()
-            val loaded = db.readOnlyRepeatableReadJdbc { loadSnapshotFromConnection(it) }
-            val published = publishLoaded(loaded, versionAtStart)
-            SuitMetricsRegistry.recordSnapshotRefresh("planets")
-            published
+            latestSnap
         }
     }
 
@@ -222,7 +222,7 @@ class PlanetSecuritySnapshotCache {
             val vulnZones = HashSet<UUID>()
             if (activeCampaignId != null && (activeStatus == CataclysmStatus.CATACLYSM_PREP || activeStatus == CataclysmStatus.CATACLYSM_ACTIVE)) {
                 conn.prepareStatement(
-                    "SELECT zone_id FROM cataclysm_sabotage_nodes WHERE campaign_id = ? AND status = 'VULNERABLE' AND zone_id IS NOT NULL"
+                    "SELECT zone_id FROM cataclysm_sabotage_nodes WHERE campaign_id = ? AND status IN ('VULNERABLE', 'REPAIRED') AND zone_id IS NOT NULL"
                 ).use { st ->
                     st.setObject(1, activeCampaignId)
                     st.executeQuery().use { rs ->

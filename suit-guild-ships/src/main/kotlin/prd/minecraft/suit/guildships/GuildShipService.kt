@@ -136,9 +136,6 @@ class GuildShipService(
         if (current.status == GuildShipStatus.DISABLED) {
             return@dbQuery GuildShipActionResult.ok(current)
         }
-        if (current.status == GuildShipStatus.IN_DUEL) {
-            return@dbQuery GuildShipActionResult.fail("결투 중인 함선은 비활성화할 수 없습니다.")
-        }
 
         val hasLiveDuel = conn.prepareStatement(
             """
@@ -171,6 +168,15 @@ class GuildShipService(
         }
         GuildShipActionResult.ok(updated)
     }
+
+    private fun findRegisteredShipStatusByZoneTx(conn: Connection, zoneId: UUID): GuildShipStatus? =
+        conn.prepareStatement("SELECT status FROM guild_ship_registry WHERE zone_id = ? LIMIT 1 FOR UPDATE").use { stmt ->
+            stmt.setObject(1, zoneId)
+            stmt.executeQuery().use { rs ->
+                if (!rs.next()) null
+                else runCatching { GuildShipStatus.valueOf(rs.getString("status")) }.getOrNull()
+            }
+        }
 
     /**
      * Proposes a mutual-consent duel on [targetZoneId] owned by [defenderGuildId].
@@ -211,6 +217,10 @@ class GuildShipService(
                 ?: return@dbQuery GuildShipActionResult.fail("대상 구역이 존재하지 않습니다: $targetZoneId")
             if (zoneInfo.second != defenderGuildId || (zoneInfo.first != "GUILD_SHIP" && zoneInfo.first != "GUILD_OUTPOST")) {
                 return@dbQuery GuildShipActionResult.fail("방어 길드 소유의 GUILD_SHIP 또는 GUILD_OUTPOST 구역만 결투 대상으로 지정할 수 있습니다.")
+            }
+            val shipStatus = findRegisteredShipStatusByZoneTx(conn, targetZoneId)
+            if (shipStatus != null && shipStatus != GuildShipStatus.ACTIVE) {
+                return@dbQuery GuildShipActionResult.fail("비활성(${shipStatus.name}) 상태의 함선 구역에는 결투를 신청할 수 없습니다.")
             }
 
             val contract = conn.prepareStatement(
@@ -274,6 +284,10 @@ class GuildShipService(
                 }
                 if (zoneInfo.second != contract.defenderGuildId || (zoneInfo.first != "GUILD_SHIP" && zoneInfo.first != "GUILD_OUTPOST")) {
                     return@dbQuery GuildShipActionResult.fail("방어 길드 소유의 함선/거점 구역이 아니므로 결투를 수락할 수 없습니다.")
+                }
+                val shipStatus = findRegisteredShipStatusByZoneTx(conn, contract.targetZoneId)
+                if (shipStatus != null && shipStatus != GuildShipStatus.ACTIVE) {
+                    return@dbQuery GuildShipActionResult.fail("비활성(${shipStatus.name}) 상태의 함선 구역에서는 결투를 수락할 수 없습니다.")
                 }
                 if (!hasGuildPermissionTx(conn, contract.defenderGuildId, defenderLeader, defenderActorUuid, GuildPermission.DIPLOMACY)) {
                     return@dbQuery GuildShipActionResult.fail("방어 길드의 외교(DIPLOMACY) 권한 보유자만 결투를 수락할 수 있습니다.")

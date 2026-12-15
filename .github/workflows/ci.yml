@@ -71,7 +71,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Build, verify 15 standalone JARs & Mixin conventions, run all unit/PostgreSQL/benchmark tests, and run Headless Server GameTest (29-Mixin audit)
+      - name: Build, verify 15 standalone JARs & Mixin conventions, run all unit/PostgreSQL/benchmark tests, and run Headless Server GameTest (33-Mixin audit)
         run: ./gradlew test build assembleModules verifyModuleJars verifyMixinConventions --no-daemon --warning-mode=summary
 
       - name: Verify Mixin manifest and vanilla target bytecode baseline (M-03/M-07)

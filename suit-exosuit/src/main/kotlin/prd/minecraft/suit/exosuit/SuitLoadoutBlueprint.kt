@@ -102,6 +102,22 @@ data class SuitLoadoutBlueprintPayload(
         const val MAX_NAME_LENGTH: Int = 32
         const val MAX_PART_ID_LENGTH: Int = 64
         private val GSON = GsonBuilder().disableHtmlEscaping().create()
+        private val COLOR_CODE_REGEX = Regex("§[0-9a-fk-orA-FK-OR]")
+
+        fun sanitizeName(raw: String, fallback: String): String {
+            val clean = COLOR_CODE_REGEX.replace(raw, "")
+                .filterNot { it.code < 0x20 || it.code == 0x7F || it == '§' }
+                .trim()
+                .take(MAX_NAME_LENGTH)
+                .trim()
+            if (clean.isNotEmpty()) return clean
+            return COLOR_CODE_REGEX.replace(fallback, "")
+                .filterNot { it.code < 0x20 || it.code == 0x7F || it == '§' }
+                .trim()
+                .take(MAX_NAME_LENGTH)
+                .trim()
+                .ifBlank { "Suit" }
+        }
 
         fun fromPreset(preset: SuitArmoryPreset): SuitLoadoutBlueprintPayload =
             SuitLoadoutBlueprintPayload(

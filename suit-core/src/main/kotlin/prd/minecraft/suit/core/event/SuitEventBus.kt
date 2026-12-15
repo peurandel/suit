@@ -63,6 +63,12 @@ data class CataclysmEligibilityReachedEvent(
     val occurredAt: java.time.Instant
 ) : DomainAsyncEvent
 
+data class ResearchNodeUnlockedEvent(
+    val nodeKey: String,
+    val seasonId: String,
+    val unlockedAt: java.time.Instant
+) : DomainAsyncEvent
+
 /**
  * Core Event Bus (`ADR-017` Core API #2) separating server-thread synchronous gameplay hooks
  * from non-blocking IO asynchronous domain broadcasts (`INV-THR-001 ~ 002`).

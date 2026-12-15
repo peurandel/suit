@@ -1060,4 +1060,132 @@ class ZoneProtectionEngineTest {
         assertTrue(evaluator.isFriendlyToShieldRoot(allyMercUuid, shieldShip, now))
         assertFalse(evaluator.isFriendlyToShieldRoot(warringPriorMercUuid, shieldShip, now))
     }
+
+    @Test
+    fun `S3-02 SAFE_HARBOR origin never emits shield_absorbed across projectile, block break, explosion, or non-hostile NPC paths`() {
+        val now = Instant.parse("2026-12-15T06:00:00Z")
+        val socialCache = SocialSnapshotCache()
+        val partyManager = PartyManager()
+        val iff = SocialIffResolver(partyManager, socialCache)
+        val zoneCache = ZoneSnapshotCache()
+        val evaluator = ZonePolicyEvaluator(zoneCache, iff)
+
+        val ownerUuid = UUID.randomUUID()
+        val safeActorUuid = UUID.randomUUID()
+        val guildId = UUID.randomUUID()
+
+        val safeHarbor = ZoneRecord(
+            zoneId = UUID.randomUUID(), zoneKey = "safe_harbor_s302", displayName = "Safe Harbor",
+            zoneType = ZoneType.ADMIN_PUBLIC, subzoneRole = null, parentZoneId = null,
+            ownerGuildId = null, ownerUserUuid = null, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 0, 0, 20, 100, 20), priority = 10,
+            operationalState = ZoneOperationalState.SAFE_HARBOR, stateReason = null,
+            stateExpiresAt = null, trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0, evictionPoint = null
+        )
+        val shieldShip = ZoneRecord(
+            zoneId = UUID.randomUUID(), zoneKey = "shield_ship_s302", displayName = "Shield Ship",
+            zoneType = ZoneType.GUILD_SHIP, subzoneRole = null, parentZoneId = null,
+            ownerGuildId = guildId, ownerUserUuid = ownerUuid, dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(21, 0, 0, 60, 100, 40), priority = 10,
+            operationalState = ZoneOperationalState.SHIELD_ENGAGED, stateReason = ZoneStateReason.WAR_SHIELD_TIMER,
+            stateExpiresAt = now.plusSeconds(1800), trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0, evictionPoint = null
+        )
+        // Even if custom flag allows outward projectiles from SAFE_HARBOR, shielded entry from SAFE_HARBOR must not emit shield_absorbed
+        zoneCache.publish(
+            ZoneSnapshot.buildFromRecords(
+                zones = listOf(safeHarbor, shieldShip),
+                flagsByZone = mapOf(safeHarbor.zoneId to mapOf(ZoneFlag.PROJECTILE_ENTRY to FlagValue.ALLOW))
+            )
+        )
+
+        val projDecision = evaluator.evaluateBoundaryCross(
+            "minecraft:overworld", 10.0, 64.0, 10.0, 30.0, 64.0, 10.0,
+            BoundaryActionKind.PROJECTILE_ENTRY, now
+        )
+        assertFalse(projDecision.allowed)
+        assertTrue(projDecision.reason != "shield_absorbed")
+
+        val npcDecision = evaluator.evaluateEntityDamage(
+            attackerUuid = safeActorUuid, victimUuid = UUID.randomUUID(),
+            attackerDim = "minecraft:overworld", attackerX = 10.0, attackerY = 64.0, attackerZ = 10.0,
+            victimDim = "minecraft:overworld", victimX = 30.0, victimY = 64.0, victimZ = 10.0,
+            isVictimPlayer = false, isVictimNonHostile = true, now = now
+        )
+        assertFalse(npcDecision.allowed)
+        assertTrue(npcDecision.reason != "shield_absorbed")
+
+        val breakDecision = evaluator.evaluateBlockBreak(
+            actorUuid = safeActorUuid, dimensionId = "minecraft:overworld",
+            bx = 22, by = 64, bz = 10, now = now,
+            actorX = 10.0, actorY = 64.0, actorZ = 10.0
+        )
+        assertFalse(breakDecision.allowed)
+        assertTrue(breakDecision.reason != "shield_absorbed")
+
+        val expBlockDecision = evaluator.evaluateBoundaryCross(
+            "minecraft:overworld", 10.0, 64.0, 10.0, 22.5, 64.5, 10.5,
+            BoundaryActionKind.EXPLOSION_BLOCK, now
+        )
+        assertFalse(expBlockDecision.allowed)
+        assertTrue(expBlockDecision.reason != "shield_absorbed")
+
+        val expEntityDecision = evaluator.evaluateBoundaryCross(
+            "minecraft:overworld", 10.0, 64.0, 10.0, 30.0, 64.0, 10.0,
+            BoundaryActionKind.EXPLOSION_ENTITY, now
+        )
+        assertFalse(expEntityDecision.allowed)
+        assertTrue(expEntityDecision.reason != "shield_absorbed")
+    }
+
+    @Test
+    fun `S3-01 claimStuckZeroHpCollapseTargets captures live epoch and markCollapseFailed ignores stale epoch`() {
+        val now = Instant.parse("2026-12-15T06:00:00Z")
+        val socialCache = SocialSnapshotCache()
+        val iff = SocialIffResolver(PartyManager(), socialCache)
+        val zoneCache = ZoneSnapshotCache()
+        val evaluator = ZonePolicyEvaluator(zoneCache, iff)
+        val engine = ZoneShieldCombatEngine(zoneCache)
+
+        val zoneId = UUID.randomUUID()
+        val ship = ZoneRecord(
+            zoneId = zoneId, zoneKey = "stuck_epoch_ship", displayName = "Stuck Ship",
+            zoneType = ZoneType.GUILD_SHIP, subzoneRole = null, parentZoneId = null,
+            ownerGuildId = UUID.randomUUID(), ownerUserUuid = UUID.randomUUID(),
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 0, 0, 20, 60, 20), priority = 10,
+            operationalState = ZoneOperationalState.SHIELD_ENGAGED, stateReason = ZoneStateReason.WAR_SHIELD_TIMER,
+            stateExpiresAt = now.plusSeconds(1800), trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0, evictionPoint = null
+        )
+        val schedule = ZoneShieldScheduleRecord(
+            zoneId = zoneId,
+            activeDayMask = 127,
+            activeStartMinuteUtc = 0,
+            activeDurationMinutes = 60,
+            pendingDayMask = null,
+            pendingStartMinuteUtc = null,
+            pendingDurationMinutes = null,
+            pendingEffectiveAt = null,
+            warGraceHours = 24,
+            shieldMaxHp = 1_000L,
+            shieldHp = 0L,
+            shieldEpoch = 7L,
+            shieldInvulnerable = false
+        )
+        zoneCache.publish(ZoneSnapshot.buildFromRecords(listOf(ship), shieldSchedules = mapOf(zoneId to schedule)))
+        engine.syncFromSnapshot(zoneCache.snapshot())
+
+        val claimed = engine.claimStuckZeroHpCollapseTargets(evaluator, now)
+        assertEquals(1, claimed.size)
+        assertEquals(7L, claimed.single().shieldEpoch)
+
+        // Failure with wrong epoch must leave collapsePending claimed; matching epoch clears it for retry.
+        engine.markCollapseFailed(zoneId, expectedEpoch = 6L)
+        assertTrue(engine.claimStuckZeroHpCollapseTargets(evaluator, now).isEmpty())
+
+        engine.markCollapseFailed(zoneId, expectedEpoch = 7L)
+        assertEquals(1, engine.claimStuckZeroHpCollapseTargets(evaluator, now).size)
+    }
 }

@@ -61,8 +61,9 @@ data class StaleDeliveryEntry(
 )
 
 /**
- * Unified stale-delivery inspection and manual resolution SPI implemented by domain modules
- * (`bazaar-settlement`, `storage-delivery`, `exosuit-delivery`, `armory-delivery`) without cross-module coupling (`ADR-017`).
+ * Unified stale-delivery inspection and manual resolution SPI implemented by 7 domain records
+ * (`bazaar-settlement`, `auction-delivery`, `storage-delivery`, `mothership-starter-supply`,
+ * `quest-delivery-refund`, `exosuit-delivery`, `armory-delivery`) without cross-module coupling (`ADR-017`).
  */
 interface StaleDeliveryAuditor {
     val domainName: String

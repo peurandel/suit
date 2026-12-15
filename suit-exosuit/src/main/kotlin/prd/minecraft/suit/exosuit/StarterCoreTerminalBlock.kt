@@ -249,6 +249,7 @@ object StarterCoreTerminalRuntime {
         val server = player.level().server
         val idempotencyKey = UUID.randomUUID()
         SuitCoreRuntime.ioScope.launch {
+            var deferredLockRelease = false
             try {
                 val armoryService = SuitArmoryService(handle)
                 val outcome = armoryService.claimStarterCoreAndReserve(
@@ -263,28 +264,35 @@ object StarterCoreTerminalRuntime {
                             runtime = ServerSessionGuard.minecraftRuntime(server),
                             adapter = SuitArmoryGui.createPlayerDeliveryAdapter(null)
                         )
-                        coordinator.deliverReservedArmoryPackage(
-                            playerUuid = playerUuid,
-                            expectedSession = player,
-                            reservation = outcome.delivery
-                        ) { validSession, deliveredCount, _ ->
-                            if (!validSession) return@deliverReservedArmoryPackage
-                            val shortId = outcome.core.coreUuid.toString().take(8)
-                            if (deliveredCount > 0) {
-                                SuitUiSounds.playSuccess(player)
-                                player.sendSystemMessage(
-                                    Component.literal(
-                                        "[코어 단말기] 초기 코어 발급 완료! (코드 $shortId, 남은 수령권 ${outcome.remainingAfter}회) 무기고 설비에 투입해 조립하세요."
-                                    ).withStyle(ChatFormatting.GREEN)
-                                )
-                            } else {
-                                SuitUiSounds.playToggle(player)
-                                player.sendSystemMessage(
-                                    Component.literal(
-                                        "[코어 단말기] 초기 코어가 발급되었으나 인벤토리가 가득 차 `/claim` 수령함에 안전 보관했습니다. (코드 $shortId)"
-                                    ).withStyle(ChatFormatting.YELLOW)
-                                )
+                        try {
+                            deferredLockRelease = true
+                            coordinator.deliverReservedArmoryPackage(
+                                playerUuid = playerUuid,
+                                expectedSession = player,
+                                reservation = outcome.delivery
+                            ) { validSession, deliveredCount, _ ->
+                                inFlightClaims.remove(playerUuid)
+                                if (!validSession) return@deliverReservedArmoryPackage
+                                val shortId = outcome.core.coreUuid.toString().take(8)
+                                if (deliveredCount > 0) {
+                                    SuitUiSounds.playSuccess(player)
+                                    player.sendSystemMessage(
+                                        Component.literal(
+                                            "[코어 단말기] 초기 코어 발급 완료! (코드 $shortId, 남은 수령권 ${outcome.remainingAfter}회) 무기고 설비에 투입해 조립하세요."
+                                        ).withStyle(ChatFormatting.GREEN)
+                                    )
+                                } else {
+                                    SuitUiSounds.playToggle(player)
+                                    player.sendSystemMessage(
+                                        Component.literal(
+                                            "[코어 단말기] 초기 코어가 발급되었으나 인벤토리가 가득 차 `/claim` 수령함에 안전 보관했습니다. (코드 $shortId)"
+                                        ).withStyle(ChatFormatting.YELLOW)
+                                    )
+                                }
                             }
+                        } catch (t: Throwable) {
+                            deferredLockRelease = false
+                            throw t
                         }
                     }
 
@@ -322,8 +330,17 @@ object StarterCoreTerminalRuntime {
                     }
                 }
             } catch (ce: CancellationException) {
+                deferredLockRelease = false
                 throw ce
+            } catch (ex: IllegalStateException) {
+                deferredLockRelease = false
+                val msg = ex.message ?: "[코어 단말기] 현재 코어 발급이 일시 중단되었습니다."
+                ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                    SuitUiSounds.playError(live)
+                    live.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.RED))
+                }
             } catch (ex: Exception) {
+                deferredLockRelease = false
                 SuitCoreRuntime.logger.error("Failed StarterCoreTerminal claim for {}", playerUuid, ex)
                 ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
                     SuitUiSounds.playError(live)
@@ -332,7 +349,9 @@ object StarterCoreTerminalRuntime {
                     )
                 }
             } finally {
-                inFlightClaims.remove(playerUuid)
+                if (!deferredLockRelease) {
+                    inFlightClaims.remove(playerUuid)
+                }
             }
         }
     }

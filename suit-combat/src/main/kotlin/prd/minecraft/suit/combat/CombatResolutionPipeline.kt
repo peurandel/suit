@@ -290,6 +290,7 @@ class CombatResolutionPipeline(
                 victimZ = impact.hitPos.z,
                 isVictimPlayer = target.isPlayer,
                 isVictimNonHostile = target.isNonHostile,
+                victimTrespassZoneId = target.trespassZoneId,
                 isAdminBypass = isAdminBypass,
                 now = now
             )
@@ -447,6 +448,7 @@ class CombatResolutionPipeline(
                     victimZ = t.box.center().z,
                     isVictimPlayer = t.isPlayer,
                     isVictimNonHostile = t.isNonHostile,
+                    victimTrespassZoneId = t.trespassZoneId,
                     isAdminBypass = isAdminBypass,
                     now = now
                 )
@@ -610,14 +612,18 @@ class CombatResolutionPipeline(
             val tAabbMax = interval[1]
             if (tAabb >= bestT) continue
 
-            val tEntry = if (b is prd.minecraft.suit.zone.ZoneBounds.Aabb3D) {
-                tAabb
+            val entrySpan = if (b is prd.minecraft.suit.zone.ZoneBounds.Aabb3D) {
+                tAabb to tAabbMax
             } else {
-                findFineZoneEntryT(zone, start, end, tAabb, tAabbMax) ?: continue
+                findFineZoneEntryInterval(zone, start, end, tAabb, tAabbMax) ?: continue
             }
+            val tEntry = entrySpan.first
+            val tExit = entrySpan.second
             if (tEntry >= bestT) continue
 
-            val probeT = (tEntry + 1e-4).coerceAtMost(1.0)
+            val spanWidth = tExit - tEntry
+            val probeT = (if (spanWidth > 1e-12) minOf(tEntry + 1e-4, tEntry + 0.5 * spanWidth) else tEntry)
+                .coerceIn(0.0, 1.0)
             val entryPos = start.lerp(end, probeT)
             val boundaryDecision = zoneEvaluator.evaluateBoundaryCross(
                 dimensionId = dimensionId,
@@ -630,7 +636,7 @@ class CombatResolutionPipeline(
                 kind = BoundaryActionKind.PROJECTILE_ENTRY,
                 now = now
             )
-            if (!boundaryDecision.allowed && boundaryDecision.reason == "shield_absorbed") {
+            if (!boundaryDecision.allowed) {
                 bestT = tEntry
                 bestZone = zone
                 bestPos = entryPos
@@ -660,42 +666,109 @@ class CombatResolutionPipeline(
         return true
     }
 
-    private fun findFineZoneEntryT(
+    internal fun findFineZoneEntryInterval(
         zone: ZoneRecord,
         start: Vec3d,
         end: Vec3d,
         tMin: Double,
         tMax: Double
-    ): Double? {
-        val pMin = start.lerp(end, tMin)
-        if (zone.bounds.contains(pMin.x, pMin.y, pMin.z)) return tMin
-
-        val span = (tMax - tMin).coerceAtLeast(0.0)
-        if (span <= 1e-12) return null
-
-        val coarseSteps = 16
-        var lo = tMin
-        var hi: Double? = null
-        for (i in 1..coarseSteps) {
-            val t = tMin + span * (i.toDouble() / coarseSteps)
-            val p = start.lerp(end, t)
-            if (zone.bounds.contains(p.x, p.y, p.z)) {
-                hi = t
-                break
+    ): Pair<Double, Double>? {
+        val b = zone.bounds
+        val yLow = b.minBlockY.toDouble()
+        val yHigh = b.maxBlockY + 1.0
+        val dy = end.y - start.y
+        var yMinT = tMin
+        var yMaxT = tMax
+        if (kotlin.math.abs(dy) <= 1e-12) {
+            if (start.y < yLow || start.y >= yHigh) return null
+        } else {
+            var ty0 = (yLow - start.y) / dy
+            var ty1 = (yHigh - start.y) / dy
+            if (ty0 > ty1) {
+                val tmp = ty0
+                ty0 = ty1
+                ty1 = tmp
             }
-            lo = t
+            yMinT = maxOf(yMinT, ty0)
+            yMaxT = minOf(yMaxT, ty1)
+            if (yMinT > yMaxT) return null
         }
-        var right = hi ?: return null
-        var left = lo
-        repeat(16) {
-            val mid = 0.5 * (left + right)
-            val p = start.lerp(end, mid)
-            if (zone.bounds.contains(p.x, p.y, p.z)) {
-                right = mid
-            } else {
-                left = mid
+
+        val dx = end.x - start.x
+        val dz = end.z - start.z
+        return when (b) {
+            is prd.minecraft.suit.zone.ZoneBounds.Dimension,
+            is prd.minecraft.suit.zone.ZoneBounds.Aabb3D -> yMinT to yMaxT
+            is prd.minecraft.suit.zone.ZoneBounds.CylinderY -> {
+                val ox = start.x - b.centerX
+                val oz = start.z - b.centerZ
+                val a = dx * dx + dz * dz
+                if (a <= 1e-12) {
+                    if (ox * ox + oz * oz <= b.radiusSquared) yMinT to yMaxT else null
+                } else {
+                    val bHalf = ox * dx + oz * dz
+                    val c = ox * ox + oz * oz - b.radiusSquared
+                    val disc = bHalf * bHalf - a * c
+                    if (disc < -1e-12) {
+                        null
+                    } else {
+                        val sqrtDisc = kotlin.math.sqrt(disc.coerceAtLeast(0.0))
+                        val lo = maxOf(yMinT, (-bHalf - sqrtDisc) / a)
+                        val hi = minOf(yMaxT, (-bHalf + sqrtDisc) / a)
+                        if (lo <= hi) lo to hi else null
+                    }
+                }
+            }
+            is prd.minecraft.suit.zone.ZoneBounds.Polygon2DWithY -> {
+                val ts = ArrayList<Double>(b.vertices.size + 4)
+                ts.add(yMinT)
+                ts.add(yMaxT)
+                val verts = b.vertices
+                val lenSq = dx * dx + dz * dz
+                val rayLen = kotlin.math.sqrt(lenSq)
+                for (i in verts.indices) {
+                    val pA = verts[i]
+                    val pB = verts[(i + 1) % verts.size]
+                    val ex = pB.x - pA.x
+                    val ez = pB.z - pA.z
+                    val rx = pA.x - start.x
+                    val rz = pA.z - start.z
+                    val det = ex * dz - dx * ez
+                    if (kotlin.math.abs(det) > 1e-12) {
+                        val t = (ex * rz - rx * ez) / det
+                        val u = (dx * rz - rx * dz) / det
+                        if (t >= yMinT - 1e-9 && t <= yMaxT + 1e-9 && u >= -1e-9 && u <= 1.0 + 1e-9) {
+                            ts.add(t.coerceIn(yMinT, yMaxT))
+                        }
+                    } else if (lenSq > 1e-12 && kotlin.math.abs(rx * dz - rz * dx) <= 1e-9 * rayLen) {
+                        val tA = (-rx * dx - rz * dz) / lenSq
+                        val tB = ((pB.x - start.x) * dx + (pB.z - start.z) * dz) / lenSq
+                        if (tA in yMinT..yMaxT) ts.add(tA)
+                        if (tB in yMinT..yMaxT) ts.add(tB)
+                    }
+                }
+                ts.sort()
+                val unique = ArrayList<Double>(ts.size)
+                for (t in ts) {
+                    if (unique.isEmpty() || t - unique.last() > 1e-11) {
+                        unique.add(t)
+                    }
+                }
+                for (i in 0 until unique.size - 1) {
+                    val t0 = unique[i]
+                    val t1 = unique[i + 1]
+                    val tMid = 0.5 * (t0 + t1)
+                    if (b.containsHorizontal(start.x + dx * tMid, start.z + dz * tMid)) {
+                        return t0 to t1
+                    }
+                }
+                for (t in unique) {
+                    if (b.containsHorizontal(start.x + dx * t, start.z + dz * t)) {
+                        return t to t
+                    }
+                }
+                null
             }
         }
-        return right
     }
 }

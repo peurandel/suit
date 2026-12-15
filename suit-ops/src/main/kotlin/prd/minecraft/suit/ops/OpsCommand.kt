@@ -20,6 +20,8 @@ import prd.minecraft.suit.core.command.OpsConfirmRegistry
 import prd.minecraft.suit.core.command.SuitCommandAuthz
 import prd.minecraft.suit.core.command.SuitCommandRegistry
 import prd.minecraft.suit.core.gui.SuitGuiApi
+import prd.minecraft.suit.core.module.getCapabilities
+import prd.minecraft.suit.core.persistence.StaleDeliveryAuditor
 import prd.minecraft.suit.core.persistence.StaleDeliveryMonitor
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseManager
@@ -107,6 +109,12 @@ object OpsCommand {
                 .requires(::hasSanctionPermission)
                 .then(
                     Commands.argument("type", StringArgumentType.word())
+                        .suggests { _, builder ->
+                            SuitCommandAuthz.suggestMatches(
+                                builder,
+                                SanctionType.entries.filter { it.isEnforced }.map { it.name }
+                            )
+                        }
                         .then(
                             Commands.argument("target", StringArgumentType.string())
                                 .then(
@@ -141,6 +149,12 @@ object OpsCommand {
                     Commands.literal("resolve")
                         .then(
                             Commands.argument("domain", StringArgumentType.word())
+                                .suggests { _, builder ->
+                                    val domains = SuitCoreRuntime.capabilities
+                                        .getCapabilities<StaleDeliveryAuditor>()
+                                        .map { it.domainName }
+                                    SuitCommandAuthz.suggestMatches(builder, domains)
+                                }
                                 .then(
                                     Commands.argument("recordId", StringArgumentType.string())
                                         .then(
@@ -607,12 +621,13 @@ object OpsCommand {
             private fun render() {
                 val snap = OpsRuntime.circuitBreakers.snapshot().toSortedMap()
                 val adminNow = SuitCommandAuthz.isAdmin(player)
-                var slot = 1
+                val circuitSlots = listOf(1, 2, 3, 4, 5, 6, 7, 9, 10, 16, 17)
+                var slotIdx = 0
                 for ((gate, state) in snap) {
-                    if (slot > 7) break
+                    if (slotIdx >= circuitSlots.size) break
                     val icon = if (state.isTripped) Items.REDSTONE_BLOCK else Items.EMERALD_BLOCK
                     setSlot(
-                        slot++,
+                        circuitSlots[slotIdx++],
                         GuiElementBuilder(icon)
                             .setName(Component.literal("$gate: ${if (state.isTripped) "TRIPPED" else "CLOSED"}").withStyle(if (state.isTripped) ChatFormatting.RED else ChatFormatting.GREEN))
                             .addLoreLine(Component.literal(if (state.isTripped) "사유: ${state.reason}" else "정상 가동 중").withStyle(ChatFormatting.GRAY))
@@ -976,7 +991,10 @@ object OpsCommand {
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
         val reviewPort = SuitCoreRuntime.capabilities.getOrNull(
             prd.minecraft.suit.core.persistence.CouncilOpsReviewPort::class.java
-        ) ?: return 0
+        ) ?: run {
+            source.sendFailure(Component.literal("[Ops Council] :suit-mothership 모듈이 로드되지 않았습니다."))
+            return 0
+        }
         val caller = source.player
         SuitCoreRuntime.ioScope.launch {
             try {
@@ -999,7 +1017,10 @@ object OpsCommand {
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
         val reviewPort = SuitCoreRuntime.capabilities.getOrNull(
             prd.minecraft.suit.core.persistence.CouncilOpsReviewPort::class.java
-        ) ?: return 0
+        ) ?: run {
+            source.sendFailure(Component.literal("[Ops Council] :suit-mothership 모듈이 로드되지 않았습니다."))
+            return 0
+        }
         val caller = source.player
         SuitCoreRuntime.ioScope.launch {
             try {
@@ -1044,7 +1065,10 @@ object OpsCommand {
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
         val opsPort = SuitCoreRuntime.capabilities.getOrNull(
             prd.minecraft.suit.core.persistence.CataclysmOpsPort::class.java
-        ) ?: return 0
+        ) ?: run {
+            source.sendFailure(Component.literal("[Ops Security] :suit-planets 모듈이 로드되지 않았습니다."))
+            return 0
+        }
         val caller = source.player
         SuitCoreRuntime.ioScope.launch {
             try {
@@ -1086,7 +1110,10 @@ object OpsCommand {
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
         val opsPort = SuitCoreRuntime.capabilities.getOrNull(
             prd.minecraft.suit.core.persistence.CataclysmOpsPort::class.java
-        ) ?: return 0
+        ) ?: run {
+            source.sendFailure(Component.literal("[Ops Cataclysm] :suit-planets 모듈이 로드되지 않았습니다."))
+            return 0
+        }
         val caller = source.player
         SuitCoreRuntime.ioScope.launch {
             try {
@@ -1221,7 +1248,10 @@ object OpsCommand {
         }
         val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
         val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
-        val scheduler = OpsRuntime.eventSchedulerOrNull() ?: return 0
+        val scheduler = OpsRuntime.eventSchedulerOrNull() ?: run {
+            source.sendFailure(Component.literal("[Ops Event] DB가 초기화되지 않았습니다."))
+            return 0
+        }
         val caller = source.player
         SuitCoreRuntime.ioScope.launch {
             try {

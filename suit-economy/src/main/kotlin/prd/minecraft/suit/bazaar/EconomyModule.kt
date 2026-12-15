@@ -26,7 +26,6 @@ import prd.minecraft.suit.core.module.SuitModuleBootstrap
 import prd.minecraft.suit.core.module.SuitModuleContext
 import prd.minecraft.suit.core.module.registerCapability
 import prd.minecraft.suit.core.persistence.AuctionShowcaseProviderPort
-import prd.minecraft.suit.core.persistence.BazaarPartQuotePort
 import prd.minecraft.suit.core.persistence.OpsAnomalyDetectorPort
 import prd.minecraft.suit.core.persistence.OpsAuditContributorPort
 import prd.minecraft.suit.core.persistence.ShowcaseAuctionEntry
@@ -38,7 +37,6 @@ import prd.minecraft.suit.core.persistence.UnifiedClaimPort
 import prd.minecraft.suit.core.persistence.UnifiedClaimSummary
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.DatabaseManager
-import prd.minecraft.suit.economy.BazaarQuoteProvider
 import prd.minecraft.suit.economy.EconomyAnomalyDetector
 import prd.minecraft.suit.economy.EconomyAuditContributor
 import java.util.UUID
@@ -190,7 +188,6 @@ class EconomyModuleBootstrap : SuitModuleBootstrap {
 
         context.capabilities.registerCapability<OpsAuditContributorPort>(EconomyAuditContributor())
         context.capabilities.registerCapability<OpsAnomalyDetectorPort>(EconomyAnomalyDetector())
-        context.capabilities.registerCapability<BazaarPartQuotePort>(BazaarQuoteProvider())
         context.capabilities.registerCapability<AuctionShowcaseProviderPort>(object : AuctionShowcaseProviderPort {
             override suspend fun listPromotedSuitListings(handle: DatabaseHandle, limit: Int): List<ShowcaseAuctionEntry> {
                 val page = AuctionService(handle).queryListings(

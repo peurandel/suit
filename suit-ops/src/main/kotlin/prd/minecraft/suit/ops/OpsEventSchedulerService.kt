@@ -393,12 +393,12 @@ class OpsEventSchedulerService(
      * Picks up both newly ended `ACTIVE` events and previously interrupted `SETTLING` events.
      */
     suspend fun advanceLifecycle(now: Instant = Instant.now()): Pair<Int, Int> = lifecycleMutex.withLock {
-        val toActivate = if (circuitBreakers.isTripped(OpsCircuitBreakerGate.GATE_EVENT_SCHEDULER)) {
-            emptyList()
+        val activeToEnsure = if (circuitBreakers.isTripped(OpsCircuitBreakerGate.GATE_EVENT_SCHEDULER)) {
+            emptyList<UUID>() to emptyList<UUID>()
         } else {
             db.dbQuery {
                 val jdbc = jdbcConnection()
-                jdbc.prepareStatement(
+                val newlyActive = jdbc.prepareStatement(
                     """
                     UPDATE ops_scheduled_events
                     SET status = 'ACTIVE', updated_at = NOW()
@@ -413,9 +413,30 @@ class OpsEventSchedulerService(
                         }
                     }
                 }
+                val alreadyActive = if (campaignPort != null) {
+                    jdbc.prepareStatement(
+                        """
+                        SELECT event_id
+                        FROM ops_scheduled_events
+                        WHERE status = 'ACTIVE' AND ends_at > ?
+                        """.trimIndent()
+                    ).use { st ->
+                        st.setTimestamp(1, Timestamp.from(now))
+                        st.executeQuery().use { rs ->
+                            buildList {
+                                while (rs.next()) add(rs.getObject("event_id", UUID::class.java))
+                            }
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                newlyActive to alreadyActive
             }
         }
-        for (eid in toActivate) {
+        val toActivate = activeToEnsure.first
+        val campaignsToCheck = (activeToEnsure.first + activeToEnsure.second).distinct()
+        for (eid in campaignsToCheck) {
             try {
                 campaignPort?.activateEventCampaigns(eid)
             } catch (ce: CancellationException) {

@@ -144,10 +144,15 @@ object SuitCommand {
                                     }
                                 } catch (ex: CancellationException) {
                                     throw ex
+                                } catch (ex: IllegalStateException) {
+                                    val msg = ex.message ?: "[슈트] 현재 슈트/무기고 작업이 일시 중단되었습니다."
+                                    ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                                        live.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.RED))
+                                    }
                                 } catch (ex: Exception) {
                                     SuitCoreRuntime.logger.error("Failed to purchase suit for {}", playerUuid, ex)
-                                    ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) {
-                                        player.sendSystemMessage(Component.literal("[슈트] 슈트 구매 중 오류가 발생했습니다."))
+                                    ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                                        live.sendSystemMessage(Component.literal("[슈트] 슈트 구매 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
                                     }
                                 }
                             }
@@ -760,6 +765,14 @@ object SuitCommand {
                 activeSuitClaimPlayers.remove(playerUuid)
                 runCatching { server.execute { onComplete() } }
                 throw ex
+            } catch (ex: IllegalStateException) {
+                activeSuitClaimPlayers.remove(playerUuid)
+                val msg = ex.message ?: "[Suit] 현재 슈트 수령이 일시 중단되었습니다."
+                ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                    live.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.RED))
+                }
+                runCatching { server.execute { onComplete() } }
+                return@launch
             } catch (ex: Exception) {
                 SuitCoreRuntime.logger.error("Failed to reserve suit {} for {}", suitUuid, playerUuid, ex)
                 null
@@ -860,6 +873,14 @@ object SuitCommand {
                 activeSuitClaimPlayers.remove(playerUuid)
                 runCatching { server.execute { onComplete() } }
                 throw ex
+            } catch (ex: IllegalStateException) {
+                activeSuitClaimPlayers.remove(playerUuid)
+                val msg = ex.message ?: "[Suit] 현재 무기고 물품 수령이 일시 중단되었습니다."
+                ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                    live.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.RED))
+                }
+                runCatching { server.execute { onComplete() } }
+                return@launch
             } catch (ex: Exception) {
                 SuitCoreRuntime.logger.error("Failed to reserve armory delivery {} for {}", deliveryId, playerUuid, ex)
                 null

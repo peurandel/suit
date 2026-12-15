@@ -237,7 +237,7 @@ class SuitCommandSystemV2Test {
             SuitConfigCommand.sensitiveRedirectCommand(VanillaCommandManager.PARAM_KEY_DISABLED)
         )
         assertEquals(
-            "/ops planets security",
+            "/ops security",
             SuitConfigCommand.sensitiveRedirectCommand("planets.orbital_security_enabled")
         )
         assertNull(SuitConfigCommand.sensitiveRedirectCommand("bazaar.tax_bps"))

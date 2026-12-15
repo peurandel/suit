@@ -271,6 +271,7 @@ class SuitArmoryService(
         idempotencyKey: UUID?
     ): Pair<SuitRecord, SuitDeliveryReservation?>? {
         enforceArmoryCommitOpen()
+        ensureUserRow(conn, assemblerUuid)
         val lockedCorePartId = conn.prepareStatement(
             """
             SELECT core_part_id
@@ -289,7 +290,6 @@ class SuitArmoryService(
             return null
         }
 
-        ensureUserRow(conn, assemblerUuid)
         val suitUuid = UUID.randomUUID()
         val now = Timestamp.from(clock.instant())
         val bakedSpecJson = assembly.bakedSpec.toJson()

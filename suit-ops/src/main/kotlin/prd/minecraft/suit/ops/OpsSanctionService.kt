@@ -95,17 +95,21 @@ class OpsSanctionService(
         }
     }
 
-    fun canOperateTrack(actorUuid: UUID, track: SanctionTrack): Boolean {
+    fun canOperateTrack(
+        actorUuid: UUID,
+        track: SanctionTrack,
+        snap: prd.minecraft.suit.core.authz.ZanzibarSnapshot = SuitAuthzEngine.snapshotCache.snapshot()
+    ): Boolean {
         val subj = AuthzSubject.user(actorUuid)
         return when (track) {
-            SanctionTrack.SYSTEM -> SuitAuthzEngine.check(subj, "server", "global", "staff_moderator")
+            SanctionTrack.SYSTEM -> snap.check(subj, "server", "global", "staff_moderator", SuitAuthzEngine.registry)
             SanctionTrack.CIVIC -> {
-                if (SuitAuthzEngine.check(subj, "server", "global", "staff_admin")) return true
+                if (snap.check(subj, "server", "global", "staff_admin", SuitAuthzEngine.registry)) return true
                 val civicMode = prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
                     prd.minecraft.suit.config.MothershipGovernanceService.CIVIC_SANCTIONS
                 )
                 civicMode == prd.minecraft.suit.config.GovernanceMode.COUNCIL &&
-                    SuitAuthzEngine.check(subj, "mothership", "main", "judiciary")
+                    snap.check(subj, "mothership", "main", "judiciary", SuitAuthzEngine.registry)
             }
         }
     }
@@ -126,17 +130,21 @@ class OpsSanctionService(
         if (duration != null && (duration.isZero || duration.isNegative)) {
             return OpsActionResult.fail("제재 기간은 양수여야 합니다.")
         }
-        if (!bypassAuthCheckForConsole && (issuerUuid == null || !canOperateTrack(issuerUuid, type.track))) {
-            return OpsActionResult.fail(
-                "${type.track.name} 트랙 제재(${type.name})를 집행할 권한이 없습니다."
-            )
+        if (!type.isEnforced) {
+            return OpsActionResult.fail("제재 유형(${type.name})은 현재 지원되지 않습니다. 지원 유형: SYSTEM_BAN, CHAT_MUTE, TRADE_FREEZE, MOTHERSHIP_EXILE")
         }
-        if (issuerUuid != null && issuerUuid == targetUuid && !bypassAuthCheckForConsole) {
-            return OpsActionResult.fail("자기 자신에게 제재를 부과할 수 없습니다.")
-        }
-        if (!bypassAuthCheckForConsole && issuerUuid != null) {
-            val issuerRank = SuitAuthzEngine.rawStaffRank(issuerUuid)
-            val targetRank = SuitAuthzEngine.rawStaffRank(targetUuid)
+        if (!bypassAuthCheckForConsole) {
+            val authSnap = SuitAuthzEngine.freshSnapshot(db)
+            if (issuerUuid == null || !canOperateTrack(issuerUuid, type.track, authSnap)) {
+                return OpsActionResult.fail(
+                    "${type.track.name} 트랙 제재(${type.name})를 집행할 권한이 없습니다."
+                )
+            }
+            if (issuerUuid == targetUuid) {
+                return OpsActionResult.fail("자기 자신에게 제재를 부과할 수 없습니다.")
+            }
+            val issuerRank = SuitAuthzEngine.rawStaffRankInSnapshot(authSnap, issuerUuid)
+            val targetRank = SuitAuthzEngine.rawStaffRankInSnapshot(authSnap, targetUuid)
             if (targetRank > 0 && issuerRank <= targetRank) {
                 return OpsActionResult.fail("동급 또는 상위 권한 운영진에게는 제재를 부과할 수 없습니다.")
             }
@@ -146,10 +154,7 @@ class OpsSanctionService(
         val result = db.dbQuery {
             val jdbc = jdbcConnection()
             // Global lock DAG: users (canonical FOR NO KEY UPDATE) -> authz_relation_tuples -> ops_sanctions
-            val lockOrder = listOfNotNull(issuerUuid, targetUuid).distinct().sorted()
-            for (u in lockOrder) {
-                SuitEconomyApi.ensureUserRow(jdbc, u)
-            }
+            val lockOrder = SuitEconomyApi.ensureUsersCanonical(jdbc, listOfNotNull(issuerUuid, targetUuid))
             if (!SuitEconomyApi.lockUsersCanonical(jdbc, lockOrder)) {
                 return@dbQuery OpsActionResult.fail("플레이어 계정을 잠금할 수 없습니다.")
             }
@@ -231,41 +236,48 @@ class OpsSanctionService(
         if (reason.isEmpty() || reason.length > 255) {
             return OpsActionResult.fail("사면/해제 사유는 1~255자로 입력해야 합니다.")
         }
+        val authSnap = if (bypassAuthCheckForConsole) null else SuitAuthzEngine.freshSnapshot(db)
 
         val result: OpsActionResult<Unit> = db.dbQuery {
             val jdbc = jdbcConnection()
-            // Read target/track first, then acquire users lock before ops_sanctions FOR UPDATE (lock DAG)
-            data class PreRow(val track: SanctionTrack, val type: SanctionType, val targetUuid: UUID)
+            // Read target/track/issuer first, then acquire users lock before ops_sanctions FOR UPDATE (lock DAG)
+            data class PreRow(val track: SanctionTrack, val type: SanctionType, val targetUuid: UUID, val issuerUuid: UUID?)
             val pre = jdbc.prepareStatement(
-                "SELECT track, sanction_type, target_uuid FROM ops_sanctions WHERE sanction_id = ?"
+                "SELECT track, sanction_type, target_uuid, issuer_uuid FROM ops_sanctions WHERE sanction_id = ?"
             ).use { st ->
                 st.setObject(1, sanctionId)
                 st.executeQuery().use { rs ->
                     if (!rs.next()) null else PreRow(
                         SanctionTrack.valueOf(rs.getString("track")),
                         SanctionType.valueOf(rs.getString("sanction_type")),
-                        rs.getObject("target_uuid", UUID::class.java)
+                        rs.getObject("target_uuid", UUID::class.java),
+                        rs.getObject("issuer_uuid", UUID::class.java)
                     )
                 }
             } ?: return@dbQuery OpsActionResult.fail("제재 기록을 찾을 수 없습니다.")
 
-            if (!bypassAuthCheckForConsole && (actorUuid == null || !canOperateTrack(actorUuid, pre.track))) {
-                return@dbQuery OpsActionResult.fail(
-                    "${pre.track.name} 트랙 제재를 해제할 권한이 없습니다."
-                )
-            }
-            if (!bypassAuthCheckForConsole && actorUuid != null) {
-                val actorRank = SuitAuthzEngine.rawStaffRank(actorUuid)
-                val targetRank = SuitAuthzEngine.rawStaffRank(pre.targetUuid)
+            if (!bypassAuthCheckForConsole) {
+                val snap = authSnap!!
+                if (actorUuid == null || !canOperateTrack(actorUuid, pre.track, snap)) {
+                    return@dbQuery OpsActionResult.fail(
+                        "${pre.track.name} 트랙 제재를 해제할 권한이 없습니다."
+                    )
+                }
+                if (actorUuid == pre.targetUuid) {
+                    return@dbQuery OpsActionResult.fail("자기 자신의 제재를 스스로 해제할 수 없습니다.")
+                }
+                val actorRank = SuitAuthzEngine.rawStaffRankInSnapshot(snap, actorUuid)
+                val targetRank = SuitAuthzEngine.rawStaffRankInSnapshot(snap, pre.targetUuid)
                 if (targetRank > 0 && actorRank <= targetRank) {
                     return@dbQuery OpsActionResult.fail("동급 또는 상위 권한 운영진의 제재는 해제할 수 없습니다.")
                 }
+                val issuerRank = if (pre.issuerUuid == null) 2 else SuitAuthzEngine.rawStaffRankInSnapshot(snap, pre.issuerUuid)
+                if (issuerRank > actorRank) {
+                    return@dbQuery OpsActionResult.fail("상위 운영자가 부과한 제재는 해제할 수 없습니다.")
+                }
             }
 
-            val lockOrder = listOfNotNull(actorUuid, pre.targetUuid).distinct().sorted()
-            for (u in lockOrder) {
-                SuitEconomyApi.ensureUserRow(jdbc, u)
-            }
+            val lockOrder = SuitEconomyApi.ensureUsersCanonical(jdbc, listOfNotNull(actorUuid, pre.targetUuid))
             SuitEconomyApi.lockUsersCanonical(jdbc, lockOrder)
 
             val updated = jdbc.prepareStatement(

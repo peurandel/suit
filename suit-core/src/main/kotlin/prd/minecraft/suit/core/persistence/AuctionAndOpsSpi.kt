@@ -22,7 +22,7 @@ data class UnifiedClaimSummary(
 }
 
 /**
- * Unified claim inbox SPI implemented by asset-holding modules (`bazaar`, `auction`, `cargo`, `exosuit`)
+ * Unified claim inbox SPI implemented by asset-holding modules (`bazaar`, `auction`, `cargo`, `exosuit`, `quest-refund`)
  * so `/claim` (`UnifiedClaimGui`) never bypasses domain-specific `AVAILABLE -> DELIVERING -> DELIVERED`
  * safety pipelines or auto-reissues stale `DELIVERING` records (`INV-MOD-001`, `INV-CLM-001`, `INV-CNC-005`).
  */
@@ -94,22 +94,12 @@ interface AuctionShowcaseProviderPort {
 
 /**
  * Cross-module SPI implemented by `:suit-exosuit` so `:suit-mothership` Track B curated Showroom booths
- * can let players import `SLB1:` loadout blueprints or query referenced Bazaar materials (`INV-MOD-001`).
+ * can let players import `SLB1:` loadout blueprints or inspect loadout parts (`INV-MOD-001`).
  */
 interface SuitLoadoutImportPort {
     fun importLoadoutToPlayer(player: ServerPlayer, title: String, loadoutCode: String)
 
-    fun resolveReferencedBazaarItems(loadoutCode: String): List<Pair<String, Int>>
-
     fun describeLoadoutParts(loadoutCode: String): List<Pair<String, Int>> = emptyList()
-}
-
-/**
- * Cross-module SPI implemented by `:suit-economy` so `:suit-mothership` Track B booths can sum
- * lowest live Bazaar SELL ask prices for parts referenced by a curated Suit loadout (`INV-MOD-001`).
- */
-interface BazaarPartQuotePort {
-    suspend fun quoteLowestSellPrices(handle: DatabaseHandle, itemIds: List<String>): Map<String, Long>
 }
 
 /**

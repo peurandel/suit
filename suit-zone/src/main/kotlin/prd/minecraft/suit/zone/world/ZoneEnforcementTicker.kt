@@ -500,14 +500,14 @@ internal object ZoneEnforcementTicker {
     fun flushDirtyShieldCheckpoints() {
         if (SuitCoreRuntime.isShuttingDown) return
         val dirty = ZoneRuntime.shieldCombatEngine.drainDirtyCheckpointsWithEpoch()
-        val stuckCollapses = ZoneRuntime.shieldCombatEngine.claimStuckZeroHpCollapseZones(ZoneRuntime.policyEvaluator)
+        val stuckCollapses = ZoneRuntime.shieldCombatEngine.claimStuckZeroHpCollapseTargets(ZoneRuntime.policyEvaluator)
         if (dirty.isEmpty() && stuckCollapses.isEmpty()) return
         val handle = DatabaseManager.handleOrNull()
         if (handle == null) {
             if (dirty.isNotEmpty()) {
                 ZoneRuntime.shieldCombatEngine.restoreDirtyCheckpoints(dirty)
             }
-            stuckCollapses.forEach { ZoneRuntime.shieldCombatEngine.markCollapseFailed(it.zoneId) }
+            stuckCollapses.forEach { ZoneRuntime.shieldCombatEngine.markCollapseFailed(it.zone.zoneId, it.shieldEpoch) }
             return
         }
         SuitCoreRuntime.ioScope.launch {
@@ -525,18 +525,19 @@ internal object ZoneEnforcementTicker {
                     SuitCoreRuntime.logger.error("Failed to batch checkpoint {} dirty shield HP rows", dirty.size, ex)
                 }
             }
-            for (zone in stuckCollapses) {
+            for (target in stuckCollapses) {
+                val zone = target.zone
                 val ok = try {
-                    svc.collapseShieldToBreached(zone.zoneId).success
+                    svc.collapseShieldToBreached(zone.zoneId, expectedEpoch = target.shieldEpoch).success
                 } catch (ex: CancellationException) {
-                    ZoneRuntime.shieldCombatEngine.markCollapseFailed(zone.zoneId)
+                    ZoneRuntime.shieldCombatEngine.markCollapseFailed(zone.zoneId, target.shieldEpoch)
                     throw ex
                 } catch (ex: Exception) {
                     SuitCoreRuntime.logger.error("Failed to retry stuck 0-HP shield collapse for zone {}", zone.zoneKey, ex)
                     false
                 }
                 if (!ok) {
-                    ZoneRuntime.shieldCombatEngine.markCollapseFailed(zone.zoneId)
+                    ZoneRuntime.shieldCombatEngine.markCollapseFailed(zone.zoneId, target.shieldEpoch)
                 }
             }
         }

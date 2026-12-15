@@ -1,6 +1,9 @@
 package prd.minecraft.suit.research
 
+import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.economy.SuitEconomyApi
+import prd.minecraft.suit.core.event.ResearchNodeUnlockedEvent
+import prd.minecraft.suit.core.event.SuitEventBus
 import prd.minecraft.suit.database.DatabaseHandle
 import prd.minecraft.suit.database.fetchDbNow
 import prd.minecraft.suit.database.isPostgresUniqueViolation
@@ -25,7 +28,8 @@ import java.util.UUID
  */
 class ResearchService(
     private val db: DatabaseHandle,
-    private val snapshotCache: ResearchSnapshotCache? = null
+    private val snapshotCache: ResearchSnapshotCache? = null,
+    private val events: SuitEventBus = SuitCoreRuntime.events
 ) {
     companion object {
         private fun saturatingAdd(a: Long, b: Long): Long =
@@ -133,40 +137,40 @@ class ResearchService(
             return ResearchActionResult.fail("receiptId는 128자를 초과할 수 없습니다.")
         }
 
-        val result = db.dbQuery {
+        val (result, unlockedNow) = db.dbQuery {
             val conn = jdbcConnection()
             if (actorUuid != null) {
                 SuitEconomyApi.ensureUserRow(conn, actorUuid)
                 SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
             }
             val node = lockNodeForUpdate(conn, nodeKey)
-                ?: return@dbQuery ResearchActionResult.fail("존재하지 않는 연구 노드입니다: $nodeKey")
+                ?: return@dbQuery ResearchActionResult.fail<ResearchNodeRecord>("존재하지 않는 연구 노드입니다: $nodeKey") to false
             if (node.status == ResearchNodeStatus.LOCKED) {
-                return@dbQuery ResearchActionResult.fail("잠금(LOCKED) 상태의 연구 노드에는 기여할 수 없습니다.")
+                return@dbQuery ResearchActionResult.fail<ResearchNodeRecord>("잠금(LOCKED) 상태의 연구 노드에는 기여할 수 없습니다.") to false
             }
             if (node.status == ResearchNodeStatus.UNLOCKED) {
-                return@dbQuery ResearchActionResult.ok(node, "already unlocked")
+                return@dbQuery ResearchActionResult.ok(node, "already unlocked") to false
             }
 
             if (cleanReceipt != null) {
                 val existing = findReceiptTx(conn, cleanReceipt)
                 if (existing != null) {
-                    return@dbQuery if (existing.nodeKey == nodeKey && existing.actorUuid == actorUuid) {
+                    return@dbQuery (if (existing.nodeKey == nodeKey && existing.actorUuid == actorUuid) {
                         ResearchActionResult.ok(node, "idempotent replay")
                     } else {
                         ResearchActionResult.fail("다른 연구 노드 또는 다른 계정에서 이미 사용된 영수증 ID입니다.")
-                    }
+                    }) to false
                 }
             }
 
             val inserted = insertContributionIfAbsentTx(conn, nodeKey, actorUuid, sourceType, pointsDelta, cleanReceipt)
             if (!inserted) {
                 val existing = cleanReceipt?.let { findReceiptTx(conn, it) }
-                return@dbQuery if (existing != null && existing.nodeKey == nodeKey && existing.actorUuid == actorUuid) {
+                return@dbQuery (if (existing != null && existing.nodeKey == nodeKey && existing.actorUuid == actorUuid) {
                     ResearchActionResult.ok(node, "idempotent replay")
                 } else {
                     ResearchActionResult.fail("다른 연구 노드 또는 다른 계정에서 이미 사용된 영수증 ID입니다.")
-                }
+                }) to false
             }
 
             val now = nowOverride ?: conn.fetchDbNow()
@@ -180,9 +184,15 @@ class ResearchService(
                 donationPointsApplied = node.donationPointsApplied,
                 unlockAt = if (shouldUnlock) now else null
             )
-            ResearchActionResult.ok(updated)
+            ResearchActionResult.ok(updated) to (shouldUnlock && updated.status == ResearchNodeStatus.UNLOCKED)
         }
-        if (result.success) refreshCacheIfBound()
+        if (result.success) {
+            refreshCacheIfBound()
+            val unlocked = result.data
+            if (unlockedNow && unlocked != null) {
+                events.postAsync(ResearchNodeUnlockedEvent(unlocked.nodeKey, unlocked.seasonId, unlocked.unlockedAt ?: Instant.now()))
+            }
+        }
         return result
     }
 
@@ -209,18 +219,18 @@ class ResearchService(
             return ResearchActionResult.fail("cosmeticKey는 128자를 초과할 수 없습니다.")
         }
 
-        val result = db.dbQuery {
+        val (result, unlockedNow) = db.dbQuery {
             val conn = jdbcConnection()
             SuitEconomyApi.ensureUserRow(conn, actorUuid)
             SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
 
             val node = lockNodeForUpdate(conn, nodeKey)
-                ?: return@dbQuery ResearchActionResult.fail("존재하지 않는 연구 노드입니다: $nodeKey")
+                ?: return@dbQuery ResearchActionResult.fail<DonationApplyOutcome>("존재하지 않는 연구 노드입니다: $nodeKey") to false
 
             // Idempotent replay check before any mutation (`INV-RES-001`, `AUD-22`)
             val existing = findReceiptTx(conn, cleanReceipt)
             if (existing != null) {
-                return@dbQuery if (existing.nodeKey == nodeKey && existing.actorUuid == actorUuid) {
+                return@dbQuery (if (existing.nodeKey == nodeKey && existing.actorUuid == actorUuid) {
                     ResearchActionResult.ok(
                         DonationApplyOutcome(
                             node = node,
@@ -233,21 +243,21 @@ class ResearchService(
                     )
                 } else {
                     ResearchActionResult.fail("다른 연구 노드 또는 다른 계정에서 이미 사용된 영수증 ID입니다.")
-                }
+                }) to false
             }
 
             if (node.status != ResearchNodeStatus.ACTIVE) {
-                return@dbQuery ResearchActionResult.fail("활성(ACTIVE) 상태의 연구 노드에만 후원 가속을 적용할 수 있습니다.")
+                return@dbQuery ResearchActionResult.fail<DonationApplyOutcome>("활성(ACTIVE) 상태의 연구 노드에만 후원 가속을 적용할 수 있습니다.") to false
             }
 
             val remainingPointsNeeded = (node.requiredPoints - node.currentPoints).coerceAtLeast(0L)
             if (remainingPointsNeeded <= 0L) {
-                return@dbQuery ResearchActionResult.fail("이미 목표 연구 포인트가 모두 채워져 최소 해금 시각(min_unlock_at)을 대기 중인 노드입니다.")
+                return@dbQuery ResearchActionResult.fail<DonationApplyOutcome>("이미 목표 연구 포인트가 모두 채워져 최소 해금 시각(min_unlock_at)을 대기 중인 노드입니다.") to false
             }
 
             val allowance = node.remainingDonationAllowance()
             if (allowance <= 0L) {
-                return@dbQuery ResearchActionResult.fail("이 연구 노드의 후원 가속 상한(Pacing Cap)에 도달했습니다.")
+                return@dbQuery ResearchActionResult.fail<DonationApplyOutcome>("이 연구 노드의 후원 가속 상한(Pacing Cap)에 도달했습니다.") to false
             }
 
             val applied = minOf(requestedPoints, allowance, remainingPointsNeeded)
@@ -255,7 +265,7 @@ class ResearchService(
             val inserted = insertContributionIfAbsentTx(conn, nodeKey, actorUuid, ResearchContributionSource.DONATION, applied, cleanReceipt)
             if (!inserted) {
                 val raceReceipt = findReceiptTx(conn, cleanReceipt)
-                return@dbQuery if (raceReceipt != null && raceReceipt.nodeKey == nodeKey && raceReceipt.actorUuid == actorUuid) {
+                return@dbQuery (if (raceReceipt != null && raceReceipt.nodeKey == nodeKey && raceReceipt.actorUuid == actorUuid) {
                     ResearchActionResult.ok(
                         DonationApplyOutcome(
                             node = node,
@@ -268,7 +278,7 @@ class ResearchService(
                     )
                 } else {
                     ResearchActionResult.fail("다른 연구 노드 또는 다른 계정에서 이미 사용된 영수증 ID입니다.")
-                }
+                }) to false
             }
 
             val now = nowOverride ?: conn.fetchDbNow()
@@ -298,9 +308,15 @@ class ResearchService(
                     idempotentReplay = false,
                     cosmeticGranted = grantedCosmetic
                 )
-            )
+            ) to (shouldUnlock && updated.status == ResearchNodeStatus.UNLOCKED)
         }
-        if (result.success) refreshCacheIfBound()
+        if (result.success) {
+            refreshCacheIfBound()
+            val unlocked = result.data?.node
+            if (unlockedNow && unlocked != null) {
+                events.postAsync(ResearchNodeUnlockedEvent(unlocked.nodeKey, unlocked.seasonId, unlocked.unlockedAt ?: Instant.now()))
+            }
+        }
         return result
     }
 
@@ -311,16 +327,16 @@ class ResearchService(
         nodeKey: String,
         nowOverride: Instant? = null
     ): ResearchActionResult<ResearchNodeRecord> {
-        val result = db.dbQuery {
+        val (result, unlockedNow) = db.dbQuery {
             val conn = jdbcConnection()
             val node = lockNodeForUpdate(conn, nodeKey)
-                ?: return@dbQuery ResearchActionResult.fail("존재하지 않는 연구 노드입니다: $nodeKey")
+                ?: return@dbQuery ResearchActionResult.fail<ResearchNodeRecord>("존재하지 않는 연구 노드입니다: $nodeKey") to false
             if (node.status == ResearchNodeStatus.UNLOCKED) {
-                return@dbQuery ResearchActionResult.ok(node)
+                return@dbQuery ResearchActionResult.ok(node) to false
             }
             val now = nowOverride ?: conn.fetchDbNow()
             if (!node.isEligibleToUnlock(now)) {
-                return@dbQuery ResearchActionResult.fail("해금 조건(포인트 및 min_unlock_at)이 아직 충족되지 않았습니다.")
+                return@dbQuery ResearchActionResult.fail<ResearchNodeRecord>("해금 조건(포인트 및 min_unlock_at)이 아직 충족되지 않았습니다.") to false
             }
             val updated = updateNodeProgressTx(
                 conn = conn,
@@ -329,9 +345,15 @@ class ResearchService(
                 donationPointsApplied = node.donationPointsApplied,
                 unlockAt = now
             )
-            ResearchActionResult.ok(updated)
+            ResearchActionResult.ok(updated) to (updated.status == ResearchNodeStatus.UNLOCKED)
         }
-        if (result.success) refreshCacheIfBound()
+        if (result.success) {
+            refreshCacheIfBound()
+            val unlocked = result.data
+            if (unlockedNow && unlocked != null) {
+                events.postAsync(ResearchNodeUnlockedEvent(unlocked.nodeKey, unlocked.seasonId, unlocked.unlockedAt ?: Instant.now()))
+            }
+        }
         return result
     }
 

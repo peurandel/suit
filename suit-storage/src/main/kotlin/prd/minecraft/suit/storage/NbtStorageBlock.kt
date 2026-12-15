@@ -608,9 +608,13 @@ class NbtStorageGui private constructor(
                                 renderSlots()
                                 return@Runnable
                             }
-                            viewer.inventory.add(taken)
-                            if (!taken.isEmpty) {
-                                blockEntity.putBackSlot(i, taken)
+                            val res = prd.minecraft.suit.core.inventory.InventoryDelivery.insertUpTo(
+                                viewer.inventory,
+                                taken,
+                                taken.count
+                            )
+                            if (res.remainder > 0) {
+                                blockEntity.putBackSlot(i, taken.copyWithCount(res.remainder))
                                 prd.minecraft.suit.core.gui.SuitTelemetryApi.publishActionBar(
                                     viewer,
                                     prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority.CRITICAL_ALERT,
@@ -621,7 +625,6 @@ class NbtStorageGui private constructor(
                             } else {
                                 prd.minecraft.suit.core.gui.SuitUiSounds.playClick(viewer)
                             }
-                            viewer.inventory.setChanged()
                             renderSlots()
                         })
                         .build()

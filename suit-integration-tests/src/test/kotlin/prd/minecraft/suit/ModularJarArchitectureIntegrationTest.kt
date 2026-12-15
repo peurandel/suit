@@ -625,7 +625,7 @@ class ModularJarArchitectureIntegrationTest {
     }
 
     @Test
-    fun `INV-MOD-002 full 15-module 41-migration UP then 41-rollback DOWN then 41 RE-UP leaves clean schema and succeeds`() {
+    fun `INV-MOD-002 full 15-module 43-migration UP then 43-rollback DOWN then 43 RE-UP leaves clean schema and succeeds`() {
         val base = testDbBaseConfig()
         assumeTrue(base != null, "SUIT_TEST_DB_* must be set for PostgreSQL integration verification")
         val schema = newIsolatedSchema("suit_mod_rb")
@@ -635,9 +635,10 @@ class ModularJarArchitectureIntegrationTest {
         val all15Specs = sortedModules.mapNotNull { it.migrationSpec }
         assertEquals(15, all15Specs.size)
 
-        // Reverse-version rollback resource paths per module (all 15 domains, 41 scripts)
+        // Reverse-version rollback resource paths per module (all 15 domains, 43 scripts)
         val rollbackResourcesByModule = mapOf(
             "suit-planets" to listOf(
+                "db/rollback/planets/V2__rollback.sql",
                 "db/rollback/planets/V1__rollback.sql"
             ),
             "suit-exosuit" to listOf(
@@ -653,6 +654,7 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/guild_ships/V1__rollback_create_guild_ships_and_duels.sql"
             ),
             "suit-news-quest" to listOf(
+                "db/rollback/news_quest/V5__rollback.sql",
                 "db/rollback/news_quest/V4__rollback.sql",
                 "db/rollback/news_quest/V3__rollback.sql",
                 "db/rollback/news_quest/V2__rollback.sql",
@@ -709,7 +711,7 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/core/V1__rollback_core_users_and_parameters.sql"
             )
         )
-        assertEquals(41, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 41 rollback SQL scripts across 15 modules")
+        assertEquals(43, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 43 rollback SQL scripts across 15 modules")
 
         fun countAppliedMigrations(): Int {
             var total = 0
@@ -727,13 +729,13 @@ class ModularJarArchitectureIntegrationTest {
             return total
         }
 
-        // 1. UP: Run all 41 migrations across all 15 modules
+        // 1. UP: Run all 43 migrations across all 15 modules
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all15Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(41, countAppliedMigrations(), "All 41 migrations across 15 modules must apply cleanly on UP")
+        assertEquals(43, countAppliedMigrations(), "All 43 migrations across 15 modules must apply cleanly on UP")
 
-        // 2. DOWN: Execute all 41 rollback scripts in reverse module dependency & reverse version order
+        // 2. DOWN: Execute all 43 rollback scripts in reverse module dependency & reverse version order
         val cl = this::class.java.classLoader
         DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
             conn.autoCommit = false
@@ -767,15 +769,15 @@ class ModularJarArchitectureIntegrationTest {
                 ps.setString(1, schema)
                 ps.executeQuery().use { rs ->
                     assertTrue(rs.next())
-                    assertEquals(0, rs.getInt(1), "All tables must be removed after 41-script DOWN rollback")
+                    assertEquals(0, rs.getInt(1), "All tables must be removed after 43-script DOWN rollback")
                 }
             }
         }
 
-        // 3. RE-UP: Re-apply all 41 migrations on the rolled-back schema
+        // 3. RE-UP: Re-apply all 43 migrations on the rolled-back schema
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all15Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(41, countAppliedMigrations(), "All 41 migrations across 15 modules must re-apply cleanly on RE-UP")
+        assertEquals(43, countAppliedMigrations(), "All 43 migrations across 15 modules must re-apply cleanly on RE-UP")
     }
 }

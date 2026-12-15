@@ -44,7 +44,7 @@ case "$cmd" in
     exec ./gradlew test build assembleModules verifyModuleJars --no-daemon --warning-mode=summary
     ;;
   server)
-    echo ">>> Preparing Headless Fabric Server (all 14 Suit modules, local VM only)..."
+    echo ">>> Preparing Headless Fabric Server (all 15 Suit modules, local VM only)..."
     RUN_DIR="$REPO_ROOT/suit-integration-tests/run"
     mkdir -p "$RUN_DIR"
     printf "eula=true\n" > "$RUN_DIR/eula.txt"

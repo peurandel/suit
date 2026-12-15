@@ -294,10 +294,20 @@ class DatabasePostgresIntegrationTest {
             // Concurrent toggle / quit+rejoin bumps epoch; stale expectedEpoch DB read must not overwrite newer local setting
             val oldEpoch = store.onPlayerJoin(playerA)
             store.onPlayerQuit(playerA)
-            store.onPlayerJoin(playerA)
+            val newEpoch = store.onPlayerJoin(playerA)
+            assertTrue(newEpoch > oldEpoch)
             store.update(playerA) { it.copy(recoilKick = true) }
             store.loadFromDatabase(db, playerA, expectedEpoch = oldEpoch)
             assertTrue(store.get(playerA).recoilKick, "Stale expectedEpoch load must not overwrite newer state")
+
+            // S6-01: Local toggle right after onPlayerJoin before loadFromDatabase runs on IO must not be overwritten
+            val playerC = UUID.randomUUID()
+            repo.upsertOnJoin(playerC, "SettingsJoinToggleC")
+            store.saveToDatabase(db, playerC, prd.minecraft.suit.core.command.PlayerUiSettings(recoilKick = true))
+            val joinEpochC = store.onPlayerJoin(playerC)
+            store.update(playerC) { it.copy(recoilKick = false) }
+            store.loadFromDatabase(db, playerC, expectedEpoch = joinEpochC)
+            assertFalse(store.get(playerC).recoilKick, "Post-join toggle before IO load must win over stale DB value")
         } finally {
             store.clear()
         }

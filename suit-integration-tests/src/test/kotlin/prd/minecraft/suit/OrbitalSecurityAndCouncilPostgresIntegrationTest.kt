@@ -501,6 +501,7 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
 
             val deal = standing.openStatutoryAmnestyDeal(criminal, useFallbackTrack = false)
             assertTrue(deal.success)
+            assertEquals("{}", deal.data!!.materialQuotaJson)
             val treasuryBeforeAmnesty = treasury.balance()
             val paidDeal = standing.payAmnestyIndemnity(criminal, deal.data!!.dealId, nowOverride = now.plusSeconds(700))
             assertTrue(paidDeal.success)
@@ -512,6 +513,152 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
             )
             assertTrue(completedDeal.success)
             assertEquals(-10_000, standing.getStanding(criminal)!!.standingMilli)
+        }
+    }
+
+    @Test
+    fun `S4-03 openStatutoryAmnestyDeal replays identical idempotencyKey and clears materialQuotaJson`() = runBlocking {
+        openIsolatedHandle("suit_s403_idem").use { handle ->
+            DynamicParameterRegistry.loadFromDatabase(handle)
+            val caps = CapabilityRegistry()
+            caps.registerCapability<MothershipTreasuryPort>(MothershipTreasuryService(handle))
+            val cache = PlanetSecuritySnapshotCache()
+            val standing = SecurityStandingService(handle, cache, caps)
+
+            val users = UserRepository(handle)
+            val admin = UUID.randomUUID()
+            val criminal1 = UUID.randomUUID()
+            val criminal2 = UUID.randomUUID()
+            users.upsertOnJoin(admin, "AmnestyAdmin")
+            users.upsertOnJoin(criminal1, "HostileOne")
+            users.upsertOnJoin(criminal2, "HostileTwo")
+            assertTrue(standing.adminSetStanding(admin, criminal1, -12_000, "s403 setup 1").success)
+            assertTrue(standing.adminSetStanding(admin, criminal2, -12_000, "s403 setup 2").success)
+
+            // 1. Sequential duplicate idempotencyKey replays the exact same deal without error or duplicate rows
+            val idem1 = UUID.randomUUID()
+            val first = standing.openStatutoryAmnestyDeal(criminal1, useFallbackTrack = false, idempotencyKey = idem1)
+            assertTrue(first.success, first.message)
+            assertEquals("{}", first.data!!.materialQuotaJson)
+
+            val replay = standing.openStatutoryAmnestyDeal(criminal1, useFallbackTrack = false, idempotencyKey = idem1)
+            assertTrue(replay.success, replay.message)
+            assertEquals(first.data!!.dealId, replay.data!!.dealId)
+
+            // 2. Concurrent 2-way barrier race with identical idempotencyKey produces 1 DB row and identical dealId
+            val idem2 = UUID.randomUUID()
+            val barrier = java.util.concurrent.CountDownLatch(1)
+            val concurrent = coroutineScope {
+                val j1 = async(kotlinx.coroutines.Dispatchers.IO) {
+                    barrier.await()
+                    standing.openStatutoryAmnestyDeal(criminal2, useFallbackTrack = false, idempotencyKey = idem2)
+                }
+                val j2 = async(kotlinx.coroutines.Dispatchers.IO) {
+                    barrier.await()
+                    standing.openStatutoryAmnestyDeal(criminal2, useFallbackTrack = false, idempotencyKey = idem2)
+                }
+                barrier.countDown()
+                listOf(j1.await(), j2.await())
+            }
+            assertTrue(concurrent.all { it.success }, concurrent.joinToString { it.message })
+            assertEquals(concurrent[0].data!!.dealId, concurrent[1].data!!.dealId)
+            assertEquals("{}", concurrent[0].data!!.materialQuotaJson)
+
+            val dealCount = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT COUNT(*) FROM security_amnesty_deals WHERE user_uuid = ?").use { st ->
+                    st.setObject(1, criminal2)
+                    st.executeQuery().use { rs ->
+                        rs.next()
+                        rs.getInt(1)
+                    }
+                }
+            }
+            assertEquals(1, dealCount)
+        }
+    }
+
+    @Test
+    fun `S4-02 bindMothershipVessel rejects DECOMMISSIONED vessel and races operatorMoveMothership without 40P01 deadlock`() = runBlocking {
+        openIsolatedHandle("suit_s402_bind").use { handle ->
+            enableCouncilGovernanceForTest(handle)
+            val caps = CapabilityRegistry()
+            val eventBus = SuitEventBus { SuitCoreRuntime.ioScope }
+            val cache = PlanetSecuritySnapshotCache()
+            caps.registerCapability<MothershipTreasuryPort>(MothershipTreasuryService(handle))
+            caps.registerCapability<CouncilDecreeExecutionPort>(PlanetsCouncilDecreeAdapter({ handle }, cache))
+
+            val users = UserRepository(handle)
+            val admin = UUID.randomUUID()
+            users.upsertOnJoin(admin, "MshOperator")
+
+            val planets = PlanetRegistryService(handle, cache)
+            planets.registerPlanet("alpha", "suit:alpha", "Alpha Prime", PlanetResourceTier.LOW_TIER, baseSecurityMilli = 600)
+            planets.registerPlanet("beta", "suit:beta", "Beta Frontier", PlanetResourceTier.MID_TIER, baseSecurityMilli = 200)
+
+            val vessels = VesselService(handle)
+            val v1 = vessels.registerVessel(
+                vesselClass = VesselClass.MOTHERSHIP,
+                ownerType = VesselOwnerType.PUBLIC,
+                ownerId = admin,
+                displayName = "USS Alpha",
+                hullTier = 10,
+                maxFuel = 100_000L,
+                initialFuel = 50_000L
+            ).data!!
+            val v2 = vessels.registerVessel(
+                vesselClass = VesselClass.MOTHERSHIP,
+                ownerType = VesselOwnerType.PUBLIC,
+                ownerId = admin,
+                displayName = "USS Beta",
+                hullTier = 10,
+                maxFuel = 100_000L,
+                initialFuel = 50_000L
+            ).data!!
+            val vDead = vessels.registerVessel(
+                vesselClass = VesselClass.MOTHERSHIP,
+                ownerType = VesselOwnerType.PUBLIC,
+                ownerId = admin,
+                displayName = "USS Retired",
+                hullTier = 10,
+                maxFuel = 100_000L,
+                initialFuel = 10_000L
+            ).data!!
+            handle.dbQuery {
+                connection.prepareStatement("UPDATE vessels SET status = 'DECOMMISSIONED' WHERE vessel_uuid = ?").use { st ->
+                    st.setObject(1, vDead.vesselUuid)
+                    st.executeUpdate()
+                }
+            }
+
+            val msh = MothershipService(handle, vessels, caps, eventBus)
+            assertFalse(
+                msh.bindMothershipVessel(vDead.vesselUuid, "alpha", "suit:alpha").success,
+                "DECOMMISSIONED vessel must not be bound as Mothership"
+            )
+            assertTrue(msh.bindMothershipVessel(v1.vesselUuid, "alpha", "suit:alpha").success)
+
+            val baseTime = Instant.now().plusSeconds(3_600L)
+            repeat(8) { round ->
+                val targetVessel = if (round % 2 == 0) v2.vesselUuid else v1.vesselUuid
+                val targetPlanet = if (round % 2 == 0) "beta" else "alpha"
+                val roundNow = baseTime.plusSeconds((round + 1) * 3_600L)
+                val barrier = java.util.concurrent.CountDownLatch(1)
+                val (bindRes, moveRes) = coroutineScope {
+                    val b = async(kotlinx.coroutines.Dispatchers.IO) {
+                        barrier.await()
+                        msh.bindMothershipVessel(targetVessel)
+                    }
+                    val m = async(kotlinx.coroutines.Dispatchers.IO) {
+                        barrier.await()
+                        msh.operatorMoveMothership(admin, targetPlanet, "deadlock stress round $round", nowOverride = roundNow)
+                    }
+                    barrier.countDown()
+                    b.await() to m.await()
+                }
+                assertTrue(bindRes.success, "bindMothershipVessel failed on round $round: ${bindRes.message}")
+                assertTrue(moveRes.success, "operatorMoveMothership failed on round $round: ${moveRes.message}")
+            }
+            assertEquals(v1.vesselUuid, msh.getMothershipState().mothershipVesselUuid)
         }
     }
 

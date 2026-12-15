@@ -423,10 +423,15 @@ object SuitArmorySubcommand {
                 }
             } catch (ex: CancellationException) {
                 throw ex
+            } catch (ex: IllegalStateException) {
+                val msg = ex.message ?: "[슈트 코어] 현재 무기고 작업이 일시 중단되었습니다."
+                ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                    live.sendSystemMessage(Component.literal(msg).withStyle(ChatFormatting.RED))
+                }
             } catch (ex: Exception) {
                 SuitCoreRuntime.logger.error("Failed to purchase core {} for {}", corePartId, playerUuid, ex)
-                ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) {
-                    player.sendSystemMessage(Component.literal("[슈트 코어] 코어 구매 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
+                ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) { live ->
+                    live.sendSystemMessage(Component.literal("[슈트 코어] 코어 구매 중 오류가 발생했습니다.").withStyle(ChatFormatting.RED))
                 }
             }
         }

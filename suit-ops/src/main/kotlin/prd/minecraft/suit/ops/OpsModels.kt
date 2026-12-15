@@ -23,6 +23,9 @@ enum class SanctionType(
     CARGO_CONFISCATE(SanctionTrack.CIVIC, null, null, null),
     CIVIC_FINE(SanctionTrack.CIVIC, null, null, null);
 
+    val isEnforced: Boolean
+        get() = zanzibarNamespace != null
+
     companion object {
         fun fromNameOrNull(raw: String): SanctionType? =
             entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }

@@ -139,8 +139,10 @@ internal fun registerExosuitCrossModuleBridges(capabilities: CapabilityRegistry)
                 )
                 return
             }
-            val cleanName = title.trim().ifBlank { payload.name }
-                .take(SuitLoadoutBlueprintPayload.MAX_NAME_LENGTH)
+            val cleanName = SuitLoadoutBlueprintPayload.sanitizeName(
+                title.trim().ifBlank { payload.name },
+                "전시장 슈트"
+            )
             val playerUuid = player.uuid
             val server = player.level().server
 
@@ -167,8 +169,6 @@ internal fun registerExosuitCrossModuleBridges(capabilities: CapabilityRegistry)
                 }
             }
         }
-
-        override fun resolveReferencedBazaarItems(loadoutCode: String): List<Pair<String, Int>> = emptyList()
 
         override fun describeLoadoutParts(loadoutCode: String): List<Pair<String, Int>> {
             val payload = runCatching { SuitLoadoutBlueprintCodec.decode(loadoutCode) }.getOrNull() ?: return emptyList()

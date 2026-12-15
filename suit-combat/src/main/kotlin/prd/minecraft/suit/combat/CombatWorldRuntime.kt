@@ -290,6 +290,8 @@ object CombatWorldRuntime {
             if (!session.chargeFiredInPull && canBeginOrContinueCharge(sm, nowMs)) {
                 val ratio = sm.holdCharge(nowMs)
                 sendGunHud(player, sm, "차징 ${(ratio * 100).toInt()}%")
+            } else if (sm.isCharging()) {
+                sm.cancelCharge()
             }
             return true
         }
@@ -563,7 +565,9 @@ object CombatWorldRuntime {
                 if (sm.stats.weapon.chargeTimeMs > 0L && sm.isCharging() && !session.chargeFiredInPull) {
                     val ratio = sm.currentChargeRatio(nowMs)
                     if (ratio >= 0.15) {
-                        attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = false, subTickAlpha = 0.0, chargeOverride = ratio)
+                        if (!attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = false, subTickAlpha = 0.0, chargeOverride = ratio)) {
+                            sm.cancelCharge()
+                        }
                     } else {
                         sm.cancelCharge()
                     }
@@ -579,6 +583,9 @@ object CombatWorldRuntime {
                         val fired = attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = true, subTickAlpha = 0.0, chargeOverride = 1.0)
                         if (fired && sm.fireMode == FireMode.SEMI) {
                             session.chargeFiredInPull = true
+                        } else if (!fired) {
+                            sm.cancelCharge()
+                            session.chargeFiredInPull = true
                         }
                     }
                 } else if (sm.isCharging()) {
@@ -588,13 +595,22 @@ object CombatWorldRuntime {
                 val intervalMs = (if (sm.fireMode == FireMode.BURST) sm.stats.burstShotIntervalMs else sm.stats.shotIntervalMs)
                     .coerceAtLeast(1L).toDouble()
                 val key = "${player.uuid}:${sm.stats.weapon.weaponKey}"
-                val offsets = CombatRuntime.sharedCooldowns.consumeSubTickOffsets(key, deltaMs, intervalMs)
-                for (i in offsets.indices) {
-                    val alpha = offsets[i]
-                    if (!attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = true, subTickAlpha = alpha, bypassRpmCheck = true)) {
-                        val remaining = offsets.size - i
-                        CombatRuntime.sharedCooldowns.refundSubTickOffsets(key, remaining, intervalMs)
-                        break
+                val lockedOut = sm.isReloading() ||
+                    sm.overheated ||
+                    nowMs < sm.readyAtMs ||
+                    nowMs < sm.boltUntilMs ||
+                    (sm.stats.weapon.feedType != FeedType.BELT_FED_DIRECT && sm.roundsInMagazine <= 0) ||
+                    (sm.fireMode == FireMode.BURST && nowMs < sm.burstCooldownUntilMs) ||
+                    isShooterBlockedBySafezone(player, player.level().dimension().identifier().toString())
+                if (lockedOut) {
+                    CombatRuntime.sharedCooldowns.resetAccumulator(key)
+                } else {
+                    val offsets = CombatRuntime.sharedCooldowns.consumeSubTickOffsets(key, deltaMs, intervalMs)
+                    for (alpha in offsets) {
+                        if (!attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = true, subTickAlpha = alpha, bypassRpmCheck = true)) {
+                            CombatRuntime.sharedCooldowns.resetAccumulator(key)
+                            break
+                        }
                     }
                 }
             }
@@ -955,8 +971,9 @@ object CombatWorldRuntime {
     }
 
     private fun classifyBlockMaterial(state: BlockState, level: ServerLevel, pos: BlockPos): Pair<MaterialClass, Boolean> {
-        if (state.fluidState.`is`(FluidTags.WATER)) return MaterialClass.WATER to false
-        if (state.getCollisionShape(level, pos).isEmpty) return MaterialClass.AIR to false
+        if (state.getCollisionShape(level, pos).isEmpty) {
+            return if (state.fluidState.`is`(FluidTags.WATER)) MaterialClass.WATER to false else MaterialClass.AIR to false
+        }
         if (state.`is`(BlockTags.IMPERMEABLE) || state.`is`(Blocks.GLASS_PANE) || state.block.descriptionId.contains("glass")) {
             return MaterialClass.GLASS_OR_FOLIAGE to true
         }
@@ -1030,7 +1047,8 @@ object CombatWorldRuntime {
                 entityScale = entity.scale.toDouble().coerceAtLeast(0.1),
                 yawDeg = entity.yRot.toDouble(),
                 isHorizontalFlight = entity.pose == Pose.FALL_FLYING || entity.pose == Pose.SWIMMING,
-                isTurret = false
+                isTurret = false,
+                trespassZoneId = (entity as? ServerPlayer)?.let { ZoneEnforcementController.trespassZoneIdOf(it.uuid) }
             )
         }
     }

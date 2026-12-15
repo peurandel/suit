@@ -32,6 +32,7 @@ class ExosuitAuctionInspector : AuctionItemInspectorPort {
             }
             val specObj = JsonObject().apply {
                 addProperty("kind", "SUIT_CARRIER")
+                addProperty("suitUuid", carrier.identity.suitUuid.toString())
                 addProperty("blueprintId", carrier.identity.blueprintId)
                 addProperty("revision", carrier.identity.blueprintRevision)
                 addProperty("maxFuel", carrier.bakedSpec.maxFuel)
@@ -51,7 +52,7 @@ class ExosuitAuctionInspector : AuctionItemInspectorPort {
             val loadoutCode = carrier.loadout?.let { lo ->
                 runCatching {
                     val payload = SuitLoadoutBlueprintPayload(
-                        name = carrier.identity.displayName.take(SuitLoadoutBlueprintPayload.MAX_NAME_LENGTH),
+                        name = SuitLoadoutBlueprintPayload.sanitizeName(carrier.identity.displayName, "경매 슈트"),
                         corePartId = lo.corePartId,
                         armorPartId = lo.armorPartId,
                         propulsionPartId = lo.propulsionPartId,

@@ -5,7 +5,6 @@ import java.util.UUID
 
 enum class GuildShipStatus {
     ACTIVE,
-    IN_DUEL,
     DISABLED
 }
 

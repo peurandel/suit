@@ -970,4 +970,101 @@ class OpsPostgresIntegrationTest {
             )
         }
     }
+
+    @Test
+    fun `C1-02 C1-04 C1-06 fail-closed unwired sanctions, prevent self and higher-issuer revoke, exclude exiled judiciary, and recover failed ACTIVE campaigns`() = runBlocking {
+        SuitAuthzEngine.registerCoreNamespaces()
+        OpsModule.registerZanzibarNamespaces()
+        SuitAuthzEngine.validateSchemasFailClosed()
+
+        openOpsDb("suit_ops_c1_hardening").use { handle ->
+            val adminUuid = UUID.randomUUID()
+            val judge1Uuid = UUID.randomUUID()
+            val judge2Uuid = UUID.randomUUID()
+            val victimUuid = UUID.randomUUID()
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(adminUuid)),
+                        TupleMutation.Upsert(AuthzObject("mothership", "main"), "judiciary", AuthzSubject.user(judge1Uuid)),
+                        TupleMutation.Upsert(AuthzObject("mothership", "main"), "judiciary", AuthzSubject.user(judge2Uuid))
+                    ),
+                    null,
+                    "c1 hardening setup"
+                )
+            }
+            DynamicParameterRegistry.loadFromDatabase(handle)
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = prd.minecraft.suit.config.MothershipGovernanceService.CIVIC_SANCTIONS.paramKey,
+                newValue = "COUNCIL",
+                reason = "enable council civic track",
+                allowedTiers = null
+            )
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+            val sanctionSvc = OpsSanctionService(handle)
+
+            // C1-06: unwired sanction types fail closed
+            for (unwired in listOf(
+                SanctionType.CARGO_FREEZE,
+                SanctionType.CARGO_QUOTA_REDUCE,
+                SanctionType.CARGO_CONFISCATE,
+                SanctionType.CIVIC_FINE
+            )) {
+                val res = sanctionSvc.issueSanction(judge1Uuid, victimUuid, unwired, Duration.ofHours(1), "test unwired")
+                assertFalse(res.success, "Unwired sanction $unwired must be rejected fail-closed")
+            }
+
+            // C1-02: admin-issued MOTHERSHIP_EXILE cannot be revoked by victim (self) or non-staff peer judge2
+            val adminExile = sanctionSvc.issueSanction(adminUuid, judge1Uuid, SanctionType.MOTHERSHIP_EXILE, Duration.ofHours(2), "admin exile")
+            assertTrue(adminExile.success, adminExile.message)
+            assertFalse(sanctionSvc.revokeSanction(judge1Uuid, adminExile.data!!.sanctionId, "self revoke").success)
+            assertFalse(sanctionSvc.revokeSanction(judge2Uuid, adminExile.data.sanctionId, "non-staff override admin").success)
+            // Exiled judge1 also loses judiciary authority for issuing new civic sanctions (C1-02 exclusion)
+            assertFalse(sanctionSvc.issueSanction(judge1Uuid, victimUuid, SanctionType.MOTHERSHIP_EXILE, Duration.ofHours(1), "exiled judge").success)
+
+            // Judge2-issued MOTHERSHIP_EXILE CAN be revoked by admin, NOT by victim judge1 (even if judge1 were not exiled)
+            val peerExile = sanctionSvc.issueSanction(judge2Uuid, victimUuid, SanctionType.MOTHERSHIP_EXILE, Duration.ofHours(1), "peer exile")
+            assertTrue(peerExile.success)
+            assertTrue(sanctionSvc.revokeSanction(adminUuid, peerExile.data!!.sanctionId, "admin appeal").success)
+
+            // C1-04: advanceLifecycle sweeps already ACTIVE events when campaign activation failed on the initial transition
+            val breakers = OpsCircuitBreakerRegistry()
+            breakers.preloadFromDatabase(handle)
+            var activateAttempts = 0
+            val scheduler = OpsEventSchedulerService(
+                db = handle,
+                circuitBreakers = breakers,
+                campaignPort = object : prd.minecraft.suit.core.persistence.EventQuestCampaignPort {
+                    override suspend fun activateEventCampaigns(eventId: UUID): Int {
+                        activateAttempts++
+                        if (activateAttempts == 1) throw RuntimeException("transient failure")
+                        return 1
+                    }
+                    override suspend fun settleEventCampaigns(eventId: UUID) =
+                        prd.minecraft.suit.core.persistence.CampaignSettlementSummary(eventId, 0, 0L, 0L)
+                    override fun cancelEventCampaignsInConnection(conn: java.sql.Connection, eventId: UUID) = 0
+                }
+            )
+            val t0 = java.time.Instant.now()
+            val ev = scheduler.scheduleEvent(
+                hostUuid = adminUuid,
+                hostTier = EventHostTier.SYSTEM_ADMIN,
+                title = "Retry Activation",
+                description = "C1-04",
+                escrowedCoins = 0L,
+                startsAt = t0.minusSeconds(10),
+                endsAt = t0.plusSeconds(300)
+            )
+            assertTrue(ev.success)
+            val (act1, _) = scheduler.advanceLifecycle(t0)
+            assertEquals(1, act1)
+            assertEquals(1, activateAttempts)
+            val (act2, _) = scheduler.advanceLifecycle(t0.plusSeconds(5))
+            assertEquals(0, act2)
+            assertEquals(2, activateAttempts, "Subsequent lifecycle sweep must retry ACTIVE event campaign activation")
+        }
+    }
 }

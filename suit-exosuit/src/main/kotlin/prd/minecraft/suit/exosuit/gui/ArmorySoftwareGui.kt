@@ -22,6 +22,7 @@ import prd.minecraft.suit.exosuit.SuitPartItem
 import prd.minecraft.suit.exosuit.SuitPartSlot
 import prd.minecraft.suit.exosuit.SuitSlotLimits
 import prd.minecraft.suit.exosuit.WorkbenchInsertResult
+import java.util.UUID
 
 /**
  * Armory Sub-Screen 1 — Dedicated Software Bay (`9x6`, up to 27 chip slots, `ADR-022`).
@@ -32,7 +33,8 @@ class ArmorySoftwareGui internal constructor(
     override val session: ArmoryWorkbenchSession,
     override val stationPos: BlockPos?,
     override val stationLevelKey: ResourceKey<Level>?,
-    override val lockToken: Long = 0L
+    override val lockToken: Long = 0L,
+    override val originalWorkspaceOwnerUuid: UUID? = null
 ) : SimpleGui(MenuType.GENERIC_9x6, viewer, false), ArmorySessionView {
 
     init {

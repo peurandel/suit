@@ -41,28 +41,35 @@ object PlayerSettingsStore {
     private val onlinePlayers = ConcurrentHashMap.newKeySet<UUID>()
     private val versions = ConcurrentHashMap<UUID, AtomicLong>()
     private val loadEpochs = ConcurrentHashMap<UUID, AtomicLong>()
+    private val joinBaselineVersions = ConcurrentHashMap<UUID, Pair<Long, Long>>()
+    private val lastPersistedVersions = ConcurrentHashMap<UUID, AtomicLong>()
     private val saveLocks = ConcurrentHashMap<UUID, Mutex>()
 
     fun onPlayerJoin(playerUuid: UUID): Long {
         val epoch = loadEpochs.computeIfAbsent(playerUuid) { AtomicLong(0L) }.incrementAndGet()
+        val versionAtJoin = versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.get()
+        joinBaselineVersions[playerUuid] = epoch to versionAtJoin
         onlinePlayers.add(playerUuid)
         return epoch
     }
 
     fun onPlayerQuit(playerUuid: UUID) {
         onlinePlayers.remove(playerUuid)
-        byPlayer.remove(playerUuid)
         loadEpochs.computeIfAbsent(playerUuid) { AtomicLong(0L) }.incrementAndGet()
-        versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.incrementAndGet()
-        saveLocks.remove(playerUuid)
+        joinBaselineVersions.remove(playerUuid)
+        byPlayer.compute(playerUuid) { _, _ ->
+            versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.incrementAndGet()
+            null
+        }
     }
 
     fun get(playerUuid: UUID): PlayerUiSettings = byPlayer[playerUuid] ?: PlayerUiSettings()
 
-    fun update(playerUuid: UUID, transform: (PlayerUiSettings) -> PlayerUiSettings): PlayerUiSettings {
-        versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.incrementAndGet()
-        return byPlayer.compute(playerUuid) { _, cur -> transform(cur ?: PlayerUiSettings()) }!!
-    }
+    fun update(playerUuid: UUID, transform: (PlayerUiSettings) -> PlayerUiSettings): PlayerUiSettings =
+        byPlayer.compute(playerUuid) { _, cur ->
+            versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.incrementAndGet()
+            transform(cur ?: PlayerUiSettings())
+        }!!
 
     fun isRecoilKickEnabled(playerUuid: UUID): Boolean = get(playerUuid).recoilKick
 
@@ -75,36 +82,51 @@ object PlayerSettingsStore {
         byPlayer.clear()
         versions.clear()
         loadEpochs.clear()
+        joinBaselineVersions.clear()
+        lastPersistedVersions.clear()
         saveLocks.clear()
     }
 
     suspend fun loadFromDatabase(
         handle: DatabaseHandle,
         playerUuid: UUID,
-        expectedEpoch: Long? = null
+        expectedEpoch: Long? = null,
+        expectedVersion: Long? = null
     ): PlayerUiSettings {
         val epochBefore = expectedEpoch ?: loadEpochs.computeIfAbsent(playerUuid) { AtomicLong(0L) }.get()
-        val versionBefore = versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.get()
-        val loaded = handle.readOnlyJdbc { conn ->
-            conn.prepareStatement("SELECT recoil_kick FROM player_ui_settings WHERE player_uuid = ?").use { st ->
-                st.setObject(1, playerUuid)
-                st.executeQuery().use { rs ->
-                    if (rs.next()) PlayerUiSettings(recoilKick = rs.getBoolean("recoil_kick"))
-                    else PlayerUiSettings()
+        val versionBefore = expectedVersion
+            ?: joinBaselineVersions[playerUuid]?.takeIf { it.first == epochBefore }?.second
+            ?: versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.get()
+        val lock = saveLocks.computeIfAbsent(playerUuid) { Mutex() }
+        return lock.withLock {
+            val loaded = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT recoil_kick FROM player_ui_settings WHERE player_uuid = ?").use { st ->
+                    st.setObject(1, playerUuid)
+                    st.executeQuery().use { rs ->
+                        if (rs.next()) PlayerUiSettings(recoilKick = rs.getBoolean("recoil_kick"))
+                        else PlayerUiSettings()
+                    }
                 }
             }
+            var result = loaded
+            byPlayer.compute(playerUuid) { _, existing ->
+                val stillOnline = playerUuid in onlinePlayers
+                val sameEpoch = (loadEpochs[playerUuid]?.get() ?: 0L) == epochBefore
+                val noConcurrentToggle = (versions[playerUuid]?.get() ?: 0L) == versionBefore
+                if (stillOnline && sameEpoch && noConcurrentToggle) {
+                    result = loaded
+                    loaded
+                } else {
+                    result = existing ?: loaded
+                    existing
+                }
+            }
+            result
         }
-        val stillOnline = playerUuid in onlinePlayers
-        val sameEpoch = (loadEpochs[playerUuid]?.get() ?: 0L) == epochBefore
-        val noConcurrentToggle = (versions[playerUuid]?.get() ?: 0L) == versionBefore
-        if (stillOnline && sameEpoch && noConcurrentToggle) {
-            byPlayer[playerUuid] = loaded
-            return loaded
-        }
-        return byPlayer[playerUuid] ?: loaded
     }
 
     suspend fun saveToDatabase(handle: DatabaseHandle, playerUuid: UUID, settings: PlayerUiSettings) {
+        val capturedVersion = versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.get()
         val lock = saveLocks.computeIfAbsent(playerUuid) { Mutex() }
         lock.withLock {
             handle.dbQuery {
@@ -124,17 +146,31 @@ object PlayerSettingsStore {
                     st.executeUpdate()
                 }
             }
+            lastPersistedVersions.computeIfAbsent(playerUuid) { AtomicLong(-1L) }
+                .updateAndGet { maxOf(it, capturedVersion) }
         }
     }
 
     fun saveToDatabaseAsync(playerUuid: UUID, settings: PlayerUiSettings) {
         if (SuitCoreRuntime.isShuttingDown) return
         val handle = DatabaseManager.handleOrNull() ?: return
+        val capturedEpoch = loadEpochs[playerUuid]?.get() ?: 0L
+        val capturedVersion = versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.get()
         SuitCoreRuntime.ioScope.launch {
             try {
                 val lock = saveLocks.computeIfAbsent(playerUuid) { Mutex() }
                 lock.withLock {
-                    val latest = byPlayer[playerUuid] ?: settings
+                    val persisted = lastPersistedVersions[playerUuid]?.get() ?: -1L
+                    val sameEpoch = (loadEpochs[playerUuid]?.get() ?: 0L) == capturedEpoch
+                    if (!sameEpoch && persisted >= capturedVersion) {
+                        return@withLock
+                    }
+                    val targetVersion = if (sameEpoch) {
+                        versions[playerUuid]?.get() ?: capturedVersion
+                    } else {
+                        capturedVersion
+                    }
+                    val latest = if (sameEpoch) (byPlayer[playerUuid] ?: settings) else settings
                     handle.dbQuery {
                         val conn = jdbcConnection()
                         SuitEconomyApi.ensureUserRow(conn, playerUuid)
@@ -152,6 +188,8 @@ object PlayerSettingsStore {
                             st.executeUpdate()
                         }
                     }
+                    lastPersistedVersions.computeIfAbsent(playerUuid) { AtomicLong(-1L) }
+                        .updateAndGet { maxOf(it, targetVersion) }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -190,7 +228,7 @@ data class MenuEntry(
 )
 
 /**
- * Acyclic 3-tier command compositor shared across all 14 independent Fabric JAR modules (`INV-MOD-001`, `ADR-023`).
+ * Acyclic 3-tier command compositor shared across all 15 independent Fabric JAR modules (`INV-MOD-001`, `ADR-023`).
  *
  * Modules contribute branches during `onRegisterCommands(...)`; [flushRoots] materializes `/menu` (`/m`),
  * `/settings` (`/opt`), `/help [topic]`, `/ops` (`/admin`), `/suitdev`, `/hub` (`/warp`), and `/ship`

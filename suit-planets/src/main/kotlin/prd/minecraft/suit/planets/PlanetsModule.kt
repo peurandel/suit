@@ -392,11 +392,17 @@ class PlanetsModuleBootstrap : SuitModuleBootstrap {
 
         context.capabilities.registerCapability<CataclysmOpsPort>(object : CataclysmOpsPort {
             override suspend fun getActiveCampaignSummary(): CataclysmCampaignSummary? =
-                DatabaseManager.handleOrNull()?.let { CataclysmService(it, PlanetsRuntime.snapshotCache).getActiveCampaignSummary() }
+                DatabaseManager.handleOrNull()?.let { handle ->
+                    val svc = CataclysmService(handle, PlanetsRuntime.snapshotCache)
+                    svc.evaluateAndAdvanceEligibility()
+                    svc.getActiveCampaignSummary()
+                }
 
             override suspend fun declareCataclysmPrep(actorUuid: UUID, reason: String): Pair<Boolean, String> {
                 val h = DatabaseManager.handleOrNull() ?: return false to "DB가 초기화되지 않았습니다."
-                val r = CataclysmService(h, PlanetsRuntime.snapshotCache).declareCataclysmPrep(actorUuid, reason)
+                val svc = CataclysmService(h, PlanetsRuntime.snapshotCache)
+                svc.evaluateAndAdvanceEligibility()
+                val r = svc.declareCataclysmPrep(actorUuid, reason)
                 return r.success to r.message
             }
 
@@ -533,7 +539,10 @@ class PlanetsModuleBootstrap : SuitModuleBootstrap {
                 override fun contributeSegment(player: net.minecraft.server.level.ServerPlayer): net.minecraft.network.chat.Component? {
                     if (!PlanetsRuntime.evaluator.isOrbitalSecurityActive()) return null
                     val dimId = player.level().dimension().identifier().toString()
-                    val sec = PlanetsRuntime.evaluator.resolveSecurityAt(dimId, player.x, player.y, player.z)
+                    val isMothership = prd.minecraft.suit.zone.ZoneRuntime.policyEvaluator
+                        .primaryZoneAt(dimId, player.x, player.y, player.z)
+                        ?.zoneType == prd.minecraft.suit.zone.ZoneType.MOTHERSHIP
+                    val sec = PlanetsRuntime.evaluator.resolveSecurityAt(dimId, player.x, player.y, player.z, isMothershipInterior = isMothership)
                     val st = PlanetsRuntime.evaluator.playerStanding(player.uuid)
                     val secVal = String.format("%.1f", sec.effectiveSecurityMilli / 1000.0)
                     val stVal = String.format("%.1f", st.standingMilli / 1000.0)
@@ -551,6 +560,11 @@ class PlanetsModuleBootstrap : SuitModuleBootstrap {
 
         context.events.subscribeAsync<MothershipOrbitedPlanetChangedEvent> { _ ->
             DatabaseManager.handleOrNull()?.let { PlanetsRuntime.snapshotCache.refreshBestEffort(it) }
+        }
+        context.events.subscribeAsync<prd.minecraft.suit.core.event.ResearchNodeUnlockedEvent> { _ ->
+            DatabaseManager.handleOrNull()?.let { handle ->
+                CataclysmService(handle, PlanetsRuntime.snapshotCache).evaluateAndAdvanceEligibility()
+            }
         }
 
         var tick = 0

@@ -6,7 +6,6 @@ import prd.minecraft.suit.core.persistence.EconomyAnomalyAlert
 import prd.minecraft.suit.core.persistence.OpsAnomalyDetectorPort
 import prd.minecraft.suit.core.persistence.OpsAuditContributorPort
 import prd.minecraft.suit.core.persistence.OpsAuditSection
-import prd.minecraft.suit.core.persistence.BazaarPartQuotePort
 import prd.minecraft.suit.database.DatabaseHandle
 import java.sql.Timestamp
 import java.time.Instant
@@ -201,39 +200,5 @@ class EconomyAuditContributor : OpsAuditContributorPort {
             out
         }
         return OpsAuditSection(domainId = domainId, title = "바자 · 경매 거래 요약", lines = lines)
-    }
-}
-
-/**
- * Queries lowest active Bazaar SELL ask prices per itemId for Track B Showroom part cost quotes (`ADR-027`).
- */
-class BazaarQuoteProvider : BazaarPartQuotePort {
-    override suspend fun quoteLowestSellPrices(handle: DatabaseHandle, itemIds: List<String>): Map<String, Long> {
-        val cleanIds = itemIds.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
-        if (cleanIds.isEmpty()) return emptyMap()
-        return handle.readOnlyJdbc { conn ->
-            val arr = conn.createArrayOf("varchar", cleanIds.toTypedArray())
-            try {
-                conn.prepareStatement(
-                    """
-                    SELECT item_id, MIN(unit_price) AS min_sell_price
-                    FROM bazaar_orders
-                    WHERE item_id = ANY(?) AND side = 'SELL' AND status = 'ACTIVE'
-                    GROUP BY item_id
-                    """.trimIndent()
-                ).use { st ->
-                    st.setArray(1, arr)
-                    st.executeQuery().use { rs ->
-                        val result = LinkedHashMap<String, Long>()
-                        while (rs.next()) {
-                            result[rs.getString("item_id")] = rs.getLong("min_sell_price")
-                        }
-                        result
-                    }
-                }
-            } finally {
-                runCatching { arr.free() }
-            }
-        }
     }
 }

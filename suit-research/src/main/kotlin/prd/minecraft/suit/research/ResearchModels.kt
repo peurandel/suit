@@ -2,7 +2,6 @@ package prd.minecraft.suit.research
 
 import java.time.Instant
 import java.util.UUID
-import kotlin.math.floor
 
 enum class ResearchNodeStatus {
     LOCKED,
