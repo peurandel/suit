@@ -181,6 +181,17 @@ object ZoneEnforcementController {
         openContainerSessions.remove(playerUuid)
     }
 
+    internal fun clearContainerSessionsIfInventoryMenu(playerUuid: UUID, isInventoryMenu: Boolean) {
+        if (!isInventoryMenu) return
+        withdrawOnlySessions.remove(playerUuid)
+        openContainerSessions.remove(playerUuid)
+    }
+
+    internal fun clearWithdrawOnlyIfInventoryMenu(playerUuid: UUID, isInventoryMenu: Boolean) {
+        if (!isInventoryMenu) return
+        withdrawOnlySessions.remove(playerUuid)
+    }
+
     fun activateWithdrawOnlySession(playerUuid: UUID, session: WithdrawOnlySession) {
         withdrawOnlySessions[playerUuid] = session
     }
@@ -512,6 +523,7 @@ object ZoneEnforcementController {
                 isOffHandEmpty = player.offhandItem.isEmpty
             )
 
+            val isInventoryMenu = player.containerMenu === player.inventoryMenu
             if (isContainerBlock && !skipsBlockUse) {
                 // Inspect BOTH halves of a double chest and connected SideChainPartBlock segments (e.g. shelves) so straddling a subzone boundary cannot bypass protection (H-8)
                 val sideChain = (state.block as? net.minecraft.world.level.block.SideChainPartBlock)
@@ -600,12 +612,14 @@ object ZoneEnforcementController {
                         warnPlayer(player, "임대 만료 유예 기간에는 물품을 넣을 수 없습니다.")
                         return@register InteractionResult.FAIL
                     }
-                    trackOpenContainerSession(player.uuid, dimId, checkPositions)
-                    withdrawOnlySessions[player.uuid] = WithdrawOnlySession(
-                        zoneId = strictestWithdrawOnly.zone.zoneId,
-                        leaseId = strictestWithdrawOnly.leaseId,
-                        graceEndsAt = strictestWithdrawOnly.graceEndsAt
-                    )
+                    if (isInventoryMenu) {
+                        trackOpenContainerSession(player.uuid, dimId, checkPositions)
+                        withdrawOnlySessions[player.uuid] = WithdrawOnlySession(
+                            zoneId = strictestWithdrawOnly.zone.zoneId,
+                            leaseId = strictestWithdrawOnly.leaseId,
+                            graceEndsAt = strictestWithdrawOnly.graceEndsAt
+                        )
+                    }
                     SuitTelemetryApi.publishActionBar(
                         player,
                         SuitTelemetryApi.HudChannelPriority.SHIELD_COMBAT,
@@ -615,17 +629,18 @@ object ZoneEnforcementController {
                     )
                     return@register InteractionResult.PASS
                 } else {
-                    withdrawOnlySessions.remove(player.uuid)
-                    if (isMenuContainer) {
-                        trackOpenContainerSession(player.uuid, dimId, checkPositions)
-                    } else {
-                        openContainerSessions.remove(player.uuid)
+                    clearWithdrawOnlyIfInventoryMenu(player.uuid, isInventoryMenu)
+                    if (isInventoryMenu) {
+                        if (isMenuContainer) {
+                            trackOpenContainerSession(player.uuid, dimId, checkPositions)
+                        } else {
+                            openContainerSessions.remove(player.uuid)
+                        }
                     }
                     return@register InteractionResult.PASS
                 }
             } else {
-                withdrawOnlySessions.remove(player.uuid)
-                openContainerSessions.remove(player.uuid)
+                clearContainerSessionsIfInventoryMenu(player.uuid, isInventoryMenu)
             }
 
             // World-modifying item check (BlockItem, buckets, flint & steel, crystals, armor stands, boats, minecarts, tools, etc. — C-2)
