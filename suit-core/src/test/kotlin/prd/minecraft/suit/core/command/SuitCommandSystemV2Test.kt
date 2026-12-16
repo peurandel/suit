@@ -197,12 +197,14 @@ class SuitCommandSystemV2Test {
         val def = PlayerSettingsStore.get(p)
         assertTrue(def.recoilKick)
 
+        PlayerSettingsStore.onPlayerJoin(p)
         PlayerSettingsStore.update(p) { it.copy(recoilKick = false) }
         val updated = PlayerSettingsStore.get(p)
         assertFalse(updated.recoilKick)
 
         PlayerSettingsStore.remove(p)
         assertTrue(PlayerSettingsStore.get(p).recoilKick)
+        assertEquals(0, PlayerSettingsStore.trackedEntryCountForTest())
     }
 
     @Test
