@@ -857,4 +857,37 @@ class CombatBallisticsV2Test {
             "Defender shooting non-trespassing player must still be blocked when PVP_DAMAGE=DENY"
         )
     }
+
+    @Test
+    fun `INV-CMB-004 overheated AUTO and charge-up weapons cool down and recover through CombatWorldRuntime gates`() {
+        val snap = CombatDefinitionRegistry.defaultSnapshot()
+        val stdAmmo = snap.ammoByKey["pulse_cell_std"]!!
+        val baseAuto = snap.weaponsByKey["pulse_carbine_mk1"]!!.copy(
+            supportedFireModes = listOf(FireMode.AUTO),
+            maxHeat = 100.0,
+            heatPerShot = 60.0,
+            coolPerSec = 25.0,
+            rpm = 600
+        )
+        val autoSm = WeaponStateMachine(ComposedWeaponStats.compose(baseAuto, WeaponAttachments.EMPTY))
+        val t0 = 10_000L
+        autoSm.restorePersistedState(stdAmmo.ammoKey, 20, FireMode.AUTO, savedHeat = 100.0, savedHeatAtMs = t0, savedOverheated = true)
+        assertTrue(CombatWorldRuntime.isAutoBurstLockedOut(autoSm, t0 + 100L, blockedBySafezone = false))
+        assertTrue(autoSm.overheated)
+        // After 3.0s at 25/s (-75 heat -> 25.0 <= 35% resume threshold), heat must cool even while trigger stays held
+        assertFalse(CombatWorldRuntime.isAutoBurstLockedOut(autoSm, t0 + 3_000L, blockedBySafezone = false))
+        assertFalse(autoSm.overheated)
+
+        val chargeHeatWeapon = baseAuto.copy(
+            weaponKey = "rail_heat_test",
+            supportedFireModes = listOf(FireMode.SEMI),
+            chargeTimeMs = 600L
+        )
+        val chargeSm = WeaponStateMachine(ComposedWeaponStats.compose(chargeHeatWeapon, WeaponAttachments.EMPTY))
+        chargeSm.restorePersistedState(stdAmmo.ammoKey, 10, FireMode.SEMI, savedHeat = 100.0, savedHeatAtMs = t0, savedOverheated = true)
+        assertFalse(CombatWorldRuntime.canBeginOrContinueCharge(chargeSm, t0 + 100L))
+        assertTrue(chargeSm.overheated)
+        assertTrue(CombatWorldRuntime.canBeginOrContinueCharge(chargeSm, t0 + 3_000L))
+        assertFalse(chargeSm.overheated)
+    }
 }
