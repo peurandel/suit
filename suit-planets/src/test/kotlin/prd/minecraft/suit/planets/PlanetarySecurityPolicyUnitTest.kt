@@ -2,6 +2,7 @@ package prd.minecraft.suit.planets
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -257,7 +258,7 @@ class PlanetarySecurityPolicyUnitTest {
     }
 
     @Test
-    fun `S4-01 OrbitalEnforcementRuntime replaces session on dimension hop or faster stage1At and escalates straight past stage2At`() {
+    fun `S4-01 OrbitalEnforcementRuntime preserves escalated stage and earliest deadlines across dimension hops`() {
         var now = 10_000L
         val law = SecurityLawConfig(
             orbitalSecurityEnabled = true,
@@ -278,17 +279,86 @@ class PlanetarySecurityPolicyUnitTest {
         assertTrue(runtime.dispatchHighSecInterception(offender, "suit:high_a", 0.0, 64.0, 0.0, 1_000, "fast"))
         assertEquals(11_500L, runtime.sessionOf(offender)?.stage1StartsAtMs)
 
-        // 3. Dimension hop replaces active session with the new dimension and updated timing
+        // 3. Hopping to another 0.5 High-Sec dimension updates dimensionId WITHOUT resetting stage1At back to 29,000L
         now += 500L
         assertTrue(runtime.dispatchHighSecInterception(offender, "suit:high_b", 0.0, 64.0, 0.0, 500, "dim-hop"))
         assertEquals("suit:high_b", runtime.sessionOf(offender)?.dimensionId)
-        assertEquals(29_000L, runtime.sessionOf(offender)?.stage1StartsAtMs)
+        assertEquals(11_500L, runtime.sessionOf(offender)?.stage1StartsAtMs)
+        assertEquals(23_500L, runtime.sessionOf(offender)?.stage2StartsAtMs)
 
-        // 4. Advance directly past stage2StartsAtMs -> reaches STAGE2_ORBITAL_WEAPON cleanly
-        now = 29_000L + OrbitalEnforcementRuntime.STAGE1_DURATION_MS
+        // 4. Advance into STAGE1_AI_SUIT, then hop back to suit:high_a: stage MUST stay STAGE1_AI_SUIT (no regression)
+        now = 12_000L
+        runtime.advanceSessions(now)
+        assertEquals(InterceptionStage.STAGE1_AI_SUIT, runtime.sessionOf(offender)?.stage)
+        assertTrue(runtime.dispatchHighSecInterception(offender, "suit:high_a", 0.0, 64.0, 0.0, 500, "dim-hop-stage1"))
+        assertEquals("suit:high_a", runtime.sessionOf(offender)?.dimensionId)
+        assertEquals(InterceptionStage.STAGE1_AI_SUIT, runtime.sessionOf(offender)?.stage)
+        assertEquals(23_500L, runtime.sessionOf(offender)?.stage2StartsAtMs)
+
+        // 5. Advance into STAGE2_ORBITAL_WEAPON, then hop dimension again: stage MUST stay STAGE2_ORBITAL_WEAPON
+        now = 23_500L
         val transitions = runtime.advanceSessions(now)
         assertTrue(transitions.any { it.targetUuid == offender && it.stage == InterceptionStage.STAGE2_ORBITAL_WEAPON })
+        assertTrue(runtime.dispatchHighSecInterception(offender, "suit:high_b", 0.0, 64.0, 0.0, 500, "dim-hop-stage2"))
+        assertEquals("suit:high_b", runtime.sessionOf(offender)?.dimensionId)
         assertEquals(InterceptionStage.STAGE2_ORBITAL_WEAPON, runtime.sessionOf(offender)?.stage)
+    }
+
+    @Test
+    fun `INV-SEC-004 OrbitalEnforcementRuntime issues temporary execution warrant and alert on Stage 2 evasion`() {
+        var now = 50_000L
+        val law = SecurityLawConfig(
+            orbitalSecurityEnabled = true,
+            highSecDelay10Ms = 1_000L,
+            highSecDelay05Ms = 18_000L,
+            maxConcurrentInterceptions = 4,
+            orbitalExecutionWarrantTtlMs = 120_000L
+        )
+        val alerts = mutableListOf<Triple<UUID, String, Long>>()
+        val runtime = OrbitalEnforcementRuntime(
+            lawProvider = { law },
+            clockMs = { now },
+            onEvasionDetected = { uuid, dim, _, expiresAt -> alerts.add(Triple(uuid, dim, expiresAt)) }
+        )
+        val evader = UUID.randomUUID()
+        val killedTarget = UUID.randomUUID()
+
+        assertTrue(runtime.dispatchHighSecInterception(evader, "suit:high_a", 0.0, 64.0, 0.0, 1_000, "gank"))
+        now += 1_000L
+        runtime.advanceSessions(now) // STAGE1
+        now += OrbitalEnforcementRuntime.STAGE1_DURATION_MS
+        runtime.advanceSessions(now) // STAGE2
+
+        // Stage 2 window expires unexecuted (e.g., player logged out for 7s) -> issues warrant & fires alert once
+        now += OrbitalEnforcementRuntime.STAGE2_DURATION_MS
+        runtime.advanceSessions(now)
+        assertNull(runtime.sessionOf(evader))
+        val warrant = runtime.pendingWarrantOf(evader)
+        assertNotNull(warrant)
+        assertEquals(now + 120_000L, warrant!!.expiresAtMs)
+        assertEquals(1, alerts.size)
+        assertEquals(evader, alerts[0].first)
+        assertEquals("suit:high_a", alerts[0].second)
+
+        // Subsequent ticks while warrant is active do NOT duplicate alerts; warrant expires cleanly after TTL
+        now += 60_000L
+        runtime.advanceSessions(now)
+        assertNotNull(runtime.pendingWarrantOf(evader))
+        assertEquals(1, alerts.size)
+        now += 60_000L
+        runtime.advanceSessions(now)
+        assertNull(runtime.pendingWarrantOf(evader))
+        assertEquals(0, runtime.activeWarrantCount())
+
+        // Clearing target on death removes active session & never issues an evasion warrant
+        assertTrue(runtime.dispatchHighSecInterception(killedTarget, "suit:high_a", 0.0, 64.0, 0.0, 1_000, "gank"))
+        now += 1_000L
+        runtime.advanceSessions(now)
+        runtime.clearTarget(killedTarget)
+        now += 30_000L
+        runtime.advanceSessions(now)
+        assertNull(runtime.pendingWarrantOf(killedTarget))
+        assertEquals(1, alerts.size)
     }
 
     @Test
