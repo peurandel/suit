@@ -211,4 +211,36 @@ class ZoneMixinAndWithdrawGuardTest {
         )
         assertEquals(listOf(p1, p2, p3), collected)
     }
+
+    @Test
+    fun `INV-ZONE-002 UseBlockCallback cleanup helpers preserve open container sessions unless containerMenu is inventoryMenu`() {
+        val playerUuid = java.util.UUID.randomUUID()
+        val zoneId = java.util.UUID.randomUUID()
+        val leaseId = java.util.UUID.randomUUID()
+        val pos = net.minecraft.core.BlockPos(10, 64, 10)
+        try {
+            ZoneEnforcementController.trackOpenContainerSession(playerUuid, "minecraft:overworld", listOf(pos))
+            ZoneEnforcementController.activateWithdrawOnlySession(
+                playerUuid,
+                ZoneEnforcementController.WithdrawOnlySession(
+                    zoneId = zoneId,
+                    leaseId = leaseId,
+                    graceEndsAt = Instant.now().plusSeconds(60)
+                )
+            )
+
+            // Non-inventory menu still open (forged UseItemOnPacket before ContainerClosePacket): must NOT clear
+            ZoneEnforcementController.clearContainerSessionsIfInventoryMenu(playerUuid, isInventoryMenu = false)
+            ZoneEnforcementController.clearWithdrawOnlyIfInventoryMenu(playerUuid, isInventoryMenu = false)
+            assertTrue(ZoneEnforcementController.activeOpenContainerSession(playerUuid) != null)
+            assertTrue(ZoneEnforcementController.activeWithdrawOnlySession(playerUuid) != null)
+
+            // Returned to player inventoryMenu: clears both cleanly
+            ZoneEnforcementController.clearContainerSessionsIfInventoryMenu(playerUuid, isInventoryMenu = true)
+            assertNull(ZoneEnforcementController.activeOpenContainerSession(playerUuid))
+            assertNull(ZoneEnforcementController.activeWithdrawOnlySession(playerUuid))
+        } finally {
+            ZoneEnforcementController.clearOpenContainerSessions(playerUuid)
+        }
+    }
 }

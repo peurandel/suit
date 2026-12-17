@@ -37,39 +37,100 @@ data class PlayerUiSettings(
  * per-player async writes and guarding join-loads against fast disconnects or concurrent local toggles (`M-03`).
  */
 object PlayerSettingsStore {
-    private val byPlayer = ConcurrentHashMap<UUID, PlayerUiSettings>()
-    private val onlinePlayers = ConcurrentHashMap.newKeySet<UUID>()
-    private val versions = ConcurrentHashMap<UUID, AtomicLong>()
-    private val loadEpochs = ConcurrentHashMap<UUID, AtomicLong>()
-    private val joinBaselineVersions = ConcurrentHashMap<UUID, Pair<Long, Long>>()
-    private val lastPersistedVersions = ConcurrentHashMap<UUID, AtomicLong>()
-    private val saveLocks = ConcurrentHashMap<UUID, Mutex>()
+    private const val LOCK_STRIPES = 64
+
+    private data class PlayerEntry(
+        val online: Boolean = false,
+        val epoch: Long = 0L,
+        val version: Long = 0L,
+        val joinBaselineVersion: Long = 0L,
+        val lastPersistedVersion: Long = -1L,
+        val pendingOps: Int = 0,
+        val settings: PlayerUiSettings? = null
+    )
+
+    internal data class CapturedSave(
+        val epoch: Long,
+        val version: Long,
+        val settings: PlayerUiSettings
+    )
+
+    private data class WritePlan(
+        val skip: Boolean,
+        val writtenEpoch: Long = 0L,
+        val writtenVersion: Long = 0L,
+        val settingsToWrite: PlayerUiSettings = PlayerUiSettings()
+    )
+
+    private val entries = ConcurrentHashMap<UUID, PlayerEntry>()
+    private val epochSequence = AtomicLong(0L)
+    private val versionSequence = AtomicLong(0L)
+    private val saveStripes = Array(LOCK_STRIPES) { Mutex() }
+
+    private fun lockFor(playerUuid: UUID): Mutex =
+        saveStripes[(playerUuid.hashCode() and 0x7FFFFFFF) % LOCK_STRIPES]
+
+    private fun acquirePendingOp(playerUuid: UUID) {
+        entries.compute(playerUuid) { _, cur ->
+            val base = cur ?: PlayerEntry(version = versionSequence.incrementAndGet())
+            base.copy(pendingOps = base.pendingOps + 1)
+        }
+    }
+
+    private fun releasePendingOp(playerUuid: UUID) {
+        entries.compute(playerUuid) { _, cur ->
+            if (cur == null) return@compute null
+            val nextPending = (cur.pendingOps - 1).coerceAtLeast(0)
+            if (!cur.online && nextPending == 0) null else cur.copy(pendingOps = nextPending)
+        }
+    }
+
+    internal fun trackedEntryCountForTest(): Int = entries.size
 
     fun onPlayerJoin(playerUuid: UUID): Long {
-        val epoch = loadEpochs.computeIfAbsent(playerUuid) { AtomicLong(0L) }.incrementAndGet()
-        val versionAtJoin = versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.get()
-        joinBaselineVersions[playerUuid] = epoch to versionAtJoin
-        onlinePlayers.add(playerUuid)
+        var epoch = 0L
+        entries.compute(playerUuid) { _, cur ->
+            val base = cur ?: PlayerEntry(version = versionSequence.incrementAndGet())
+            epoch = epochSequence.incrementAndGet()
+            base.copy(
+                online = true,
+                epoch = epoch,
+                joinBaselineVersion = base.version
+            )
+        }
         return epoch
     }
 
     fun onPlayerQuit(playerUuid: UUID) {
-        onlinePlayers.remove(playerUuid)
-        loadEpochs.computeIfAbsent(playerUuid) { AtomicLong(0L) }.incrementAndGet()
-        joinBaselineVersions.remove(playerUuid)
-        byPlayer.compute(playerUuid) { _, _ ->
-            versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.incrementAndGet()
-            null
+        entries.compute(playerUuid) { _, cur ->
+            if (cur == null) return@compute null
+            if (cur.pendingOps <= 0) {
+                null
+            } else {
+                cur.copy(
+                    online = false,
+                    epoch = epochSequence.incrementAndGet(),
+                    version = versionSequence.incrementAndGet(),
+                    settings = null
+                )
+            }
         }
     }
 
-    fun get(playerUuid: UUID): PlayerUiSettings = byPlayer[playerUuid] ?: PlayerUiSettings()
+    fun get(playerUuid: UUID): PlayerUiSettings = entries[playerUuid]?.settings ?: PlayerUiSettings()
 
-    fun update(playerUuid: UUID, transform: (PlayerUiSettings) -> PlayerUiSettings): PlayerUiSettings =
-        byPlayer.compute(playerUuid) { _, cur ->
-            versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.incrementAndGet()
-            transform(cur ?: PlayerUiSettings())
-        }!!
+    fun update(playerUuid: UUID, transform: (PlayerUiSettings) -> PlayerUiSettings): PlayerUiSettings {
+        var nextSettings = PlayerUiSettings()
+        entries.compute(playerUuid) { _, cur ->
+            val base = cur ?: PlayerEntry()
+            nextSettings = transform(base.settings ?: PlayerUiSettings())
+            base.copy(
+                version = versionSequence.incrementAndGet(),
+                settings = nextSettings
+            )
+        }
+        return nextSettings
+    }
 
     fun isRecoilKickEnabled(playerUuid: UUID): Boolean = get(playerUuid).recoilKick
 
@@ -78,13 +139,9 @@ object PlayerSettingsStore {
     }
 
     fun clear() {
-        onlinePlayers.clear()
-        byPlayer.clear()
-        versions.clear()
-        loadEpochs.clear()
-        joinBaselineVersions.clear()
-        lastPersistedVersions.clear()
-        saveLocks.clear()
+        entries.clear()
+        epochSequence.set(0L)
+        versionSequence.set(0L)
     }
 
     suspend fun loadFromDatabase(
@@ -93,104 +150,166 @@ object PlayerSettingsStore {
         expectedEpoch: Long? = null,
         expectedVersion: Long? = null
     ): PlayerUiSettings {
-        val epochBefore = expectedEpoch ?: loadEpochs.computeIfAbsent(playerUuid) { AtomicLong(0L) }.get()
+        val snap = entries[playerUuid]
+        val epochBefore = expectedEpoch ?: snap?.epoch ?: -1L
         val versionBefore = expectedVersion
-            ?: joinBaselineVersions[playerUuid]?.takeIf { it.first == epochBefore }?.second
-            ?: versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.get()
-        val lock = saveLocks.computeIfAbsent(playerUuid) { Mutex() }
-        return lock.withLock {
-            val loaded = handle.readOnlyJdbc { conn ->
-                conn.prepareStatement("SELECT recoil_kick FROM player_ui_settings WHERE player_uuid = ?").use { st ->
-                    st.setObject(1, playerUuid)
-                    st.executeQuery().use { rs ->
-                        if (rs.next()) PlayerUiSettings(recoilKick = rs.getBoolean("recoil_kick"))
-                        else PlayerUiSettings()
+            ?: snap?.takeIf { it.epoch == epochBefore }?.joinBaselineVersion
+            ?: snap?.version
+            ?: 0L
+        acquirePendingOp(playerUuid)
+        try {
+            return lockFor(playerUuid).withLock {
+                val loaded = handle.readOnlyJdbc { conn ->
+                    conn.prepareStatement("SELECT recoil_kick FROM player_ui_settings WHERE player_uuid = ?").use { st ->
+                        st.setObject(1, playerUuid)
+                        st.executeQuery().use { rs ->
+                            if (rs.next()) PlayerUiSettings(recoilKick = rs.getBoolean("recoil_kick"))
+                            else PlayerUiSettings()
+                        }
                     }
                 }
-            }
-            var result = loaded
-            byPlayer.compute(playerUuid) { _, existing ->
-                val stillOnline = playerUuid in onlinePlayers
-                val sameEpoch = (loadEpochs[playerUuid]?.get() ?: 0L) == epochBefore
-                val noConcurrentToggle = (versions[playerUuid]?.get() ?: 0L) == versionBefore
-                if (stillOnline && sameEpoch && noConcurrentToggle) {
-                    result = loaded
-                    loaded
-                } else {
-                    result = existing ?: loaded
-                    existing
+                var result = loaded
+                entries.compute(playerUuid) { _, cur ->
+                    if (cur != null && cur.online && cur.epoch == epochBefore && cur.version == versionBefore) {
+                        result = loaded
+                        cur.copy(settings = loaded)
+                    } else {
+                        result = cur?.settings ?: loaded
+                        cur
+                    }
                 }
+                result
             }
-            result
+        } finally {
+            releasePendingOp(playerUuid)
         }
     }
 
     suspend fun saveToDatabase(handle: DatabaseHandle, playerUuid: UUID, settings: PlayerUiSettings) {
-        val capturedVersion = versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.get()
-        val lock = saveLocks.computeIfAbsent(playerUuid) { Mutex() }
-        lock.withLock {
-            handle.dbQuery {
-                val conn = jdbcConnection()
-                SuitEconomyApi.ensureUserRow(conn, playerUuid)
-                conn.prepareStatement(
-                    """
-                    INSERT INTO player_ui_settings (player_uuid, recoil_kick, updated_at)
-                    VALUES (?, ?, NOW())
-                    ON CONFLICT (player_uuid) DO UPDATE
-                        SET recoil_kick = EXCLUDED.recoil_kick,
-                            updated_at = NOW()
-                    """.trimIndent()
-                ).use { st ->
-                    st.setObject(1, playerUuid)
-                    st.setBoolean(2, settings.recoilKick)
-                    st.executeUpdate()
+        val capturedVersion = entries[playerUuid]?.version ?: versionSequence.incrementAndGet()
+        acquirePendingOp(playerUuid)
+        try {
+            lockFor(playerUuid).withLock {
+                handle.dbQuery {
+                    val conn = jdbcConnection()
+                    SuitEconomyApi.ensureUserRow(conn, playerUuid)
+                    conn.prepareStatement(
+                        """
+                        INSERT INTO player_ui_settings (player_uuid, recoil_kick, updated_at)
+                        VALUES (?, ?, NOW())
+                        ON CONFLICT (player_uuid) DO UPDATE
+                            SET recoil_kick = EXCLUDED.recoil_kick,
+                                updated_at = NOW()
+                        """.trimIndent()
+                    ).use { st ->
+                        st.setObject(1, playerUuid)
+                        st.setBoolean(2, settings.recoilKick)
+                        st.executeUpdate()
+                    }
+                }
+                entries.compute(playerUuid) { _, cur ->
+                    cur?.copy(lastPersistedVersion = maxOf(cur.lastPersistedVersion, capturedVersion))
                 }
             }
-            lastPersistedVersions.computeIfAbsent(playerUuid) { AtomicLong(-1L) }
-                .updateAndGet { maxOf(it, capturedVersion) }
+        } finally {
+            releasePendingOp(playerUuid)
+        }
+    }
+
+    internal fun captureAsyncSave(playerUuid: UUID, settings: PlayerUiSettings): CapturedSave {
+        val entry = entries.compute(playerUuid) { _, cur ->
+            val base = cur ?: PlayerEntry(version = versionSequence.incrementAndGet())
+            base.copy(pendingOps = base.pendingOps + 1)
+        }!!
+        return CapturedSave(
+            epoch = entry.epoch,
+            version = entry.version,
+            settings = settings
+        )
+    }
+
+    internal suspend fun persistCapturedAsync(
+        handle: DatabaseHandle,
+        playerUuid: UUID,
+        captured: CapturedSave
+    ) {
+        try {
+            lockFor(playerUuid).withLock {
+                var plan = WritePlan(
+                    skip = false,
+                    writtenEpoch = captured.epoch,
+                    writtenVersion = captured.version,
+                    settingsToWrite = captured.settings
+                )
+                entries.compute(playerUuid) { _, cur ->
+                    plan = when {
+                        cur != null &&
+                            cur.lastPersistedVersion >= captured.version &&
+                            (cur.epoch != captured.epoch || cur.version <= cur.lastPersistedVersion) ->
+                            WritePlan(skip = true)
+                        cur != null && cur.online && cur.epoch == captured.epoch && cur.settings != null ->
+                            WritePlan(
+                                skip = false,
+                                writtenEpoch = cur.epoch,
+                                writtenVersion = cur.version,
+                                settingsToWrite = cur.settings
+                            )
+                        else ->
+                            WritePlan(
+                                skip = false,
+                                writtenEpoch = captured.epoch,
+                                writtenVersion = captured.version,
+                                settingsToWrite = captured.settings
+                            )
+                    }
+                    cur
+                }
+                if (plan.skip) return@withLock
+
+                handle.dbQuery {
+                    val conn = jdbcConnection()
+                    SuitEconomyApi.ensureUserRow(conn, playerUuid)
+                    conn.prepareStatement(
+                        """
+                        INSERT INTO player_ui_settings (player_uuid, recoil_kick, updated_at)
+                        VALUES (?, ?, NOW())
+                        ON CONFLICT (player_uuid) DO UPDATE
+                            SET recoil_kick = EXCLUDED.recoil_kick,
+                                updated_at = NOW()
+                        """.trimIndent()
+                    ).use { st ->
+                        st.setObject(1, playerUuid)
+                        st.setBoolean(2, plan.settingsToWrite.recoilKick)
+                        st.executeUpdate()
+                    }
+                }
+
+                entries.compute(playerUuid) { _, cur ->
+                    cur?.let {
+                        val nextPersisted = maxOf(it.lastPersistedVersion, plan.writtenVersion)
+                        val syncRejoinedSettings = it.online &&
+                            it.epoch > plan.writtenEpoch &&
+                            it.version == it.joinBaselineVersion &&
+                            it.lastPersistedVersion <= plan.writtenVersion
+                        it.copy(
+                            lastPersistedVersion = nextPersisted,
+                            settings = if (syncRejoinedSettings) plan.settingsToWrite else it.settings
+                        )
+                    }
+                }
+            }
+        } finally {
+            releasePendingOp(playerUuid)
         }
     }
 
     fun saveToDatabaseAsync(playerUuid: UUID, settings: PlayerUiSettings) {
         if (SuitCoreRuntime.isShuttingDown) return
         val handle = DatabaseManager.handleOrNull() ?: return
-        val capturedEpoch = loadEpochs[playerUuid]?.get() ?: 0L
-        val capturedVersion = versions.computeIfAbsent(playerUuid) { AtomicLong(0L) }.get()
+        val captured = captureAsyncSave(playerUuid, settings)
         SuitCoreRuntime.ioScope.launch {
             try {
-                val lock = saveLocks.computeIfAbsent(playerUuid) { Mutex() }
-                lock.withLock {
-                    val persisted = lastPersistedVersions[playerUuid]?.get() ?: -1L
-                    val sameEpoch = (loadEpochs[playerUuid]?.get() ?: 0L) == capturedEpoch
-                    if (!sameEpoch && persisted >= capturedVersion) {
-                        return@withLock
-                    }
-                    val targetVersion = if (sameEpoch) {
-                        versions[playerUuid]?.get() ?: capturedVersion
-                    } else {
-                        capturedVersion
-                    }
-                    val latest = if (sameEpoch) (byPlayer[playerUuid] ?: settings) else settings
-                    handle.dbQuery {
-                        val conn = jdbcConnection()
-                        SuitEconomyApi.ensureUserRow(conn, playerUuid)
-                        conn.prepareStatement(
-                            """
-                            INSERT INTO player_ui_settings (player_uuid, recoil_kick, updated_at)
-                            VALUES (?, ?, NOW())
-                            ON CONFLICT (player_uuid) DO UPDATE
-                                SET recoil_kick = EXCLUDED.recoil_kick,
-                                    updated_at = NOW()
-                            """.trimIndent()
-                        ).use { st ->
-                            st.setObject(1, playerUuid)
-                            st.setBoolean(2, latest.recoilKick)
-                            st.executeUpdate()
-                        }
-                    }
-                    lastPersistedVersions.computeIfAbsent(playerUuid) { AtomicLong(-1L) }
-                        .updateAndGet { maxOf(it, targetVersion) }
-                }
+                persistCapturedAsync(handle, playerUuid, captured)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (ex: Exception) {

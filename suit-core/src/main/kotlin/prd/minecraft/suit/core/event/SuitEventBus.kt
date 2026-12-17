@@ -69,6 +69,14 @@ data class ResearchNodeUnlockedEvent(
     val unlockedAt: java.time.Instant
 ) : DomainAsyncEvent
 
+data class OrbitalExecutionEvasionDetectedEvent(
+    val targetUuid: UUID,
+    val lastDimensionId: String,
+    val reason: String,
+    val warrantExpiresAtMs: Long,
+    val detectedAt: java.time.Instant
+) : DomainAsyncEvent
+
 /**
  * Core Event Bus (`ADR-017` Core API #2) separating server-thread synchronous gameplay hooks
  * from non-blocking IO asynchronous domain broadcasts (`INV-THR-001 ~ 002`).

@@ -308,6 +308,35 @@ class DatabasePostgresIntegrationTest {
             store.update(playerC) { it.copy(recoilKick = false) }
             store.loadFromDatabase(db, playerC, expectedEpoch = joinEpochC)
             assertFalse(store.get(playerC).recoilKick, "Post-join toggle before IO load must win over stale DB value")
+
+            // PR #48 Slice 1 regression: toggle v1 (false) -> toggle v2 (true) -> quit before async tasks execute.
+            // Task A (cap1) must never overwrite DB with v1 while poisoning lastPersistedVersions to drop Task B (cap2).
+            val playerD = UUID.randomUUID()
+            repo.upsertOnJoin(playerD, "SettingsAsyncRaceD")
+            store.onPlayerJoin(playerD)
+            val v1 = store.update(playerD) { it.copy(recoilKick = false) }
+            val cap1 = store.captureAsyncSave(playerD, v1)
+            val v2 = store.update(playerD) { it.copy(recoilKick = true) }
+            val cap2 = store.captureAsyncSave(playerD, v2)
+            store.onPlayerQuit(playerD)
+            assertTrue(store.trackedEntryCountForTest() > 0, "Pending async ops must keep entry alive until drained")
+
+            store.persistCapturedAsync(db, playerD, cap1)
+            store.persistCapturedAsync(db, playerD, cap2)
+
+            val dbRecoilD = db.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT recoil_kick FROM player_ui_settings WHERE player_uuid = ?").use { st ->
+                    st.setObject(1, playerD)
+                    st.executeQuery().use { rs ->
+                        assertTrue(rs.next())
+                        rs.getBoolean(1)
+                    }
+                }
+            }
+            assertTrue(dbRecoilD, "Latest v2 toggle before quit must win in PostgreSQL")
+            store.onPlayerQuit(playerA)
+            store.onPlayerQuit(playerC)
+            assertEquals(0, store.trackedEntryCountForTest(), "Offline entries with zero pending ops must evict cleanly")
         } finally {
             store.clear()
         }

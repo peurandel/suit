@@ -118,14 +118,9 @@ object MothershipSuitShowroomRuntime {
             InteractionResult.CONSUME
         }
 
-        ServerEntityEvents.ENTITY_LOAD.register { entity, _ ->
-            if (entity is ArmorStand &&
-                entity.entityTags().contains(SHOWROOM_ENTITY_TAG) &&
-                !entity.entityTags().contains(SHOWROOM_TEST_TAG) &&
-                spawnedBoothsBySlot.values.none { it.entityUuid == entity.uuid }
-            ) {
-                pendingDespawnRefs.remove(entity.uuid)
-                despawnBoothSafely(entity)
+        ServerEntityEvents.ENTITY_LOAD.register { entity, level ->
+            if (entity is ArmorStand && isOrphanedShowroomStand(entity.entityTags(), entity.uuid)) {
+                queueDeferredOrphanDespawn(entity, level)
             }
         }
 
@@ -347,6 +342,31 @@ object MothershipSuitShowroomRuntime {
         }
         spawnedBoothsBySlot.clear()
         sweepLoadedPendingDespawns(server)
+    }
+
+    internal fun isOrphanedShowroomStand(tags: Set<String>, entityUuid: UUID): Boolean =
+        tags.contains(SHOWROOM_ENTITY_TAG) &&
+            !tags.contains(SHOWROOM_TEST_TAG) &&
+            spawnedBoothsBySlot.values.none { it.entityUuid == entityUuid }
+
+    private fun queueDeferredOrphanDespawn(stand: ArmorStand, level: ServerLevel) {
+        pendingDespawnRefs[stand.uuid] = SpawnedBoothRef(
+            entityUuid = stand.uuid,
+            dimensionKey = level.dimension(),
+            blockPos = stand.blockPosition(),
+            pos = stand.position()
+        )
+        // Schedule explicitly onto pendingRunnables rather than execute(), because BlockableEventLoop.execute()
+        // runs synchronously on-thread when reentrantCount == 0 (inside tickChildren / ENTITY_LOAD).
+        val server = level.server
+        server.schedule(server.wrapRunnable {
+            if (!stand.isRemoved && isOrphanedShowroomStand(stand.entityTags(), stand.uuid)) {
+                pendingDespawnRefs.remove(stand.uuid)
+                despawnBoothSafely(stand)
+            } else {
+                pendingDespawnRefs.remove(stand.uuid)
+            }
+        })
     }
 
     fun despawnBoothSafely(stand: ArmorStand) {

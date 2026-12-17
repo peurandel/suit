@@ -244,6 +244,19 @@ class OpsModuleBootstrap : SuitModuleBootstrap {
                 }
             }
         }
+        context.events.subscribeAsync<prd.minecraft.suit.core.event.OrbitalExecutionEvasionDetectedEvent> { ev ->
+            val srv = activeServerRef.get() ?: return@subscribeAsync
+            srv.execute {
+                val msg = net.minecraft.network.chat.Component.literal(
+                    "[Ops 알림] 궤도 처형 회피 감지(임시 처형 영장 발부 · 자동 밴 없음): 대상=${ev.targetUuid}, 차원=${ev.lastDimensionId}, 사유=${ev.reason} | 반복 시 /ops sanction 검토"
+                ).withStyle(net.minecraft.ChatFormatting.RED)
+                for (p in srv.playerList.players) {
+                    if (prd.minecraft.suit.core.command.SuitCommandAuthz.isAdmin(p)) {
+                        p.sendSystemMessage(msg)
+                    }
+                }
+            }
+        }
         // Block PvP/world mutations while a staff member is vanished (REQ-OPS-003).
         AttackEntityCallback.EVENT.register { player, _, _, _, _ ->
             if (OpsStaffTools.shouldBlockCombatOrInteraction(player.uuid)) InteractionResult.FAIL else InteractionResult.PASS

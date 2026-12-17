@@ -595,13 +595,11 @@ object CombatWorldRuntime {
                 val intervalMs = (if (sm.fireMode == FireMode.BURST) sm.stats.burstShotIntervalMs else sm.stats.shotIntervalMs)
                     .coerceAtLeast(1L).toDouble()
                 val key = "${player.uuid}:${sm.stats.weapon.weaponKey}"
-                val lockedOut = sm.isReloading() ||
-                    sm.overheated ||
-                    nowMs < sm.readyAtMs ||
-                    nowMs < sm.boltUntilMs ||
-                    (sm.stats.weapon.feedType != FeedType.BELT_FED_DIRECT && sm.roundsInMagazine <= 0) ||
-                    (sm.fireMode == FireMode.BURST && nowMs < sm.burstCooldownUntilMs) ||
-                    isShooterBlockedBySafezone(player, player.level().dimension().identifier().toString())
+                val lockedOut = isAutoBurstLockedOut(
+                    sm = sm,
+                    nowMs = nowMs,
+                    blockedBySafezone = isShooterBlockedBySafezone(player, player.level().dimension().identifier().toString())
+                )
                 if (lockedOut) {
                     CombatRuntime.sharedCooldowns.resetAccumulator(key)
                 } else {
@@ -617,7 +615,23 @@ object CombatWorldRuntime {
         }
     }
 
-    private fun canBeginOrContinueCharge(sm: WeaponStateMachine, nowMs: Long): Boolean {
+    internal fun isAutoBurstLockedOut(
+        sm: WeaponStateMachine,
+        nowMs: Long,
+        blockedBySafezone: Boolean
+    ): Boolean {
+        sm.advanceHeat(nowMs, isHeld = true)
+        return sm.isReloading() ||
+            sm.overheated ||
+            nowMs < sm.readyAtMs ||
+            nowMs < sm.boltUntilMs ||
+            (sm.stats.weapon.feedType != FeedType.BELT_FED_DIRECT && sm.roundsInMagazine <= 0) ||
+            (sm.fireMode == FireMode.BURST && nowMs < sm.burstCooldownUntilMs) ||
+            blockedBySafezone
+    }
+
+    internal fun canBeginOrContinueCharge(sm: WeaponStateMachine, nowMs: Long): Boolean {
+        sm.advanceHeat(nowMs, isHeld = true)
         if (sm.isReloading() || sm.overheated || nowMs < sm.readyAtMs || nowMs < sm.boltUntilMs) return false
         if (sm.stats.weapon.feedType != FeedType.BELT_FED_DIRECT && sm.roundsInMagazine <= 0) return false
         return true

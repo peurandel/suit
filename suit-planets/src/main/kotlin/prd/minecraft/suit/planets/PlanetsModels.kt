@@ -178,7 +178,8 @@ data class SecurityLawConfig(
     val guildLeaveLookbackHours: Int = 24,
     val tradeSanctionStandingMilli: Int = -5_500,
     val lootTheftWindowSeconds: Int = 120,
-    val maxConcurrentInterceptions: Int = 16
+    val maxConcurrentInterceptions: Int = 16,
+    val orbitalExecutionWarrantTtlMs: Long = 600_000L
 ) {
     companion object {
         const val MIN_STANDING_MILLI: Int = -20_000
@@ -215,7 +216,8 @@ data class SecurityLawConfig(
             guildLeaveLookbackHours = snapshot.intOr("planets.law.guild_leave_lookback_hours", 24).coerceIn(1, 168),
             tradeSanctionStandingMilli = snapshot.intOr("planets.law.trade_sanction_standing_milli", -5_500).coerceIn(-10_000, -500),
             lootTheftWindowSeconds = snapshot.intOr("planets.law.loot_theft_window_seconds", 120).coerceIn(10, 600),
-            maxConcurrentInterceptions = snapshot.intOr("planets.law.max_concurrent_interceptions", 16).coerceIn(1, 64)
+            maxConcurrentInterceptions = snapshot.intOr("planets.law.max_concurrent_interceptions", 16).coerceIn(1, 64),
+            orbitalExecutionWarrantTtlMs = snapshot.longOr("planets.law.orbital_execution_warrant_ttl_ms", 600_000L).coerceIn(30_000L, 86_400_000L)
         )
     }
 }

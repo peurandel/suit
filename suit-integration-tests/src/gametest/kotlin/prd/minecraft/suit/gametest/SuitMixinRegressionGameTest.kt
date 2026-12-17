@@ -1227,6 +1227,60 @@ class SuitMixinRegressionGameTest {
         }
     }
 
+    @GameTest(maxTicks = 20)
+    fun showroomOrphanBoothLoadDefersDespawnWithoutLeakingOrSkippingSiblings(helper: GameTestHelper) {
+        prd.minecraft.suit.mothership.MothershipSuitShowroomRuntime.register()
+        val level = helper.level
+        val basePos = Vec3.atBottomCenterOf(helper.absolutePos(BlockPos(2, 2, 2)))
+        val orphans = (0 until 3).map { idx ->
+            net.minecraft.world.entity.decoration.ArmorStand(level, basePos.x + idx * 0.25, basePos.y, basePos.z).apply {
+                setItemSlot(EquipmentSlot.CHEST, ItemStack(Items.DIAMOND_CHESTPLATE))
+                addTag(prd.minecraft.suit.mothership.MothershipSuitShowroomRuntime.SHOWROOM_ENTITY_TAG)
+            }
+        }
+        val normalSibling = net.minecraft.world.entity.decoration.ArmorStand(level, basePos.x + 1.0, basePos.y, basePos.z)
+        for (orphan in orphans) {
+            level.addFreshEntity(orphan)
+            if (orphan.isRemoved) {
+                normalSibling.discard()
+                helper.fail(Component.literal("INV-SHW-001 violation: Orphan booth must not discard synchronously inside ENTITY_LOAD"))
+            }
+        }
+        level.addFreshEntity(normalSibling)
+        if (!normalSibling.isAlive) {
+            for (o in orphans) if (!o.isRemoved) o.discard()
+            helper.fail(Component.literal("Sibling normal ArmorStand failed to spawn cleanly"))
+        }
+
+        helper.runAfterDelay(2L) {
+            try {
+                for ((idx, orphan) in orphans.withIndex()) {
+                    if (!orphan.isRemoved) {
+                        helper.fail(Component.literal("Orphan showroom booth #$idx was not despawned by deferred task"))
+                    }
+                    if (!orphan.getItemBySlot(EquipmentSlot.CHEST).isEmpty) {
+                        helper.fail(Component.literal("Orphan showroom booth #$idx retained chest equipment on despawn"))
+                    }
+                }
+                val drops = level.getEntitiesOfClass(ItemEntity::class.java, normalSibling.boundingBox.inflate(4.0))
+                if (drops.isNotEmpty()) {
+                    helper.fail(Component.literal("INV-SHW-001 violation: Deferred orphan despawn dropped ${drops.size} item(s)"))
+                }
+                if (!normalSibling.isAlive || level.getEntity(normalSibling.uuid) !== normalSibling) {
+                    helper.fail(Component.literal("Sibling normal ArmorStand was skipped or corrupted during orphan cleanup"))
+                }
+                helper.succeed()
+            } finally {
+                for (o in orphans) {
+                    if (!o.isRemoved) o.discard()
+                }
+                if (!normalSibling.isRemoved) {
+                    normalSibling.discard()
+                }
+            }
+        }
+    }
+
     @GameTest(maxTicks = 40)
     fun chatAuditAndSocialChatCommandsEndToEnd(helper: GameTestHelper) {
         val level = helper.level

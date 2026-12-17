@@ -442,6 +442,23 @@ class DiscordModuleBootstrap : SuitModuleBootstrap {
                 payloadJson = payload
             )
         }
+        context.events.subscribeAsync<prd.minecraft.suit.core.event.OrbitalExecutionEvasionDetectedEvent> { ev ->
+            val channel = alertChannelId ?: return@subscribeAsync
+            val handle = DatabaseManager.handleOrNull() ?: return@subscribeAsync
+            val payload = alertMapper.writeValueAsString(
+                mapOf(
+                    "content" to "[ORBITAL EVASION] 궤도 처형 회피 감지 (자동 밴 없음 — 재접속 강제 처형 영장 발부): target=`${ev.targetUuid}`, dim=`${ev.lastDimensionId}`, reason=`${ev.reason}`. 반복 악용 시 운영진 기간 밴(`/ops sanction`)을 검토하세요.".take(1900),
+                    "allowed_mentions" to mapOf("parse" to emptyList<String>())
+                )
+            )
+            DiscordOutboxWorker.enqueue(
+                db = handle,
+                routeBucket = "channel-msg:$channel",
+                httpMethod = "POST",
+                endpointPath = "/channels/$channel/messages",
+                payloadJson = payload
+            )
+        }
     }
 
     override fun onRegisterCommands(

@@ -4,14 +4,17 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.mojang.brigadier.CommandDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.server.MinecraftServer
+import net.minecraft.server.level.ServerPlayer
 import org.slf4j.LoggerFactory
 import prd.minecraft.suit.config.DynamicParameterRegistry
 import prd.minecraft.suit.core.CoreModuleBootstrap
 import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.event.MothershipOrbitedPlanetChangedEvent
+import prd.minecraft.suit.core.event.OrbitalExecutionEvasionDetectedEvent
 import prd.minecraft.suit.core.event.PlayerDisconnectedEvent
 import prd.minecraft.suit.core.module.ModuleMigrationSpec
 import prd.minecraft.suit.core.module.ModuleTier
@@ -62,9 +65,29 @@ object PlanetsModule {
 }
 
 object PlanetsRuntime {
+    private val logger = LoggerFactory.getLogger(PlanetsRuntime::class.java)
+    internal val deathListenerRegistered = AtomicBoolean(false)
     val snapshotCache: PlanetSecuritySnapshotCache = PlanetSecuritySnapshotCache()
     val evaluator: PlanetarySecurityEvaluator = PlanetarySecurityEvaluator(snapshotCache)
-    val enforcement: OrbitalEnforcementRuntime = OrbitalEnforcementRuntime()
+    val enforcement: OrbitalEnforcementRuntime = OrbitalEnforcementRuntime(
+        onEvasionDetected = { targetUuid, dimId, reason, warrantExpiresAtMs ->
+            logger.warn(
+                "Orbital execution evasion detected (temporary warrant issued, no auto-ban): target={}, dim={}, reason={}, warrantExpiresAtMs={}",
+                targetUuid, dimId, reason, warrantExpiresAtMs
+            )
+            if (!SuitCoreRuntime.isShuttingDown) {
+                SuitCoreRuntime.events.postAsync(
+                    OrbitalExecutionEvasionDetectedEvent(
+                        targetUuid = targetUuid,
+                        lastDimensionId = dimId,
+                        reason = reason,
+                        warrantExpiresAtMs = warrantExpiresAtMs,
+                        detectedAt = Instant.now()
+                    )
+                )
+            }
+        }
+    )
 
     suspend fun preloadFromDatabase(handle: DatabaseHandle) {
         snapshotCache.refreshFromDatabase(handle)
@@ -564,6 +587,14 @@ class PlanetsModuleBootstrap : SuitModuleBootstrap {
         context.events.subscribeAsync<prd.minecraft.suit.core.event.ResearchNodeUnlockedEvent> { _ ->
             DatabaseManager.handleOrNull()?.let { handle ->
                 CataclysmService(handle, PlanetsRuntime.snapshotCache).evaluateAndAdvanceEligibility()
+            }
+        }
+
+        if (PlanetsRuntime.deathListenerRegistered.compareAndSet(false, true)) {
+            ServerLivingEntityEvents.AFTER_DEATH.register { entity, _ ->
+                if (entity is ServerPlayer) {
+                    PlanetsRuntime.enforcement.clearTarget(entity.uuid)
+                }
             }
         }
 
