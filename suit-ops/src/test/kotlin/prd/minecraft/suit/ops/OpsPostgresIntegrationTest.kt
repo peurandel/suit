@@ -319,9 +319,9 @@ class OpsPostgresIntegrationTest {
                         treasuryBal.addAndGet(amount)
                     override fun depositInConnection(conn: Connection, sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
                         treasuryBal.addAndGet(amount)
-                    override suspend fun escrowForEvent(amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean =
+                    override suspend fun escrowForEvent(amount: Long, actorUuid: UUID?, eventId: UUID, reason: String): Boolean =
                         escrowForEventInConnection(error("unused"), amount, actorUuid, eventId, reason)
-                    override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean {
+                    override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID?, eventId: UUID, reason: String): Boolean {
                         while (true) {
                             val cur = treasuryBal.get()
                             if (cur < amount) return false
@@ -1231,6 +1231,128 @@ class OpsPostgresIntegrationTest {
             }
             val cancelDenied = scheduler.cancelEvent(demotedAdminUuid, adminEvent.data!!.eventId, "stale cancel attempt")
             assertFalse(cancelDenied.success, "OpsEventSchedulerService.cancelEvent must reject demoted admin via freshSnapshot")
+        }
+    }
+
+    @Test
+    fun `C1-08 ops V2 allows console null hostUuid and actorUuid for faucet and treasury events without phantom UUID(0,0)`() = runBlocking {
+        SuitAuthzEngine.registerCoreNamespaces()
+        OpsModule.registerZanzibarNamespaces()
+        SuitAuthzEngine.validateSchemasFailClosed()
+
+        openOpsDb("suit_ops_v2_console").use { handle ->
+            val treasuryBal = AtomicLong(5_000L)
+            val fakeTreasury = object : MothershipTreasuryPort {
+                override suspend fun balance(): Long = treasuryBal.get()
+                override suspend fun deposit(sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
+                    treasuryBal.addAndGet(amount)
+                override fun depositInConnection(conn: Connection, sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
+                    treasuryBal.addAndGet(amount)
+                override suspend fun escrowForEvent(amount: Long, actorUuid: UUID?, eventId: UUID, reason: String): Boolean =
+                    escrowForEventInConnection(error("unused"), amount, actorUuid, eventId, reason)
+                override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID?, eventId: UUID, reason: String): Boolean {
+                    assertEquals(null, actorUuid)
+                    while (true) {
+                        val cur = treasuryBal.get()
+                        if (cur < amount) return false
+                        if (treasuryBal.compareAndSet(cur, cur - amount)) return true
+                    }
+                }
+                override suspend fun refundFromEvent(amount: Long, eventId: UUID, reason: String): Long =
+                    treasuryBal.addAndGet(amount)
+                override fun refundFromEventInConnection(conn: Connection, amount: Long, eventId: UUID, reason: String): Long =
+                    treasuryBal.addAndGet(amount)
+            }
+            val noopCampaignPort = object : EventQuestCampaignPort {
+                override suspend fun activateEventCampaigns(eventId: UUID): Int = 0
+                override suspend fun settleEventCampaigns(eventId: UUID): CampaignSettlementSummary =
+                    CampaignSettlementSummary(eventId, 0, 0L, 0L, 0L)
+            }
+
+            val scheduler = OpsEventSchedulerService(handle, treasuryPort = fakeTreasury, campaignPort = noopCampaignPort)
+            val now = Instant.now()
+
+            // KEY_FIGURE (PERSONAL_ESCROW) must reject null hostUuid even with console bypass
+            val kfNullDenied = scheduler.scheduleEvent(
+                hostUuid = null,
+                hostTier = EventHostTier.KEY_FIGURE,
+                title = "Invalid Null KeyFigure",
+                description = "must fail",
+                escrowedCoins = 100L,
+                startsAt = now.plusSeconds(60),
+                endsAt = now.plusSeconds(300),
+                bypassAuthCheckForConsole = true
+            )
+            assertFalse(kfNullDenied.success)
+
+            // Non-console null hostUuid must also fail
+            assertFalse(
+                scheduler.scheduleEvent(
+                    hostUuid = null,
+                    hostTier = EventHostTier.SYSTEM_ADMIN,
+                    title = "Non-console null",
+                    description = "must fail",
+                    escrowedCoins = 100L,
+                    startsAt = now.plusSeconds(60),
+                    endsAt = now.plusSeconds(300),
+                    bypassAuthCheckForConsole = false
+                ).success
+            )
+
+            // Console SYSTEM_FAUCET event succeeds with hostUuid = null and writes actor_uuid = NULL to faucet ledger
+            val faucetEv = scheduler.scheduleEvent(
+                hostUuid = null,
+                hostTier = EventHostTier.SYSTEM_ADMIN,
+                title = "Console Faucet Rally",
+                description = "console",
+                escrowedCoins = 1_500L,
+                startsAt = now.minusSeconds(120),
+                endsAt = now.minusSeconds(10),
+                bypassAuthCheckForConsole = true
+            )
+            assertTrue(faucetEv.success, faucetEv.message)
+            assertEquals(null, faucetEv.data!!.hostUuid)
+
+            // Console TREASURY_ESCROW event schedules & cancels cleanly with actorUuid = null
+            val treasuryEv = scheduler.scheduleEvent(
+                hostUuid = null,
+                hostTier = EventHostTier.COUNCIL,
+                title = "Console Treasury Event",
+                description = "console treasury",
+                escrowedCoins = 2_000L,
+                startsAt = now.plusSeconds(120),
+                endsAt = now.plusSeconds(600),
+                bypassAuthCheckForConsole = true
+            )
+            assertTrue(treasuryEv.success, treasuryEv.message)
+            assertEquals(3_000L, treasuryBal.get())
+
+            val cancelRes = scheduler.cancelEvent(null, treasuryEv.data!!.eventId, "console cancel", bypassAuthCheckForConsole = true)
+            assertTrue(cancelRes.success, cancelRes.message)
+            assertEquals(2_000L, cancelRes.data)
+            assertEquals(5_000L, treasuryBal.get())
+
+            // Advance lifecycle settles console SYSTEM_FAUCET event cleanly
+            val (_, concluded) = scheduler.advanceLifecycle(now)
+            assertEquals(1, concluded)
+            assertEquals("CONCLUDED" to 0L, readEventState(handle, faucetEv.data.eventId))
+
+            val listed = scheduler.listEvents(10)
+            assertTrue(listed.all { it.hostUuid == null })
+
+            val (zeroUsers, faucetActorNullCount) = handle.readOnlyJdbc { conn ->
+                val z = conn.prepareStatement("SELECT COUNT(*) FROM users WHERE uuid = ?").use { st ->
+                    st.setObject(1, UUID(0L, 0L))
+                    st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+                }
+                val f = conn.prepareStatement("SELECT COUNT(*) FROM ops_system_faucet_ledger WHERE actor_uuid IS NULL AND event_id = ?").use { st ->
+                    st.setObject(1, faucetEv.data.eventId)
+                    st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+                }
+                z to f
+            }
+            assertEquals(0, zeroUsers, "Console events must never insert phantom UUID(0,0) into users")
+            assertEquals(1, faucetActorNullCount)
         }
     }
 }

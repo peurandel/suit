@@ -203,7 +203,7 @@ class VesselService(private val db: DatabaseHandle) {
      */
     fun executeWarpInConnection(
         conn: Connection,
-        actorUuid: UUID,
+        actorUuid: UUID?,
         vesselUuid: UUID,
         destination: VesselCoordinates,
         cooldown: Duration = DEFAULT_WARP_COOLDOWN,
@@ -223,8 +223,10 @@ class VesselService(private val db: DatabaseHandle) {
         }
 
         val now = nowOverride ?: conn.fetchDbNow()
-        SuitEconomyApi.ensureUserRow(conn, actorUuid)
-        SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
+        if (actorUuid != null) {
+            SuitEconomyApi.ensureUserRow(conn, actorUuid)
+            SuitEconomyApi.lockUserForNoKeyUpdate(conn, actorUuid)
+        }
 
         val vessel = lockVesselForUpdate(conn, vesselUuid)
             ?: return VesselActionResult.fail("존재하지 않는 함선입니다: $vesselUuid")
@@ -303,11 +305,14 @@ class VesselService(private val db: DatabaseHandle) {
         return VesselActionResult.ok(VesselWarpResult(updatedVessel, wave))
     }
 
-    private fun isActorAuthorizedForVessel(vessel: VesselRecord, actorUuid: UUID, isAuthorized: Boolean): Boolean =
-        when (vessel.ownerType) {
-            VesselOwnerType.PLAYER -> isAuthorized || vessel.ownerId == actorUuid
-            VesselOwnerType.GUILD, VesselOwnerType.PUBLIC -> isAuthorized
+    private fun isActorAuthorizedForVessel(vessel: VesselRecord, actorUuid: UUID?, isAuthorized: Boolean): Boolean {
+        if (isAuthorized) return true
+        if (actorUuid == null) return false
+        return when (vessel.ownerType) {
+            VesselOwnerType.PLAYER -> vessel.ownerId == actorUuid
+            VesselOwnerType.GUILD, VesselOwnerType.PUBLIC -> false
         }
+    }
 
     suspend fun getVessel(vesselUuid: UUID): VesselRecord? = db.readOnlyJdbc { conn ->
         findVesselTx(conn, vesselUuid)

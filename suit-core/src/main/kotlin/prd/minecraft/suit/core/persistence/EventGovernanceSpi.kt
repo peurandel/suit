@@ -28,7 +28,7 @@ interface MothershipTreasuryPort {
 
     suspend fun escrowForEvent(
         amount: Long,
-        actorUuid: UUID,
+        actorUuid: UUID?,
         eventId: UUID,
         reason: String
     ): Boolean
@@ -36,7 +36,7 @@ interface MothershipTreasuryPort {
     fun escrowForEventInConnection(
         conn: Connection,
         amount: Long,
-        actorUuid: UUID,
+        actorUuid: UUID?,
         eventId: UUID,
         reason: String
     ): Boolean

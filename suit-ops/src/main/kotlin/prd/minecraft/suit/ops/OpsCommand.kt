@@ -988,7 +988,9 @@ object OpsCommand {
             source.sendFailure(Component.literal("[Ops Council] 올바른 안건 UUID가 아닙니다: $rawId"))
             return 0
         }
-        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
+        val actorUuid: UUID? = source.player?.uuid
+        if (!isConsole && actorUuid == null) return 0
         val reviewPort = SuitCoreRuntime.capabilities.getOrNull(
             prd.minecraft.suit.core.persistence.CouncilOpsReviewPort::class.java
         ) ?: run {
@@ -1014,7 +1016,9 @@ object OpsCommand {
             source.sendFailure(Component.literal("[Ops Council] 올바른 안건 UUID가 아닙니다: $rawId"))
             return 0
         }
-        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
+        val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
+        val actorUuid: UUID? = source.player?.uuid
+        if (!isConsole && actorUuid == null) return 0
         val reviewPort = SuitCoreRuntime.capabilities.getOrNull(
             prd.minecraft.suit.core.persistence.CouncilOpsReviewPort::class.java
         ) ?: run {
@@ -1205,8 +1209,9 @@ object OpsCommand {
                 return 0
             }
         }
-        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
         val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
+        val actorUuid: UUID? = source.player?.uuid
+        if (!isConsole && actorUuid == null) return 0
         val scheduler = OpsRuntime.eventSchedulerOrNull() ?: run {
             source.sendFailure(Component.literal("[Ops Event] DB가 초기화되지 않았습니다."))
             return 0
@@ -1246,8 +1251,9 @@ object OpsCommand {
             source.sendFailure(Component.literal("[Ops Event] 올바른 이벤트 UUID가 아닙니다: $rawEventId"))
             return 0
         }
-        val actorUuid = SuitCommandAuthz.actorUuidOrNull(source) ?: return 0
         val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
+        val actorUuid: UUID? = source.player?.uuid
+        if (!isConsole && actorUuid == null) return 0
         val scheduler = OpsRuntime.eventSchedulerOrNull() ?: run {
             source.sendFailure(Component.literal("[Ops Event] DB가 초기화되지 않았습니다."))
             return 0

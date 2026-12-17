@@ -42,7 +42,7 @@ enum class ScheduledEventStatus {
 data class ScheduledEventRecord(
     val eventId: UUID,
     val hostTier: EventHostTier,
-    val hostUuid: UUID,
+    val hostUuid: UUID?,
     val fundingSource: EventFundingSource,
     val escrowedCoins: Long,
     val refundedCoins: Long,
@@ -134,7 +134,7 @@ class OpsEventSchedulerService(
     }
 
     suspend fun scheduleEvent(
-        hostUuid: UUID,
+        hostUuid: UUID?,
         hostTier: EventHostTier,
         title: String,
         description: String,
@@ -158,17 +158,23 @@ class OpsEventSchedulerService(
         if (escrowedCoins < 0L) {
             return OpsActionResult.fail("보상 예치금은 0 이상이어야 합니다.")
         }
+        if (hostUuid == null && hostTier == EventHostTier.KEY_FIGURE) {
+            return OpsActionResult.fail("핵심인물(PERSONAL_ESCROW) 이벤트는 플레이어 주최자가 필요합니다.")
+        }
+        if (hostUuid == null && !bypassAuthCheckForConsole) {
+            return OpsActionResult.fail("주최자 UUID가 필요합니다 (${hostTier.name}).")
+        }
 
         // Strict 3-tier Zanzibar authorization check + Mothership Governance mode for TREASURY_ESCROW (`INV-GOV-001`)
-        val subj = AuthzSubject.user(hostUuid)
+        val subj = hostUuid?.let { AuthzSubject.user(it) }
         val authSnap = if (bypassAuthCheckForConsole) null else SuitAuthzEngine.freshSnapshot(db)
-        if (authSnap != null && authSnap.check(subj, "server", "global", "banned", SuitAuthzEngine.registry)) {
+        if (authSnap != null && subj != null && authSnap.check(subj, "server", "global", "banned", SuitAuthzEngine.registry)) {
             return OpsActionResult.fail("제재 상태에서는 이벤트를 편성할 수 없습니다.")
         }
         val treasuryMode = prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
             prd.minecraft.suit.config.MothershipGovernanceService.TREASURY_EVENTS
         )
-        val authorized = bypassAuthCheckForConsole || run {
+        val authorized = bypassAuthCheckForConsole || (subj != null && run {
             val snap = authSnap!!
             when (hostTier) {
                 EventHostTier.SYSTEM_ADMIN -> snap.check(subj, "server", "global", "staff_admin", SuitAuthzEngine.registry)
@@ -182,14 +188,14 @@ class OpsEventSchedulerService(
                 }
                 EventHostTier.KEY_FIGURE -> snap.check(subj, "server", "global", "key_figure", SuitAuthzEngine.registry)
             }
-        }
+        })
         if (!authorized) {
             return OpsActionResult.fail("${hostTier.name} 이벤트 편성 권한이 없습니다 (거버넌스 모드=${treasuryMode.name}, REQ-EVT-001).")
         }
 
         // KEY_FIGURE targeting a specific zone must hold zone#manage via Zanzibar ExternalRelationResolver
         if (hostTier == EventHostTier.KEY_FIGURE && targetZoneId != null && !bypassAuthCheckForConsole) {
-            if (!authSnap!!.check(subj, "zone", targetZoneId.toString(), "manage", SuitAuthzEngine.registry)) {
+            if (!authSnap!!.check(subj!!, "zone", targetZoneId.toString(), "manage", SuitAuthzEngine.registry)) {
                 return OpsActionResult.fail("핵심인물 집결 구역 지정은 본인 관할 구역(zone#manage)만 가능합니다.")
             }
         }
@@ -207,12 +213,15 @@ class OpsEventSchedulerService(
 
         return db.dbQuery {
             val jdbc = jdbcConnection()
-            SuitEconomyApi.ensureUserRow(jdbc, hostUuid)
-            SuitEconomyApi.lockUserForNoKeyUpdate(jdbc, hostUuid)
+            if (hostUuid != null) {
+                SuitEconomyApi.ensureUserRow(jdbc, hostUuid)
+                SuitEconomyApi.lockUserForNoKeyUpdate(jdbc, hostUuid)
+            }
 
             when (fundingSource) {
                 EventFundingSource.PERSONAL_ESCROW -> {
-                    if (escrowedCoins > 0L && SuitEconomyApi.tryDebitLocked(jdbc, hostUuid, escrowedCoins) == null) {
+                    val payer = requireNotNull(hostUuid) { "PERSONAL_ESCROW requires non-null hostUuid" }
+                    if (escrowedCoins > 0L && SuitEconomyApi.tryDebitLocked(jdbc, payer, escrowedCoins) == null) {
                         return@dbQuery OpsActionResult.fail("핵심인물 개인 잔고가 부족해 100% 선에스크로 예치에 실패했습니다.")
                     }
                 }
@@ -306,11 +315,14 @@ class OpsEventSchedulerService(
      * Cancels a not-yet-started event and refunds 100% of escrowed principal back to the origin account (`INV-EVT-001`).
      */
     suspend fun cancelEvent(
-        actorUuid: UUID,
+        actorUuid: UUID?,
         eventId: UUID,
         reason: String,
         bypassAuthCheckForConsole: Boolean = false
     ): OpsActionResult<Long> {
+        if (actorUuid == null && !bypassAuthCheckForConsole) {
+            return OpsActionResult.fail("이벤트 취소 실행자 UUID가 필요합니다.")
+        }
         data class RefundOrder(val funding: EventFundingSource, val amount: Long)
         val authSnap = if (bypassAuthCheckForConsole) null else SuitAuthzEngine.freshSnapshot(db)
         val outcome = db.dbQuery {
@@ -329,12 +341,15 @@ class OpsEventSchedulerService(
             } ?: return@dbQuery OpsActionResult.fail<RefundOrder>("이벤트를 찾을 수 없습니다.")
 
             val isAdmin = bypassAuthCheckForConsole ||
-                authSnap!!.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin", SuitAuthzEngine.registry)
-            if (actorUuid != preHost && !isAdmin) {
+                (actorUuid != null && authSnap!!.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin", SuitAuthzEngine.registry))
+            val isHost = actorUuid != null && preHost != null && actorUuid == preHost
+            if (!isHost && !isAdmin) {
                 return@dbQuery OpsActionResult.fail<RefundOrder>("이벤트 주최자 또는 staff_admin만 취소할 수 있습니다.")
             }
 
-            SuitEconomyApi.lockUserForNoKeyUpdate(jdbc, preHost)
+            if (preHost != null) {
+                SuitEconomyApi.lockUserForNoKeyUpdate(jdbc, preHost)
+            }
             if (preFunding == EventFundingSource.TREASURY_ESCROW) {
                 treasuryPort?.lockMainTreasuryInConnection(jdbc)
             }
@@ -358,6 +373,9 @@ class OpsEventSchedulerService(
             }
 
             if (funding == EventFundingSource.PERSONAL_ESCROW && remaining > 0L) {
+                if (preHost == null) {
+                    return@dbQuery OpsActionResult.fail<RefundOrder>("개인 에스크로 주최자가 없어 환불할 수 없습니다.")
+                }
                 SuitEconomyApi.creditLocked(jdbc, preHost, remaining)
             } else if (funding == EventFundingSource.TREASURY_ESCROW && remaining > 0L) {
                 val port = treasuryPort
@@ -453,7 +471,7 @@ class OpsEventSchedulerService(
 
         data class EndingEvent(
             val eventId: UUID,
-            val hostUuid: UUID,
+            val hostUuid: UUID?,
             val funding: EventFundingSource,
             val escrowed: Long,
             val campaignMode: String?
@@ -537,7 +555,7 @@ class OpsEventSchedulerService(
 
                 val concluded = db.dbQuery {
                     val jdbc = jdbcConnection()
-                    if (ev.funding == EventFundingSource.PERSONAL_ESCROW) {
+                    if (ev.funding == EventFundingSource.PERSONAL_ESCROW && ev.hostUuid != null) {
                         SuitEconomyApi.lockUserForNoKeyUpdate(jdbc, ev.hostUuid)
                     } else if (ev.funding == EventFundingSource.TREASURY_ESCROW) {
                         treasuryPort?.lockMainTreasuryInConnection(jdbc)
@@ -556,7 +574,12 @@ class OpsEventSchedulerService(
                     if (deltaRefund > 0L) {
                         when (ev.funding) {
                             EventFundingSource.PERSONAL_ESCROW -> {
-                                SuitEconomyApi.creditLocked(jdbc, ev.hostUuid, deltaRefund)
+                                val recipient = ev.hostUuid
+                                if (recipient == null) {
+                                    logger.warn("Deferring settlement of PERSONAL_ESCROW event {}: hostUuid is null", ev.eventId)
+                                    return@dbQuery false
+                                }
+                                SuitEconomyApi.creditLocked(jdbc, recipient, deltaRefund)
                             }
                             EventFundingSource.TREASURY_ESCROW -> {
                                 val port = treasuryPort ?: run {

@@ -92,7 +92,7 @@ class MothershipTreasuryService(
 
     override suspend fun escrowForEvent(
         amount: Long,
-        actorUuid: UUID,
+        actorUuid: UUID?,
         eventId: UUID,
         reason: String
     ): Boolean {
@@ -105,12 +105,14 @@ class MothershipTreasuryService(
     override fun escrowForEventInConnection(
         conn: Connection,
         amount: Long,
-        actorUuid: UUID,
+        actorUuid: UUID?,
         eventId: UUID,
         reason: String
     ): Boolean {
         if (amount <= 0L) return true
-        SuitEconomyApi.ensureUserRow(conn, actorUuid)
+        if (actorUuid != null) {
+            SuitEconomyApi.ensureUserRow(conn, actorUuid)
+        }
         val current = lockMainTreasury(conn)
         if (current < amount) {
             return false
@@ -205,10 +207,10 @@ internal object LazyMothershipTreasuryPort : MothershipTreasuryPort {
     override fun depositInConnection(conn: Connection, sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
         svc().depositInConnection(conn, sourceTag, amount, actorUuid, referenceId, reason)
 
-    override suspend fun escrowForEvent(amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean =
+    override suspend fun escrowForEvent(amount: Long, actorUuid: UUID?, eventId: UUID, reason: String): Boolean =
         svc().escrowForEvent(amount, actorUuid, eventId, reason)
 
-    override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean =
+    override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID?, eventId: UUID, reason: String): Boolean =
         svc().escrowForEventInConnection(conn, amount, actorUuid, eventId, reason)
 
     override suspend fun refundFromEvent(amount: Long, eventId: UUID, reason: String): Long =

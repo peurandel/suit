@@ -208,7 +208,7 @@ class PlanetsCouncilDecreeAdapter(
         conn: Connection,
         proposalId: UUID,
         effectivePayloadJson: String,
-        reviewerUuid: UUID,
+        reviewerUuid: UUID?,
         reason: String
     ): CouncilDecreeOutcome {
         val (valid, err) = validateProposalPayload("AMEND_SECURITY_LAW", effectivePayloadJson)

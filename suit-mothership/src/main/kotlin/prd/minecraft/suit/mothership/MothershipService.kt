@@ -631,7 +631,7 @@ class MothershipService(
 
     override suspend fun approveReviewedProposal(
         proposalId: UUID,
-        reviewerUuid: UUID,
+        reviewerUuid: UUID?,
         overridePayloadJson: String?,
         reason: String
     ): Pair<Boolean, String> {
@@ -675,7 +675,7 @@ class MothershipService(
                 val conn = jdbcConnection()
                 // Global lock DAG step 1: canonical users before vessels & proposal row
                 val usersToLock = buildList {
-                    add(reviewerUuid)
+                    reviewerUuid?.let { add(it) }
                     initialProposal.targetUserUuid?.let { add(it) }
                     decreePort?.extractLockUserUuids(initialProposal.proposalType.name, effectivePayload)
                         ?.let { addAll(it) }
@@ -731,15 +731,17 @@ class MothershipService(
 
     override suspend fun vetoProposal(
         proposalId: UUID,
-        reviewerUuid: UUID,
+        reviewerUuid: UUID?,
         reason: String
     ): Pair<Boolean, String> {
         val cleanReason = reason.trim()
         if (cleanReason.isEmpty()) return false to "거부(veto) 감사 사유는 필수입니다."
         return db.dbQuery {
             val conn = jdbcConnection()
-            SuitEconomyApi.ensureUserRow(conn, reviewerUuid)
-            SuitEconomyApi.lockUserForNoKeyUpdate(conn, reviewerUuid)
+            if (reviewerUuid != null) {
+                SuitEconomyApi.ensureUserRow(conn, reviewerUuid)
+                SuitEconomyApi.lockUserForNoKeyUpdate(conn, reviewerUuid)
+            }
 
             val proposal = lockProposalForUpdate(conn, proposalId)
                 ?: return@dbQuery false to "존재하지 않는 의회 안건입니다: $proposalId"
@@ -1028,7 +1030,7 @@ class MothershipService(
 
     private fun prd.minecraft.suit.database.SuitTransaction.executeProposalActionInTx(
         proposal: CouncilProposalRecord,
-        actorUuid: UUID,
+        actorUuid: UUID?,
         effectivePayloadJson: String,
         reason: String,
         isManualOpsReview: Boolean,
@@ -1530,7 +1532,7 @@ class MothershipService(
         conn: Connection,
         proposalId: UUID,
         effectivePayloadJson: String,
-        reviewerUuid: UUID,
+        reviewerUuid: UUID?,
         reviewNote: String,
         resultSummary: String
     ): CouncilProposalRecord = conn.prepareStatement(
@@ -1669,14 +1671,14 @@ internal object LazyCouncilOpsReviewPort : CouncilOpsReviewPort {
 
     override suspend fun approveReviewedProposal(
         proposalId: UUID,
-        reviewerUuid: UUID,
+        reviewerUuid: UUID?,
         overridePayloadJson: String?,
         reason: String
     ): Pair<Boolean, String> = svc().approveReviewedProposal(proposalId, reviewerUuid, overridePayloadJson, reason)
 
     override suspend fun vetoProposal(
         proposalId: UUID,
-        reviewerUuid: UUID,
+        reviewerUuid: UUID?,
         reason: String
     ): Pair<Boolean, String> = svc().vetoProposal(proposalId, reviewerUuid, reason)
 }
