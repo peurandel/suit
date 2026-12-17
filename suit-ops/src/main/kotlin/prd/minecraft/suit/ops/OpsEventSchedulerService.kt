@@ -161,31 +161,35 @@ class OpsEventSchedulerService(
 
         // Strict 3-tier Zanzibar authorization check + Mothership Governance mode for TREASURY_ESCROW (`INV-GOV-001`)
         val subj = AuthzSubject.user(hostUuid)
-        if (!bypassAuthCheckForConsole && SuitAuthzEngine.check(subj, "server", "global", "banned")) {
+        val authSnap = if (bypassAuthCheckForConsole) null else SuitAuthzEngine.freshSnapshot(db)
+        if (authSnap != null && authSnap.check(subj, "server", "global", "banned", SuitAuthzEngine.registry)) {
             return OpsActionResult.fail("제재 상태에서는 이벤트를 편성할 수 없습니다.")
         }
         val treasuryMode = prd.minecraft.suit.config.MothershipGovernanceRegistry.effectiveMode(
             prd.minecraft.suit.config.MothershipGovernanceService.TREASURY_EVENTS
         )
-        val authorized = bypassAuthCheckForConsole || when (hostTier) {
-            EventHostTier.SYSTEM_ADMIN -> SuitAuthzEngine.check(subj, "server", "global", "staff_admin")
-            EventHostTier.COUNCIL -> when (treasuryMode) {
-                prd.minecraft.suit.config.GovernanceMode.OPERATOR,
-                prd.minecraft.suit.config.GovernanceMode.SUPERVISED ->
-                    SuitAuthzEngine.check(subj, "server", "global", "staff_admin")
-                prd.minecraft.suit.config.GovernanceMode.COUNCIL ->
-                    SuitAuthzEngine.check(subj, "mothership", "main", "council_member") ||
-                        SuitAuthzEngine.check(subj, "server", "global", "staff_admin")
+        val authorized = bypassAuthCheckForConsole || run {
+            val snap = authSnap!!
+            when (hostTier) {
+                EventHostTier.SYSTEM_ADMIN -> snap.check(subj, "server", "global", "staff_admin", SuitAuthzEngine.registry)
+                EventHostTier.COUNCIL -> when (treasuryMode) {
+                    prd.minecraft.suit.config.GovernanceMode.OPERATOR,
+                    prd.minecraft.suit.config.GovernanceMode.SUPERVISED ->
+                        snap.check(subj, "server", "global", "staff_admin", SuitAuthzEngine.registry)
+                    prd.minecraft.suit.config.GovernanceMode.COUNCIL ->
+                        snap.check(subj, "mothership", "main", "council_member", SuitAuthzEngine.registry) ||
+                            snap.check(subj, "server", "global", "staff_admin", SuitAuthzEngine.registry)
+                }
+                EventHostTier.KEY_FIGURE -> snap.check(subj, "server", "global", "key_figure", SuitAuthzEngine.registry)
             }
-            EventHostTier.KEY_FIGURE -> SuitAuthzEngine.check(subj, "server", "global", "key_figure")
         }
         if (!authorized) {
             return OpsActionResult.fail("${hostTier.name} 이벤트 편성 권한이 없습니다 (거버넌스 모드=${treasuryMode.name}, REQ-EVT-001).")
         }
 
         // KEY_FIGURE targeting a specific zone must hold zone#manage via Zanzibar ExternalRelationResolver
-        if (hostTier == EventHostTier.KEY_FIGURE && targetZoneId != null) {
-            if (!SuitAuthzEngine.check(subj, "zone", targetZoneId.toString(), "manage")) {
+        if (hostTier == EventHostTier.KEY_FIGURE && targetZoneId != null && !bypassAuthCheckForConsole) {
+            if (!authSnap!!.check(subj, "zone", targetZoneId.toString(), "manage", SuitAuthzEngine.registry)) {
                 return OpsActionResult.fail("핵심인물 집결 구역 지정은 본인 관할 구역(zone#manage)만 가능합니다.")
             }
         }
@@ -308,6 +312,7 @@ class OpsEventSchedulerService(
         bypassAuthCheckForConsole: Boolean = false
     ): OpsActionResult<Long> {
         data class RefundOrder(val funding: EventFundingSource, val amount: Long)
+        val authSnap = if (bypassAuthCheckForConsole) null else SuitAuthzEngine.freshSnapshot(db)
         val outcome = db.dbQuery {
             val jdbc = jdbcConnection()
             // Read host & funding source first so locks follow global DAG: users -> mothership_treasury -> ops_scheduled_events
@@ -324,7 +329,7 @@ class OpsEventSchedulerService(
             } ?: return@dbQuery OpsActionResult.fail<RefundOrder>("이벤트를 찾을 수 없습니다.")
 
             val isAdmin = bypassAuthCheckForConsole ||
-                SuitAuthzEngine.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin")
+                authSnap!!.check(AuthzSubject.user(actorUuid), "server", "global", "staff_admin", SuitAuthzEngine.registry)
             if (actorUuid != preHost && !isAdmin) {
                 return@dbQuery OpsActionResult.fail<RefundOrder>("이벤트 주최자 또는 staff_admin만 취소할 수 있습니다.")
             }

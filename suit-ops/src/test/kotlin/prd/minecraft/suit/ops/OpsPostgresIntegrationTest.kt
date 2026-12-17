@@ -1067,4 +1067,170 @@ class OpsPostgresIntegrationTest {
             assertEquals(2, activateAttempts, "Subsequent lifecycle sweep must retry ACTIVE event campaign activation")
         }
     }
+
+    @Test
+    fun `console sanction requires staff_owner to revoke and freshSnapshot rejects demoted admin even with stale cache`() = runBlocking {
+        SuitAuthzEngine.registerCoreNamespaces()
+        OpsModule.registerZanzibarNamespaces()
+        SuitAuthzEngine.validateSchemasFailClosed()
+
+        openOpsDb("suit_ops_fresh_auth").use { handle ->
+            val ownerUuid = UUID.randomUUID()
+            val adminUuid = UUID.randomUUID()
+            val demotedAdminUuid = UUID.randomUUID()
+            val targetUuid = UUID.randomUUID()
+
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_owner", AuthzSubject.user(ownerUuid)),
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(adminUuid)),
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(demotedAdminUuid))
+                    ),
+                    null,
+                    "fresh authz setup"
+                )
+            }
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+            val sanctionSvc = OpsSanctionService(handle)
+            val consoleMute = sanctionSvc.issueSanction(
+                null,
+                targetUuid,
+                SanctionType.CHAT_MUTE,
+                Duration.ofMinutes(30),
+                "console mute",
+                bypassAuthCheckForConsole = true
+            )
+            assertTrue(consoleMute.success, consoleMute.message)
+
+            // staff_admin (rank 2) CANNOT revoke a console sanction (rank 3); staff_owner (rank 3) and console CAN.
+            val adminRevokeDenied = sanctionSvc.revokeSanction(adminUuid, consoleMute.data!!.sanctionId, "admin override attempt")
+            assertFalse(adminRevokeDenied.success, "staff_admin must NOT revoke console sanction (issuerRank = 3)")
+            val ownerRevokeOk = sanctionSvc.revokeSanction(ownerUuid, consoleMute.data.sanctionId, "owner override")
+            assertTrue(ownerRevokeOk.success, ownerRevokeOk.message)
+
+            val consoleMute2 = sanctionSvc.issueSanction(
+                null,
+                targetUuid,
+                SanctionType.CHAT_MUTE,
+                Duration.ofMinutes(15),
+                "console mute 2",
+                bypassAuthCheckForConsole = true
+            )
+            assertTrue(consoleMute2.success)
+            assertTrue(
+                sanctionSvc.revokeSanction(null, consoleMute2.data!!.sanctionId, "console revoke", bypassAuthCheckForConsole = true).success
+            )
+
+            // Schedule an admin-cancelable event before demoting demotedAdminUuid
+            val breakers = OpsCircuitBreakerRegistry()
+            breakers.preloadFromDatabase(handle)
+            val scheduler = OpsEventSchedulerService(db = handle, circuitBreakers = breakers)
+            val t0 = Instant.now()
+            val adminEvent = scheduler.scheduleEvent(
+                hostUuid = adminUuid,
+                hostTier = EventHostTier.SYSTEM_ADMIN,
+                title = "Fresh Auth Check Event",
+                description = "test",
+                escrowedCoins = 0L,
+                startsAt = t0.plusSeconds(300),
+                endsAt = t0.plusSeconds(900)
+            )
+            assertTrue(adminEvent.success, adminEvent.message)
+
+            // Demote demotedAdminUuid directly in DB WITHOUT refreshing in-memory SuitAuthzEngine.snapshotCache!
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(TupleMutation.Delete(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(demotedAdminUuid))),
+                    ownerUuid,
+                    "demote without cache refresh"
+                )
+            }
+            // Confirm in-memory cache is still stale on purpose
+            assertTrue(SuitAuthzEngine.check(AuthzSubject.user(demotedAdminUuid), "server", "global", "staff_admin"))
+
+            val caps = CapabilityRegistry()
+            var auditorCalled = false
+            caps.registerCapability<StaleDeliveryAuditor>(object : StaleDeliveryAuditor {
+                override val domainName: String = "bazaar"
+                override suspend fun findStaleDeliveries(handle: DatabaseHandle, staleThresholdMinutes: Long) = emptyList<StaleDeliveryEntry>()
+                override suspend fun resolveStale(
+                    handle: DatabaseHandle,
+                    recordId: String,
+                    action: StaleResolutionAction,
+                    actorUuid: UUID?,
+                    reason: String,
+                    minAgeMinutes: Long
+                ): StaleResolutionOutcome {
+                    auditorCalled = true
+                    return StaleResolutionOutcome(true, "ok")
+                }
+            })
+            val staleSvc = OpsStaleRecoveryService(caps)
+            val staleRes = staleSvc.resolveStaleDelivery(
+                handle = handle,
+                actorUuid = demotedAdminUuid,
+                domain = "bazaar",
+                recordId = "1",
+                action = StaleResolutionAction.CONFIRM_DELIVERED,
+                rawReason = "stale stale check",
+                minAgeMinutes = 5L
+            )
+            assertFalse(staleRes.success, "OpsStaleRecoveryService must reject demoted admin via checkFresh")
+            assertFalse(auditorCalled)
+
+            // Re-establish stale cache for scheduleEvent check
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(demotedAdminUuid))),
+                    ownerUuid,
+                    "re-grant"
+                )
+            }
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(TupleMutation.Delete(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(demotedAdminUuid))),
+                    ownerUuid,
+                    "demote again without cache refresh"
+                )
+            }
+            val scheduleDenied = scheduler.scheduleEvent(
+                hostUuid = demotedAdminUuid,
+                hostTier = EventHostTier.SYSTEM_ADMIN,
+                title = "Demoted Schedule Attempt",
+                description = "must fail",
+                escrowedCoins = 0L,
+                startsAt = t0.plusSeconds(300),
+                endsAt = t0.plusSeconds(900)
+            )
+            assertFalse(scheduleDenied.success, "OpsEventSchedulerService.scheduleEvent must reject demoted admin via freshSnapshot")
+
+            // Same stale-cache setup for cancelEvent
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(demotedAdminUuid))),
+                    ownerUuid,
+                    "re-grant 2"
+                )
+            }
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(TupleMutation.Delete(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(demotedAdminUuid))),
+                    ownerUuid,
+                    "demote 3 without cache refresh"
+                )
+            }
+            val cancelDenied = scheduler.cancelEvent(demotedAdminUuid, adminEvent.data!!.eventId, "stale cancel attempt")
+            assertFalse(cancelDenied.success, "OpsEventSchedulerService.cancelEvent must reject demoted admin via freshSnapshot")
+        }
+    }
 }

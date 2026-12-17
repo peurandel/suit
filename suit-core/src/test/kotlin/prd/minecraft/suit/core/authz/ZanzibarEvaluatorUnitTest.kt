@@ -244,7 +244,7 @@ class ZanzibarEvaluatorUnitTest {
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.dev.probe"), "execute"))
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("zone", "spawn"), "admin"))
 
-        // C1-01: server:global and mothership:main reject user:* wildcards and userset subjects
+        // C1-01: server:global, mothership:main, and command reject user:* wildcards and userset subjects
         assertFalse(
             SuitCorePermCommand.canMutateTuple(
                 false, 2, global, "banned", targetRank = 0, subject = AuthzSubject.WILDCARD_USER
@@ -262,17 +262,47 @@ class ZanzibarEvaluatorUnitTest {
                 subject = AuthzSubject.WILDCARD_USER
             )
         )
+        assertFalse(
+            SuitCorePermCommand.canMutateTuple(
+                false, 2, AuthzObject("command", "suit.ops.sanction"), "execute", targetRank = 0,
+                subject = AuthzSubject.WILDCARD_USER
+            )
+        )
+        assertFalse(
+            SuitCorePermCommand.canMutateTuple(
+                false, 3, AuthzObject("command", "suit.ops.sanction"), "execute", targetRank = 0,
+                subject = AuthzSubject.userset("server", "global", "staff_moderator")
+            )
+        )
         assertTrue(
             SuitCorePermCommand.canMutateTuple(
-                false, 2, global, "banned", targetRank = 1, subject = AuthzSubject.user(mod)
+                false, 2, global, "staff_moderator", targetRank = 0, subject = AuthzSubject.user(mod)
+            )
+        )
+        assertTrue(
+            SuitCorePermCommand.canMutateTuple(
+                false, 2, AuthzObject("command", "suit.ops.sanction"), "execute", targetRank = 1,
+                subject = AuthzSubject.user(mod)
             )
         )
 
-        // Admin cannot sanction same/higher-rank staff, nor grant/revoke high-privilege command nodes
+        // Break-glass only: admin (rank 2) CANNOT directly mutate banned/muted/trade_frozen/exiled or suit.ops/suit.ops.config*
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "banned", targetRank = 3))
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "banned", targetRank = 2))
-        assertTrue(SuitCorePermCommand.canMutateTuple(false, 2, global, "banned", targetRank = 1))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "banned", targetRank = 1))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "muted", targetRank = 1))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, global, "trade_frozen", targetRank = 1))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("mothership", "main"), "exiled", targetRank = 1))
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 3, global, "banned", targetRank = 1, subject = AuthzSubject.user(mod)))
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 3, global, "muted", targetRank = 0, subject = AuthzSubject.user(plain)))
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 3, global, "trade_frozen", targetRank = 0, subject = AuthzSubject.user(plain)))
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 3, AuthzObject("mothership", "main"), "exiled", targetRank = 1, subject = AuthzSubject.user(mod)))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 3, global, "banned", targetRank = 3, subject = AuthzSubject.user(owner)))
+        assertTrue(SuitCorePermCommand.canMutateTuple(true, 0, global, "banned", targetRank = 3, subject = AuthzSubject.user(owner)))
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.owner"), "execute"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.ops"), "execute"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.ops.config"), "execute"))
+        assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.ops.config.admin"), "execute"))
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.ops.admin"), "execute"))
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.ops.perm"), "execute"))
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.ops.*"), "execute"))
@@ -280,6 +310,8 @@ class ZanzibarEvaluatorUnitTest {
         assertFalse(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "*"), "execute"))
         assertTrue(SuitCorePermCommand.canMutateTuple(false, 2, AuthzObject("command", "suit.ops.sanction"), "execute"))
         assertTrue(SuitCorePermCommand.canMutateTuple(false, 3, AuthzObject("command", "suit.ops.perm"), "execute"))
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 3, AuthzObject("command", "suit.ops"), "execute"))
+        assertTrue(SuitCorePermCommand.canMutateTuple(false, 3, AuthzObject("command", "suit.ops.config.admin"), "execute"))
 
         // C1-02: mothership:main#exiled immediately revokes council_member and judiciary privileges
         val exiledCouncil = UUID.randomUUID()

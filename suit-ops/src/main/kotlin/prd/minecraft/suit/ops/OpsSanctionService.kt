@@ -271,7 +271,7 @@ class OpsSanctionService(
                 if (targetRank > 0 && actorRank <= targetRank) {
                     return@dbQuery OpsActionResult.fail("동급 또는 상위 권한 운영진의 제재는 해제할 수 없습니다.")
                 }
-                val issuerRank = if (pre.issuerUuid == null) 2 else SuitAuthzEngine.rawStaffRankInSnapshot(snap, pre.issuerUuid)
+                val issuerRank = if (pre.issuerUuid == null) 3 else SuitAuthzEngine.rawStaffRankInSnapshot(snap, pre.issuerUuid)
                 if (issuerRank > actorRank) {
                     return@dbQuery OpsActionResult.fail("상위 운영자가 부과한 제재는 해제할 수 없습니다.")
                 }
