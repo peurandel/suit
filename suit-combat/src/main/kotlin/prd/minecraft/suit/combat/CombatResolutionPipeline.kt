@@ -741,7 +741,7 @@ class CombatResolutionPipeline(
                             ts.add(t.coerceIn(yMinT, yMaxT))
                         }
                     } else if (lenSq > 1e-12 && kotlin.math.abs(rx * dz - rz * dx) <= 1e-9 * rayLen) {
-                        val tA = (-rx * dx - rz * dz) / lenSq
+                        val tA = (rx * dx + rz * dz) / lenSq
                         val tB = ((pB.x - start.x) * dx + (pB.z - start.z) * dz) / lenSq
                         if (tA in yMinT..yMaxT) ts.add(tA)
                         if (tB in yMinT..yMaxT) ts.add(tB)

@@ -163,6 +163,8 @@ object ZoneEnforcementController {
 
     fun trespassZoneIdOf(playerUuid: UUID): UUID? = markedTrespassers[playerUuid]
 
+    fun hasMarkedTrespasserInZone(zoneId: UUID): Boolean = markedTrespassers.values.any { it == zoneId }
+
     fun activeWithdrawOnlySession(playerUuid: UUID): WithdrawOnlySession? = withdrawOnlySessions[playerUuid]
 
     fun activeOpenContainerSession(playerUuid: UUID): OpenContainerSession? = openContainerSessions[playerUuid]
