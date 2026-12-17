@@ -1355,4 +1355,127 @@ class OpsPostgresIntegrationTest {
             assertEquals(1, faucetActorNullCount)
         }
     }
+
+    @Test
+    fun `INV-OPS-001 S6-03 concurrent ensureUsersCanonical, stacked issueSanction, and 6-way revokeSanction serialize without deadlocks`() = runBlocking {
+        SuitAuthzEngine.registerCoreNamespaces()
+        OpsModule.registerZanzibarNamespaces()
+        SuitAuthzEngine.validateSchemasFailClosed()
+
+        openOpsDb("suit_ops_conc").use { handle ->
+            val modUuid = UUID.randomUUID()
+            val judgeUuid = UUID.randomUUID()
+            val targetUuid = UUID.randomUUID()
+
+            // 1. 8-way opposite-order SuitEconomyApi.ensureUsersCanonical never deadlocks and matches PostgreSQL unsigned UUID order
+            val lowMsbUuid = UUID.fromString("00000000-0000-4000-8000-000000000001")
+            val highMsbUuid = UUID.fromString("ffffffff-ffff-4fff-8fff-ffffffffffff")
+            val rawSet = listOf(highMsbUuid, modUuid, judgeUuid, targetUuid, lowMsbUuid)
+            val reversedSet = rawSet.reversed()
+            val expectedCanonical = rawSet.distinct().sortedWith(SuitEconomyApi::compareUuidsUnsigned)
+            val userGate = java.util.concurrent.CountDownLatch(1)
+            val ensuredOrders = (0 until 8).map { idx ->
+                async(Dispatchers.IO) {
+                    userGate.await()
+                    val order = if (idx % 2 == 0) rawSet else reversedSet
+                    handle.dbQuery {
+                        SuitEconomyApi.ensureUsersCanonical(jdbcConnection(), order)
+                    }
+                }
+            }
+            userGate.countDown()
+            val canonicalResults = ensuredOrders.awaitAll()
+            assertTrue(canonicalResults.all { it == expectedCanonical })
+
+            val pgOrdered = handle.readOnlyJdbc { conn ->
+                val arr = conn.createArrayOf("uuid", rawSet.toTypedArray())
+                try {
+                    conn.prepareStatement("SELECT uuid FROM users WHERE uuid = ANY(?) ORDER BY uuid").use { st ->
+                        st.setArray(1, arr)
+                        st.executeQuery().use { rs ->
+                            buildList {
+                                while (rs.next()) add(rs.getObject("uuid", UUID::class.java))
+                            }
+                        }
+                    }
+                } finally {
+                    arr.free()
+                }
+            }
+            assertEquals(expectedCanonical, pgOrdered, "Unsigned canonical UUID order must match PostgreSQL ORDER BY uuid")
+
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_moderator", AuthzSubject.user(modUuid)),
+                        TupleMutation.Upsert(AuthzObject("mothership", "main"), "judiciary", AuthzSubject.user(judgeUuid))
+                    ),
+                    null,
+                    "s6-03 race setup"
+                )
+            }
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+            DynamicParameterRegistry.loadFromDatabase(handle)
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = "mothership.governance.master_mode",
+                newValue = "PER_SERVICE",
+                reason = "s6-03",
+                allowedTiers = null
+            )
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = "mothership.governance.mode.civic_sanctions",
+                newValue = "COUNCIL",
+                reason = "s6-03",
+                allowedTiers = null
+            )
+
+            val svc = OpsSanctionService(handle)
+
+            // 2. 2-way stacked concurrent issueSanction on the same targetUuid across independent tracks
+            val issueGate = java.util.concurrent.CountDownLatch(1)
+            val sysFuture = async(Dispatchers.IO) {
+                issueGate.await()
+                svc.issueSanction(modUuid, targetUuid, SanctionType.SYSTEM_BAN, Duration.ofMinutes(30), "concurrent system ban")
+            }
+            val civicFuture = async(Dispatchers.IO) {
+                issueGate.await()
+                svc.issueSanction(judgeUuid, targetUuid, SanctionType.MOTHERSHIP_EXILE, Duration.ofMinutes(30), "concurrent civic exile")
+            }
+            issueGate.countDown()
+            val sysRes = sysFuture.await()
+            val civicRes = civicFuture.await()
+            assertTrue(sysRes.success, sysRes.message)
+            assertTrue(civicRes.success, civicRes.message)
+
+            // 3. 6-way concurrent revokeSanction on the same SYSTEM_BAN id -> exactly 1 succeeds, 5 fail cleanly
+            val banId = sysRes.data!!.sanctionId
+            val revokeGate = java.util.concurrent.CountDownLatch(1)
+            val revokeOutcomes = (0 until 6).map { idx ->
+                async(Dispatchers.IO) {
+                    revokeGate.await()
+                    svc.revokeSanction(modUuid, banId, "concurrent revoke #$idx")
+                }
+            }
+            revokeGate.countDown()
+            val revokes = revokeOutcomes.awaitAll()
+            assertEquals(1, revokes.count { it.success }, "Exactly one concurrent revoke may flip ACTIVE -> REVOKED")
+            assertEquals(5, revokes.count { !it.success })
+
+            val (banStatus, exileStatus) = handle.readOnlyJdbc { conn ->
+                fun statusOf(id: UUID): String = conn.prepareStatement("SELECT status FROM ops_sanctions WHERE sanction_id = ?").use { st ->
+                    st.setObject(1, id)
+                    st.executeQuery().use { rs ->
+                        assertTrue(rs.next())
+                        rs.getString("status")
+                    }
+                }
+                statusOf(banId) to statusOf(civicRes.data!!.sanctionId)
+            }
+            assertEquals("REVOKED", banStatus)
+            assertEquals("ACTIVE", exileStatus)
+        }
+    }
 }

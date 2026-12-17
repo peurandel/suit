@@ -1150,4 +1150,104 @@ class ZonePostgresConcurrencyIntegrationTest {
         assertEquals(newEpoch, reloadedSchedule.shieldEpoch)
         assertTrue(reloadedSchedule.shieldHp >= 2_000L)
     }
+
+    @Test
+    fun `INV-ZONE-004 S3-01 concurrent collapseShieldToBreached vs rechargeShieldBattery preserves paid recharge without deadlocks`() = runBlocking {
+        val leader = UUID.randomUUID()
+        users.upsertOnJoin(leader, "ShieldRaceLeader")
+        val initialBalance = 1_000_000L
+        db!!.dbQuery {
+            val jdbc = connection
+            jdbc.prepareStatement("UPDATE users SET balance = ? WHERE uuid = ?").use {
+                it.setLong(1, initialBalance)
+                it.setObject(2, leader)
+                it.executeUpdate()
+            }
+        }
+        val guild = socialService.createGuild(leader, "Shield Race Guild", "SHRD").data!!
+        val duelZoneService = ZoneService(db!!, zoneCache, shieldEngine, ZoneDuelVerifier { _, _, _ -> true })
+        val ship = duelZoneService.createRootZone(
+            actorUuid = leader,
+            isAdmin = false,
+            rawZoneKey = "shield_race_ship",
+            rawDisplayName = "Shield Race Ship",
+            zoneType = ZoneType.GUILD_SHIP,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 50, 0, 100, 120, 100),
+            ownerGuildId = guild.guildId
+        ).data!!
+        assertTrue(duelZoneService.configureShieldParams(leader, true, ship.zoneId, maxHp = 10_000L, currentHp = 2_000L, invulnerable = false).success)
+        val baseNow = Instant.now()
+        assertTrue(
+            duelZoneService.transitionOperationalState(
+                actorUuid = leader,
+                isAdmin = false,
+                zoneId = ship.zoneId,
+                targetState = ZoneOperationalState.DUEL_COMBAT,
+                reason = ZoneStateReason.DUEL,
+                duration = Duration.ofHours(2),
+                evaluationNow = baseNow
+            ).success
+        )
+
+        var expectedTotalCostPaid = 0L
+        for (round in 0 until 6) {
+            assertTrue(duelZoneService.configureShieldParams(leader, true, ship.zoneId, maxHp = 10_000L, currentHp = 2_000L, invulnerable = false).success)
+            zoneCache.refreshFromDatabase(db!!)
+            val preEpoch = zoneCache.snapshot().shieldSchedulesByZone[ship.zoneId]!!.shieldEpoch
+            val roundNow = baseNow.plusSeconds(round * 120L + 10L)
+
+            val barrier = java.util.concurrent.CountDownLatch(1)
+            val rechargeDeferred = async(Dispatchers.IO) {
+                barrier.await()
+                duelZoneService.rechargeShieldBattery(
+                    actorUuid = leader,
+                    isAdmin = false,
+                    zoneId = ship.zoneId,
+                    requestedHp = 3_000L,
+                    nowOverride = roundNow.plusSeconds(35)
+                )
+            }
+            val collapseDeferred = async(Dispatchers.IO) {
+                barrier.await()
+                duelZoneService.collapseShieldToBreached(
+                    zoneId = ship.zoneId,
+                    nowOverride = roundNow,
+                    expectedEpoch = preEpoch
+                )
+            }
+            barrier.countDown()
+
+            val rechargeRes = rechargeDeferred.await()
+            val collapseRes = collapseDeferred.await()
+
+            assertTrue(rechargeRes.success, "Round $round recharge must succeed (post-lockout reboot if collapsed): ${rechargeRes.message}")
+            expectedTotalCostPaid += rechargeRes.data!!.costPaid
+
+            zoneCache.refreshFromDatabase(db!!)
+            val afterZone = zoneCache.snapshot().zonesById[ship.zoneId]!!
+            val afterSchedule = zoneCache.snapshot().shieldSchedulesByZone[ship.zoneId]!!
+
+            if (!collapseRes.success) {
+                assertEquals(5_000L, afterSchedule.shieldHp, "Round $round paid recharge must not be overwritten by stale collapse")
+                assertEquals(rechargeRes.data.shieldEpoch, afterSchedule.shieldEpoch)
+            } else {
+                assertEquals(3_000L, afterSchedule.shieldHp)
+                assertTrue(afterSchedule.shieldEpoch > preEpoch + 1L)
+            }
+            assertEquals(ZoneOperationalState.DUEL_COMBAT, afterZone.operationalState)
+            assertEquals(rechargeRes.data.currentHp, afterSchedule.shieldHp)
+        }
+
+        val finalBalance = db!!.dbQuery {
+            connection.prepareStatement("SELECT balance FROM users WHERE uuid = ?").use { st ->
+                st.setObject(1, leader)
+                st.executeQuery().use { rs ->
+                    assertTrue(rs.next())
+                    rs.getLong("balance")
+                }
+            }
+        }
+        assertEquals(initialBalance - expectedTotalCostPaid, finalBalance, "Coins debited must strictly match paid shield recharges")
+    }
 }

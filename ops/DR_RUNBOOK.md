@@ -13,7 +13,7 @@ export RCON_PASSWORD="<strong-rcon-password>"
 docker compose -f ops/docker-compose.prod.yml up -d
 ```
 
-- `SUIT_ENV=prod`에서는 DB 연결·15개 모듈별 Flyway 마이그레이션(43+43 SQL)·상시 fail-closed 모듈 7종(`:suit-core`, `:suit-social`, `:suit-zone`, `:suit-combat`, `:suit-research`, `:suit-ops`, `:suit-guild-ships`) 및 조건부 1종(`:suit-planets`: `planets.orbital_security_enabled=true`일 때만 fail-closed) 프리로드가 `SERVER_STARTING` 단계에서 완료되기 전까지 플레이어 접속이 차단된다 (`INV-MOD-003`).
+- `SUIT_ENV=prod`에서는 DB 연결·15개 모듈별 Flyway 마이그레이션(44+44 SQL)·상시 fail-closed 모듈 7종(`:suit-core`, `:suit-social`, `:suit-zone`, `:suit-combat`, `:suit-research`, `:suit-ops`, `:suit-guild-ships`) 및 조건부 1종(`:suit-planets`: `planets.orbital_security_enabled=true`일 때만 fail-closed) 프리로드가 `SERVER_STARTING` 단계에서 완료되기 전까지 플레이어 접속이 차단된다 (`INV-MOD-003`).
 - `ONLINE_MODE=TRUE`를 반드시 유지한다 (`INV-IDN-001`).
 - `postgres` 컨테이너는 `postgres:16-alpine`(UID/GID `70:70`)으로 실행되며, 기동 entrypoint가 `pg_wal_archive` 볼륨 소유권을 `70:70`(`0700`)으로 정렬한 뒤 `docker-entrypoint.sh`를 실행한다. `archive_command`는 `test ! -f` 없이 원자적 `.tmp` + `mv -f`를 사용하여 크래시 후 재시도 시에도 WAL 아카이빙이 영구 정지되지 않는다.
 - cron 또는 새 SSH 세션에서 `backup-dual-store.sh`·`docker compose`를 실행할 경우 `ops/.env`(`chmod 600`)에 `SUIT_DB_PASSWORD`, `RCON_PASSWORD`를 보관하거나 셸에 export해야 한다.

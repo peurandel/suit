@@ -230,4 +230,62 @@ class ZanzibarPostgresIntegrationTest {
             assertFalse(SuitAuthzEngine.snapshotCache.isDirty())
         }
     }
+
+    @Test
+    fun `INV-AUTHZ-002 C1-03 concurrent writeTuplesInTx serializes via advisory lock so checkFresh never misses committed earlier zookie`() = runBlocking {
+        IsolatedPostgresSchema.openOrSkip("suit_c103_adv", listOf(CoreModuleBootstrap.MIGRATION_SPEC)).use { iso ->
+            val handle = iso.handle
+            SuitAuthzEngine.registerCoreNamespaces()
+            SuitAuthzEngine.validateSchemasFailClosed()
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+            val subjects = (0 until 8).map { UUID.randomUUID() }
+            val writer0AcquiredLock = java.util.concurrent.CountDownLatch(1)
+
+            val writer0 = async(Dispatchers.IO) {
+                handle.dbQuery {
+                    val z = SuitAuthzEngine.writeTuplesInTx(
+                        this,
+                        listOf(TupleMutation.Upsert(AuthzObject("server", "global"), "staff_moderator", AuthzSubject.user(subjects[0]))),
+                        null,
+                        "c103 writer 0"
+                    )
+                    writer0AcquiredLock.countDown()
+                    Thread.sleep(25L)
+                    z
+                }
+            }
+
+            writer0AcquiredLock.await()
+            val raceGate = java.util.concurrent.CountDownLatch(1)
+            val otherWriters = (1 until 8).map { idx ->
+                async(Dispatchers.IO) {
+                    raceGate.await()
+                    handle.dbQuery {
+                        SuitAuthzEngine.writeTuplesInTx(
+                            this,
+                            listOf(TupleMutation.Upsert(AuthzObject("server", "global"), "staff_moderator", AuthzSubject.user(subjects[idx]))),
+                            null,
+                            "c103 writer $idx"
+                        )
+                    }
+                }
+            }
+            raceGate.countDown()
+
+            val z0 = writer0.await()
+            val restZookies = otherWriters.awaitAll()
+            val allZookies = listOf(z0) + restZookies
+
+            org.junit.jupiter.api.Assertions.assertEquals(8, allZookies.map { it.seq }.distinct().size, "Every serialized write must obtain a unique zookie")
+            assertTrue(restZookies.all { it > z0 }, "pg_advisory_xact_lock must serialize later writers strictly after writer 0 (z0=${z0.seq}, rest=${restZookies.map { it.seq }})")
+
+            for ((idx, z) in allZookies.withIndex()) {
+                assertTrue(
+                    SuitAuthzEngine.checkFresh(AuthzSubject.user(subjects[idx]), "server", "global", "staff_moderator", minZookie = z, handle = handle),
+                    "checkFresh at minZookie=${z.seq} must observe committed tuple for subject $idx"
+                )
+            }
+        }
+    }
 }
