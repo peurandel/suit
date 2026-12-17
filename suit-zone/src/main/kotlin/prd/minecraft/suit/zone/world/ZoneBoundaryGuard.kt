@@ -39,6 +39,7 @@ import prd.minecraft.suit.core.gui.SuitTelemetryApi
 import prd.minecraft.suit.zone.BoundaryActionKind
 import prd.minecraft.suit.zone.ContainerAccessDecision
 import prd.minecraft.suit.zone.ZoneBounds
+import prd.minecraft.suit.zone.ZonePolicyEvaluator
 import prd.minecraft.suit.zone.ZoneRecord
 import prd.minecraft.suit.zone.ZoneRuntime
 import prd.minecraft.suit.zone.ZoneShieldDamageKind
@@ -211,6 +212,29 @@ object ZoneBoundaryGuard {
         return true
     }
 
+    internal fun isExplosionShieldImpactBlockedBySafezone(
+        evaluator: ZonePolicyEvaluator,
+        explosionDim: String,
+        explosionX: Double,
+        explosionY: Double,
+        explosionZ: Double,
+        launchDim: String? = null,
+        launchX: Double = 0.0,
+        launchY: Double = 0.0,
+        launchZ: Double = 0.0,
+        causerDim: String? = null,
+        causerX: Double = 0.0,
+        causerY: Double = 0.0,
+        causerZ: Double = 0.0,
+        isCauserAdmin: Boolean = false
+    ): Boolean {
+        if (isCauserAdmin) return false
+        if (evaluator.isOriginInProtectedSafezone(explosionDim, explosionX, explosionY, explosionZ)) return true
+        if (launchDim != null && evaluator.isOriginInProtectedSafezone(launchDim, launchX, launchY, launchZ)) return true
+        if (causerDim != null && evaluator.isOriginInProtectedSafezone(causerDim, causerX, causerY, causerZ)) return true
+        return false
+    }
+
     fun allowExplosionBlock(
         level: ServerLevel,
         center: Vec3,
@@ -218,7 +242,8 @@ object ZoneBoundaryGuard {
         radius: Double = 4.0,
         shieldedZonesHit: MutableSet<UUID> = HashSet(),
         causer: ServerPlayer? = null,
-        canDamageShield: Boolean = true
+        canDamageShield: Boolean = true,
+        directSourceEntity: Entity? = null
     ): Boolean {
         val dimId = dimId(level)
         val decision = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
@@ -228,8 +253,26 @@ object ZoneBoundaryGuard {
             BoundaryActionKind.EXPLOSION_BLOCK
         )
         if (canDamageShield && !decision.allowed && decision.reason == "shield_absorbed" && decision.zone != null) {
-            val friendly = causer != null && ZoneRuntime.policyEvaluator.isFriendlyToShieldRoot(causer.uuid, decision.zone)
-            if (!friendly) {
+            val evaluator = ZoneRuntime.policyEvaluator
+            val originDuck = (directSourceEntity as? SuitProjectileOriginDuck)?.takeIf { it.suitHasOrigin() }
+            val safezoneBlocked = isExplosionShieldImpactBlockedBySafezone(
+                evaluator = evaluator,
+                explosionDim = dimId,
+                explosionX = center.x,
+                explosionY = center.y,
+                explosionZ = center.z,
+                launchDim = if (originDuck != null) (originDuck.suitOriginDimension() ?: dimId) else null,
+                launchX = originDuck?.suitOriginX() ?: 0.0,
+                launchY = originDuck?.suitOriginY() ?: 0.0,
+                launchZ = originDuck?.suitOriginZ() ?: 0.0,
+                causerDim = causer?.let { dimId(it.level()) },
+                causerX = causer?.x ?: 0.0,
+                causerY = causer?.y ?: 0.0,
+                causerZ = causer?.z ?: 0.0,
+                isCauserAdmin = causer != null && ZoneEnforcementController.isZoneAdmin(causer)
+            )
+            val friendly = causer != null && evaluator.isFriendlyToShieldRoot(causer.uuid, decision.zone)
+            if (!safezoneBlocked && !friendly) {
                 val snapshot = ZoneRuntime.snapshotCache.snapshot()
                 val rootId = ZoneRuntime.shieldCombatEngine.resolveShieldRoot(decision.zone, snapshot).zoneId
                 if (shieldedZonesHit.add(rootId)) {
@@ -255,7 +298,8 @@ object ZoneBoundaryGuard {
         shieldedZonesHit: MutableSet<UUID> = HashSet(),
         inBlastRange: Boolean = true,
         causer: ServerPlayer? = null,
-        canDamageShield: Boolean = true
+        canDamageShield: Boolean = true,
+        directSourceEntity: Entity? = null
     ): Boolean {
         val dimId = dimId(level)
         val decision = ZoneRuntime.policyEvaluator.evaluateBoundaryCross(
@@ -265,8 +309,26 @@ object ZoneBoundaryGuard {
             BoundaryActionKind.EXPLOSION_ENTITY
         )
         if (canDamageShield && inBlastRange && !decision.allowed && decision.reason == "shield_absorbed" && decision.zone != null) {
-            val friendly = causer != null && ZoneRuntime.policyEvaluator.isFriendlyToShieldRoot(causer.uuid, decision.zone)
-            if (!friendly) {
+            val evaluator = ZoneRuntime.policyEvaluator
+            val originDuck = (directSourceEntity as? SuitProjectileOriginDuck)?.takeIf { it.suitHasOrigin() }
+            val safezoneBlocked = isExplosionShieldImpactBlockedBySafezone(
+                evaluator = evaluator,
+                explosionDim = dimId,
+                explosionX = center.x,
+                explosionY = center.y,
+                explosionZ = center.z,
+                launchDim = if (originDuck != null) (originDuck.suitOriginDimension() ?: dimId) else null,
+                launchX = originDuck?.suitOriginX() ?: 0.0,
+                launchY = originDuck?.suitOriginY() ?: 0.0,
+                launchZ = originDuck?.suitOriginZ() ?: 0.0,
+                causerDim = causer?.let { dimId(it.level()) },
+                causerX = causer?.x ?: 0.0,
+                causerY = causer?.y ?: 0.0,
+                causerZ = causer?.z ?: 0.0,
+                isCauserAdmin = causer != null && ZoneEnforcementController.isZoneAdmin(causer)
+            )
+            val friendly = causer != null && evaluator.isFriendlyToShieldRoot(causer.uuid, decision.zone)
+            if (!safezoneBlocked && !friendly) {
                 val snapshot = ZoneRuntime.snapshotCache.snapshot()
                 val rootId = ZoneRuntime.shieldCombatEngine.resolveShieldRoot(decision.zone, snapshot).zoneId
                 if (shieldedZonesHit.add(rootId)) {
@@ -329,6 +391,7 @@ object ZoneBoundaryGuard {
         val level = explosion.level()
         val center = explosion.center()
         val causer = explosion.indirectSourceEntity as? ServerPlayer
+        val directSource = explosion.directSourceEntity
         val canDamageShield = explosion.blockInteraction != net.minecraft.world.level.Explosion.BlockInteraction.TRIGGER_BLOCK
         return filterExplosionCandidates(
             candidates = candidates,
@@ -336,7 +399,7 @@ object ZoneBoundaryGuard {
             ignoresExplosion = { it.ignoreExplosion(explosion) },
             distanceSq = { it.distanceToSqr(center) },
             allow = { entity, radius, inBlastRange ->
-                allowExplosionEntity(level, center, entity, radius, shieldedZonesHit, inBlastRange, causer, canDamageShield)
+                allowExplosionEntity(level, center, entity, radius, shieldedZonesHit, inBlastRange, causer, canDamageShield, directSource)
             }
         )
     }
@@ -351,9 +414,10 @@ object ZoneBoundaryGuard {
         val center = explosion.center()
         val radius = effectiveExplosionRadius(explosion.radius())
         val causer = explosion.indirectSourceEntity as? ServerPlayer
+        val directSource = explosion.directSourceEntity
         val canDamageShield = explosion.blockInteraction != net.minecraft.world.level.Explosion.BlockInteraction.TRIGGER_BLOCK
         filterBlockPositions(blocks) { pos ->
-            allowExplosionBlock(level, center, pos, radius, shieldedZonesHit, causer, canDamageShield)
+            allowExplosionBlock(level, center, pos, radius, shieldedZonesHit, causer, canDamageShield, directSource)
         }
     }
 
