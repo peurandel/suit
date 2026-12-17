@@ -4,8 +4,11 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import prd.minecraft.suit.config.DynamicParameterRegistry
+import prd.minecraft.suit.config.ParameterValueType
 import prd.minecraft.suit.core.persistence.SecurityAccessOutcome
 import prd.minecraft.suit.core.persistence.SecurityPvpContext
 import prd.minecraft.suit.core.persistence.SecurityPvpOutcome
@@ -455,5 +458,51 @@ class PlanetarySecurityPolicyUnitTest {
         assertFalse(isAccompliceEligible("suit:null", 64.0, false, criminal))
         assertFalse(isAccompliceEligible("suit:high", 350.0, false, criminal))
         assertFalse(isAccompliceEligible("suit:high", 64.0, true, criminal))
+    }
+
+    @Test
+    fun `fine_sink_mode custom validator and council AMEND_SECURITY_LAW accept TREASURY or BURN and reject invalid values`() {
+        PlanetsModule.registerDynamicParameterValidators()
+
+        for (valid in listOf("TREASURY", "BURN", "burn", "treasury")) {
+            DynamicParameterRegistry.validateValueAgainstConstraints(
+                paramKey = PlanetsModule.PARAM_FINE_SINK_MODE,
+                valueType = ParameterValueType.STRING,
+                rawValue = valid,
+                minValue = null,
+                maxValue = null
+            )
+        }
+        for (invalid in listOf("", " ", "INVALID", " TREASURY ", "BURN ")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                DynamicParameterRegistry.validateValueAgainstConstraints(
+                    paramKey = PlanetsModule.PARAM_FINE_SINK_MODE,
+                    valueType = ParameterValueType.STRING,
+                    rawValue = invalid,
+                    minValue = null,
+                    maxValue = null
+                )
+            }
+        }
+
+        val adapter = PlanetsCouncilDecreeAdapter(dbProvider = { null })
+        assertTrue(
+            adapter.validateProposalPayload(
+                "AMEND_SECURITY_LAW",
+                """{"parameters":{"planets.law.fine_sink_mode":"BURN"}}"""
+            ).first
+        )
+        assertFalse(
+            adapter.validateProposalPayload(
+                "AMEND_SECURITY_LAW",
+                """{"parameters":{"planets.law.fine_sink_mode":"VOID_SINK"}}"""
+            ).first
+        )
+        assertFalse(
+            adapter.validateProposalPayload(
+                "AMEND_SECURITY_LAW",
+                """{"parameters":{"planets.law.fine_sink_mode":123}}"""
+            ).first
+        )
     }
 }

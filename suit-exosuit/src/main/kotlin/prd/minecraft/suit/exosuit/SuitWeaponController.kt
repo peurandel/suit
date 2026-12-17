@@ -1116,10 +1116,14 @@ object SuitWeaponController {
                     if (!hitOpt.isPresent) {
                         false
                     } else {
-                        val blockClip = level.clip(
-                            ClipContext(player.eyePosition, hitOpt.get(), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player)
-                        )
-                        blockClip.type == HitResult.Type.MISS &&
+                        hasRepairBeamLineOfSight(
+                            eyePos = player.eyePosition,
+                            targetCenter = other.boundingBox.center,
+                            targetEye = other.eyePosition
+                        ) { from, to ->
+                            level.clip(ClipContext(from, to, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player))
+                                .type == HitResult.Type.MISS
+                        } &&
                             prd.minecraft.suit.social.SocialRuntime.iffResolver
                                 .resolve(player.uuid, other.uuid, prd.minecraft.suit.social.IffContext.COMBAT_DAMAGE, nowInstant)
                                 .friendlyFireBlocked
@@ -1605,4 +1609,11 @@ object SuitWeaponController {
             Component.literal(msg).withStyle(ChatFormatting.RED)
         )
     }
+
+    internal fun hasRepairBeamLineOfSight(
+        eyePos: Vec3,
+        targetCenter: Vec3,
+        targetEye: Vec3,
+        isUnobstructed: (Vec3, Vec3) -> Boolean
+    ): Boolean = isUnobstructed(eyePos, targetCenter) || isUnobstructed(eyePos, targetEye)
 }
