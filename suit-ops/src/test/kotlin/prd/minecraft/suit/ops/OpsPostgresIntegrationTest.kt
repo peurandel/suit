@@ -1367,10 +1367,12 @@ class OpsPostgresIntegrationTest {
             val judgeUuid = UUID.randomUUID()
             val targetUuid = UUID.randomUUID()
 
-            // 1. 8-way opposite-order SuitEconomyApi.ensureUsersCanonical never deadlocks and returns canonical sorted UUIDs
-            val rawSet = listOf(modUuid, judgeUuid, targetUuid, UUID.randomUUID())
+            // 1. 8-way opposite-order SuitEconomyApi.ensureUsersCanonical never deadlocks and matches PostgreSQL unsigned UUID order
+            val lowMsbUuid = UUID.fromString("00000000-0000-4000-8000-000000000001")
+            val highMsbUuid = UUID.fromString("ffffffff-ffff-4fff-8fff-ffffffffffff")
+            val rawSet = listOf(highMsbUuid, modUuid, judgeUuid, targetUuid, lowMsbUuid)
             val reversedSet = rawSet.reversed()
-            val expectedCanonical = rawSet.sorted()
+            val expectedCanonical = rawSet.distinct().sortedWith(SuitEconomyApi::compareUuidsUnsigned)
             val userGate = java.util.concurrent.CountDownLatch(1)
             val ensuredOrders = (0 until 8).map { idx ->
                 async(Dispatchers.IO) {
@@ -1384,6 +1386,23 @@ class OpsPostgresIntegrationTest {
             userGate.countDown()
             val canonicalResults = ensuredOrders.awaitAll()
             assertTrue(canonicalResults.all { it == expectedCanonical })
+
+            val pgOrdered = handle.readOnlyJdbc { conn ->
+                val arr = conn.createArrayOf("uuid", rawSet.toTypedArray())
+                try {
+                    conn.prepareStatement("SELECT uuid FROM users WHERE uuid = ANY(?) ORDER BY uuid").use { st ->
+                        st.setArray(1, arr)
+                        st.executeQuery().use { rs ->
+                            buildList {
+                                while (rs.next()) add(rs.getObject("uuid", UUID::class.java))
+                            }
+                        }
+                    }
+                } finally {
+                    arr.free()
+                }
+            }
+            assertEquals(expectedCanonical, pgOrdered, "Unsigned canonical UUID order must match PostgreSQL ORDER BY uuid")
 
             handle.dbQuery {
                 SuitAuthzEngine.writeTuplesInTx(
