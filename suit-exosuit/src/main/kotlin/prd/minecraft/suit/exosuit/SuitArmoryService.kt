@@ -48,10 +48,12 @@ sealed class StarterCoreClaimResult {
     data class InvalidCoreConfig(val corePartId: String) : StarterCoreClaimResult()
 }
 
+internal class ArmoryCircuitTrippedException(message: String) : IllegalStateException(message)
+
 internal fun enforceArmoryCommitOpen() {
     if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_ARMORY_COMMIT)) {
         val reason = OpsCircuitBreakerGate.reasonGlobal(OpsCircuitBreakerGate.GATE_ARMORY_COMMIT).orEmpty()
-        throw IllegalStateException("아머리 커밋이 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}")
+        throw ArmoryCircuitTrippedException("아머리 커밋이 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}")
     }
 }
 

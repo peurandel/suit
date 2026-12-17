@@ -573,7 +573,18 @@ object SuitCommand {
             try {
                 val service = SuitService(handle)
                 val suit = service.mintSuitFromBlueprint(playerUuid, blueprint)
-                val reservation = service.reserveSuitDelivery(playerUuid, suit.suitUuid)
+                val reservation = try {
+                    service.reserveSuitDelivery(playerUuid, suit.suitUuid)
+                } catch (ex: IllegalStateException) {
+                    ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) {
+                        player.sendSystemMessage(
+                            Component.literal(
+                                "[슈트 관리] ${blueprint.displayName} 발급은 완료되었으나 즉시 지급이 제한되어 있습니다(${ex.message ?: "동결"}). 동결 해제 후 /suit claim 으로 수령하세요."
+                            ).withStyle(ChatFormatting.YELLOW)
+                        )
+                    }
+                    return@launch
+                }
                 if (reservation == null) {
                     ServerSessionGuard.runOnValidatedPlayer(server, playerUuid, player) {
                         player.sendSystemMessage(

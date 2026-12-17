@@ -139,17 +139,20 @@ class SuitService(
         bakedSpecJson: String?,
         displayName: String?,
         price: Long
-    ): SuitRecord? = db.dbQuery {
-        require(price > 0L) { "price must be positive" }
-        val conn = jdbc()
-        SuitEconomyApi.ensureUserRow(conn, buyerUuid)
-        if (SuitEconomyApi.tryDebitLocked(conn, buyerUuid, price) == null) {
-            return@dbQuery null
-        }
+    ): SuitRecord? {
+        enforceArmoryCommitOpen()
+        return db.dbQuery {
+            require(price > 0L) { "price must be positive" }
+            val conn = jdbc()
+            SuitEconomyApi.ensureUserRow(conn, buyerUuid)
+            if (SuitEconomyApi.tryDebitLocked(conn, buyerUuid, price) == null) {
+                return@dbQuery null
+            }
 
-        val suit = insertSuitRow(conn, buyerUuid, modelId, blueprintRevision, maxFuel, maxHeat, bakedSpecJson, displayName)
-        insertSuitEvent(conn, suit.suitUuid, buyerUuid, SuitEventType.PURCHASED, "Purchased $modelId@rev$blueprintRevision for $price coins")
-        suit
+            val suit = insertSuitRow(conn, buyerUuid, modelId, blueprintRevision, maxFuel, maxHeat, bakedSpecJson, displayName)
+            insertSuitEvent(conn, suit.suitUuid, buyerUuid, SuitEventType.PURCHASED, "Purchased $modelId@rev$blueprintRevision for $price coins")
+            suit
+        }
     }
 
     /**
