@@ -1,12 +1,17 @@
 package prd.minecraft.suit.zone
 
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import prd.minecraft.suit.social.PartyManager
+import prd.minecraft.suit.social.SocialIffResolver
+import prd.minecraft.suit.social.SocialSnapshotCache
 import prd.minecraft.suit.zone.world.ZoneBoundaryGuard
+import prd.minecraft.suit.zone.world.ZoneEnforcementController
 import java.time.Instant
 import java.util.UUID
 
@@ -198,5 +203,115 @@ class ZoneBoundaryGuardUnitTest {
         assertEquals(2, ids.size, "Expected both DIMENSION and overlapping AABB outpost deduplicated")
         assertTrue(dimZone.zoneId in ids)
         assertTrue(outpost.zoneId in ids)
+    }
+
+    @Test
+    fun `isExplosionShieldImpactBlockedBySafezone blocks detonation, projectile launch origin, and causer inside SAFE_HARBOR unless admin`() {
+        val iff = SocialIffResolver(PartyManager(), SocialSnapshotCache())
+        val zoneCache = ZoneSnapshotCache()
+        val evaluator = ZonePolicyEvaluator(zoneCache, iff)
+
+        val safeId = UUID.randomUUID()
+        val safezone = ZoneRecord(
+            zoneId = safeId,
+            zoneKey = "safe_harbor",
+            displayName = "Safe Harbor",
+            zoneType = ZoneType.GUILD_OUTPOST,
+            subzoneRole = null,
+            parentZoneId = null,
+            ownerGuildId = UUID.randomUUID(),
+            ownerUserUuid = null,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 0, 0, 40, 100, 40),
+            priority = 10,
+            operationalState = ZoneOperationalState.SAFE_HARBOR,
+            stateReason = null,
+            stateExpiresAt = null,
+            trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0,
+            evictionPoint = null
+        )
+        zoneCache.publish(
+            ZoneSnapshot.buildFromRecords(
+                zones = listOf(safezone),
+                flagsByZone = mapOf(safeId to mapOf(ZoneFlag.PVP_DAMAGE to FlagValue.DENY))
+            )
+        )
+
+        // 1. Detonation inside safezone -> blocked
+        assertTrue(
+            ZoneBoundaryGuard.isExplosionShieldImpactBlockedBySafezone(
+                evaluator = evaluator,
+                explosionDim = "minecraft:overworld",
+                explosionX = 20.0, explosionY = 64.0, explosionZ = 20.0
+            )
+        )
+        // 2. Explosion outside safezone, but projectile launched inside safezone -> blocked
+        assertTrue(
+            ZoneBoundaryGuard.isExplosionShieldImpactBlockedBySafezone(
+                evaluator = evaluator,
+                explosionDim = "minecraft:overworld",
+                explosionX = 120.0, explosionY = 64.0, explosionZ = 120.0,
+                launchDim = "minecraft:overworld",
+                launchX = 20.0, launchY = 64.0, launchZ = 20.0
+            )
+        )
+        // 3. Explosion & launch outside safezone, but causer standing inside safezone -> blocked
+        assertTrue(
+            ZoneBoundaryGuard.isExplosionShieldImpactBlockedBySafezone(
+                evaluator = evaluator,
+                explosionDim = "minecraft:overworld",
+                explosionX = 120.0, explosionY = 64.0, explosionZ = 120.0,
+                launchDim = "minecraft:overworld",
+                launchX = 110.0, launchY = 64.0, launchZ = 110.0,
+                causerDim = "minecraft:overworld",
+                causerX = 20.0, causerY = 64.0, causerZ = 20.0
+            )
+        )
+        // 4. All three outside safezone -> allowed
+        assertFalse(
+            ZoneBoundaryGuard.isExplosionShieldImpactBlockedBySafezone(
+                evaluator = evaluator,
+                explosionDim = "minecraft:overworld",
+                explosionX = 120.0, explosionY = 64.0, explosionZ = 120.0,
+                launchDim = "minecraft:overworld",
+                launchX = 110.0, launchY = 64.0, launchZ = 110.0,
+                causerDim = "minecraft:overworld",
+                causerX = 105.0, causerY = 64.0, causerZ = 105.0
+            )
+        )
+        // 5. Admin bypass -> allowed even when inside safezone
+        assertFalse(
+            ZoneBoundaryGuard.isExplosionShieldImpactBlockedBySafezone(
+                evaluator = evaluator,
+                explosionDim = "minecraft:overworld",
+                explosionX = 20.0, explosionY = 64.0, explosionZ = 20.0,
+                launchDim = "minecraft:overworld",
+                launchX = 20.0, launchY = 64.0, launchZ = 20.0,
+                causerDim = "minecraft:overworld",
+                causerX = 20.0, causerY = 64.0, causerZ = 20.0,
+                isCauserAdmin = true
+            )
+        )
+    }
+
+    @Test
+    fun `worldModifyingPlacePositions and raycastItemPlacePositions include EndCrystal and PlaceOnWater side-click above positions`() {
+        val clicked = BlockPos(10, 64, 10)
+
+        val crystalSide = ZoneEnforcementController.worldModifyingPlacePositions(clicked, Direction.NORTH, isEndCrystal = true)
+        assertEquals(listOf(BlockPos(10, 64, 10), BlockPos(10, 64, 9), BlockPos(10, 65, 10)), crystalSide)
+
+        val normalSide = ZoneEnforcementController.worldModifyingPlacePositions(clicked, Direction.NORTH, isEndCrystal = false)
+        assertEquals(listOf(BlockPos(10, 64, 10), BlockPos(10, 64, 9)), normalSide)
+
+        val lilySide = ZoneEnforcementController.raycastItemPlacePositions(clicked, Direction.EAST, isPlaceOnWater = true)
+        assertEquals(
+            listOf(BlockPos(10, 64, 10), BlockPos(11, 64, 10), BlockPos(10, 65, 10), BlockPos(11, 65, 10)),
+            lilySide
+        )
+
+        val bucketSide = ZoneEnforcementController.raycastItemPlacePositions(clicked, Direction.EAST, isPlaceOnWater = false)
+        assertEquals(listOf(BlockPos(10, 64, 10), BlockPos(11, 64, 10)), bucketSide)
     }
 }

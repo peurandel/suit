@@ -1188,4 +1188,87 @@ class ZoneProtectionEngineTest {
         engine.markCollapseFailed(zoneId, expectedEpoch = 7L)
         assertEquals(1, engine.claimStuckZeroHpCollapseTargets(evaluator, now).size)
     }
+
+    @Test
+    fun `epoch advance unconditionally resets collapsePending even when hp remains 0`() {
+        val now = Instant.parse("2026-12-15T06:30:00Z")
+        val socialCache = SocialSnapshotCache()
+        val iff = SocialIffResolver(PartyManager(), socialCache)
+        val zoneCache = ZoneSnapshotCache()
+        val evaluator = ZonePolicyEvaluator(zoneCache, iff)
+        val engine = ZoneShieldCombatEngine(zoneCache)
+
+        val zoneId = UUID.randomUUID()
+        val ship = ZoneRecord(
+            zoneId = zoneId, zoneKey = "epoch_reset_ship", displayName = "Epoch Reset Ship",
+            zoneType = ZoneType.GUILD_SHIP, subzoneRole = null, parentZoneId = null,
+            ownerGuildId = UUID.randomUUID(), ownerUserUuid = UUID.randomUUID(),
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 0, 0, 20, 60, 20), priority = 10,
+            operationalState = ZoneOperationalState.SHIELD_ENGAGED, stateReason = ZoneStateReason.WAR_SHIELD_TIMER,
+            stateExpiresAt = now.plusSeconds(1800), trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0, evictionPoint = null
+        )
+        val epoch1Schedule = ZoneShieldScheduleRecord(
+            zoneId = zoneId,
+            activeDayMask = 127,
+            activeStartMinuteUtc = 0,
+            activeDurationMinutes = 60,
+            pendingDayMask = null,
+            pendingStartMinuteUtc = null,
+            pendingDurationMinutes = null,
+            pendingEffectiveAt = null,
+            warGraceHours = 24,
+            shieldMaxHp = 1_000L,
+            shieldHp = 100L,
+            shieldEpoch = 1L,
+            shieldInvulnerable = false
+        )
+        zoneCache.publish(ZoneSnapshot.buildFromRecords(listOf(ship), shieldSchedules = mapOf(zoneId to epoch1Schedule)))
+        engine.syncFromSnapshot(zoneCache.snapshot())
+
+        val collapse = engine.absorbHostileHit(ship, 200.0, ZoneShieldDamageKind.BALLISTIC_HEAVY, evaluator, now)
+        assertTrue(collapse.absorbed)
+        assertTrue(collapse.collapsedToBreached)
+        assertEquals(0L, collapse.remainingHp)
+        // While still on epoch 1, collapsePending is already claimed.
+        assertTrue(engine.claimStuckZeroHpCollapseTargets(evaluator, now).isEmpty())
+
+        // 1. Snapshot advances epoch 1 -> 2 with preservedHp == 0: collapsePending must reset to false.
+        val epoch2Schedule = epoch1Schedule.copy(shieldHp = 0L, shieldEpoch = 2L)
+        zoneCache.publish(ZoneSnapshot.buildFromRecords(listOf(ship), shieldSchedules = mapOf(zoneId to epoch2Schedule)))
+        engine.syncFromSnapshot(zoneCache.snapshot())
+
+        val claimedEpoch2 = engine.claimStuckZeroHpCollapseTargets(evaluator, now)
+        assertEquals(1, claimedEpoch2.size)
+        assertEquals(2L, claimedEpoch2.single().shieldEpoch)
+
+        // 2. applyRechargeDelta advances epoch 2 -> 3 with committedDbHp == 0: collapsePending must reset to false.
+        engine.applyRechargeDelta(
+            zoneId = zoneId,
+            addedHp = 0L,
+            maxHp = 1_000L,
+            newEpoch = 3L,
+            committedDbHp = 0L
+        )
+        val epoch3Schedule = epoch1Schedule.copy(shieldHp = 0L, shieldEpoch = 3L)
+        zoneCache.publish(ZoneSnapshot.buildFromRecords(listOf(ship), shieldSchedules = mapOf(zoneId to epoch3Schedule)))
+        val claimedEpoch3 = engine.claimStuckZeroHpCollapseTargets(evaluator, now)
+        assertEquals(1, claimedEpoch3.size)
+        assertEquals(3L, claimedEpoch3.single().shieldEpoch)
+
+        // 3. applyRechargeDelta advances epoch 3 -> 4 with committedDbHp == null and hp == 0: collapsePending must reset to false.
+        engine.applyRechargeDelta(
+            zoneId = zoneId,
+            addedHp = 0L,
+            maxHp = 1_000L,
+            newEpoch = 4L,
+            committedDbHp = null
+        )
+        val epoch4Schedule = epoch1Schedule.copy(shieldHp = 0L, shieldEpoch = 4L)
+        zoneCache.publish(ZoneSnapshot.buildFromRecords(listOf(ship), shieldSchedules = mapOf(zoneId to epoch4Schedule)))
+        val claimedEpoch4 = engine.claimStuckZeroHpCollapseTargets(evaluator, now)
+        assertEquals(1, claimedEpoch4.size)
+        assertEquals(4L, claimedEpoch4.single().shieldEpoch)
+    }
 }

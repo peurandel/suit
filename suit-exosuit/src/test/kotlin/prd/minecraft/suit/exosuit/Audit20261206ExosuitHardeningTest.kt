@@ -220,4 +220,28 @@ class Audit20261206ExosuitHardeningTest {
         val decoded = SuitLoadoutBlueprintCodec.decode(inspection.suitLoadoutCode!!)
         assertEquals("테스트 슈트", decoded.name)
     }
+
+    @Test
+    fun `repair beam line-of-sight allows visible center or eye and blocks wall-occluded targets`() {
+        val eye = net.minecraft.world.phys.Vec3(0.0, 65.62, 0.0)
+        val targetCenter = net.minecraft.world.phys.Vec3(5.0, 64.9, 0.0)
+        val targetEye = net.minecraft.world.phys.Vec3(5.0, 65.62, 0.0)
+
+        // 1. Solid wall blocking both center and eye rays -> rejected
+        assertFalse(SuitWeaponController.hasRepairBeamLineOfSight(eye, targetCenter, targetEye) { _, _ -> false })
+
+        // 2. Center blocked (low cover) but eye unobstructed -> allowed
+        assertTrue(
+            SuitWeaponController.hasRepairBeamLineOfSight(eye, targetCenter, targetEye) { _, to ->
+                to == targetEye
+            }
+        )
+
+        // 3. Center unobstructed (e.g. helmet behind top slab) -> allowed
+        assertTrue(
+            SuitWeaponController.hasRepairBeamLineOfSight(eye, targetCenter, targetEye) { _, to ->
+                to == targetCenter
+            }
+        )
+    }
 }

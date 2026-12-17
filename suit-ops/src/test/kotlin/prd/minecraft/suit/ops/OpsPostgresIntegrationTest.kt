@@ -319,9 +319,9 @@ class OpsPostgresIntegrationTest {
                         treasuryBal.addAndGet(amount)
                     override fun depositInConnection(conn: Connection, sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
                         treasuryBal.addAndGet(amount)
-                    override suspend fun escrowForEvent(amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean =
+                    override suspend fun escrowForEvent(amount: Long, actorUuid: UUID?, eventId: UUID, reason: String): Boolean =
                         escrowForEventInConnection(error("unused"), amount, actorUuid, eventId, reason)
-                    override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID, eventId: UUID, reason: String): Boolean {
+                    override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID?, eventId: UUID, reason: String): Boolean {
                         while (true) {
                             val cur = treasuryBal.get()
                             if (cur < amount) return false
@@ -1065,6 +1065,294 @@ class OpsPostgresIntegrationTest {
             val (act2, _) = scheduler.advanceLifecycle(t0.plusSeconds(5))
             assertEquals(0, act2)
             assertEquals(2, activateAttempts, "Subsequent lifecycle sweep must retry ACTIVE event campaign activation")
+        }
+    }
+
+    @Test
+    fun `console sanction requires staff_owner to revoke and freshSnapshot rejects demoted admin even with stale cache`() = runBlocking {
+        SuitAuthzEngine.registerCoreNamespaces()
+        OpsModule.registerZanzibarNamespaces()
+        SuitAuthzEngine.validateSchemasFailClosed()
+
+        openOpsDb("suit_ops_fresh_auth").use { handle ->
+            val ownerUuid = UUID.randomUUID()
+            val adminUuid = UUID.randomUUID()
+            val demotedAdminUuid = UUID.randomUUID()
+            val targetUuid = UUID.randomUUID()
+
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_owner", AuthzSubject.user(ownerUuid)),
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(adminUuid)),
+                        TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(demotedAdminUuid))
+                    ),
+                    null,
+                    "fresh authz setup"
+                )
+            }
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+
+            val sanctionSvc = OpsSanctionService(handle)
+            val consoleMute = sanctionSvc.issueSanction(
+                null,
+                targetUuid,
+                SanctionType.CHAT_MUTE,
+                Duration.ofMinutes(30),
+                "console mute",
+                bypassAuthCheckForConsole = true
+            )
+            assertTrue(consoleMute.success, consoleMute.message)
+
+            // staff_admin (rank 2) CANNOT revoke a console sanction (rank 3); staff_owner (rank 3) and console CAN.
+            val adminRevokeDenied = sanctionSvc.revokeSanction(adminUuid, consoleMute.data!!.sanctionId, "admin override attempt")
+            assertFalse(adminRevokeDenied.success, "staff_admin must NOT revoke console sanction (issuerRank = 3)")
+            val ownerRevokeOk = sanctionSvc.revokeSanction(ownerUuid, consoleMute.data.sanctionId, "owner override")
+            assertTrue(ownerRevokeOk.success, ownerRevokeOk.message)
+
+            val consoleMute2 = sanctionSvc.issueSanction(
+                null,
+                targetUuid,
+                SanctionType.CHAT_MUTE,
+                Duration.ofMinutes(15),
+                "console mute 2",
+                bypassAuthCheckForConsole = true
+            )
+            assertTrue(consoleMute2.success)
+            assertTrue(
+                sanctionSvc.revokeSanction(null, consoleMute2.data!!.sanctionId, "console revoke", bypassAuthCheckForConsole = true).success
+            )
+
+            // Schedule an admin-cancelable event before demoting demotedAdminUuid
+            val breakers = OpsCircuitBreakerRegistry()
+            breakers.preloadFromDatabase(handle)
+            val scheduler = OpsEventSchedulerService(db = handle, circuitBreakers = breakers)
+            val t0 = Instant.now()
+            val adminEvent = scheduler.scheduleEvent(
+                hostUuid = adminUuid,
+                hostTier = EventHostTier.SYSTEM_ADMIN,
+                title = "Fresh Auth Check Event",
+                description = "test",
+                escrowedCoins = 0L,
+                startsAt = t0.plusSeconds(300),
+                endsAt = t0.plusSeconds(900)
+            )
+            assertTrue(adminEvent.success, adminEvent.message)
+
+            // Demote demotedAdminUuid directly in DB WITHOUT refreshing in-memory SuitAuthzEngine.snapshotCache!
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(TupleMutation.Delete(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(demotedAdminUuid))),
+                    ownerUuid,
+                    "demote without cache refresh"
+                )
+            }
+            // Confirm in-memory cache is still stale on purpose
+            assertTrue(SuitAuthzEngine.check(AuthzSubject.user(demotedAdminUuid), "server", "global", "staff_admin"))
+
+            val caps = CapabilityRegistry()
+            var auditorCalled = false
+            caps.registerCapability<StaleDeliveryAuditor>(object : StaleDeliveryAuditor {
+                override val domainName: String = "bazaar"
+                override suspend fun findStaleDeliveries(handle: DatabaseHandle, staleThresholdMinutes: Long) = emptyList<StaleDeliveryEntry>()
+                override suspend fun resolveStale(
+                    handle: DatabaseHandle,
+                    recordId: String,
+                    action: StaleResolutionAction,
+                    actorUuid: UUID?,
+                    reason: String,
+                    minAgeMinutes: Long
+                ): StaleResolutionOutcome {
+                    auditorCalled = true
+                    return StaleResolutionOutcome(true, "ok")
+                }
+            })
+            val staleSvc = OpsStaleRecoveryService(caps)
+            val staleRes = staleSvc.resolveStaleDelivery(
+                handle = handle,
+                actorUuid = demotedAdminUuid,
+                domain = "bazaar",
+                recordId = "1",
+                action = StaleResolutionAction.CONFIRM_DELIVERED,
+                rawReason = "stale stale check",
+                minAgeMinutes = 5L
+            )
+            assertFalse(staleRes.success, "OpsStaleRecoveryService must reject demoted admin via checkFresh")
+            assertFalse(auditorCalled)
+
+            // Re-establish stale cache for scheduleEvent check
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(demotedAdminUuid))),
+                    ownerUuid,
+                    "re-grant"
+                )
+            }
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(TupleMutation.Delete(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(demotedAdminUuid))),
+                    ownerUuid,
+                    "demote again without cache refresh"
+                )
+            }
+            val scheduleDenied = scheduler.scheduleEvent(
+                hostUuid = demotedAdminUuid,
+                hostTier = EventHostTier.SYSTEM_ADMIN,
+                title = "Demoted Schedule Attempt",
+                description = "must fail",
+                escrowedCoins = 0L,
+                startsAt = t0.plusSeconds(300),
+                endsAt = t0.plusSeconds(900)
+            )
+            assertFalse(scheduleDenied.success, "OpsEventSchedulerService.scheduleEvent must reject demoted admin via freshSnapshot")
+
+            // Same stale-cache setup for cancelEvent
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(TupleMutation.Upsert(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(demotedAdminUuid))),
+                    ownerUuid,
+                    "re-grant 2"
+                )
+            }
+            SuitAuthzEngine.snapshotCache.refreshFromDatabase(handle)
+            handle.dbQuery {
+                SuitAuthzEngine.writeTuplesInTx(
+                    this,
+                    listOf(TupleMutation.Delete(AuthzObject("server", "global"), "staff_admin", AuthzSubject.user(demotedAdminUuid))),
+                    ownerUuid,
+                    "demote 3 without cache refresh"
+                )
+            }
+            val cancelDenied = scheduler.cancelEvent(demotedAdminUuid, adminEvent.data!!.eventId, "stale cancel attempt")
+            assertFalse(cancelDenied.success, "OpsEventSchedulerService.cancelEvent must reject demoted admin via freshSnapshot")
+        }
+    }
+
+    @Test
+    fun `C1-08 ops V2 allows console null hostUuid and actorUuid for faucet and treasury events without phantom UUID(0,0)`() = runBlocking {
+        SuitAuthzEngine.registerCoreNamespaces()
+        OpsModule.registerZanzibarNamespaces()
+        SuitAuthzEngine.validateSchemasFailClosed()
+
+        openOpsDb("suit_ops_v2_console").use { handle ->
+            val treasuryBal = AtomicLong(5_000L)
+            val fakeTreasury = object : MothershipTreasuryPort {
+                override suspend fun balance(): Long = treasuryBal.get()
+                override suspend fun deposit(sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
+                    treasuryBal.addAndGet(amount)
+                override fun depositInConnection(conn: Connection, sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
+                    treasuryBal.addAndGet(amount)
+                override suspend fun escrowForEvent(amount: Long, actorUuid: UUID?, eventId: UUID, reason: String): Boolean =
+                    escrowForEventInConnection(error("unused"), amount, actorUuid, eventId, reason)
+                override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID?, eventId: UUID, reason: String): Boolean {
+                    assertEquals(null, actorUuid)
+                    while (true) {
+                        val cur = treasuryBal.get()
+                        if (cur < amount) return false
+                        if (treasuryBal.compareAndSet(cur, cur - amount)) return true
+                    }
+                }
+                override suspend fun refundFromEvent(amount: Long, eventId: UUID, reason: String): Long =
+                    treasuryBal.addAndGet(amount)
+                override fun refundFromEventInConnection(conn: Connection, amount: Long, eventId: UUID, reason: String): Long =
+                    treasuryBal.addAndGet(amount)
+            }
+            val noopCampaignPort = object : EventQuestCampaignPort {
+                override suspend fun activateEventCampaigns(eventId: UUID): Int = 0
+                override suspend fun settleEventCampaigns(eventId: UUID): CampaignSettlementSummary =
+                    CampaignSettlementSummary(eventId, 0, 0L, 0L, 0L)
+            }
+
+            val scheduler = OpsEventSchedulerService(handle, treasuryPort = fakeTreasury, campaignPort = noopCampaignPort)
+            val now = Instant.now()
+
+            // KEY_FIGURE (PERSONAL_ESCROW) must reject null hostUuid even with console bypass
+            val kfNullDenied = scheduler.scheduleEvent(
+                hostUuid = null,
+                hostTier = EventHostTier.KEY_FIGURE,
+                title = "Invalid Null KeyFigure",
+                description = "must fail",
+                escrowedCoins = 100L,
+                startsAt = now.plusSeconds(60),
+                endsAt = now.plusSeconds(300),
+                bypassAuthCheckForConsole = true
+            )
+            assertFalse(kfNullDenied.success)
+
+            // Non-console null hostUuid must also fail
+            assertFalse(
+                scheduler.scheduleEvent(
+                    hostUuid = null,
+                    hostTier = EventHostTier.SYSTEM_ADMIN,
+                    title = "Non-console null",
+                    description = "must fail",
+                    escrowedCoins = 100L,
+                    startsAt = now.plusSeconds(60),
+                    endsAt = now.plusSeconds(300),
+                    bypassAuthCheckForConsole = false
+                ).success
+            )
+
+            // Console SYSTEM_FAUCET event succeeds with hostUuid = null and writes actor_uuid = NULL to faucet ledger
+            val faucetEv = scheduler.scheduleEvent(
+                hostUuid = null,
+                hostTier = EventHostTier.SYSTEM_ADMIN,
+                title = "Console Faucet Rally",
+                description = "console",
+                escrowedCoins = 1_500L,
+                startsAt = now.minusSeconds(120),
+                endsAt = now.minusSeconds(10),
+                bypassAuthCheckForConsole = true
+            )
+            assertTrue(faucetEv.success, faucetEv.message)
+            assertEquals(null, faucetEv.data!!.hostUuid)
+
+            // Console TREASURY_ESCROW event schedules & cancels cleanly with actorUuid = null
+            val treasuryEv = scheduler.scheduleEvent(
+                hostUuid = null,
+                hostTier = EventHostTier.COUNCIL,
+                title = "Console Treasury Event",
+                description = "console treasury",
+                escrowedCoins = 2_000L,
+                startsAt = now.plusSeconds(120),
+                endsAt = now.plusSeconds(600),
+                bypassAuthCheckForConsole = true
+            )
+            assertTrue(treasuryEv.success, treasuryEv.message)
+            assertEquals(3_000L, treasuryBal.get())
+
+            val cancelRes = scheduler.cancelEvent(null, treasuryEv.data!!.eventId, "console cancel", bypassAuthCheckForConsole = true)
+            assertTrue(cancelRes.success, cancelRes.message)
+            assertEquals(2_000L, cancelRes.data)
+            assertEquals(5_000L, treasuryBal.get())
+
+            // Advance lifecycle settles console SYSTEM_FAUCET event cleanly
+            val (_, concluded) = scheduler.advanceLifecycle(now)
+            assertEquals(1, concluded)
+            assertEquals("CONCLUDED" to 0L, readEventState(handle, faucetEv.data.eventId))
+
+            val listed = scheduler.listEvents(10)
+            assertTrue(listed.all { it.hostUuid == null })
+
+            val (zeroUsers, faucetActorNullCount) = handle.readOnlyJdbc { conn ->
+                val z = conn.prepareStatement("SELECT COUNT(*) FROM users WHERE uuid = ?").use { st ->
+                    st.setObject(1, UUID(0L, 0L))
+                    st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+                }
+                val f = conn.prepareStatement("SELECT COUNT(*) FROM ops_system_faucet_ledger WHERE actor_uuid IS NULL AND event_id = ?").use { st ->
+                    st.setObject(1, faucetEv.data.eventId)
+                    st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+                }
+                z to f
+            }
+            assertEquals(0, zeroUsers, "Console events must never insert phantom UUID(0,0) into users")
+            assertEquals(1, faucetActorNullCount)
         }
     }
 }

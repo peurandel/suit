@@ -6,6 +6,7 @@ import eu.pb4.sgui.api.elements.GuiElementBuilder
 import eu.pb4.sgui.api.gui.SimpleGui
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.minecraft.ChatFormatting
@@ -489,7 +490,16 @@ object QuestCommand {
         return 1
     }
 
+    internal fun canAcceptDeliveryNow(
+        isShuttingDown: Boolean = SuitCoreRuntime.isShuttingDown,
+        ioScopeActive: Boolean = SuitCoreRuntime.ioScope.isActive
+    ): Boolean = !isShuttingDown && ioScopeActive
+
     private fun deliverQuest(player: ServerPlayer, contractIdFilter: UUID?): Int {
+        if (!canAcceptDeliveryNow()) {
+            player.sendSystemMessage(Component.literal("[퀘스트] 서버 종료 중에는 납품을 진행할 수 없습니다.").withStyle(ChatFormatting.RED))
+            return 0
+        }
         if (!inFlightDeliveries.add(player.uuid)) {
             player.sendSystemMessage(Component.literal("[퀘스트] 이미 납품을 처리하고 있습니다.").withStyle(ChatFormatting.YELLOW))
             return 0
@@ -526,6 +536,14 @@ object QuestCommand {
                     playerUuid = uuid,
                     expectedSession = player,
                     onValidSession = { live ->
+                        if (!canAcceptDeliveryNow()) {
+                            inFlightDeliveries.remove(uuid)
+                            live.sendSystemMessage(
+                                Component.literal("[퀘스트] 서버 종료 중에는 납품을 진행할 수 없습니다.")
+                                    .withStyle(ChatFormatting.RED)
+                            )
+                            return@runWithSessionCheck
+                        }
                         val itemIdent = Identifier.tryParse(target.contract.objectiveTarget.trim())
                         val itemOpt = if (itemIdent != null) BuiltInRegistries.ITEM.getOptional(itemIdent) else java.util.Optional.empty()
                         if (itemOpt.isEmpty) {

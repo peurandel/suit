@@ -252,7 +252,7 @@ interface CouncilDecreeExecutionPort {
         conn: Connection,
         proposalId: UUID,
         effectivePayloadJson: String,
-        reviewerUuid: UUID,
+        reviewerUuid: UUID?,
         reason: String
     ): CouncilDecreeOutcome
 
@@ -302,14 +302,14 @@ interface CouncilOpsReviewPort {
 
     suspend fun approveReviewedProposal(
         proposalId: UUID,
-        reviewerUuid: UUID,
+        reviewerUuid: UUID?,
         overridePayloadJson: String?,
         reason: String
     ): Pair<Boolean, String>
 
     suspend fun vetoProposal(
         proposalId: UUID,
-        reviewerUuid: UUID,
+        reviewerUuid: UUID?,
         reason: String
     ): Pair<Boolean, String>
 }

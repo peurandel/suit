@@ -62,6 +62,21 @@ object PlanetsModule {
         legacyBaselineVersion = null,
         requiredLegacyTables = emptyList()
     )
+
+    const val PARAM_FINE_SINK_MODE: String = "planets.law.fine_sink_mode"
+    val VALID_FINE_SINK_MODES: Set<String> = setOf("TREASURY", "BURN")
+
+    fun validateFineSinkMode(rawValue: String) {
+        if (rawValue != rawValue.trim() || rawValue.isEmpty() || rawValue.uppercase(java.util.Locale.ROOT) !in VALID_FINE_SINK_MODES) {
+            throw IllegalArgumentException(
+                "$PARAM_FINE_SINK_MODE 값은 TREASURY 또는 BURN 이어야 합니다 (입력: '$rawValue')"
+            )
+        }
+    }
+
+    fun registerDynamicParameterValidators() {
+        DynamicParameterRegistry.registerCustomStringValidator(PARAM_FINE_SINK_MODE, ::validateFineSinkMode)
+    }
 }
 
 object PlanetsRuntime {
@@ -88,6 +103,10 @@ object PlanetsRuntime {
             }
         }
     )
+
+    init {
+        PlanetsModule.registerDynamicParameterValidators()
+    }
 
     suspend fun preloadFromDatabase(handle: DatabaseHandle) {
         snapshotCache.refreshFromDatabase(handle)
@@ -153,9 +172,19 @@ class PlanetsCouncilDecreeAdapter(
                 if (hasParams) {
                     val fields = params.properties().iterator()
                     while (fields.hasNext()) {
-                        val (k, _) = fields.next()
+                        val (k, v) = fields.next()
                         if (!k.startsWith("planets.law.")) {
                             return false to "보안 법률 개정 안건은 'planets.law.*' 키만 대상화할 수 있습니다: $k"
+                        }
+                        if (k == PlanetsModule.PARAM_FINE_SINK_MODE) {
+                            if (!v.isTextual) {
+                                return false to "${PlanetsModule.PARAM_FINE_SINK_MODE} 값은 문자열(TREASURY 또는 BURN)이어야 합니다."
+                            }
+                            try {
+                                PlanetsModule.validateFineSinkMode(v.asText())
+                            } catch (ex: IllegalArgumentException) {
+                                return false to (ex.message ?: "${PlanetsModule.PARAM_FINE_SINK_MODE} 값이 유효하지 않습니다.")
+                            }
                         }
                     }
                 }
@@ -208,7 +237,7 @@ class PlanetsCouncilDecreeAdapter(
         conn: Connection,
         proposalId: UUID,
         effectivePayloadJson: String,
-        reviewerUuid: UUID,
+        reviewerUuid: UUID?,
         reason: String
     ): CouncilDecreeOutcome {
         val (valid, err) = validateProposalPayload("AMEND_SECURITY_LAW", effectivePayloadJson)
@@ -296,6 +325,7 @@ class PlanetsModuleBootstrap : SuitModuleBootstrap {
     private val reconcileInFlight = AtomicBoolean(false)
 
     override fun onInitialize(context: SuitModuleContext) {
+        PlanetsModule.registerDynamicParameterValidators()
         context.capabilities.registerCapability<PlanetarySecurityPolicyPort>(PlanetsRuntime.evaluator)
         context.capabilities.registerCapability<OrbitalEnforcementPort>(PlanetsRuntime.enforcement)
         context.capabilities.registerCapability<CouncilDecreeExecutionPort>(

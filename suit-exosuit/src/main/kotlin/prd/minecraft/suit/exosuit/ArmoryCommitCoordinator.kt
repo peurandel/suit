@@ -6,6 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import prd.minecraft.suit.core.SuitCoreRuntime
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.thread.ServerSessionGuard
 import prd.minecraft.suit.thread.ServerSessionRuntime
 import java.util.UUID
@@ -74,6 +75,15 @@ class ArmoryCommitCoordinator<S : Any>(
         ServerSessionGuard.requireServerThread(runtime, "ArmoryCommitCoordinator.submitCommit")
         if (SuitCoreRuntime.isShuttingDown) {
             adapter.onUiFeedback(expectedSession, "[Suit Armory] 서버 종료 중이므로 조립/튜닝을 진행할 수 없습니다.", isError = true)
+            return null
+        }
+        if (OpsCircuitBreakerGate.isTrippedGlobal(OpsCircuitBreakerGate.GATE_ARMORY_COMMIT)) {
+            val reason = OpsCircuitBreakerGate.reasonGlobal(OpsCircuitBreakerGate.GATE_ARMORY_COMMIT).orEmpty()
+            adapter.onUiFeedback(
+                expectedSession,
+                "[Suit Armory] 아머리 커밋이 긴급 동결(TRIPPED) 상태입니다${if (reason.isNotBlank()) ": $reason" else "."}",
+                isError = true
+            )
             return null
         }
         if (!workbench.beginCommit(plan.commitId)) {
@@ -327,6 +337,14 @@ class ArmoryCommitCoordinator<S : Any>(
             )
         } catch (ex: CancellationException) {
             throw ex
+        } catch (ex: ArmoryCircuitTrippedException) {
+            handleDefinitiveRollback(
+                playerUuid = playerUuid,
+                expectedSession = expectedSession,
+                workbench = workbench,
+                reasonMessage = "[Suit Armory] ${ex.message ?: "아머리 커밋이 긴급 동결 상태입니다."} 투입 아이템을 보존했습니다."
+            )
+            return
         } catch (ex: Exception) {
             SuitCoreRuntime.logger.error("Armory NEW_ASSEMBLY DB call failed (player={}, core={}, commitId={})", playerUuid, coreUuid, plan.commitId, ex)
             handleAmbiguousNewAssemblyError(playerUuid, expectedSession, workbench, plan, coreUuid)
@@ -442,6 +460,14 @@ class ArmoryCommitCoordinator<S : Any>(
             )
         } catch (ex: CancellationException) {
             throw ex
+        } catch (ex: ArmoryCircuitTrippedException) {
+            handleDefinitiveRollback(
+                playerUuid = playerUuid,
+                expectedSession = expectedSession,
+                workbench = workbench,
+                reasonMessage = "[Suit Armory] ${ex.message ?: "아머리 커밋이 긴급 동결 상태입니다."} 투입 아이템을 보존했습니다."
+            )
+            return
         } catch (ex: Exception) {
             SuitCoreRuntime.logger.error("Armory TUNE_EXISTING DB call failed (player={}, suit={}, commitId={})", playerUuid, suitUuid, plan.commitId, ex)
             handleAmbiguousTuneError(playerUuid, expectedSession, workbench, plan)

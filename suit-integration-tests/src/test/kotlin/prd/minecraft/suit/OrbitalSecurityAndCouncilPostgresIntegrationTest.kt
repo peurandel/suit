@@ -410,7 +410,7 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
                     conn: java.sql.Connection,
                     proposalId: UUID,
                     effectivePayloadJson: String,
-                    reviewerUuid: UUID,
+                    reviewerUuid: UUID?,
                     reason: String
                 ) = prd.minecraft.suit.core.persistence.CouncilDecreeOutcome(false, "unused")
                 override fun resolvePlanetWarpTargetInTx(conn: java.sql.Connection, planetKey: String) = null
@@ -1116,6 +1116,124 @@ class OrbitalSecurityAndCouncilPostgresIntegrationTest {
             assertTrue(opsRes.success, opsRes.message)
             assertEquals(300, opsRes.data!!.baseSecurityMilli)
             assertEquals(null, opsRes.data!!.updatedByProposalId)
+        }
+    }
+
+    @Test
+    fun `C1-08 console approveReviewedProposal and vetoProposal use null reviewerUuid without phantom UUID(0,0) in users`() = runBlocking {
+        openIsolatedHandle("suit_c108_console").use { handle ->
+            enableCouncilGovernanceForTest(handle)
+            val caps = CapabilityRegistry()
+            val cache = PlanetSecuritySnapshotCache()
+            val treasury = MothershipTreasuryService(handle)
+            caps.registerCapability<MothershipTreasuryPort>(treasury)
+            caps.registerCapability<CouncilDecreeExecutionPort>(PlanetsCouncilDecreeAdapter({ handle }, cache))
+
+            val users = UserRepository(handle)
+            val proposer = UUID.randomUUID()
+            users.upsertOnJoin(proposer, "ConsoleReviewProposer")
+
+            val vessels = VesselService(handle)
+            val mothershipVessel = vessels.registerVessel(
+                vesselClass = VesselClass.MOTHERSHIP,
+                ownerType = VesselOwnerType.PUBLIC,
+                ownerId = proposer,
+                displayName = "Console Mothership",
+                hullTier = 10,
+                maxFuel = 100_000L,
+                initialFuel = 10_000L
+            ).data!!
+            val planets = PlanetRegistryService(handle, cache)
+            planets.registerPlanet("alpha", "suit:alpha", "Alpha", PlanetResourceTier.LOW_TIER, baseSecurityMilli = 600)
+            planets.registerPlanet("beta", "suit:beta", "Beta", PlanetResourceTier.MID_TIER, baseSecurityMilli = 200)
+
+            val msh = MothershipService(handle, vessels, caps, SuitEventBus { SuitCoreRuntime.ioScope })
+            assertTrue(msh.bindMothershipVessel(mothershipVessel.vesselUuid, "alpha", "suit:alpha").success)
+
+            val closesAt = Instant.now().plusSeconds(60)
+            // 1. Console approves AMEND_SECURITY_LAW with reviewerUuid = null
+            val lawProp = msh.createTypedProposal(
+                proposerUuid = proposer,
+                proposalType = CouncilProposalType.AMEND_SECURITY_LAW,
+                title = "Console Approved Law",
+                description = "console approve test",
+                quorumVotes = 1,
+                closesAt = closesAt,
+                payloadJson = """{"parameters":{"planets.law.high_sec_min_milli":"625"}}"""
+            ).data!!
+            assertTrue(msh.castVote(lawProp.proposalId, proposer, CouncilVoteChoice.YES, closesAt.minusSeconds(5)).success)
+            val finalizedLaw = msh.finalizeProposal(lawProp.proposalId, nowOverride = closesAt.plusSeconds(5), executorUuid = proposer)
+            assertTrue(finalizedLaw.success)
+            assertEquals(CouncilProposalStatus.AWAITING_OPS_REVIEW, finalizedLaw.data!!.status)
+
+            val (approvedOk, approveMsg) = msh.approveReviewedProposal(
+                proposalId = lawProp.proposalId,
+                reviewerUuid = null,
+                overridePayloadJson = null,
+                reason = "console approved"
+            )
+            assertTrue(approvedOk, approveMsg)
+            val enactedLaw = msh.findProposal(lawProp.proposalId)!!
+            assertEquals(CouncilProposalStatus.ENACTED, enactedLaw.status)
+            assertEquals(null, enactedLaw.reviewedBy)
+
+            // 2. Console approves SUPERVISED MOVE_MOTHERSHIP with reviewerUuid = null -> exercises VesselService null actor warp
+            DynamicParameterRegistry.updateParameter(
+                db = handle,
+                paramKey = "mothership.governance.mode.navigation_security",
+                newValue = "SUPERVISED",
+                reason = "enable supervised move for console test",
+                allowedTiers = null
+            )
+            val moveProp = msh.createTypedProposal(
+                proposerUuid = proposer,
+                proposalType = CouncilProposalType.MOVE_MOTHERSHIP,
+                title = "Console Move",
+                description = "console move approve",
+                quorumVotes = 1,
+                closesAt = closesAt,
+                payloadJson = """{"planetKey":"beta"}"""
+            ).data!!
+            assertTrue(msh.castVote(moveProp.proposalId, proposer, CouncilVoteChoice.YES, closesAt.minusSeconds(5)).success)
+            assertTrue(msh.finalizeProposal(moveProp.proposalId, nowOverride = closesAt.plusSeconds(5), executorUuid = proposer).success)
+            val (moveOk, moveMsg) = msh.approveReviewedProposal(
+                proposalId = moveProp.proposalId,
+                reviewerUuid = null,
+                overridePayloadJson = null,
+                reason = "console move approved"
+            )
+            assertTrue(moveOk, moveMsg)
+            assertEquals(CouncilProposalStatus.ENACTED, msh.findProposal(moveProp.proposalId)!!.status)
+            assertEquals(null, msh.findProposal(moveProp.proposalId)!!.reviewedBy)
+
+            // 3. Console vetoes an OPEN proposal with reviewerUuid = null
+            val vetoProp = msh.createTypedProposal(
+                proposerUuid = proposer,
+                proposalType = CouncilProposalType.GENERAL,
+                title = "Console Veto Target",
+                description = "console veto",
+                quorumVotes = 1,
+                closesAt = closesAt,
+                payloadJson = "{}"
+            ).data!!
+            val (vetoOk, vetoMsg) = msh.vetoProposal(vetoProp.proposalId, reviewerUuid = null, reason = "console veto")
+            assertTrue(vetoOk, vetoMsg)
+            val vetoed = msh.findProposal(vetoProp.proposalId)!!
+            assertEquals(CouncilProposalStatus.VETOED, vetoed.status)
+            assertEquals(null, vetoed.reviewedBy)
+
+            // 4. MothershipTreasuryService escrowForEvent with actorUuid = null
+            assertTrue(treasury.deposit("BAZAAR_TAX", 1_000L, null, null, "seed") == 1_000L)
+            assertTrue(treasury.escrowForEvent(400L, null, UUID.randomUUID(), "console treasury event"))
+            assertEquals(600L, treasury.balance())
+
+            val zeroUuidCount = handle.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT COUNT(*) FROM users WHERE uuid = ?").use { st ->
+                    st.setObject(1, UUID(0L, 0L))
+                    st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+                }
+            }
+            assertEquals(0, zeroUuidCount, "Console review/veto/treasury must NEVER insert phantom UUID(0,0) in users")
         }
     }
 }

@@ -75,8 +75,8 @@ class BazaarTreasurySweepPostgresIntegrationTest {
         override suspend fun deposit(sourceTag: String, amount: Long, actorUuid: UUID?, referenceId: UUID?, reason: String): Long =
             db.dbQuery { depositInConnection(jdbcConnection(), sourceTag, amount, actorUuid, referenceId, reason) }
 
-        override suspend fun escrowForEvent(amount: Long, actorUuid: UUID, eventId: UUID, reason: String) = false
-        override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID, eventId: UUID, reason: String) = false
+        override suspend fun escrowForEvent(amount: Long, actorUuid: UUID?, eventId: UUID, reason: String) = false
+        override fun escrowForEventInConnection(conn: Connection, amount: Long, actorUuid: UUID?, eventId: UUID, reason: String) = false
         override suspend fun refundFromEvent(amount: Long, eventId: UUID, reason: String) = 0L
         override fun refundFromEventInConnection(conn: Connection, amount: Long, eventId: UUID, reason: String) = 0L
     }

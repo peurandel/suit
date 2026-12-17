@@ -17,6 +17,7 @@ import prd.minecraft.suit.zone.TrespassPolicy
 import prd.minecraft.suit.zone.ZoneBounds
 import prd.minecraft.suit.zone.ZoneFlag
 import prd.minecraft.suit.zone.ZoneOperationalState
+import prd.minecraft.suit.zone.ZonePermission
 import prd.minecraft.suit.zone.ZonePolicyEvaluator
 import prd.minecraft.suit.zone.ZoneRecord
 import prd.minecraft.suit.zone.ZoneShieldCombatEngine
@@ -887,7 +888,186 @@ class CombatBallisticsV2Test {
         chargeSm.restorePersistedState(stdAmmo.ammoKey, 10, FireMode.SEMI, savedHeat = 100.0, savedHeatAtMs = t0, savedOverheated = true)
         assertFalse(CombatWorldRuntime.canBeginOrContinueCharge(chargeSm, t0 + 100L))
         assertTrue(chargeSm.overheated)
-        assertTrue(CombatWorldRuntime.canBeginOrContinueCharge(chargeSm, t0 + 3_000L))
+        assertTrue(CombatWorldRuntime.canBeginOrContinueCharge(chargeSm, t0 + 3_000L, blockedBySafezone = false))
+        assertFalse(CombatWorldRuntime.canBeginOrContinueCharge(chargeSm, t0 + 3_000L, blockedBySafezone = true))
         assertFalse(chargeSm.overheated)
+    }
+
+    @Test
+    fun `MARK_TRESPASSER internal fire and collinear Polygon2DWithY shield ray entry work accurately`() {
+        val now = Instant.parse("2026-12-16T10:00:00Z")
+        val snap = CombatDefinitionRegistry.defaultSnapshot()
+        val defender = UUID.randomUUID()
+        val outsider = UUID.randomUUID()
+        val guildId = UUID.randomUUID()
+        val roleId = UUID.randomUUID()
+
+        val socialCache = SocialSnapshotCache().apply {
+            publish(
+                SocialSnapshot(
+                    guildMemberByUser = mapOf(
+                        defender to GuildMemberSnapshot(defender, guildId, roleId, 0L, isLeader = true)
+                    )
+                )
+            )
+        }
+        val iff = SocialIffResolver(PartyManager(), socialCache)
+
+        val markZoneId = UUID.randomUUID()
+        val markZone = ZoneRecord(
+            zoneId = markZoneId,
+            zoneKey = "mark_trespass_safe",
+            displayName = "Mark Safe",
+            zoneType = ZoneType.GUILD_OUTPOST,
+            subzoneRole = null,
+            parentZoneId = null,
+            ownerGuildId = guildId,
+            ownerUserUuid = null,
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Aabb3D(0, 0, 0, 30, 60, 30),
+            priority = 10,
+            operationalState = ZoneOperationalState.SAFE_HARBOR,
+            stateReason = null,
+            stateExpiresAt = null,
+            trespassPolicy = TrespassPolicy.MARK_TRESPASSER,
+            trespassGraceSeconds = 0,
+            evictionPoint = null
+        )
+        val passZoneId = UUID.randomUUID()
+        val passZone = markZone.copy(
+            zoneId = passZoneId,
+            zoneKey = "pass_safe",
+            displayName = "Pass Safe",
+            bounds = ZoneBounds.Aabb3D(100, 0, 100, 130, 60, 130),
+            trespassPolicy = TrespassPolicy.ALLOW_PASS
+        )
+        val polyShieldZoneId = UUID.randomUUID()
+        val polyShieldZone = ZoneRecord(
+            zoneId = polyShieldZoneId,
+            zoneKey = "poly_shield_ship",
+            displayName = "Poly Shield Ship",
+            zoneType = ZoneType.GUILD_SHIP,
+            subzoneRole = null,
+            parentZoneId = null,
+            ownerGuildId = UUID.randomUUID(),
+            ownerUserUuid = UUID.randomUUID(),
+            dimensionId = "minecraft:overworld",
+            bounds = ZoneBounds.Polygon2DWithY(
+                vertices = listOf(
+                    prd.minecraft.suit.zone.Point2D(200.0, 200.0),
+                    prd.minecraft.suit.zone.Point2D(210.0, 200.0),
+                    prd.minecraft.suit.zone.Point2D(210.0, 210.0),
+                    prd.minecraft.suit.zone.Point2D(200.0, 210.0)
+                ),
+                minY = 0,
+                maxY = 20
+            ),
+            priority = 20,
+            operationalState = ZoneOperationalState.SHIELD_ENGAGED,
+            stateReason = null,
+            stateExpiresAt = now.plusSeconds(1800),
+            trespassPolicy = TrespassPolicy.ALLOW_PASS,
+            trespassGraceSeconds = 0,
+            evictionPoint = null
+        )
+        val polySchedule = ZoneShieldScheduleRecord(
+            zoneId = polyShieldZoneId,
+            activeDayMask = 127,
+            activeStartMinuteUtc = 0,
+            activeDurationMinutes = 60,
+            pendingDayMask = null,
+            pendingStartMinuteUtc = null,
+            pendingDurationMinutes = null,
+            pendingEffectiveAt = null,
+            warGraceHours = 24,
+            shieldMaxHp = 1_000L,
+            shieldHp = 500L,
+            shieldEpoch = 1L,
+            shieldInvulnerable = false
+        )
+
+        val zoneCache = ZoneSnapshotCache().apply {
+            publish(
+                ZoneSnapshot.buildFromRecords(
+                    zones = listOf(markZone, passZone, polyShieldZone),
+                    flagsByZone = mapOf(
+                        markZoneId to mapOf(ZoneFlag.PVP_DAMAGE to FlagValue.DENY),
+                        passZoneId to mapOf(ZoneFlag.PVP_DAMAGE to FlagValue.DENY)
+                    ),
+                    shieldSchedules = mapOf(polyShieldZoneId to polySchedule)
+                )
+            )
+        }
+        val eval = ZonePolicyEvaluator(zoneCache, iff)
+        val shieldEngine = ZoneShieldCombatEngine(zoneCache).apply { syncFromSnapshot(zoneCache.snapshot()) }
+        val snapShot = zoneCache.snapshot()
+
+        // 1a. No active marked trespasser -> defender & outsider are blocked, admin allowed
+        assertTrue(
+            CombatWorldRuntime.isShooterBlockedBySafezone(
+                defender, "minecraft:overworld", 10.0, 10.0, 10.0,
+                isZoneAdmin = false, evaluator = eval, snapshot = snapShot, now = now,
+                hasMarkedTrespasser = { false }
+            )
+        )
+        assertFalse(
+            CombatWorldRuntime.isShooterBlockedBySafezone(
+                outsider, "minecraft:overworld", 10.0, 10.0, 10.0,
+                isZoneAdmin = true, evaluator = eval, snapshot = snapShot, now = now,
+                hasMarkedTrespasser = { false }
+            )
+        )
+
+        // 1b. Active marked trespasser -> ENTRY defender is allowed to fire, outsider remains blocked
+        assertFalse(
+            CombatWorldRuntime.isShooterBlockedBySafezone(
+                defender, "minecraft:overworld", 10.0, 10.0, 10.0,
+                isZoneAdmin = false, evaluator = eval, snapshot = snapShot, now = now,
+                hasMarkedTrespasser = { it == markZoneId }
+            )
+        )
+        assertTrue(
+            CombatWorldRuntime.isShooterBlockedBySafezone(
+                outsider, "minecraft:overworld", 10.0, 10.0, 10.0,
+                isZoneAdmin = false, evaluator = eval, snapshot = snapShot, now = now,
+                hasMarkedTrespasser = { it == markZoneId }
+            )
+        )
+
+        // 1c. Non-MARK_TRESPASSER zone stays blocked even if callback returns true
+        assertTrue(
+            CombatWorldRuntime.isShooterBlockedBySafezone(
+                defender, "minecraft:overworld", 110.0, 10.0, 110.0,
+                isZoneAdmin = false, evaluator = eval, snapshot = snapShot, now = now,
+                hasMarkedTrespasser = { true }
+            )
+        )
+
+        // 2. Collinear ray along edge z=200 from (185, 5, 200) to (205, 5, 200): tA=0.75 (entry), tB=1.25 -> must hit shield!
+        val pipeline = CombatResolutionPipeline(iff, zoneCache, eval, shieldEngine)
+        val carbine = snap.weaponsByKey["pulse_carbine_mk1"]!!
+        val ammo = snap.ammoByKey["carbine_ap_556"] ?: snap.ammoByKey.values.first()
+        val collinearProj = VirtualProjectileEngine.VirtualProjectile(
+            projectileId = UUID.randomUUID(),
+            shooterUuid = outsider,
+            dimensionId = "minecraft:overworld",
+            weaponKey = carbine.weaponKey,
+            ammo = ammo,
+            falloff = carbine.falloff,
+            origin = Vec3d(185.0, 5.0, 200.0),
+            position = Vec3d(185.0, 5.0, 200.0),
+            velocity = Vec3d(20.0, 0.0, 0.0)
+        )
+        val res = pipeline.resolveStep(
+            projectile = collinearProj,
+            targets = emptyList(),
+            blocks = emptyList(),
+            nowMs = now.toEpochMilli(),
+            now = now
+        )
+        assertTrue(
+            res.outcomes.any { it is CombatResolutionPipeline.HitOutcome.AbsorbedByShield },
+            "Collinear ray entering Polygon2DWithY at tA=0.75 must intersect shield rather than miss due to sign bug"
+        )
     }
 }

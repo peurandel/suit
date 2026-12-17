@@ -11,6 +11,7 @@ import net.fabricmc.fabric.api.event.player.UseItemCallback
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
+import net.minecraft.core.Direction
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.network.chat.Component
 import prd.minecraft.suit.core.gui.SuitTelemetryApi
@@ -79,6 +80,7 @@ import prd.minecraft.suit.core.combat.CombatTagTracker
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.zone.BoundaryActionKind
 import prd.minecraft.suit.zone.ContainerAccessDecision
+import prd.minecraft.suit.zone.ShieldImpactResult
 import prd.minecraft.suit.zone.TrespassPolicy
 import prd.minecraft.suit.zone.ZoneRecord
 import prd.minecraft.suit.zone.ZoneRuntime
@@ -161,6 +163,31 @@ object ZoneEnforcementController {
     fun isMarkedTrespasser(playerUuid: UUID): Boolean = markedTrespassers.containsKey(playerUuid)
 
     fun trespassZoneIdOf(playerUuid: UUID): UUID? = markedTrespassers[playerUuid]
+
+    fun hasMarkedTrespasserInZone(zoneId: UUID): Boolean = markedTrespassers.values.any { it == zoneId }
+
+    internal fun worldModifyingPlacePositions(
+        pos: BlockPos,
+        direction: Direction,
+        isEndCrystal: Boolean
+    ): List<BlockPos> =
+        if (isEndCrystal) {
+            listOf(pos, pos.relative(direction), pos.above()).distinct()
+        } else {
+            listOf(pos, pos.relative(direction)).distinct()
+        }
+
+    internal fun raycastItemPlacePositions(
+        hitPos: BlockPos,
+        direction: Direction,
+        isPlaceOnWater: Boolean
+    ): List<BlockPos> =
+        if (isPlaceOnWater) {
+            val adjPos = hitPos.relative(direction)
+            listOf(hitPos, adjPos, hitPos.above(), adjPos.above()).distinct()
+        } else {
+            listOf(hitPos, hitPos.relative(direction)).distinct()
+        }
 
     fun activeWithdrawOnlySession(playerUuid: UUID): WithdrawOnlySession? = withdrawOnlySessions[playerUuid]
 
@@ -317,6 +344,15 @@ object ZoneEnforcementController {
             kind = kind,
             evaluator = ZoneRuntime.policyEvaluator
         )
+        dispatchShieldImpactEffectsAndPersist(level, impact, impactPos, attacker)
+    }
+
+    fun dispatchShieldImpactEffectsAndPersist(
+        level: ServerLevel,
+        impact: ShieldImpactResult,
+        impactPos: Vec3,
+        attacker: ServerPlayer?
+    ) {
         if (!impact.absorbed || impact.zone == null) return
         val root = impact.zone
 
@@ -646,32 +682,25 @@ object ZoneEnforcementController {
             // World-modifying item check (BlockItem, buckets, flint & steel, crystals, armor stands, boats, minecarts, tools, etc. — C-2)
             val heldStack = player.getItemInHand(hand)
             if (isWorldModifyingItem(heldStack)) {
-                val placePos = pos.relative(hitResult.direction)
-                val targetDecision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
-                    actorUuid = player.uuid,
-                    dimensionId = dimId,
-                    bx = pos.x,
-                    by = pos.y,
-                    bz = pos.z,
-                    isAdminBypass = false
+                val positionsToCheck = worldModifyingPlacePositions(
+                    pos = pos,
+                    direction = hitResult.direction,
+                    isEndCrystal = heldStack.item is EndCrystalItem
                 )
-                if (!targetDecision.allowed) {
-                    if (isAdmin()) return@register InteractionResult.PASS
-                    warnPlayer(player, targetDecision.reason)
-                    return@register InteractionResult.FAIL
-                }
-                val placeDecision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
-                    actorUuid = player.uuid,
-                    dimensionId = dimId,
-                    bx = placePos.x,
-                    by = placePos.y,
-                    bz = placePos.z,
-                    isAdminBypass = false
-                )
-                if (!placeDecision.allowed) {
-                    if (isAdmin()) return@register InteractionResult.PASS
-                    warnPlayer(player, placeDecision.reason)
-                    return@register InteractionResult.FAIL
+                for (checkPos in positionsToCheck) {
+                    val decision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
+                        actorUuid = player.uuid,
+                        dimensionId = dimId,
+                        bx = checkPos.x,
+                        by = checkPos.y,
+                        bz = checkPos.z,
+                        isAdminBypass = false
+                    )
+                    if (!decision.allowed) {
+                        if (isAdmin()) return@register InteractionResult.PASS
+                        warnPlayer(player, decision.reason)
+                        return@register InteractionResult.FAIL
+                    }
                 }
             }
 
@@ -721,12 +750,11 @@ object ZoneEnforcementController {
             if (hit.type == HitResult.Type.BLOCK) {
                 val dimId = ZoneBoundaryGuard.dimId(level)
                 val hitPos = hit.blockPos
-                val adjPos = hitPos.relative(hit.direction)
-                val positionsToCheck = if (item is PlaceOnWaterBlockItem) {
-                    listOf(hitPos, adjPos, hitPos.above()).distinct()
-                } else {
-                    listOf(hitPos, adjPos).distinct()
-                }
+                val positionsToCheck = raycastItemPlacePositions(
+                    hitPos = hitPos,
+                    direction = hit.direction,
+                    isPlaceOnWater = item is PlaceOnWaterBlockItem
+                )
                 for (checkPos in positionsToCheck) {
                     val decision = ZoneRuntime.policyEvaluator.evaluateBlockPlace(
                         actorUuid = player.uuid,
@@ -780,10 +808,27 @@ object ZoneEnforcementController {
                     BoundaryActionKind.EXPLOSION_ENTITY
                 )
                 if (!expDecision.allowed) {
+                    val originDuck = (damageSource.directEntity as? SuitProjectileOriginDuck)?.takeIf { it.suitHasOrigin() }
+                    val safezoneBlocked = ZoneBoundaryGuard.isExplosionShieldImpactBlockedBySafezone(
+                        evaluator = ZoneRuntime.policyEvaluator,
+                        explosionDim = dimId,
+                        explosionX = fromX,
+                        explosionY = fromY,
+                        explosionZ = fromZ,
+                        launchDim = if (originDuck != null) (originDuck.suitOriginDimension() ?: dimId) else null,
+                        launchX = originDuck?.suitOriginX() ?: 0.0,
+                        launchY = originDuck?.suitOriginY() ?: 0.0,
+                        launchZ = originDuck?.suitOriginZ() ?: 0.0,
+                        causerDim = attacker?.let { ZoneBoundaryGuard.dimId(it.level()) },
+                        causerX = attacker?.x ?: 0.0,
+                        causerY = attacker?.y ?: 0.0,
+                        causerZ = attacker?.z ?: 0.0,
+                        isCauserAdmin = attacker != null && isZoneAdmin(attacker)
+                    )
                     if (expDecision.reason == "shield_absorbed" &&
                         expDecision.zone != null &&
                         level is ServerLevel &&
-                        !ZoneRuntime.policyEvaluator.isOriginInProtectedSafezone(dimId, fromX, fromY, fromZ)
+                        !safezoneBlocked
                     ) {
                         val rootId = ZoneRuntime.shieldCombatEngine.resolveShieldRoot(
                             expDecision.zone,

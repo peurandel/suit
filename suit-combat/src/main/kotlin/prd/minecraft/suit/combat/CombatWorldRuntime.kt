@@ -32,8 +32,13 @@ import prd.minecraft.suit.core.gui.SuitTelemetryApi.HudChannelPriority
 import prd.minecraft.suit.core.gui.SuitTelemetryApi
 import prd.minecraft.suit.social.IffContext
 import prd.minecraft.suit.social.SocialRuntime
+import prd.minecraft.suit.zone.TrespassPolicy
+import prd.minecraft.suit.zone.ZoneFlag
 import prd.minecraft.suit.zone.ZoneOperationalState
+import prd.minecraft.suit.zone.ZonePermission
+import prd.minecraft.suit.zone.ZonePolicyEvaluator
 import prd.minecraft.suit.zone.ZoneRuntime
+import prd.minecraft.suit.zone.ZoneSnapshot
 import prd.minecraft.suit.zone.world.ZoneEnforcementController
 import java.time.Instant
 import java.util.UUID
@@ -287,7 +292,18 @@ object CombatWorldRuntime {
         val sm = session.machine
         if (sm.stats.weapon.chargeTimeMs > 0L) {
             if (!wasDown) session.chargeFiredInPull = false
-            if (!session.chargeFiredInPull && canBeginOrContinueCharge(sm, nowMs)) {
+            val blockedBySafezone = isShooterBlockedBySafezone(player, player.level().dimension().identifier().toString())
+            if (blockedBySafezone) {
+                if (sm.isCharging()) sm.cancelCharge()
+                if (!wasDown) {
+                    SuitTelemetryApi.publishActionBar(
+                        player,
+                        HudChannelPriority.CRITICAL_ALERT,
+                        1_500L,
+                        Component.literal("[전투] 안전구역 내에서는 발사할 수 없습니다.").withStyle(ChatFormatting.YELLOW)
+                    )
+                }
+            } else if (!session.chargeFiredInPull && canBeginOrContinueCharge(sm, nowMs, blockedBySafezone = false)) {
                 val ratio = sm.holdCharge(nowMs)
                 sendGunHud(player, sm, "차징 ${(ratio * 100).toInt()}%")
             } else if (sm.isCharging()) {
@@ -577,7 +593,8 @@ object CombatWorldRuntime {
                 session.chargeFiredInPull = false
                 sm.releaseTrigger()
             } else if (sm.stats.weapon.chargeTimeMs > 0L) {
-                if (!session.chargeFiredInPull && canBeginOrContinueCharge(sm, nowMs)) {
+                val blockedBySafezone = isShooterBlockedBySafezone(player, player.level().dimension().identifier().toString())
+                if (!session.chargeFiredInPull && canBeginOrContinueCharge(sm, nowMs, blockedBySafezone)) {
                     val ratio = sm.holdCharge(nowMs)
                     if (ratio >= 1.0) {
                         val fired = attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = true, subTickAlpha = 0.0, chargeOverride = 1.0)
@@ -630,8 +647,13 @@ object CombatWorldRuntime {
             blockedBySafezone
     }
 
-    internal fun canBeginOrContinueCharge(sm: WeaponStateMachine, nowMs: Long): Boolean {
+    internal fun canBeginOrContinueCharge(
+        sm: WeaponStateMachine,
+        nowMs: Long,
+        blockedBySafezone: Boolean = false
+    ): Boolean {
         sm.advanceHeat(nowMs, isHeld = true)
+        if (blockedBySafezone) return false
         if (sm.isReloading() || sm.overheated || nowMs < sm.readyAtMs || nowMs < sm.boltUntilMs) return false
         if (sm.stats.weapon.feedType != FeedType.BELT_FED_DIRECT && sm.roundsInMagazine <= 0) return false
         return true
@@ -867,7 +889,12 @@ object CombatWorldRuntime {
                     level.sendParticles(ParticleTypes.EXPLOSION, outcome.hitPos.x, outcome.hitPos.y, outcome.hitPos.z, 1, 0.0, 0.0, 0.0, 0.0)
                 }
                 is CombatResolutionPipeline.HitOutcome.AbsorbedByShield -> {
-                    level.sendParticles(ParticleTypes.ELECTRIC_SPARK, result.trace.endPos.x, result.trace.endPos.y, result.trace.endPos.z, 6, 0.15, 0.15, 0.15, 0.05)
+                    ZoneEnforcementController.dispatchShieldImpactEffectsAndPersist(
+                        level = level,
+                        impact = outcome.impact,
+                        impactPos = Vec3(result.trace.endPos.x, result.trace.endPos.y, result.trace.endPos.z),
+                        attacker = shooter
+                    )
                 }
                 else -> Unit
             }
@@ -1214,19 +1241,49 @@ object CombatWorldRuntime {
         if (attr.hasModifier(WEAPON_WEIGHT_MODIFIER_ID)) attr.removeModifier(WEAPON_WEIGHT_MODIFIER_ID)
     }
 
-    private fun isShooterBlockedBySafezone(shooter: ServerPlayer, dimId: String): Boolean {
-        if (ZoneEnforcementController.isZoneAdmin(shooter)) return false
-        val evaluator = ZoneRuntime.policyEvaluator
-        val snapshot = ZoneRuntime.snapshotCache.snapshot()
-        val primary = evaluator.primaryZoneAt(dimId, shooter.x, shooter.y, shooter.z) ?: return false
-        val state = evaluator.effectiveOperationalState(primary, snapshot, Instant.now())
+    private fun isShooterBlockedBySafezone(shooter: ServerPlayer, dimId: String): Boolean =
+        isShooterBlockedBySafezone(
+            shooterUuid = shooter.uuid,
+            dimId = dimId,
+            x = shooter.x,
+            y = shooter.y,
+            z = shooter.z,
+            isZoneAdmin = ZoneEnforcementController.isZoneAdmin(shooter),
+            evaluator = ZoneRuntime.policyEvaluator,
+            snapshot = ZoneRuntime.snapshotCache.snapshot()
+        )
+
+    internal fun isShooterBlockedBySafezone(
+        shooterUuid: UUID,
+        dimId: String,
+        x: Double,
+        y: Double,
+        z: Double,
+        isZoneAdmin: Boolean,
+        evaluator: ZonePolicyEvaluator,
+        snapshot: ZoneSnapshot,
+        now: Instant = Instant.now(),
+        hasMarkedTrespasser: (UUID) -> Boolean = { ZoneEnforcementController.hasMarkedTrespasserInZone(it) }
+    ): Boolean {
+        if (isZoneAdmin) return false
+        val primary = evaluator.primaryZoneAt(dimId, x, y, z) ?: return false
+        val state = evaluator.effectiveOperationalState(primary, snapshot, now)
         if (state == ZoneOperationalState.BREACHED ||
             state == ZoneOperationalState.DUEL_COMBAT ||
             state == ZoneOperationalState.SHIELD_ENGAGED
         ) {
             return false
         }
-        return !evaluator.resolveFlag(primary, prd.minecraft.suit.zone.ZoneFlag.PVP_DAMAGE, snapshot)
+        if (evaluator.resolveFlag(primary, ZoneFlag.PVP_DAMAGE, snapshot)) {
+            return false
+        }
+        if (primary.trespassPolicy == TrespassPolicy.MARK_TRESPASSER &&
+            hasMarkedTrespasser(primary.zoneId) &&
+            evaluator.hasZonePermission(shooterUuid, primary, ZonePermission.ENTRY, null, snapshot, now)
+        ) {
+            return false
+        }
+        return true
     }
 
     private fun canApplyIndirectDot(dot: ActiveDot, shooter: ServerPlayer?, target: LivingEntity, now: Instant): Boolean {

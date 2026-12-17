@@ -163,7 +163,8 @@ object SuitCorePermCommand {
         if (isConsole) return true
         if (subject != null &&
             ((obj.namespace == "server" && obj.objectId == "global") ||
-                (obj.namespace == "mothership" && obj.objectId == "main"))
+                (obj.namespace == "mothership" && obj.objectId == "main") ||
+                obj.namespace == "command")
         ) {
             val isSingleUser = subject.namespace == "user" &&
                 subject.relation == null &&
@@ -174,14 +175,14 @@ object SuitCorePermCommand {
             return when (relation) {
                 "staff_owner", "staff_admin" -> actorRank >= 3
                 "staff_moderator" -> actorRank >= 2
-                "banned", "muted", "trade_frozen" -> actorRank >= 2 && (targetRank == 0 || actorRank > targetRank)
+                "banned", "muted", "trade_frozen" -> actorRank >= 3 && (targetRank == 0 || actorRank > targetRank)
                 else -> actorRank >= 2
             }
         }
         if (obj.namespace == "mothership" && obj.objectId == "main") {
             return when (relation) {
                 "council_member", "judiciary" -> actorRank >= 2
-                "exiled" -> actorRank >= 2 && (targetRank == 0 || actorRank > targetRank)
+                "exiled" -> actorRank >= 3 && (targetRank == 0 || actorRank > targetRank)
                 else -> actorRank >= 3
             }
         }
@@ -193,11 +194,14 @@ object SuitCorePermCommand {
                 node.startsWith("suit.owner.") ||
                 node == "suit.dev" ||
                 node.startsWith("suit.dev.") ||
+                node == "suit.ops" ||
                 node == "suit.ops.*" ||
                 node == "suit.ops.admin" ||
                 node.startsWith("suit.ops.admin.") ||
                 node == "suit.ops.perm" ||
-                node.startsWith("suit.ops.perm.")
+                node.startsWith("suit.ops.perm.") ||
+                node == "suit.ops.config" ||
+                node.startsWith("suit.ops.config.")
             ) {
                 return actorRank >= 3
             }
@@ -230,20 +234,26 @@ object SuitCorePermCommand {
             return 0
         }
         val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
-        val actorRank = source.player?.uuid?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
-        val targetRank = if (subject.namespace == "user" && subject.relation == null) {
-            runCatching { UUID.fromString(subject.id) }.getOrNull()?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
-        } else {
-            0
-        }
-        if (!canMutateTuple(isConsole, actorRank, obj, relation, targetRank, subject)) {
-            source.sendFailure(Component.literal("[Authz] 해당 상위 권한($obj#$relation) 또는 subject($subject)를 변경할 수 있는 직급이 아닙니다."))
-            return 0
-        }
         val actorUuid = source.player?.uuid
+        val targetUuid = if (subject.namespace == "user" && subject.relation == null) {
+            runCatching { UUID.fromString(subject.id) }.getOrNull()
+        } else {
+            null
+        }
         val expiresAt = if (ttlSeconds > 0L) Instant.now().plusSeconds(ttlSeconds) else null
         SuitCoreRuntime.ioScope.launch {
             try {
+                if (!isConsole) {
+                    val freshSnap = SuitAuthzEngine.freshSnapshot(prd.minecraft.suit.database.DatabaseManager.handleOrNull())
+                    val liveActorRank = actorUuid?.let { SuitAuthzEngine.rawStaffRankInSnapshot(freshSnap, it) } ?: 0
+                    val liveTargetRank = targetUuid?.let { SuitAuthzEngine.rawStaffRankInSnapshot(freshSnap, it) } ?: 0
+                    if (!canMutateTuple(false, liveActorRank, obj, relation, liveTargetRank, subject)) {
+                        source.server.execute {
+                            source.sendFailure(Component.literal("[Authz] 해당 상위 권한($obj#$relation) 또는 subject($subject)를 변경할 수 있는 직급이 아닙니다."))
+                        }
+                        return@launch
+                    }
+                }
                 val zookie = SuitAuthzEngine.writeTuples(
                     listOf(TupleMutation.Upsert(obj, relation, subject, expiresAt)),
                     actorUuid,
@@ -287,19 +297,25 @@ object SuitCorePermCommand {
             return 0
         }
         val isConsole = SuitCommandAuthz.isConsoleBootstrap(source)
-        val actorRank = source.player?.uuid?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
-        val targetRank = if (subject.namespace == "user" && subject.relation == null) {
-            runCatching { UUID.fromString(subject.id) }.getOrNull()?.let { SuitAuthzEngine.rawStaffRank(it) } ?: 0
-        } else {
-            0
-        }
-        if (!canMutateTuple(isConsole, actorRank, obj, relation, targetRank, subject)) {
-            source.sendFailure(Component.literal("[Authz] 해당 상위 권한($obj#$relation) 또는 subject($subject)를 변경할 수 있는 직급이 아닙니다."))
-            return 0
-        }
         val actorUuid = source.player?.uuid
+        val targetUuid = if (subject.namespace == "user" && subject.relation == null) {
+            runCatching { UUID.fromString(subject.id) }.getOrNull()
+        } else {
+            null
+        }
         SuitCoreRuntime.ioScope.launch {
             try {
+                if (!isConsole) {
+                    val freshSnap = SuitAuthzEngine.freshSnapshot(prd.minecraft.suit.database.DatabaseManager.handleOrNull())
+                    val liveActorRank = actorUuid?.let { SuitAuthzEngine.rawStaffRankInSnapshot(freshSnap, it) } ?: 0
+                    val liveTargetRank = targetUuid?.let { SuitAuthzEngine.rawStaffRankInSnapshot(freshSnap, it) } ?: 0
+                    if (!canMutateTuple(false, liveActorRank, obj, relation, liveTargetRank, subject)) {
+                        source.server.execute {
+                            source.sendFailure(Component.literal("[Authz] 해당 상위 권한($obj#$relation) 또는 subject($subject)를 변경할 수 있는 직급이 아닙니다."))
+                        }
+                        return@launch
+                    }
+                }
                 val zookie = SuitAuthzEngine.writeTuples(
                     listOf(TupleMutation.Delete(obj, relation, subject)),
                     actorUuid,

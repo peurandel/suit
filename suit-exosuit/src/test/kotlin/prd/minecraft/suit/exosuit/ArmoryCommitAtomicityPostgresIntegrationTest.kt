@@ -21,10 +21,14 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
+import prd.minecraft.suit.core.SuitCoreRuntime
 import prd.minecraft.suit.core.inventory.InventoryDelivery
 import prd.minecraft.suit.core.inventory.SlotItemSpec
 import prd.minecraft.suit.core.inventory.SlotStack
 import prd.minecraft.suit.core.module.getCapabilities
+import prd.minecraft.suit.core.module.getCapability
+import prd.minecraft.suit.core.module.registerCapability
+import prd.minecraft.suit.core.persistence.OpsCircuitBreakerGate
 import prd.minecraft.suit.core.persistence.StaleResolutionAction
 import prd.minecraft.suit.database.DatabaseConfig
 import prd.minecraft.suit.database.DatabaseHandle
@@ -1296,5 +1300,101 @@ class ArmoryCommitAtomicityPostgresIntegrationTest {
         upgradedRes as StarterCoreClaimResult.Reserved
         assertEquals(SuitPartCatalog.CORE_CRYO_ENDOTHERMIC_ID, upgradedRes.core.corePartId)
         assertEquals(1, upgradedRes.remainingAfter)
+    }
+
+    @Test
+    fun `GATE_ARMORY_COMMIT blocks SuitService purchase before balance debit and rolls back ArmoryCommitCoordinator cleanly`() = runBlocking {
+        val db = requireNotNull(handle)
+        val users = UserRepository(db)
+        val armory = SuitArmoryService(db)
+        val suits = SuitService(db)
+
+        val buyer = UUID.randomUUID()
+        users.upsertOnJoin(buyer, "ArmoryGatePilot")
+        setBalance(db, buyer, 5_000L)
+        val core = armory.mintCore(buyer, SuitPartCatalog.CORE_STANDARD_MK1_ID)
+        val bp = SuitBlueprintRegistry.resolveOrDefault("standard_mk1")
+
+        val trippedFlag = AtomicBoolean(true)
+        assertNull(
+            SuitCoreRuntime.capabilities.getCapability<OpsCircuitBreakerGate>(),
+            "OpsCircuitBreakerGate capability must be clean before registration"
+        )
+        val fakeGate = object : OpsCircuitBreakerGate {
+            override fun isTripped(gateKey: String): Boolean =
+                gateKey == OpsCircuitBreakerGate.GATE_ARMORY_COMMIT && trippedFlag.get()
+
+            override fun reasonOf(gateKey: String): String? =
+                if (isTripped(gateKey)) "긴급 아머리 점검" else null
+        }
+        SuitCoreRuntime.capabilities.registerCapability<OpsCircuitBreakerGate>(fakeGate)
+        try {
+            // 1. Direct purchaseSuitFromBlueprint rejects with ArmoryCircuitTrippedException before touching balance or suits table.
+            val purchaseEx = assertThrows(ArmoryCircuitTrippedException::class.java) {
+                runBlocking {
+                    suits.purchaseSuitFromBlueprint(buyer, bp, price = 1_000L)
+                }
+            }
+            assertTrue(purchaseEx.message!!.contains("긴급 동결"))
+            assertEquals(5_000L, users.findByUuid(buyer)?.balance)
+            val suitCount = db.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT COUNT(*) FROM suits WHERE owner_uuid = ?").use { st ->
+                    st.setObject(1, buyer)
+                    st.executeQuery().use { rs -> rs.next(); rs.getInt(1) }
+                }
+            }
+            assertEquals(0, suitCount)
+
+            // 2. ArmoryCommitCoordinator.submitCommit rejects immediately while GATE_ARMORY_COMMIT is tripped.
+            val (wb1, plan1) = buildNewAssemblyWorkbench(core)
+            val session1 = TestPlayerSession(buyer)
+            runtime.sessions[buyer] = session1
+            val adapter = HarnessDeliveryAdapter()
+            val coord = ArmoryCommitCoordinator(
+                armoryService = armory,
+                suitService = suits,
+                runtime = runtime,
+                adapter = adapter,
+                scope = ioScope
+            )
+            var earlyJob: kotlinx.coroutines.Job? = null
+            runOnServerBlocking {
+                earlyJob = coord.submitCommit(buyer, session1, wb1, plan1)
+            }
+            assertNull(earlyJob, "Tripped GATE_ARMORY_COMMIT must reject synchronously before workbench commit")
+            assertEquals(WorkbenchSessionState.EDITING, wb1.state)
+            assertTrue(session1.messages.any { it.contains("긴급 동결") })
+
+            // 3. If GATE_ARMORY_COMMIT trips concurrently before DB commit, NEW_ASSEMBLY performs clean rollback (not AMBIGUOUS_HELD).
+            trippedFlag.set(false)
+            val (wb2, plan2) = buildNewAssemblyWorkbench(core)
+            val session2 = TestPlayerSession(buyer)
+            runtime.sessions[buyer] = session2
+            val raceCoord = ArmoryCommitCoordinator(
+                armoryService = armory,
+                suitService = suits,
+                runtime = runtime,
+                adapter = adapter,
+                scope = ioScope,
+                beforeDbCommit = { trippedFlag.set(true) }
+            )
+            runOnServerBlocking {
+                assertNotNull(raceCoord.submitCommit(buyer, session2, wb2, plan2))
+            }
+            awaitCondition {
+                wb2.state == WorkbenchSessionState.EDITING && session2.commitFinishedCount.get() == 1
+            }
+            assertTrue(session2.messages.any { it.contains("긴급 동결") && it.contains("보존") })
+            assertTrue(session2.messages.none { it.contains("에스크로를 보류") })
+            val coreStatus = db.readOnlyJdbc { conn ->
+                conn.prepareStatement("SELECT status FROM suit_cores WHERE core_uuid = ?").use { st ->
+                    st.setObject(1, core.coreUuid)
+                    st.executeQuery().use { rs -> rs.next(); rs.getString(1) }
+                }
+            }
+            assertEquals("AVAILABLE", coreStatus)
+        } finally {
+            SuitCoreRuntime.capabilities.unregister(OpsCircuitBreakerGate::class.java, fakeGate)
+        }
     }
 }
