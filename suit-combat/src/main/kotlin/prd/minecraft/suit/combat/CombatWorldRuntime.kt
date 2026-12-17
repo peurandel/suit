@@ -867,7 +867,12 @@ object CombatWorldRuntime {
                     level.sendParticles(ParticleTypes.EXPLOSION, outcome.hitPos.x, outcome.hitPos.y, outcome.hitPos.z, 1, 0.0, 0.0, 0.0, 0.0)
                 }
                 is CombatResolutionPipeline.HitOutcome.AbsorbedByShield -> {
-                    level.sendParticles(ParticleTypes.ELECTRIC_SPARK, result.trace.endPos.x, result.trace.endPos.y, result.trace.endPos.z, 6, 0.15, 0.15, 0.15, 0.05)
+                    ZoneEnforcementController.dispatchShieldImpactEffectsAndPersist(
+                        level = level,
+                        impact = outcome.impact,
+                        impactPos = Vec3(result.trace.endPos.x, result.trace.endPos.y, result.trace.endPos.z),
+                        attacker = shooter
+                    )
                 }
                 else -> Unit
             }

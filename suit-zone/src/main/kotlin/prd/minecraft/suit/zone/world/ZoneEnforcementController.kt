@@ -79,6 +79,7 @@ import prd.minecraft.suit.core.combat.CombatTagTracker
 import prd.minecraft.suit.database.DatabaseManager
 import prd.minecraft.suit.zone.BoundaryActionKind
 import prd.minecraft.suit.zone.ContainerAccessDecision
+import prd.minecraft.suit.zone.ShieldImpactResult
 import prd.minecraft.suit.zone.TrespassPolicy
 import prd.minecraft.suit.zone.ZoneRecord
 import prd.minecraft.suit.zone.ZoneRuntime
@@ -317,6 +318,15 @@ object ZoneEnforcementController {
             kind = kind,
             evaluator = ZoneRuntime.policyEvaluator
         )
+        dispatchShieldImpactEffectsAndPersist(level, impact, impactPos, attacker)
+    }
+
+    fun dispatchShieldImpactEffectsAndPersist(
+        level: ServerLevel,
+        impact: ShieldImpactResult,
+        impactPos: Vec3,
+        attacker: ServerPlayer?
+    ) {
         if (!impact.absorbed || impact.zone == null) return
         val root = impact.zone
 
