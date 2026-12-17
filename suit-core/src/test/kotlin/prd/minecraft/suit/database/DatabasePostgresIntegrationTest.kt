@@ -341,4 +341,77 @@ class DatabasePostgresIntegrationTest {
             store.clear()
         }
     }
+
+    @Test
+    fun `INV-THR-001 S6-01 PlayerSettingsStore out-of-order async saves after quit and concurrent barrier storm never clobber latest value or leak entries`() = runBlocking {
+        val db = requireNotNull(handle)
+        val repo = UserRepository(db)
+        val store = prd.minecraft.suit.core.command.PlayerSettingsStore
+        store.clear()
+        try {
+            // 1. Out-of-order post-quit async saves: onPlayerQuit occurs BEFORE cap2 and older cap1 flush out-of-order
+            val pOop = UUID.randomUUID()
+            repo.upsertOnJoin(pOop, "OopQuitPlayer")
+            store.onPlayerJoin(pOop)
+            val s1 = store.update(pOop) { it.copy(recoilKick = false) }
+            val cap1 = store.captureAsyncSave(pOop, s1)
+            val s2 = store.update(pOop) { it.copy(recoilKick = true) }
+            val cap2 = store.captureAsyncSave(pOop, s2)
+            store.onPlayerQuit(pOop)
+
+            store.persistCapturedAsync(db, pOop, cap2)
+            store.persistCapturedAsync(db, pOop, cap1)
+
+            val dbRecoilOop = db.dbQuery {
+                connection.prepareStatement("SELECT recoil_kick FROM player_ui_settings WHERE player_uuid = ?").use { st ->
+                    st.setObject(1, pOop)
+                    st.executeQuery().use { rs ->
+                        assertTrue(rs.next())
+                        rs.getBoolean("recoil_kick")
+                    }
+                }
+            }
+            assertTrue(dbRecoilOop, "Older cap1 flushed after cap2 and quit must never clobber latest recoilKick=true")
+            assertEquals(0, store.trackedEntryCountForTest(), "Quit entry must evict once pending async saves complete")
+
+            // 2. 8-player concurrent barrier storm with out-of-order async saves and quit eviction
+            val stormPlayers = (0 until 8).map { idx ->
+                UUID.randomUUID().also { uuid -> repo.upsertOnJoin(uuid, "StormSettings_$idx") }
+            }
+            val startGate = CountDownLatch(1)
+            val stormJobs = stormPlayers.mapIndexed { idx, uuid ->
+                async(Dispatchers.IO) {
+                    startGate.await()
+                    val expectedLatest = (idx % 2 == 0)
+                    store.onPlayerJoin(uuid)
+                    val first = store.update(uuid) { it.copy(recoilKick = !expectedLatest) }
+                    val olderCap = store.captureAsyncSave(uuid, first)
+                    val latest = store.update(uuid) { it.copy(recoilKick = expectedLatest) }
+                    val newerCap = store.captureAsyncSave(uuid, latest)
+                    store.onPlayerQuit(uuid)
+                    store.persistCapturedAsync(db, uuid, newerCap)
+                    store.persistCapturedAsync(db, uuid, olderCap)
+                    uuid to expectedLatest
+                }
+            }
+            startGate.countDown()
+            val expectedPairs = stormJobs.awaitAll()
+
+            for ((uuid, expectedRecoil) in expectedPairs) {
+                val actualDb = db.dbQuery {
+                    connection.prepareStatement("SELECT recoil_kick FROM player_ui_settings WHERE player_uuid = ?").use { st ->
+                        st.setObject(1, uuid)
+                        st.executeQuery().use { rs ->
+                            assertTrue(rs.next())
+                            rs.getBoolean("recoil_kick")
+                        }
+                    }
+                }
+                assertEquals(expectedRecoil, actualDb, "DB value for $uuid must match final state despite out-of-order storm")
+            }
+            assertEquals(0, store.trackedEntryCountForTest(), "All 8 offline storm entries must evict without leaks")
+        } finally {
+            store.clear()
+        }
+    }
 }

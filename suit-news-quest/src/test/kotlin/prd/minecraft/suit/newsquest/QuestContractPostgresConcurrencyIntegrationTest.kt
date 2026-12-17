@@ -832,4 +832,89 @@ class QuestContractPostgresConcurrencyIntegrationTest {
         }
         assertFalse(service.hasDeliveryIdempotency(owner, key))
     }
+
+    @Test
+    fun `INV-QST-001 S2-02 8-way concurrent recordProgressAndSettle with identical idempotencyKey settles once and conserves reward`() = runBlocking {
+        val handle = requireNotNull(db)
+        val issuer = UUID.randomUUID()
+        val claimer = UUID.randomUUID()
+        users.upsertOnJoin(issuer, "QstRaceIssuer")
+        users.upsertOnJoin(claimer, "QstRaceClaimer")
+        handle.dbQuery {
+            SuitEconomyApi.creditLocked(connection, issuer, 5_000L)
+        }
+
+        val contract = service.publishEscrowedContract(
+            issuerType = QuestIssuerType.PLAYER,
+            issuerUuid = issuer,
+            title = "8-Way Idempotent Delivery",
+            objectiveType = QuestObjectiveType.DELIVERY,
+            objectiveTarget = "minecraft:gold_ingot",
+            targetAmount = 4L,
+            rewardCoins = 2_000L,
+            maxCompletions = 1
+        )
+        assertTrue(contract.success, contract.message)
+        val contractId = contract.data!!.contractId
+        assertTrue(service.acceptContract(contractId, claimer).success)
+
+        val sharedKey = UUID.randomUUID()
+        val startGate = java.util.concurrent.CountDownLatch(1)
+        val deferred = (0 until 8).map {
+            async(Dispatchers.IO) {
+                startGate.await()
+                service.recordProgressAndSettle(
+                    contractId = contractId,
+                    claimerUuid = claimer,
+                    progressDelta = 4L,
+                    idempotencyKey = sharedKey
+                )
+            }
+        }
+        startGate.countDown()
+        val outcomes = deferred.awaitAll()
+
+        val winners = outcomes.filter { it.success }
+        val losers = outcomes.filter { !it.success }
+        assertEquals(1, winners.size, "Exactly one caller must settle under shared idempotencyKey")
+        assertEquals(7, losers.size, "Remaining 7 concurrent callers must be rejected cleanly")
+        assertTrue(winners.single().data!!.settledNow)
+        assertTrue(service.hasDeliveryIdempotency(claimer, sharedKey))
+
+        data class DbSnap(val issuerBal: Long, val claimerBal: Long, val status: String, val escrowLeft: Long, val idemCount: Int)
+        val snap = handle.dbQuery {
+            fun balanceOf(u: UUID): Long = connection.prepareStatement("SELECT balance FROM users WHERE uuid = ?").use { st ->
+                st.setObject(1, u)
+                st.executeQuery().use { rs ->
+                    assertTrue(rs.next())
+                    rs.getLong("balance")
+                }
+            }
+            val (cStatus, cEscrow) = connection.prepareStatement(
+                "SELECT status, remaining_escrow_coins FROM quest_contracts WHERE contract_id = ?"
+            ).use { st ->
+                st.setObject(1, contractId)
+                st.executeQuery().use { rs ->
+                    assertTrue(rs.next())
+                    rs.getString("status") to rs.getLong("remaining_escrow_coins")
+                }
+            }
+            val idemRows = connection.prepareStatement(
+                "SELECT COUNT(*) FROM quest_delivery_idempotency WHERE claimer_uuid = ? AND idempotency_key = ?"
+            ).use { st ->
+                st.setObject(1, claimer)
+                st.setObject(2, sharedKey)
+                st.executeQuery().use { rs ->
+                    assertTrue(rs.next())
+                    rs.getInt(1)
+                }
+            }
+            DbSnap(balanceOf(issuer), balanceOf(claimer), cStatus, cEscrow, idemRows)
+        }
+        assertEquals(3_000L, snap.issuerBal)
+        assertEquals(2_000L, snap.claimerBal)
+        assertEquals("COMPLETED", snap.status)
+        assertEquals(0L, snap.escrowLeft)
+        assertEquals(1, snap.idemCount)
+    }
 }
