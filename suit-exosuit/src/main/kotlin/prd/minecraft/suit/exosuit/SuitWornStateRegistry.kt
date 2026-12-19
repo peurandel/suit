@@ -131,6 +131,8 @@ internal object SuitWornStateRegistry {
         var cachedInvTimesChanged: Int = Int.MIN_VALUE,
         var cachedOffhandRef: ItemStack? = null,
         var cachedCarriedRef: ItemStack? = null,
+        var cachedCarriedEmpty: Boolean = true,
+        var cachedCipherRequiredKey: UUID? = null,
         var cachedCipherKeyMatched: Boolean = false
     )
 
@@ -323,6 +325,8 @@ internal object SuitWornStateRegistry {
             cachedInvTimesChanged = if (sameSuit) existing.cachedInvTimesChanged else Int.MIN_VALUE,
             cachedOffhandRef = if (sameSuit) existing.cachedOffhandRef else null,
             cachedCarriedRef = if (sameSuit) existing.cachedCarriedRef else null,
+            cachedCarriedEmpty = if (sameSuit) existing.cachedCarriedEmpty else true,
+            cachedCipherRequiredKey = if (sameSuit) existing.cachedCipherRequiredKey else null,
             cachedCipherKeyMatched = if (sameSuit) existing.cachedCipherKeyMatched else false
         )
     }

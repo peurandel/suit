@@ -53,6 +53,26 @@ class UserRepository(private val db: DatabaseHandle) {
         }
     }
 
+    /**
+     * Ensures a headless system account row exists without updating `last_seen_at` on every cycle.
+     * Avoids periodic idle WAL amplification under `archive_timeout` (`ADR-029`, `D-2`).
+     */
+    suspend fun ensureSystemUserExists(playerUuid: UUID, username: String) {
+        if (findByUuid(playerUuid) != null) return
+        db.dbQuery {
+            val sql = """
+                INSERT INTO users (uuid, username, balance, first_joined_at, last_seen_at)
+                VALUES (?, ?, 0, NOW(), NOW())
+                ON CONFLICT (uuid) DO NOTHING
+            """.trimIndent()
+            connection.prepareStatement(sql).use { stmt ->
+                stmt.setObject(1, playerUuid)
+                stmt.setString(2, username.take(32))
+                stmt.executeUpdate()
+            }
+        }
+    }
+
     private fun readUserRecord(rs: ResultSet, isFirstJoin: Boolean): UserRecord = UserRecord(
         uuid = rs.getObject("uuid", UUID::class.java),
         username = rs.getString("username"),

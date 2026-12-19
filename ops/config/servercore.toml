@@ -1,0 +1,23 @@
+# Reference ServerCore configuration template for Suit MC 26.3 (`ADR-029`).
+# Copy/adapt to /data/config/servercore/config.toml when enabling `servercore` in MODRINTH_PROJECTS.
+#
+# CRITICAL COMPATIBILITY RULE:
+# Keep `wake_up_inactive` enabled so long-range Suit ballistics (up to 160m)
+# immediately wake throttled/inactive mobs instead of allowing risk-free sniping of frozen entities.
+
+[features]
+# Disable ServerCore dynamic view/simulation overrides only if managed externally.
+lobotomize_villagers = true
+
+[activation_range]
+enabled = true
+use_vertical_range = false
+skip_non_immune = false
+villager_tick_panic = true
+villager_work_immunity_after = 20
+villager_work_immunity_for = 20
+# Keep inactive mobs waking on hurt/attack so Suit weapon hits behave accurately.
+wake_up_inactive = true
+
+[breeding_cap]
+enabled = true

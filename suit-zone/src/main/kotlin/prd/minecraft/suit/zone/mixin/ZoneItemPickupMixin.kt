@@ -18,6 +18,7 @@ abstract class ZoneItemPickupMixin {
     private fun suitGuardZoneItemPickup(player: Player, ci: CallbackInfo) {
         val serverPlayer = player as? ServerPlayer ?: return
         val self = this as Any as ItemEntity
+        if (self.hasPickUpDelay()) return
         if (!ZoneBoundaryGuard.allowItemPickupDrop(serverPlayer, self.x, self.y, self.z, notify = false)) {
             ci.cancel()
         }

@@ -86,11 +86,15 @@ class ColdStartMarketMakerPostgresIntegrationTest {
         assertEquals(950L, first.buyCoinsCommitted) // 10 * 95 <= 1000 hard cap
         assertEquals(20, first.sellUnitsPosted)
 
-        // Second cycle same day does not exceed daily budget or duplicate sell depth
+        // Second cycle same day does not exceed daily budget, duplicate sell depth, or emit idle users UPDATE (D-2 WAL fix)
+        val lastSeenBefore = users.findByUuid(ColdStartMarketMaker.FACTORY_AI_UUID)?.lastSeenAt
+        Thread.sleep(20L)
         val second = mm.runCycle(day1)
         assertEquals(0, second.buyOrdersPlaced)
         assertEquals(0, second.sellOrdersPlaced)
         assertEquals(0L, second.buyCoinsCommitted)
+        val lastSeenAfter = users.findByUuid(ColdStartMarketMaker.FACTORY_AI_UUID)?.lastSeenAt
+        assertEquals(lastSeenBefore, lastSeenAfter)
 
         // Real player instantBuy fills directly against Factory AI SELL liquidity
         val player = UUID.randomUUID()

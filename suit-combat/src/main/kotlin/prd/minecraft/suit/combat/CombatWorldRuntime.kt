@@ -4,6 +4,7 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
+import net.minecraft.core.component.DataComponents
 import net.minecraft.core.particles.ParticleTypes
 import net.minecraft.network.chat.Component
 import net.minecraft.network.protocol.game.ClientboundPlayerRotationPacket
@@ -22,6 +23,7 @@ import net.minecraft.world.entity.ai.attributes.AttributeModifier
 import net.minecraft.world.entity.ai.attributes.Attributes
 import net.minecraft.world.entity.decoration.ArmorStand
 import net.minecraft.world.item.ItemStack
+import net.minecraft.world.item.component.CustomData
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.phys.AABB
@@ -84,11 +86,16 @@ object CombatWorldRuntime {
     private const val TICK_DURATION_MS: Double = 50.0
     private const val MAX_DDA_STEPS: Int = 420
     private const val HITSCAN_VISUAL_MAX_RANGE: Double = 128.0
+    private const val MAX_TRACER_EMISSIONS_PER_TICK: Int = 48
+    private const val MAX_TRACER_STEPS_PER_PROJECTILE: Int = 6
+    private const val LAG_COMP_IDLE_WINDOW_MS: Long = 2_000L
+    private const val RAY_AABB_SEGMENT_LENGTH: Double = 32.0
     private val WEAPON_WEIGHT_MODIFIER_ID: Identifier = Identifier.parse("suit:combat_weapon_weight")
 
     private data class HeldSession(
         var slotIndex: Int,
         var stackRef: ItemStack,
+        var customDataRef: CustomData?,
         var instanceId: String,
         var weaponKey: String,
         var attachmentSignature: String,
@@ -125,6 +132,9 @@ object CombatWorldRuntime {
     private val activeProjectiles = ArrayList<VirtualProjectileEngine.VirtualProjectile>(128)
     private val pendingNextTickProjectiles = ArrayList<VirtualProjectileEngine.VirtualProjectile>(128)
     private val activeDots = ArrayList<ActiveDot>(32)
+    private var tickTracerEmissionsUsed: Int = 0
+    private var lastCombatActivityMs: Long = Long.MIN_VALUE
+    private val levelByDimCache = HashMap<String, ServerLevel>(8)
 
     private val pipeline: CombatResolutionPipeline by lazy {
         CombatResolutionPipeline(
@@ -162,6 +172,9 @@ object CombatWorldRuntime {
         activeProjectiles.clear()
         pendingNextTickProjectiles.clear()
         activeDots.clear()
+        levelByDimCache.clear()
+        lastCombatActivityMs = Long.MIN_VALUE
+        tickTracerEmissionsUsed = 0
         CombatRuntime.recoilAggregator.clearAll()
         CombatRuntime.sharedCooldowns.clear()
         CombatRuntime.lagCompensationBuffer.clear()
@@ -313,6 +326,7 @@ object CombatWorldRuntime {
         }
         // Immediate shot on fresh press (responsiveness); sustained AUTO/BURST runs in tickServer
         if (!wasDown) {
+            lastCombatActivityMs = nowMs
             if (attemptPlayerShot(player, stack, sm, nowMs, isTriggerHeld = false, subTickAlpha = 0.0)) {
                 CombatRuntime.sharedCooldowns.resetAccumulator("${player.uuid}:${sm.stats.weapon.weaponKey}")
                 session.lastTickMs = nowMs
@@ -407,6 +421,7 @@ object CombatWorldRuntime {
         nowMs: Long = CombatTagTracker.monotonicMillis(),
         requireBeltAmmo: Boolean = false
     ): Boolean {
+        lastCombatActivityMs = nowMs
         val snap = CombatRuntime.definitionRegistry.snapshot()
         val weaponDef = snap.weaponsByKey[weaponKey] ?: return false
         val ammoPort = PlayerInventoryAmmoPort(shooter.inventory)
@@ -468,8 +483,33 @@ object CombatWorldRuntime {
     private fun tickServer(server: MinecraftServer) {
         val nowMs = CombatTagTracker.monotonicMillis()
         val nowInstant = Instant.now()
+        tickTracerEmissionsUsed = 0
+        levelByDimCache.clear()
+        if (activeProjectiles.isNotEmpty() || activeDots.isNotEmpty()) {
+            for (lvl in server.allLevels) {
+                levelByDimCache[lvl.dimension().identifier().toString()] = lvl
+            }
+        }
+        val armorProvider = CombatRuntime.exosuitArmorProvider
+        var shouldRecordLagComp = activeProjectiles.isNotEmpty() ||
+            heldSessions.isNotEmpty() ||
+            (lastCombatActivityMs != Long.MIN_VALUE && (nowMs - lastCombatActivityMs) <= LAG_COMP_IDLE_WINDOW_MS)
+        if (!shouldRecordLagComp) {
+            for (p in server.playerList.players) {
+                if (!p.isAlive || p.isSpectator) continue
+                if (armorProvider?.isInCombatMode(p) == true || SfWeaponItem.isWeaponStack(p.mainHandItem)) {
+                    shouldRecordLagComp = true
+                    break
+                }
+            }
+        }
+        if (shouldRecordLagComp && (activeProjectiles.isNotEmpty() || heldSessions.isNotEmpty() ||
+                server.playerList.players.any { it.isAlive && !it.isSpectator && (armorProvider?.isInCombatMode(it) == true || SfWeaponItem.isWeaponStack(it.mainHandItem)) })
+        ) {
+            lastCombatActivityMs = nowMs
+        }
 
-        // 1. Record online ServerPlayer hitboxes ONLY (never mobs — memory cap INV-CMB-003)
+        // 1. Record online ServerPlayer hitboxes ONLY when combat/weapons are active (zero-gun servers skip allocs & locks)
         for (player in server.playerList.players) {
             if (!player.isAlive || player.isSpectator) {
                 if (heldSessions.containsKey(player.uuid) ||
@@ -479,14 +519,16 @@ object CombatWorldRuntime {
                 }
                 continue
             }
-            val dimId = player.level().dimension().identifier().toString()
-            val bb = player.boundingBox
-            CombatRuntime.lagCompensationBuffer.recordSample(
-                entityId = player.uuid,
-                timestampMs = nowMs,
-                box = AabbBox(bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ),
-                dimensionId = dimId
-            )
+            if (shouldRecordLagComp) {
+                val dimId = player.level().dimension().identifier().toString()
+                val bb = player.boundingBox
+                CombatRuntime.lagCompensationBuffer.recordSample(
+                    entityId = player.uuid,
+                    timestampMs = nowMs,
+                    box = AabbBox(bb.minX, bb.minY, bb.minZ, bb.maxX, bb.maxY, bb.maxZ),
+                    dimensionId = dimId
+                )
+            }
             tickPlayerHeldWeapon(player, nowMs)
             flushPlayerRecoil(player, nowMs)
         }
@@ -1044,25 +1086,51 @@ object CombatWorldRuntime {
     ): List<VirtualProjectileEngine.TargetEntity> {
         val lagPad = if (shooterLatencyMs > 0L) ((shooterLatencyMs / 50.0) * 1.5).coerceAtMost(6.0) else 0.0
         val pad = explosionRadius.coerceAtLeast(0.0) + 1.5 + lagPad
-        val box = AABB(
-            min(start.x, end.x) - pad, min(start.y, end.y) - pad, min(start.z, end.z) - pad,
-            max(start.x, end.x) + pad, max(start.y, end.y) + pad, max(start.z, end.z) + pad
-        )
-        val entities = level.getEntitiesOfClass(LivingEntity::class.java, box) { entity ->
-            if (entity.uuid == shooterUuid || !entity.isAlive || entity.isSpectator || entity.isInvulnerable) return@getEntitiesOfClass false
-            if (entity is ArmorStand || !entity.isPickable) return@getEntitiesOfClass false
-            if (entity is ServerPlayer && entity.isCreative) return@getEntitiesOfClass false
-            if (entity is OwnableEntity) {
-                val owner = entity.owner
-                if (owner != null && owner.uuid == shooterUuid) return@getEntitiesOfClass false
-                if (owner is ServerPlayer && SocialRuntime.iffResolver.resolve(shooterUuid, owner.uuid, IffContext.COMBAT_DAMAGE, now).friendlyFireBlocked) {
-                    return@getEntitiesOfClass false
+        val dx = end.x - start.x
+        val dy = end.y - start.y
+        val dz = end.z - start.z
+        val dist = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+        val filter: (LivingEntity) -> Boolean = { entity ->
+            when {
+                entity.uuid == shooterUuid || !entity.isAlive || entity.isSpectator || entity.isInvulnerable -> false
+                entity is ArmorStand || !entity.isPickable -> false
+                entity is ServerPlayer && entity.isCreative -> false
+                entity is OwnableEntity && entity.owner?.let { owner ->
+                    owner.uuid == shooterUuid ||
+                        (owner is ServerPlayer && SocialRuntime.iffResolver.resolve(shooterUuid, owner.uuid, IffContext.COMBAT_DAMAGE, now).friendlyFireBlocked)
+                } == true -> false
+                shooter != null && entity is ServerPlayer && !shooter.canHarmPlayer(entity) -> false
+                else -> true
+            }
+        }
+        val entities: List<LivingEntity> = if (dist <= RAY_AABB_SEGMENT_LENGTH) {
+            val box = AABB(
+                min(start.x, end.x) - pad, min(start.y, end.y) - pad, min(start.z, end.z) - pad,
+                max(start.x, end.x) + pad, max(start.y, end.y) + pad, max(start.z, end.z) + pad
+            )
+            level.getEntitiesOfClass(LivingEntity::class.java, box, filter)
+        } else {
+            val segments = ceil(dist / RAY_AABB_SEGMENT_LENGTH).toInt().coerceIn(2, 8)
+            val seenIds = HashSet<UUID>(16)
+            val collected = ArrayList<LivingEntity>(16)
+            for (i in 0 until segments) {
+                val t0 = i.toDouble() / segments.toDouble()
+                val t1 = (i + 1).toDouble() / segments.toDouble()
+                val x0 = start.x + dx * t0
+                val y0 = start.y + dy * t0
+                val z0 = start.z + dz * t0
+                val x1 = start.x + dx * t1
+                val y1 = start.y + dy * t1
+                val z1 = start.z + dz * t1
+                val segBox = AABB(
+                    min(x0, x1) - pad, min(y0, y1) - pad, min(z0, z1) - pad,
+                    max(x0, x1) + pad, max(y0, y1) + pad, max(z0, z1) + pad
+                )
+                for (e in level.getEntitiesOfClass(LivingEntity::class.java, segBox, filter)) {
+                    if (seenIds.add(e.uuid)) collected.add(e)
                 }
             }
-            if (shooter != null && entity is ServerPlayer && !shooter.canHarmPlayer(entity)) {
-                return@getEntitiesOfClass false
-            }
-            true
+            collected
         }
         if (entities.isEmpty()) return emptyList()
         val provider = CombatRuntime.exosuitArmorProvider
@@ -1155,12 +1223,20 @@ object CombatWorldRuntime {
     }
 
     private fun ensureSession(player: ServerPlayer, stack: ItemStack, nowMs: Long): HeldSession? {
+        val slot = player.inventory.selectedSlot
+        val customData = stack.get(DataComponents.CUSTOM_DATA)
+        val existing = heldSessions[player.uuid]
+        if (existing != null &&
+            existing.stackRef === stack &&
+            existing.slotIndex == slot &&
+            existing.customDataRef === customData
+        ) {
+            return existing
+        }
         val persisted = SfWeaponItem.readState(stack) ?: return null
         val snap = CombatRuntime.definitionRegistry.snapshot()
         val weapon = snap.weaponsByKey[persisted.weaponKey] ?: return null
-        val slot = player.inventory.selectedSlot
         val attSig = persisted.attachmentKeys.entries.sortedBy { it.key.ordinal }.joinToString(",") { "${it.key}=${it.value}" }
-        val existing = heldSessions[player.uuid]
         if (existing != null &&
             existing.stackRef === stack &&
             existing.slotIndex == slot &&
@@ -1168,6 +1244,7 @@ object CombatWorldRuntime {
             existing.attachmentSignature == attSig &&
             existing.instanceId == persisted.instanceId
         ) {
+            existing.customDataRef = customData
             return existing
         }
         if (existing != null) {
@@ -1196,6 +1273,7 @@ object CombatWorldRuntime {
         val created = HeldSession(
             slotIndex = slot,
             stackRef = stack,
+            customDataRef = customData,
             instanceId = persisted.instanceId,
             weaponKey = weapon.weaponKey,
             attachmentSignature = attSig,
@@ -1316,15 +1394,28 @@ object CombatWorldRuntime {
     }
 
     private fun spawnTracerParticles(level: ServerLevel, start: Vec3d, end: Vec3d, hitscan: Boolean) {
+        if (tickTracerEmissionsUsed >= MAX_TRACER_EMISSIONS_PER_TICK) return
         val dist = start.distanceTo(end)
         if (dist < 0.25) return
-        val step = if (hitscan) 2.5 else 3.0
-        val count = (dist / step).toInt().coerceIn(1, 16)
+        val step = if (hitscan) 5.0 else 6.0
+        val remaining = MAX_TRACER_EMISSIONS_PER_TICK - tickTracerEmissionsUsed
+        val count = (dist / step).toInt().coerceIn(1, min(MAX_TRACER_STEPS_PER_PROJECTILE, remaining))
+        if (count <= 0) return
+        val midX = (start.x + end.x) * 0.5
+        val midY = (start.y + end.y) * 0.5
+        val midZ = (start.z + end.z) * 0.5
+        val cullRadius = 64.0 + dist * 0.5
+        val cullRadiusSq = cullRadius * cullRadius
+        val recipients = level.players().filter { it.distanceToSqr(midX, midY, midZ) <= cullRadiusSq }
+        if (recipients.isEmpty()) return
+        tickTracerEmissionsUsed += count
         val particle = if (hitscan) ParticleTypes.ELECTRIC_SPARK else ParticleTypes.CRIT
         for (i in 1..count) {
             val t = i.toDouble() / count.toDouble()
             val p = start.lerp(end, t)
-            level.sendParticles(particle, p.x, p.y, p.z, 1, 0.0, 0.0, 0.0, 0.0)
+            for (viewer in recipients) {
+                level.sendParticles(viewer, particle, false, false, p.x, p.y, p.z, 1, 0.0, 0.0, 0.0, 0.0)
+            }
         }
     }
 
@@ -1348,8 +1439,12 @@ object CombatWorldRuntime {
     }
 
     private fun findLevel(server: MinecraftServer, dimensionId: String): ServerLevel? {
+        levelByDimCache[dimensionId]?.let { return it }
         for (level in server.allLevels) {
-            if (level.dimension().identifier().toString() == dimensionId) return level
+            if (level.dimension().identifier().toString() == dimensionId) {
+                levelByDimCache[dimensionId] = level
+                return level
+            }
         }
         return null
     }

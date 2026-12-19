@@ -625,7 +625,7 @@ class ModularJarArchitectureIntegrationTest {
     }
 
     @Test
-    fun `INV-MOD-002 full 15-module 44-migration UP then 44-rollback DOWN then 44 RE-UP leaves clean schema and succeeds`() {
+    fun `INV-MOD-002 full 15-module 46-migration UP then 46-rollback DOWN then 46 RE-UP leaves clean schema and succeeds`() {
         val base = testDbBaseConfig()
         assumeTrue(base != null, "SUIT_TEST_DB_* must be set for PostgreSQL integration verification")
         val schema = newIsolatedSchema("suit_mod_rb")
@@ -687,6 +687,7 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/storage/V1__rollback.sql"
             ),
             "suit-economy" to listOf(
+                "db/rollback/economy/V5__rollback_economy_query_performance_indexes.sql",
                 "db/rollback/economy/V4__rollback_bazaar_order_ttl_and_starter_catalog.sql",
                 "db/rollback/economy/V3__rollback_auction_house_and_treasury_sweep.sql",
                 "db/rollback/economy/V2__rollback_bazaar_sell_idempotency_and_indexes.sql",
@@ -707,12 +708,13 @@ class ModularJarArchitectureIntegrationTest {
                 "db/rollback/social/V1__rollback_social_tables.sql"
             ),
             "suit-core" to listOf(
+                "db/rollback/core/V4__rollback_vanilla_runtime_policy_parameters.sql",
                 "db/rollback/core/V3__rollback_governance_modes_and_player_settings.sql",
                 "db/rollback/core/V2__rollback.sql",
                 "db/rollback/core/V1__rollback_core_users_and_parameters.sql"
             )
         )
-        assertEquals(44, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 44 rollback SQL scripts across 15 modules")
+        assertEquals(46, rollbackResourcesByModule.values.sumOf { it.size }, "Expected 46 rollback SQL scripts across 15 modules")
 
         fun countAppliedMigrations(): Int {
             var total = 0
@@ -730,13 +732,13 @@ class ModularJarArchitectureIntegrationTest {
             return total
         }
 
-        // 1. UP: Run all 44 migrations across all 15 modules
+        // 1. UP: Run all 46 migrations across all 15 modules
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all15Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(44, countAppliedMigrations(), "All 44 migrations across 15 modules must apply cleanly on UP")
+        assertEquals(46, countAppliedMigrations(), "All 46 migrations across 15 modules must apply cleanly on UP")
 
-        // 2. DOWN: Execute all 44 rollback scripts in reverse module dependency & reverse version order
+        // 2. DOWN: Execute all 46 rollback scripts in reverse module dependency & reverse version order
         val cl = this::class.java.classLoader
         DriverManager.getConnection(cfg.jdbcUrl, cfg.username, cfg.password).use { conn ->
             conn.autoCommit = false
@@ -770,15 +772,15 @@ class ModularJarArchitectureIntegrationTest {
                 ps.setString(1, schema)
                 ps.executeQuery().use { rs ->
                     assertTrue(rs.next())
-                    assertEquals(0, rs.getInt(1), "All tables must be removed after 44-script DOWN rollback")
+                    assertEquals(0, rs.getInt(1), "All tables must be removed after 46-script DOWN rollback")
                 }
             }
         }
 
-        // 3. RE-UP: Re-apply all 44 migrations on the rolled-back schema
+        // 3. RE-UP: Re-apply all 46 migrations on the rolled-back schema
         DatabaseHandle.connect(cfg, runMigrations = true, migrationSpecs = all15Specs).use { handle ->
             assertTrue(handle.isOpen)
         }
-        assertEquals(44, countAppliedMigrations(), "All 44 migrations across 15 modules must re-apply cleanly on RE-UP")
+        assertEquals(46, countAppliedMigrations(), "All 46 migrations across 15 modules must re-apply cleanly on RE-UP")
     }
 }

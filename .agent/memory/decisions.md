@@ -35,6 +35,7 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
 | ADR-026 | Mixin 현대화(`@Redirect` 0 · `HelpCommandMixin` · Option-B `14 Java + 15 legacy Kotlin`) · `javap` 베이스라인 · 동일 Primary R/W 벌크헤드 · 단일 JVM 캐시 정합성 · 6대 서킷 브레이커 배선 & 관측성 | Accepted & Implemented (`15 JARs`, `393/393`, `20/20 GameTest`, `65/65 INV`) | 본 문서 하단 |
 | ADR-027 | 비대체 경매장(`BIN`+`AUCTION`, `COUNCIL` 가변 수수료·상한) · 모선 국고(`mothership_treasury`) 수수료 통합(바자 무손실 스윕) · 슈트 럭셔리/트렌드 전시장 & Phase 2 BPO/BPC 건축 홀로그램 탐방장(`0`-Mixin) · 운영/수령함 3종 | Accepted & Implemented (Phase 1 — Phase 2 `:suit-construction` Deferred) | 본 문서 하단 |
 | ADR-028 | 모선 8대 서비스 3-모드 거버넌스(`OPERATOR`/`SUPERVISED`/`COUNCIL`) + 전역 `OPERATOR` 마스터 스위치 · Day-1 온보딩/`suit:starter_core_terminal`/`/hub supply`/바자 14d TTL(`core V3`·`economy V4`·`mothership V6`·`news_quest V4`·`exosuit V6`) · `SuitTelemetryApi`/TAB/한국어 로컬라이징 · 비반사 in-place 바닐라 커맨드 언로드/핫로드(`/ops vanilla`) | Accepted & Implemented (`15 JARs`, `466/466`, `24/24 GameTest`, `33 Mixins`, `41+41 SQL`, `75/75 INV`) | 본 문서 하단 |
+| ADR-029 | 전역 아키텍처·핫패스·DB·인프라 최적화: `ColdStartMarketMaker` 22.5GB/일 WAL 수정 · `ZanzibarSnapshot` `O(1)` 인덱스 · 전투 트레이서/NBT/암호키/LagComp/AABB · `ZoneHopperMixin` `priority=500`+`entityInside`+`lithium.properties` · `economy V5` 인덱스 4종+`lock_timeout`+유휴 쓰기 풀 사전 체크 · `Planets` 캐시 · `NewsQuest` 디바운스 · `core V4` 토글형 0-Mixin 바닐라 정책(안전 GameRules 8+1, 주민/네더/엔드 가드) | Accepted & Implemented (`perf/adr-029-arch-optimization`) | 본 문서 하단 |
 
 ---
 
@@ -355,3 +356,15 @@ Suit 프로젝트의 주요 아키텍처 및 운영 결정을 기록합니다.
      - 관리 대상 45종(`27` 기본 언로드 + `18` 기본 유지) 외 코어·보안 48종(`stop`, `help`, `msg`, `tell`, `w`, `say`, `op`, `gamemode` 등)은 `PROTECTED_CORE_COMMANDS`로 영구 보호하며, `execute`·`return` 루트 포인터 참조 누수를 차단한다.
      - `/ops vanilla [gui|list|enable|disable|reset]` CLI, 잠긴 9×6 `VanillaCommandManagerGui`, `/ops` 대시보드 22번 슬롯으로 런타임 무중단 핫로드·언로드 및 접속 플레이어 `ClientboundCommandsPacket` 즉시 동기화를 제공한다.
   5. **향후 2차 Deferred**: 물리 실물 UX·`SuitPostEffectAdapter`, 인벤토리 직접 입출고 GUI(`/cargo`), 의회 전용 GUI.
+
+---
+
+## ADR-029: 전역 아키텍처·핫패스·DB·인프라 최적화 및 토글형 0-Mixin 바닐라 런타임 정책
+
+- **상태**: Accepted & Implemented (`perf/adr-029-arch-optimization`, `core V4` + `economy V5`, `0` 신규 Mixin)
+- **배경**: 코드·MC `26.3` 바이트코드 전수 감사 결과, 바닐라 기능 축소보다 앞서 해결해야 할 유휴 `22.5 GB/day` WAL 디스크 고갈(`ColdStartMarketMaker`), `ZanzibarSnapshot` `O(B)` 선형 밴 스캔, 전투 트레이서 파티클/NBT 복사/암호키 스캔 폭주, `Lithium` 동순위 호퍼 보호 우회 위험, 경제 주기 풀스캔 인덱스 부재, 그리고 `ServerLevel.getGameRules()` 전역 공유·`PAUSE_WHEN_EMPTY_SECONDS > 0` 스플릿 브레인 함정이 적발되었다.
+- **결정 요약**:
+  1. **인프라·WAL·백업 (`ops/`)**: `UserRepository.ensureSystemUserExists` + `ColdStartMarketMaker` `systemUserEnsured` 캐시 및 COIN/ITEM 사전 읽기 체크로 유휴 WAL 폭주 제거(`D-2`). `docker-compose.prod.yml`에 PG16 `archive_timeout=300`·`wal_compression=lz4`·NVMe/autovacuum 튜닝(원본 24-hex 파일명 유지) 및 Java 25 `-XX:+UseZGC -XX:+UseCompactObjectHeaders` 기본(+ JEP 521 Generational Shenandoah 비교 스크립트 `ops/scripts/bench-jvm25-gc.sh`), MC `26.3` `lz4`/`SYNC_CHUNK_WRITES=FALSE`/`PAUSE_WHEN_EMPTY_SECONDS=0` 고정. `ops/config/mc-sync/config/lithium.properties`(`mixin.block.hopper=false`, `itzg /config` 쓰기 가능 동기화) 및 `ops/config/servercore.toml`(`wake_up_inactive = true`) 추가. `backup-dual-store.sh` 온라인 경고 및 `tar` exit `1` 무결성 검증(`gzip -t` + `world/level.dat`) 처리(`D-1`).
+  2. **핫패스·Mixin 충돌·DB 안정화**: `ZanzibarSnapshot` `O(1)` direct/wildcard/userset 인덱스(`H-1`), `CombatWorldRuntime` `CustomData` 참조 단락·트레이서 버젯(`48`/틱, `6`스텝, `64m`)·`levelByDimCache`·전투 활성 시 LagComp 기록·32m AABB 분할(`H-2`/`H-3`/`H-6`), `SuitFlightController.hasCachedMatchingKey` 공유 및 HUD 차분·스태거(`H-3b`/`H-10`), `SuitWeaponController` 8스텝/`64m`, `ZoneHopperMixin`/`ZoneMinecartHopperMixin` `priority=500` + `entityInside` 가드(`M-1`), `ZoneBoundaryGuard` 빈 리스트 가드(`M-3`), `ServerGamePacketListenerCombatMixin` `ackBlockChangesUpTo`(`M-2`), `ZoneItemPickupMixin` `hasPickUpDelay()`(`H-12`), `ZoneSnapshotCache.hasPotentialHopperZoneAt`(`H-8`), `ZoneEnforcementTicker` 비착용자 스킵 및 경계 파티클 예산(`H-5`/`H-9`), `PlanetarySecurityEvaluator` 스냅샷 참조 캐시(`H-4`), `NewsQuestModule` 2초 채굴 디바운스(`H-7`), `economy V5` 누락 인덱스 4종(`D-3`), `DatabaseManager` `lock_timeout=5000`/`idle_in_transaction_session_timeout=15000` + `DiscordOutboxWorker`/`OpsEventSchedulerService` 읽기 사전 체크(`D-4`).
+  3. **토글형 0-Mixin 바닐라 런타임 정책 (`core V4` · `VanillaRuntimePolicyGuard`)**: `core.vanilla.*` 4개 파라미터와 `suit:vanilla_policy` 후순위 Fabric 이벤트 페이즈로 안전 GameRules 8+1종(`SPAWN_MOBS`/`RANDOM_TICK_SPEED`/`ADVANCE_WEATHER` 미변경), 주민 거래 차단(`CONSUME` + `MAIN_HAND` 안내 + 관리자/이름표/스폰알 예외), 네더/엔드 포털·차원 진입 차단(토글 가능)을 구현.
+  4. **후속 목표 (`suit-hq` & `roadmap.md`)**: 네더/엔드 컨셉 SF 행성·우주 구역 + 대체 자원 공급표(`TBD`) 등재, 모선 허브 Zero-Sim 전용 차원(`DimensionType` + `minecraft:the_void`, 0-Mixin) 별도 태스크로 분리.

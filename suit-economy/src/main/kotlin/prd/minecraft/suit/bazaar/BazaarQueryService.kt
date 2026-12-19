@@ -70,6 +70,43 @@ suspend fun BazaarService.isActiveItem(itemId: String): Boolean = db.readOnlyJdb
     }
 }
 
+/**
+ * Batch read-only lookup returning the subset of [itemIds] currently marked `active = TRUE`.
+ */
+suspend fun BazaarService.getActiveItemIds(itemIds: Collection<String>): Set<String> {
+    if (itemIds.isEmpty()) return emptySet()
+    return db.readOnlyJdbc { conn ->
+        val sqlArray = conn.createArrayOf("text", itemIds.toTypedArray())
+        try {
+            conn.prepareStatement("SELECT item_id FROM bazaar_items WHERE item_id = ANY(?) AND active = TRUE").use { stmt ->
+                stmt.setArray(1, sqlArray)
+                stmt.executeQuery().use { rs ->
+                    val out = HashSet<String>(itemIds.size)
+                    while (rs.next()) {
+                        out.add(rs.getString("item_id"))
+                    }
+                    out
+                }
+            }
+        } finally {
+            runCatching { sqlArray.free() }
+        }
+    }
+}
+
+/**
+ * Lightweight read-only existence check before entering a write-pool `FOR UPDATE` settlement transaction (`ADR-029`, `D-4`).
+ */
+suspend fun BazaarService.hasAvailableSettlements(ownerUuid: UUID, kind: String): Boolean = db.readOnlyJdbc { conn ->
+    conn.prepareStatement(
+        "SELECT 1 FROM bazaar_settlements WHERE owner_uuid = ? AND kind = ? AND status = 'AVAILABLE' LIMIT 1"
+    ).use { stmt ->
+        stmt.setObject(1, ownerUuid)
+        stmt.setString(2, kind)
+        stmt.executeQuery().use { rs -> rs.next() }
+    }
+}
+
 
 suspend fun BazaarService.getOrder(orderId: Long): BazaarOrderRecord? = db.readOnlyJdbc { conn ->
     conn.prepareStatement("SELECT * FROM bazaar_orders WHERE id = ?").use { stmt ->

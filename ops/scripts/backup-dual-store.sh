@@ -20,6 +20,14 @@ WAL_ARCHIVE_DIR="/var/lib/postgresql/wal_archive"
 WAL_ARCHIVE_TIMEOUT_SEC="${WAL_ARCHIVE_TIMEOUT_SEC:-60}"
 PRUNE_OLD_WAL="${PRUNE_OLD_WAL:-1}"
 SAVE_FLUSH_SETTLE_SEC="${SAVE_FLUSH_SETTLE_SEC:-0}"
+ALLOW_TAR_FILE_CHANGED="${ALLOW_TAR_FILE_CHANGED:-1}"
+
+# NOTE (`ADR-029`, `D-1`):
+# Zero-drift dual-store snapshots (MC world + PostgreSQL) require running during a maintenance window
+# (0 online players) or after tripping `BAZAAR_TRADING` and `STORAGE_WITHDRAW` circuit breakers from
+# the dedicated server console or an admin player (`RconConsoleSource` intentionally cannot invoke
+# SuitCommandAuthz-protected `/ops circuit trip`). Also note MC 26.3 `save-off` does NOT stop
+# `PlayerList.remove()` (`playerdata/*.dat`) or `ChunkMap.scheduleUnload` (`.mca`) writes during `tar`.
 
 mkdir -p "${TARGET_DIR}/pg_base" "${TARGET_DIR}/wal"
 
@@ -35,6 +43,11 @@ cleanup_on_exit() {
   rm -rf "${TARGET_DIR}/wal.tmp"
 }
 trap cleanup_on_exit EXIT
+
+ONLINE_INFO="$(docker compose -f "${COMPOSE_FILE}" exec -T minecraft rcon-cli list || true)"
+if printf '%s' "${ONLINE_INFO}" | grep -Eq 'There are [1-9][0-9]* of a max'; then
+  echo "WARNING: Players are online during dual-store backup (${ONLINE_INFO}). For zero-drift INV-CONS-001 guarantees, run inside a maintenance window or trip BAZAAR_TRADING/STORAGE_WITHDRAW breakers from server console first." >&2
+fi
 
 echo "[1/6] Recording T0 WAL boundary & streaming PostgreSQL 16 physical basebackup (T0 <= T1 for forward PITR)..."
 T0_META="$(docker compose -f "${COMPOSE_FILE}" exec -T postgres \
@@ -72,8 +85,22 @@ CURRENT_WAL_LSN="$(printf '%s' "${PITR_META}" | cut -d'|' -f3)"
 DB_NOW_UTC="$(printf '%s' "${PITR_META}" | cut -d'|' -f4)"
 
 echo "[4/6] Archiving Minecraft world snapshot atomically..."
+TAR_RC=0
 docker compose -f "${COMPOSE_FILE}" exec -T minecraft \
-  tar -czf - -C /data world > "${TARGET_DIR}/world.tar.gz.tmp"
+  tar --warning=no-file-changed -czf - -C /data world > "${TARGET_DIR}/world.tar.gz.tmp" || TAR_RC=$?
+if [ "${TAR_RC}" -eq 1 ] && [ "${ALLOW_TAR_FILE_CHANGED}" = "1" ]; then
+  if [ -s "${TARGET_DIR}/world.tar.gz.tmp" ] \
+    && gzip -t "${TARGET_DIR}/world.tar.gz.tmp" \
+    && tar -tzf "${TARGET_DIR}/world.tar.gz.tmp" world/level.dat >/dev/null 2>&1; then
+    echo "WARNING: tar exited 1 (files changed during live read — e.g. MC 26.3 chunk unload or player disconnect), archive integrity check passed (gzip + world/level.dat). Continuing so WAL archival/cleanup proceeds; prefer maintenance window or filesystem snapshot for clean cold restore." >&2
+  else
+    echo "ERROR: tar exited 1 and archive integrity check failed (empty, corrupt gzip, or missing world/level.dat). Aborting before WAL pruning." >&2
+    exit 1
+  fi
+elif [ "${TAR_RC}" -ne 0 ]; then
+  echo "ERROR: World archive tar failed with exit code ${TAR_RC}." >&2
+  exit "${TAR_RC}"
+fi
 mv "${TARGET_DIR}/world.tar.gz.tmp" "${TARGET_DIR}/world.tar.gz"
 
 restore_world_saving

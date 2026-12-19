@@ -21,7 +21,7 @@ import kotlin.math.abs
  */
 class PlanetarySecurityEvaluator(
     private val snapshotCache: PlanetSecuritySnapshotCache,
-    private val lawProvider: () -> SecurityLawConfig = { SecurityLawConfig.from(DynamicParameterRegistry.snapshot()) }
+    private val lawProvider: () -> SecurityLawConfig = defaultLawProvider()
 ) : PlanetarySecurityPolicyPort {
 
     private data class ProtectedLootRecord(
@@ -37,6 +37,21 @@ class PlanetarySecurityEvaluator(
 
     companion object {
         const val SELF_DEFENSE_WINDOW_MS: Long = 60_000L
+
+        @Volatile
+        private var cachedLawEntry: Pair<prd.minecraft.suit.config.SystemParameterSnapshot, SecurityLawConfig>? = null
+
+        internal fun defaultLawProvider(): () -> SecurityLawConfig = {
+            val params = DynamicParameterRegistry.snapshot()
+            val existing = cachedLawEntry
+            if (existing != null && existing.first === params) {
+                existing.second
+            } else {
+                val built = SecurityLawConfig.from(params)
+                cachedLawEntry = params to built
+                built
+            }
+        }
 
         /**
          * Exact `ADR-024` forbidden security tier formula:

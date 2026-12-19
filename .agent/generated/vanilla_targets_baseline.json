@@ -286,6 +286,13 @@
     },
     {
       "targetClass": "net.minecraft.world.level.block.entity.HopperBlockEntity",
+      "methodName": "entityInside",
+      "descriptor": "(Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/world/level/block/entity/HopperBlockEntity;)V",
+      "sha256": "89ba16f59b973b500d6b723aa5fe1e2cb17a79f0409662c4d2df52e03393e7fe",
+      "invokeCount": 11
+    },
+    {
+      "targetClass": "net.minecraft.world.level.block.entity.HopperBlockEntity",
       "methodName": "suckInItems",
       "descriptor": "(Lnet/minecraft/world/level/Level;Lnet/minecraft/world/level/block/entity/Hopper;)Z",
       "sha256": "131ea1fa572f124aad1019349b570c8dcbd4871e1dfa6f3804577b23986e4991",

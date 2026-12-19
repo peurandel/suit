@@ -23,17 +23,53 @@ class ZanzibarSnapshot(
     tuples: List<AuthzTuple>
 ) {
     private val byObjRel: Map<ObjRelKey, List<AuthzTuple>>
+    private val directByObjRelSubj: Map<ObjRelKey, Map<AuthzSubject, List<AuthzTuple>>>
+    private val wildcardByObjRel: Map<ObjRelKey, List<AuthzTuple>>
+    private val usersetsByObjRel: Map<ObjRelKey, List<AuthzTuple>>
 
     init {
         val grouped = HashMap<ObjRelKey, ArrayList<AuthzTuple>>(tuples.size.coerceAtLeast(16))
+        val direct = HashMap<ObjRelKey, HashMap<AuthzSubject, ArrayList<AuthzTuple>>>(16)
+        val wildcards = HashMap<ObjRelKey, ArrayList<AuthzTuple>>(4)
+        val usersets = HashMap<ObjRelKey, ArrayList<AuthzTuple>>(8)
         for (t in tuples) {
-            grouped.getOrPut(ObjRelKey(t.namespace, t.objectId, t.relation)) { ArrayList(2) }.add(t)
+            val key = ObjRelKey(t.namespace, t.objectId, t.relation)
+            grouped.getOrPut(key) { ArrayList(2) }.add(t)
+            if (t.subjectRelation != null) {
+                usersets.getOrPut(key) { ArrayList(2) }.add(t)
+            } else if (t.subjectNamespace == "user" && t.subjectId == "*") {
+                wildcards.getOrPut(key) { ArrayList(1) }.add(t)
+            } else {
+                val subj = AuthzSubject(t.subjectNamespace, t.subjectId, null)
+                direct.getOrPut(key) { HashMap(4) }.getOrPut(subj) { ArrayList(1) }.add(t)
+            }
         }
         byObjRel = grouped
+        directByObjRelSubj = direct
+        wildcardByObjRel = wildcards
+        usersetsByObjRel = usersets
     }
 
     fun tuplesFor(namespace: String, objectId: String, relation: String): List<AuthzTuple> =
         byObjRel[ObjRelKey(namespace, objectId, relation)].orEmpty()
+
+    /**
+     * O(1) direct tuple check (ignores wildcard/userset indirection) preserving `expiresAt` filtering (`ADR-029`, `H-1`).
+     */
+    fun hasDirectActive(
+        namespace: String,
+        objectId: String,
+        relation: String,
+        subject: AuthzSubject,
+        now: Instant = Instant.now()
+    ): Boolean {
+        if (subject.relation != null) return false
+        val list = directByObjRelSubj[ObjRelKey(namespace, objectId, relation)]?.get(subject) ?: return false
+        for (t in list) {
+            if (t.isActiveAt(now)) return true
+        }
+        return false
+    }
 
     fun check(
         subject: AuthzSubject,
@@ -102,26 +138,37 @@ class ZanzibarSnapshot(
         if (ext != null && ext.check(subject, objectId, relation, now)) {
             return true
         }
-        val list = tuplesFor(namespace, objectId, relation)
-        if (list.isEmpty()) return false
-        for (t in list) {
-            if (!t.isActiveAt(now)) continue
-            if (t.subjectNamespace == subject.namespace &&
-                t.subjectId == subject.id &&
-                t.subjectRelation == subject.relation
-            ) {
-                return true
+        val key = ObjRelKey(namespace, objectId, relation)
+        if (subject.relation == null) {
+            val directMatches = directByObjRelSubj[key]?.get(subject)
+            if (directMatches != null) {
+                for (t in directMatches) {
+                    if (t.isActiveAt(now)) return true
+                }
             }
-            if (subject.namespace == "user" &&
-                subject.relation == null &&
-                t.subjectNamespace == "user" &&
-                t.subjectId == "*" &&
-                t.subjectRelation == null
-            ) {
-                return true
+            if (subject.namespace == "user") {
+                val wildcardMatches = wildcardByObjRel[key]
+                if (wildcardMatches != null) {
+                    for (t in wildcardMatches) {
+                        if (t.isActiveAt(now)) return true
+                    }
+                }
             }
-            if (t.subjectRelation != null && depth + 1 < MAX_EVAL_DEPTH) {
-                if (check(subject, t.subjectNamespace, t.subjectId, t.subjectRelation, registry, now, depth + 1)) {
+        }
+        val usersets = usersetsByObjRel[key]
+        if (usersets != null) {
+            for (t in usersets) {
+                if (!t.isActiveAt(now)) continue
+                if (t.subjectNamespace == subject.namespace &&
+                    t.subjectId == subject.id &&
+                    t.subjectRelation == subject.relation
+                ) {
+                    return true
+                }
+                val sr = t.subjectRelation ?: continue
+                if (depth + 1 < MAX_EVAL_DEPTH &&
+                    check(subject, t.subjectNamespace, t.subjectId, sr, registry, now, depth + 1)
+                ) {
                     return true
                 }
             }
