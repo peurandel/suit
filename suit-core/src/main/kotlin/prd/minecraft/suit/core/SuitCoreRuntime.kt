@@ -68,6 +68,7 @@ class CoreModuleBootstrap : SuitModuleBootstrap {
         SuitAuthzEngine.registerCoreNamespaces()
         FabricPermissionsBridge.register()
         CorePlayerJoinListener.register()
+        prd.minecraft.suit.core.event.VanillaRuntimePolicyGuard.register()
         prd.minecraft.suit.core.gui.SuitTabListUpdater.register()
         if (combatTagEventsRegistered.compareAndSet(false, true)) {
             ServerLivingEntityEvents.AFTER_DAMAGE.register { entity, source, _, damageTaken, blocked ->

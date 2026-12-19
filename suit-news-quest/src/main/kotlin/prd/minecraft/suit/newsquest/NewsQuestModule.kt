@@ -1,7 +1,9 @@
 package prd.minecraft.suit.newsquest
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents
 import net.minecraft.ChatFormatting
@@ -53,8 +55,10 @@ internal object QuestLiveTracker {
     private val onlinePlayers = ConcurrentHashMap.newKeySet<UUID>()
     private val inFlightKeys = ConcurrentHashMap.newKeySet<Pair<UUID, UUID>>()
     private val pendingMiningDeltas = ConcurrentHashMap<Pair<UUID, UUID>, AtomicLong>()
+    private val debounceSignals = ConcurrentHashMap<Pair<UUID, UUID>, CompletableDeferred<Unit>>()
     private val listenersRegistered = AtomicBoolean(false)
     private var tickCounter = 0
+    internal var miningDebounceMs: Long = 2_000L
 
     fun markPlayerOnline(playerUuid: UUID) {
         onlinePlayers.add(playerUuid)
@@ -181,13 +185,20 @@ internal object QuestLiveTracker {
     fun clearPlayer(playerUuid: UUID) {
         onlinePlayers.remove(playerUuid)
         activeByPlayer.remove(playerUuid)
-        pendingMiningDeltas.keys.removeIf { it.first == playerUuid }
-        inFlightKeys.removeIf { it.first == playerUuid }
+        debounceSignals.entries.forEach { (k, deferred) ->
+            if (k.first == playerUuid) deferred.complete(Unit)
+        }
+    }
+
+    fun wakeAllForShutdown() {
+        debounceSignals.values.forEach { it.complete(Unit) }
     }
 
     fun clearAll() {
         onlinePlayers.clear()
         activeByPlayer.clear()
+        debounceSignals.values.forEach { it.complete(Unit) }
+        debounceSignals.clear()
         pendingMiningDeltas.clear()
         inFlightKeys.clear()
     }
@@ -240,25 +251,49 @@ internal object QuestLiveTracker {
             SuitCoreRuntime.ioScope.launch {
                 try {
                     val svc = QuestContractService(handle)
-                    while (onlinePlayers.contains(playerUuid) && !SuitCoreRuntime.isShuttingDown) {
+                    while (true) {
+                        val debounce = miningDebounceMs
+                        if (debounce > 0L && onlinePlayers.contains(playerUuid) && !SuitCoreRuntime.isShuttingDown) {
+                            val cachedEntry = activeByPlayer[playerUuid]?.firstOrNull { it.contract.contractId == contract.contractId }
+                            val currentProg = cachedEntry?.claim?.progressAmount ?: 0L
+                            val pending = pendingMiningDeltas[key]?.get() ?: 0L
+                            if (currentProg + pending < contract.targetAmount) {
+                                val signal = CompletableDeferred<Unit>()
+                                debounceSignals[key] = signal
+                                try {
+                                    if (onlinePlayers.contains(playerUuid) && !SuitCoreRuntime.isShuttingDown) {
+                                        withTimeoutOrNull(debounce) { signal.await() }
+                                    }
+                                } finally {
+                                    debounceSignals.remove(key, signal)
+                                }
+                            }
+                        }
                         val stepDelta = pendingMiningDeltas[key]?.getAndSet(0L) ?: 0L
                         if (stepDelta <= 0L) break
 
                         val outcomeRes = svc.recordProgressAndSettle(contract.contractId, playerUuid, stepDelta)
-                        val refreshed = svc.listActiveClaimsForPlayer(playerUuid)
-                        if (onlinePlayers.contains(playerUuid)) {
-                            activeByPlayer[playerUuid] = refreshed
-                            if (!onlinePlayers.contains(playerUuid)) activeByPlayer.remove(playerUuid)
+                        val stillActive = onlinePlayers.contains(playerUuid) && !SuitCoreRuntime.isShuttingDown
+                        if (stillActive) {
+                            val refreshed = svc.listActiveClaimsForPlayer(playerUuid)
+                            if (onlinePlayers.contains(playerUuid)) {
+                                activeByPlayer[playerUuid] = refreshed
+                                if (!onlinePlayers.contains(playerUuid)) activeByPlayer.remove(playerUuid)
+                            } else {
+                                activeByPlayer.remove(playerUuid)
+                            }
+                            val outcome = outcomeRes.data
+                            if (outcomeRes.success && outcome != null) {
+                                notifyQuestProgress(server, playerUuid, player, outcome)
+                            }
+                            if (outcome?.settledNow == true) {
+                                pendingMiningDeltas.remove(key)
+                                break
+                            }
                         } else {
-                            activeByPlayer.remove(playerUuid)
-                        }
-
-                        val outcome = outcomeRes.data
-                        if (outcomeRes.success && outcome != null) {
-                            notifyQuestProgress(server, playerUuid, player, outcome)
-                        }
-                        if (outcome?.settledNow == true) {
-                            pendingMiningDeltas.remove(key)
+                            if (outcomeRes.data?.settledNow == true) {
+                                pendingMiningDeltas.remove(key)
+                            }
                             break
                         }
                         if ((pendingMiningDeltas[key]?.get() ?: 0L) <= 0L) break
@@ -398,6 +433,10 @@ class NewsQuestModuleBootstrap : SuitModuleBootstrap {
         context: SuitModuleContext
     ) {
         QuestCommand.register(dispatcher)
+    }
+
+    override fun onServerStoppingBeforeDrain(server: MinecraftServer, context: SuitModuleContext) {
+        QuestLiveTracker.wakeAllForShutdown()
     }
 
     override fun onServerStoppingAfterDrain(server: MinecraftServer, context: SuitModuleContext) {

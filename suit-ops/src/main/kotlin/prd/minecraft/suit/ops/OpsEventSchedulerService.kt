@@ -416,6 +416,22 @@ class OpsEventSchedulerService(
      * Picks up both newly ended `ACTIVE` events and previously interrupted `SETTLING` events.
      */
     suspend fun advanceLifecycle(now: Instant = Instant.now()): Pair<Int, Int> = lifecycleMutex.withLock {
+        val hasWork = db.readOnlyJdbc { conn ->
+            conn.prepareStatement(
+                """
+                SELECT 1
+                FROM ops_scheduled_events
+                WHERE (status IN ('SCHEDULED', 'ANNOUNCED') AND starts_at <= ?)
+                   OR status IN ('ACTIVE', 'SETTLING')
+                LIMIT 1
+                """.trimIndent()
+            ).use { st ->
+                st.setTimestamp(1, Timestamp.from(now))
+                st.executeQuery().use { rs -> rs.next() }
+            }
+        }
+        if (!hasWork) return@withLock (0 to 0)
+
         val activeToEnsure = if (circuitBreakers.isTripped(OpsCircuitBreakerGate.GATE_EVENT_SCHEDULER)) {
             emptyList<UUID>() to emptyList<UUID>()
         } else {

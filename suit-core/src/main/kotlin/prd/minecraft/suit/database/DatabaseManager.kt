@@ -454,7 +454,10 @@ class DatabaseHandle private constructor(
             addDataSourceProperty("tcpKeepAlive", "true")
             addDataSourceProperty("connectTimeout", "10")
             addDataSourceProperty("socketTimeout", "30")
-            addDataSourceProperty("options", "-c statement_timeout=25000")
+            addDataSourceProperty(
+                "options",
+                "-c statement_timeout=25000 -c lock_timeout=5000 -c idle_in_transaction_session_timeout=15000"
+            )
             if (!config.schema.isNullOrBlank()) {
                 // Use PostgreSQL startup-packet currentSchema so search_path is session-scoped
                 // and cannot be rolled back by isAutoCommit = false transactions.

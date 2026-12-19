@@ -194,6 +194,7 @@ object SuitFlightController {
         SuitWornStateRegistry.clearAll()
         lastSneakAirTrigger.clear()
         prevJumpInput.clear()
+        lastHudPayload.clear()
         CombatTagTracker.clearAll()
         SuitWeaponController.clearAllState()
         SuitCombatModeController.clearAll()
@@ -256,25 +257,7 @@ object SuitFlightController {
                 val cipherAuthorized = if (requiredKey == null) {
                     true
                 } else {
-                    val invChanges = player.inventory.timesChanged
-                    val offhand = player.getItemBySlot(EquipmentSlot.OFFHAND)
-                    val carried = player.containerMenu.carried
-                    if (cached != null &&
-                        cached.cachedInvTimesChanged == invChanges &&
-                        cached.cachedOffhandRef === offhand &&
-                        cached.cachedCarriedRef === carried
-                    ) {
-                        cached.cachedCipherKeyMatched
-                    } else {
-                        val matched = CipherKeyAuthorization.hasMatchingKey(player, requiredKey)
-                        if (cached != null) {
-                            cached.cachedInvTimesChanged = invChanges
-                            cached.cachedOffhandRef = offhand
-                            cached.cachedCarriedRef = carried
-                            cached.cachedCipherKeyMatched = matched
-                        }
-                        matched
-                    }
+                    hasCachedMatchingKey(player, requiredKey)
                 }
                 if (!cipherAuthorized) {
                     if (SuitCombatModeController.isInCombatMode(player.uuid)) {
@@ -305,6 +288,8 @@ object SuitFlightController {
                                 cachedInvTimesChanged = cached.cachedInvTimesChanged,
                                 cachedOffhandRef = cached.cachedOffhandRef,
                                 cachedCarriedRef = cached.cachedCarriedRef,
+                                cachedCarriedEmpty = cached.cachedCarriedEmpty,
+                                cachedCipherRequiredKey = cached.cachedCipherRequiredKey,
                                 cachedCipherKeyMatched = cached.cachedCipherKeyMatched
                             )
                         }
@@ -333,7 +318,7 @@ object SuitFlightController {
                     }
                 }
 
-                if (tickCount % hudIntervalTicks == 0) {
+                if ((tickCount + (player.id and 0x7FFFFFFF)) % hudIntervalTicks == 0) {
                     val liveCarrier = resolveWornCarrier(player, player.getItemBySlot(EquipmentSlot.CHEST))
                         ?: continue
                     if (!isSuitReconciliationVerified(SuitWornStateRegistry.wornCache[player.uuid]?.reconcileState, dbOnline)) continue
@@ -582,11 +567,44 @@ object SuitFlightController {
         return SuitWornStateRegistry.acquireOwnership(server, player, suitUuid)
     }
 
+    /**
+     * Shared `inventory.timesChanged`-cached cipher key lookup (`ADR-029`, `H-3b`) used by
+     * [SuitDefenseMitigation] to avoid uncached 36-slot scans on every tick and damage event.
+     */
+    fun hasCachedMatchingKey(player: ServerPlayer, requiredKey: UUID): Boolean {
+        val cached = SuitWornStateRegistry.wornCache[player.uuid]
+            ?: return CipherKeyAuthorization.hasMatchingKey(player, requiredKey)
+        val invChanges = player.inventory.timesChanged
+        val offhand = player.getItemBySlot(EquipmentSlot.OFFHAND)
+        val carried = player.containerMenu.carried
+        val carriedEmpty = carried.isEmpty
+        if (cached.cachedInvTimesChanged == invChanges &&
+            cached.cachedOffhandRef === offhand &&
+            cached.cachedCarriedRef === carried &&
+            cached.cachedCarriedEmpty == carriedEmpty &&
+            cached.cachedCipherRequiredKey == requiredKey
+        ) {
+            return cached.cachedCipherKeyMatched
+        }
+        val matched = CipherKeyAuthorization.hasMatchingKey(player, requiredKey)
+        cached.cachedInvTimesChanged = invChanges
+        cached.cachedOffhandRef = offhand
+        cached.cachedCarriedRef = carried
+        cached.cachedCarriedEmpty = carriedEmpty
+        cached.cachedCipherRequiredKey = requiredKey
+        cached.cachedCipherKeyMatched = matched
+        return matched
+    }
+
     private fun evictPlayer(playerUuid: UUID) {
         SuitWornStateRegistry.evictPlayer(playerUuid)
         lastSneakAirTrigger.remove(playerUuid)
         prevJumpInput.remove(playerUuid)
+        lastHudPayload.remove(playerUuid)
     }
+
+    private data class CachedHudPayload(val text: String, val sentAtMs: Long)
+    private val lastHudPayload = java.util.concurrent.ConcurrentHashMap<UUID, CachedHudPayload>()
 
     private fun resolveWornCarrier(
         player: ServerPlayer,
@@ -599,20 +617,27 @@ object SuitFlightController {
         state: SuitFlightState,
         bakedSpec: SuitBakedSpec
     ) {
+        val overheatTag = if (state.overheated) " [과열 잠금]" else ""
+        val text = "[${identity.displayName}] 연료 ${state.fuel}/${bakedSpec.maxFuel} | 발열 ${state.heat.toInt()}°C/${bakedSpec.maxHeat.toInt()}°C$overheatTag | 추진 ${state.charges}/${bakedSpec.maxImpulseCharges}"
+        val nowMs = System.currentTimeMillis()
+        val prev = lastHudPayload[player.uuid]
+        if (prev != null && prev.text == text && (nowMs - prev.sentAtMs) < 1_000L) {
+            return
+        }
         val heatColor = when {
             state.overheated || state.heat >= bakedSpec.maxHeat * 0.85 -> ChatFormatting.RED
             state.heat >= bakedSpec.maxHeat * 0.5 -> ChatFormatting.GOLD
             else -> ChatFormatting.AQUA
         }
-        val overheatTag = if (state.overheated) " [과열 잠금]" else ""
-        val hud = Component.literal(
-            "[${identity.displayName}] 연료 ${state.fuel}/${bakedSpec.maxFuel} | 발열 ${state.heat.toInt()}°C/${bakedSpec.maxHeat.toInt()}°C$overheatTag | 추진 ${state.charges}/${bakedSpec.maxImpulseCharges}"
-        ).withStyle(heatColor)
-        SuitTelemetryApi.publishActionBar(
-            player,
-            HudChannelPriority.EXOSUIT_TELEMETRY,
-            500L,
-            hud
-        )
+        val hud = Component.literal(text).withStyle(heatColor)
+        if (SuitTelemetryApi.publishActionBar(
+                player,
+                HudChannelPriority.EXOSUIT_TELEMETRY,
+                1_500L,
+                hud
+            )
+        ) {
+            lastHudPayload[player.uuid] = CachedHudPayload(text, nowMs)
+        }
     }
 }

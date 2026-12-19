@@ -27,6 +27,9 @@ public abstract class ServerGamePacketListenerCombatMixin {
     @Shadow
     public ServerPlayer player;
 
+    @Shadow
+    public abstract void ackBlockChangesUpTo(int sequence);
+
     @Inject(
         method = "handlePlayerAction",
         at = @At(
@@ -37,7 +40,13 @@ public abstract class ServerGamePacketListenerCombatMixin {
         cancellable = true
     )
     private void suitOnPlayerAction(ServerboundPlayerActionPacket packet, CallbackInfo ci) {
-        if (SuitMixinHooks.handlePlayerAction(this.player, packet.getAction())) {
+        ServerboundPlayerActionPacket.Action action = packet.getAction();
+        if (SuitMixinHooks.handlePlayerAction(this.player, action)) {
+            if (action == ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK
+                || action == ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK
+                || action == ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK) {
+                this.ackBlockChangesUpTo(packet.getSequence());
+            }
             ci.cancel();
         }
     }
@@ -53,6 +62,7 @@ public abstract class ServerGamePacketListenerCombatMixin {
     )
     private void suitOnUseItem(ServerboundUseItemPacket packet, CallbackInfo ci) {
         if (SuitMixinHooks.handleUseItem(this.player, packet.hand())) {
+            this.ackBlockChangesUpTo(packet.sequence());
             ci.cancel();
         }
     }
@@ -68,6 +78,7 @@ public abstract class ServerGamePacketListenerCombatMixin {
     )
     private void suitOnUseItemOn(ServerboundUseItemOnPacket packet, CallbackInfo ci) {
         if (SuitMixinHooks.handleUseItemOn(this.player, packet.hand())) {
+            this.ackBlockChangesUpTo(packet.sequence());
             ci.cancel();
         }
     }

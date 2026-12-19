@@ -183,7 +183,7 @@ internal object ZoneEnforcementTicker {
 
             // Graceful Disarm Suit Policy enforcement via optional ZoneSuitEnforcementHook capability (ADR-016/017, INV-MOD-001)
             val suitHook = SuitCoreRuntime.capabilities.getCapability<ZoneSuitEnforcementHook>()
-            if (suitHook != null && primaryZone != null) {
+            if (suitHook != null && primaryZone != null && (suitHook.isWearingActiveSuit(uuid) || suitHook.isInCombatMode(uuid))) {
                 val suitPolicy = evaluator.evaluateSuitPolicyForZone(uuid, primaryZone, snapshot, isAdminBypass = false, now)
                 if (!suitPolicy.combatModeAllowed && suitHook.isInCombatMode(uuid) && !isAdmin()) {
                     suitHook.exitCombatMode(player, notify = false)
@@ -341,10 +341,13 @@ internal object ZoneEnforcementTicker {
         val virtualFallback = ZoneRuntime.snapshotCache.currentVirtualMothership()
         val evaluator = ZoneRuntime.policyEvaluator
         val maxDistSq = 64.0 * 64.0
-        val maxPacketsPerViewer = 120
+        val maxPacketsPerViewer = 64
+        val maxPacketsPerTick = 240
+        var sentGlobal = 0
 
         val iter = ZoneEnforcementController.activeVisualizersUntilMs.entries.iterator()
         while (iter.hasNext()) {
+            if (sentGlobal >= maxPacketsPerTick) break
             val (uuid, untilMs) = iter.next()
             if (nowMs >= untilMs) {
                 iter.remove()
@@ -360,7 +363,7 @@ internal object ZoneEnforcementTicker {
             val nearby = collectNearbyZones(dimId, player.x, player.z, snapshot, virtualFallback)
             var sentForViewer = 0
             for (zone in nearby.take(4)) {
-                if (sentForViewer >= maxPacketsPerViewer) break
+                if (sentForViewer >= maxPacketsPerViewer || sentGlobal >= maxPacketsPerTick) break
                 val bounds = zone.bounds
                 // O-09: Pre-cull zones whose AABB is beyond 64 blocks before sampling wireframe points.
                 val bx = when {
@@ -383,15 +386,16 @@ internal object ZoneEnforcementTicker {
                     ZoneOperationalState.DUEL_COMBAT -> ParticleTypes.CRIT
                     ZoneOperationalState.SAFE_HARBOR -> ParticleTypes.END_ROD
                 }
-                val budget = (maxPacketsPerViewer - sentForViewer).coerceAtMost(60)
+                val budget = minOf(maxPacketsPerViewer - sentForViewer, maxPacketsPerTick - sentGlobal, 32)
                 val pts = bounds.sampleWireframePoints(player.y + 1.0, maxPoints = budget)
                 for (pt in pts) {
-                    if (sentForViewer >= maxPacketsPerViewer) break
+                    if (sentForViewer >= maxPacketsPerViewer || sentGlobal >= maxPacketsPerTick) break
                     val dx = pt.x - player.x
                     val dz = pt.z - player.z
                     if (dx * dx + dz * dz <= maxDistSq) {
                         level.sendParticles(player, particle, true, false, pt.x, pt.y, pt.z, 1, 0.0, 0.0, 0.0, 0.0)
                         sentForViewer++
+                        sentGlobal++
                     }
                 }
             }

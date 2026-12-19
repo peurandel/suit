@@ -53,6 +53,19 @@ data class ZoneSnapshot(
 ) {
     // O-08: Precomputed Comparator reused across all lookups (kept out of primary constructor to preserve data-class equality).
     private val cachedComparator: Comparator<ZoneRecord> = zoneComparator(depthByZoneId)
+    // ADR-029 (H-8): A DIMENSION zone only blocks same-dimension hopper transfers if it has an active/grace exclusive lease;
+    // spatial child zones inside it are already caught by chunkIndexByDim.
+    private val hopperRelevantDimensionDims: Set<String> = buildSet {
+        for ((dimId, zones) in dimensionZonesByDim) {
+            for (z in zones) {
+                val leases = leasesByZone[z.zoneId]
+                if (!leases.isNullOrEmpty()) {
+                    add(dimId)
+                    break
+                }
+            }
+        }
+    }
 
     fun zoneByKey(key: String): ZoneRecord? = zonesByKey[key.lowercase()]
 
@@ -65,17 +78,52 @@ data class ZoneSnapshot(
 
     /**
      * Fast-path O(1) check whether a chunk could possibly intersect ANY zone (including dimension-wide
-     * or virtual Mothership fallback), letting wilderness hoppers skip `getBlockState()` (`O-08`, `OPT-02`).
+     * or virtual Mothership fallback), letting wilderness checks skip world lookups (`O-08`, `OPT-02`).
      */
     fun hasPotentialZoneAt(
         dimensionId: String,
         blockX: Int,
         blockZ: Int,
         virtualMothership: VirtualMothershipFallback? = null
+    ): Boolean = hasPotentialZoneAtInternal(
+        dimensionId = dimensionId,
+        blockX = blockX,
+        blockZ = blockZ,
+        virtualMothership = virtualMothership,
+        includeNonLeasedDimZones = true
+    )
+
+    /**
+     * Hopper/MinecartHopper fast-path (`ADR-029`, `H-8`): ignores DIMENSION zones that carry no exclusive leases
+     * because same-zone transfers inside a non-leased DIMENSION zone are always allowed (`ZonePolicyEvaluator.evaluateBoundaryCross`).
+     */
+    fun hasPotentialHopperZoneAt(
+        dimensionId: String,
+        blockX: Int,
+        blockZ: Int,
+        virtualMothership: VirtualMothershipFallback? = null
+    ): Boolean = hasPotentialZoneAtInternal(
+        dimensionId = dimensionId,
+        blockX = blockX,
+        blockZ = blockZ,
+        virtualMothership = virtualMothership,
+        includeNonLeasedDimZones = false
+    )
+
+    private fun hasPotentialZoneAtInternal(
+        dimensionId: String,
+        blockX: Int,
+        blockZ: Int,
+        virtualMothership: VirtualMothershipFallback?,
+        includeNonLeasedDimZones: Boolean
     ): Boolean {
         val chunkKey = ZoneBounds.packChunkKey(Math.floorDiv(blockX, 16), Math.floorDiv(blockZ, 16))
         if (chunkIndexByDim[dimensionId]?.get(chunkKey) != null) return true
-        if (dimensionZonesByDim[dimensionId] != null) return true
+        if (includeNonLeasedDimZones) {
+            if (dimensionZonesByDim[dimensionId] != null) return true
+        } else {
+            if (hopperRelevantDimensionDims.contains(dimensionId)) return true
+        }
         if (virtualMothership != null &&
             virtualMothership.enabled &&
             virtualMothership.radius > 0.0 &&

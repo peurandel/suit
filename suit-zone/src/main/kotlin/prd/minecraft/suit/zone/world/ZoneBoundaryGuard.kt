@@ -378,6 +378,7 @@ object ZoneBoundaryGuard {
         blocks: MutableList<BlockPos>,
         crossinline allow: (BlockPos) -> Boolean
     ) {
+        if (blocks.isEmpty()) return
         blocks.removeIf { pos -> !allow(pos) }
     }
 
@@ -550,16 +551,16 @@ object ZoneBoundaryGuard {
         val virtualFallback = ZoneRuntime.snapshotCache.currentVirtualMothership()
         // O-08: Fast-path wilderness hoppers before calling level.getBlockState() for double-chest partners!
         // Check a 1-block margin (in case a connected double-chest half crosses a chunk border).
-        val fromNearZone = snapshot.hasPotentialZoneAt(dimId, fromPos.x, fromPos.z, virtualFallback) ||
-            snapshot.hasPotentialZoneAt(dimId, fromPos.x + 1, fromPos.z, virtualFallback) ||
-            snapshot.hasPotentialZoneAt(dimId, fromPos.x - 1, fromPos.z, virtualFallback) ||
-            snapshot.hasPotentialZoneAt(dimId, fromPos.x, fromPos.z + 1, virtualFallback) ||
-            snapshot.hasPotentialZoneAt(dimId, fromPos.x, fromPos.z - 1, virtualFallback)
-        val toNearZone = snapshot.hasPotentialZoneAt(dimId, toPos.x, toPos.z, virtualFallback) ||
-            snapshot.hasPotentialZoneAt(dimId, toPos.x + 1, toPos.z, virtualFallback) ||
-            snapshot.hasPotentialZoneAt(dimId, toPos.x - 1, toPos.z, virtualFallback) ||
-            snapshot.hasPotentialZoneAt(dimId, toPos.x, toPos.z + 1, virtualFallback) ||
-            snapshot.hasPotentialZoneAt(dimId, toPos.x, toPos.z - 1, virtualFallback)
+        val fromNearZone = snapshot.hasPotentialHopperZoneAt(dimId, fromPos.x, fromPos.z, virtualFallback) ||
+            snapshot.hasPotentialHopperZoneAt(dimId, fromPos.x + 1, fromPos.z, virtualFallback) ||
+            snapshot.hasPotentialHopperZoneAt(dimId, fromPos.x - 1, fromPos.z, virtualFallback) ||
+            snapshot.hasPotentialHopperZoneAt(dimId, fromPos.x, fromPos.z + 1, virtualFallback) ||
+            snapshot.hasPotentialHopperZoneAt(dimId, fromPos.x, fromPos.z - 1, virtualFallback)
+        val toNearZone = snapshot.hasPotentialHopperZoneAt(dimId, toPos.x, toPos.z, virtualFallback) ||
+            snapshot.hasPotentialHopperZoneAt(dimId, toPos.x + 1, toPos.z, virtualFallback) ||
+            snapshot.hasPotentialHopperZoneAt(dimId, toPos.x - 1, toPos.z, virtualFallback) ||
+            snapshot.hasPotentialHopperZoneAt(dimId, toPos.x, toPos.z + 1, virtualFallback) ||
+            snapshot.hasPotentialHopperZoneAt(dimId, toPos.x, toPos.z - 1, virtualFallback)
         if (!fromNearZone && !toNearZone) {
             return true
         }

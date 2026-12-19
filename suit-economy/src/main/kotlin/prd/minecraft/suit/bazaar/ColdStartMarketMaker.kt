@@ -86,6 +86,7 @@ class ColdStartMarketMaker(
     }
 
     private val cycleMutex = Mutex()
+    private var systemUserEnsured: Boolean = false
     private var lastObservedDateUtc: LocalDate? = null
     private val memSpentByItemForDay = HashMap<String, Long>()
 
@@ -98,9 +99,15 @@ class ColdStartMarketMaker(
             memSpentByItemForDay.clear()
         }
 
-        users.upsertOnJoin(systemUuid, FACTORY_AI_NAME)
+        if (!systemUserEnsured) {
+            users.ensureSystemUserExists(systemUuid, FACTORY_AI_NAME)
+            systemUserEnsured = true
+        }
         // Recycle SELL proceeds & cancelled-order refunds back into system balance before any minting
-        bazaar.claimAllAvailableCoinSettlements(systemUuid)
+        // Only open a write-pool FOR UPDATE transaction when AVAILABLE COIN settlements exist (`ADR-029`, `D-4`).
+        if (bazaar.hasAvailableSettlements(systemUuid, "COIN")) {
+            bazaar.claimAllAvailableCoinSettlements(systemUuid)
+        }
 
         val totalDailyCap = rules.fold(0L) { acc, r -> saturatingAdd(acc, r.dailyBuyCoinBudget) }
         val dayStart = effectiveDate.atStartOfDay().toInstant(ZoneOffset.UTC)
@@ -117,6 +124,7 @@ class ColdStartMarketMaker(
         }
         var globalSpent = spentByItem.values.fold(0L) { acc, v -> saturatingAdd(acc, v) }
 
+        val activeItemIds = bazaar.getActiveItemIds(rules.map { it.itemId })
         val activeOrders = bazaar.listActiveOrdersForOwner(systemUuid, limit = BazaarService.MAX_ACTIVE_ORDERS_PER_PLAYER + 10)
         var currentActiveOrderCount = activeOrders.size
         var buysPlaced = 0
@@ -125,7 +133,7 @@ class ColdStartMarketMaker(
         var sellUnitsPosted = 0
 
         for (rule in rules) {
-            if (!bazaar.isActiveItem(rule.itemId)) continue
+            if (rule.itemId !in activeItemIds) continue
 
             val ownBuyOrders = activeOrders.filter { it.itemId == rule.itemId && it.side == OrderSide.BUY }
             val ownSellOrders = activeOrders.filter { it.itemId == rule.itemId && it.side == OrderSide.SELL }
@@ -222,6 +230,7 @@ class ColdStartMarketMaker(
     }
 
     private suspend fun drainSystemItemSettlements() {
+        if (!bazaar.hasAvailableSettlements(systemUuid, "ITEM")) return
         repeat(MAX_ITEM_DRAIN_BATCHES_PER_CYCLE) {
             val drained = bazaar.consumeAvailableItemSettlements(systemUuid, ITEM_DRAIN_BATCH_SIZE)
             if (drained < ITEM_DRAIN_BATCH_SIZE) return

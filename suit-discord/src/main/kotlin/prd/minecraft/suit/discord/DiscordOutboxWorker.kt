@@ -46,18 +46,30 @@ class DiscordOutboxWorker(
     /**
      * Recovers rows stuck in `SENDING` across server crash/restart back to `PENDING`.
      */
-    suspend fun recoverStuckSending(staleTimeout: Duration = Duration.ofMinutes(2)): Int = db.dbQuery {
-        val jdbc = jdbcConnection()
-        val cutoff = jdbc.fetchDbNow().minus(staleTimeout)
-        jdbc.prepareStatement(
-            """
-            UPDATE discord_outbox
-            SET status = 'PENDING', updated_at = NOW()
-            WHERE status = 'SENDING' AND updated_at < ?
-            """.trimIndent()
-        ).use { st ->
-            st.setTimestamp(1, Timestamp.from(cutoff))
-            st.executeUpdate()
+    suspend fun recoverStuckSending(staleTimeout: Duration = Duration.ofMinutes(2)): Int {
+        val hasStuck = db.readOnlyJdbc { conn ->
+            val cutoff = conn.fetchDbNow().minus(staleTimeout)
+            conn.prepareStatement(
+                "SELECT 1 FROM discord_outbox WHERE status = 'SENDING' AND updated_at < ? LIMIT 1"
+            ).use { st ->
+                st.setTimestamp(1, Timestamp.from(cutoff))
+                st.executeQuery().use { rs -> rs.next() }
+            }
+        }
+        if (!hasStuck) return 0
+        return db.dbQuery {
+            val jdbc = jdbcConnection()
+            val cutoff = jdbc.fetchDbNow().minus(staleTimeout)
+            jdbc.prepareStatement(
+                """
+                UPDATE discord_outbox
+                SET status = 'PENDING', updated_at = NOW()
+                WHERE status = 'SENDING' AND updated_at < ?
+                """.trimIndent()
+            ).use { st ->
+                st.setTimestamp(1, Timestamp.from(cutoff))
+                st.executeUpdate()
+            }
         }
     }
 
@@ -71,6 +83,17 @@ class DiscordOutboxWorker(
     suspend fun drainBatch(batchSize: Int = 10, nowProvider: () -> Instant = Instant::now): OutboxDrainSummary {
         val batchStart = nowProvider()
         routeBlockedUntil.entries.removeIf { !batchStart.isBefore(it.value) }
+        val hasPending = db.readOnlyJdbc { conn ->
+            conn.prepareStatement(
+                "SELECT 1 FROM discord_outbox WHERE status = 'PENDING' AND next_attempt_at <= ? LIMIT 1"
+            ).use { st ->
+                st.setTimestamp(1, Timestamp.from(batchStart))
+                st.executeQuery().use { rs -> rs.next() }
+            }
+        }
+        if (!hasPending) {
+            return OutboxDrainSummary(sent = 0, retried = 0, deadLettered = 0)
+        }
         val claimed = db.dbQuery {
             val jdbc = jdbcConnection()
             val rows = jdbc.prepareStatement(

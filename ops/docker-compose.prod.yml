@@ -26,13 +26,37 @@ services:
       - -c
       - archive_mode=on
       - -c
-      - archive_timeout=60
+      - archive_timeout=300
+      - -c
+      - wal_compression=lz4
       - -c
       - archive_command=cp %p /var/lib/postgresql/wal_archive/%f.tmp && mv -f /var/lib/postgresql/wal_archive/%f.tmp /var/lib/postgresql/wal_archive/%f
       - -c
       - max_wal_senders=4
       - -c
       - checkpoint_completion_target=0.9
+      - -c
+      - max_wal_size=2GB
+      - -c
+      - min_wal_size=512MB
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-1GB}
+      - -c
+      - effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-3GB}
+      - -c
+      - work_mem=${PG_WORK_MEM:-16MB}
+      - -c
+      - maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-256MB}
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
+      - -c
+      - autovacuum_analyze_scale_factor=0.02
+      - -c
+      - autovacuum_vacuum_cost_limit=1000
     volumes:
       - pg_data:/var/lib/postgresql/data
       - pg_wal_archive:/var/lib/postgresql/wal_archive
@@ -58,12 +82,26 @@ services:
       VERSION: "26.3"
       FABRIC_LOADER_VERSION: "0.20.1"
       MEMORY: ${MC_MEMORY:-6G}
+      # ADR-029 Java 25 defaults: Generational ZGC + JEP 519 Compact Object Headers (verified on OpenJDK 25.0.5.1).
+      # To A/B compare Generational Shenandoah (JEP 521, retains UseCompressedOops=true), override SUIT_JVM_XX_OPTS with:
+      #   -XX:+UseShenandoahGC -XX:ShenandoahGCMode=generational -XX:+UseCompactObjectHeaders -XX:+AlwaysPreTouch -XX:+DisableExplicitGC
+      JVM_XX_OPTS: "${SUIT_JVM_XX_OPTS:--XX:+UseZGC -XX:+UseCompactObjectHeaders -XX:+AlwaysPreTouch -XX:+DisableExplicitGC}"
       ONLINE_MODE: "TRUE"
       ENABLE_RCON: "TRUE"
       RCON_PASSWORD: ${RCON_PASSWORD:?RCON_PASSWORD is required}
-      # Audit AUD-02 & ADR-021: Required external Fabric mods (fabric-api, fabric-language-kotlin) plus
-      # optional standard ops mods (spark, ledger, chunky — governed by :suit-core fabric-permissions-api-v0)
-      # alongside the standalone Suit JARs staged into writable /data/mods via COPY_MODS_SRC.
+      # MC 26.3 server runtime optimization properties (`ADR-029`).
+      REGION_FILE_COMPRESSION: "${MC_REGION_FILE_COMPRESSION:-lz4}"
+      SYNC_CHUNK_WRITES: "${MC_SYNC_CHUNK_WRITES:-FALSE}"
+      USE_NATIVE_TRANSPORT: "TRUE"
+      # MUST stay 0: empty-server pause stops END_SERVER_TICK while ioScope coroutines keep running,
+      # causing dirty-snapshot reconcilers / lease evictions / shield flushers to desync.
+      PAUSE_WHEN_EMPTY_SECONDS: "0"
+      MAX_TICK_TIME: "60000"
+      # Audit AUD-02, ADR-021 & ADR-029: Required external Fabric mods (fabric-api, fabric-language-kotlin).
+      # Recommended 26.3 optimization opt-in stack:
+      #   fabric-api,fabric-language-kotlin,moonrise-opt,lithium,ferrite-core,krypton,servercore,alternate-current,chunky,spark,ledger
+      # Constraints: Moonrise is mutually exclusive with C2ME; ModernFix is discontinued on Fabric 26.x;
+      # Lithium REQUIRES ops/config/mc-sync/config/lithium.properties (mixin.block.hopper=false) to protect INV-ZONE-001/005.
       MODRINTH_PROJECTS: ${SUIT_EXTERNAL_MODRINTH_MODS:-fabric-api,fabric-language-kotlin}
       COPY_MODS_SRC: /suit-modules
       REMOVE_OLD_MODS: "TRUE"
@@ -79,11 +117,15 @@ services:
       SUIT_METRICS_PORT: ${SUIT_METRICS_PORT:-}
       # Exosuit propulsion/hover requires server allow-flight=true (`INV-SEC-004` / vanilla anti-cheat)
       ALLOW_FLIGHT: "TRUE"
+      # Copy writable /data/config/lithium.properties (mixin.block.hopper=false) via itzg /config sync
+      # so fresh volumes never get root-owned /data/config and Lithium can rewrite comments/options.
+      SYNC_SKIP_NEWER_IN_DESTINATION: "false"
       SUIT_DISCORD_BOT_TOKEN: ${SUIT_DISCORD_BOT_TOKEN:-}
       SUIT_DISCORD_STAFF_ALERT_CHANNEL_ID: ${SUIT_DISCORD_STAFF_ALERT_CHANNEL_ID:-}
     volumes:
       - mc_data:/data
       - ../build/distributions/modules:/suit-modules:ro
+      - ./config/mc-sync:/config:ro
     healthcheck:
       test: ["CMD-SHELL", "mc-health"]
       interval: 30s

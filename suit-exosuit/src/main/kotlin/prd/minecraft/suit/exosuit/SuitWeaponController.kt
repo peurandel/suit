@@ -1512,11 +1512,18 @@ object SuitWeaponController {
             else -> ParticleTypes.CRIT
         }
         val dist = start.distanceTo(end)
-        val steps = (dist * 1.5).toInt().coerceIn(3, 32)
+        val steps = (dist / 4.0).toInt().coerceIn(2, 8)
+        val mid = start.lerp(end, 0.5)
+        val cullRadius = 64.0 + dist * 0.5
+        val cullRadiusSq = cullRadius * cullRadius
+        val recipients = level.players().filter { it.distanceToSqr(mid) <= cullRadiusSq }
+        if (recipients.isEmpty()) return
         for (i in 1..steps) {
             val t = i.toDouble() / steps.toDouble()
             val p = start.lerp(end, t)
-            level.sendParticles(particle, p.x, p.y, p.z, 1, 0.0, 0.0, 0.0, 0.0)
+            for (viewer in recipients) {
+                level.sendParticles(viewer, particle, false, false, p.x, p.y, p.z, 1, 0.0, 0.0, 0.0, 0.0)
+            }
         }
     }
 

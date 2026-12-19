@@ -234,6 +234,9 @@ object SuitConfigCommand {
                     allowedTiers = allowedTiers
                 )
                 server.execute {
+                    if (updated.paramKey.startsWith("core.vanilla.")) {
+                        prd.minecraft.suit.core.event.VanillaRuntimePolicyGuard.syncNetherPortalGameRule(server)
+                    }
                     source.sendSuccess(
                         {
                             Component.literal(
@@ -323,6 +326,7 @@ object SuitConfigCommand {
                 DynamicParameterRegistry.loadFromDatabase(handle)
                 server.execute {
                     VanillaCommandManager.syncWithSnapshot(server, clearMemoryOverride = true)
+                    prd.minecraft.suit.core.event.VanillaRuntimePolicyGuard.syncNetherPortalGameRule(server)
                     source.sendSuccess(
                         { Component.literal("[Suit Config] PostgreSQL에서 동적 설정 스냅샷을 다시 불러왔습니다.").withStyle(ChatFormatting.GREEN) },
                         true

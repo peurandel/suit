@@ -90,7 +90,7 @@ object SuitDefenseMitigation {
         if (warmupRemaining > 0L) return null
         val loadout = carrier.loadout ?: return null
         val requiredKey = carrier.cipher.encryptionUuid
-        if (requiredKey != null && !CipherKeyAuthorization.hasMatchingKey(player, requiredKey)) {
+        if (requiredKey != null && !SuitFlightController.hasCachedMatchingKey(player, requiredKey)) {
             return null
         }
         return loadout

@@ -91,16 +91,10 @@ object SuitAuthzEngine {
 
     fun rawStaffRankInSnapshot(snap: ZanzibarSnapshot, userUuid: UUID, now: Instant = Instant.now()): Int {
         val subj = AuthzSubject.user(userUuid)
-        fun hasDirect(relation: String): Boolean = snap.tuplesFor("server", "global", relation).any { t ->
-            t.isActiveAt(now) &&
-                t.subjectNamespace == subj.namespace &&
-                t.subjectId == subj.id &&
-                t.subjectRelation == subj.relation
-        }
         return when {
-            hasDirect("staff_owner") -> 3
-            hasDirect("staff_admin") -> 2
-            hasDirect("staff_moderator") -> 1
+            snap.hasDirectActive("server", "global", "staff_owner", subj, now) -> 3
+            snap.hasDirectActive("server", "global", "staff_admin", subj, now) -> 2
+            snap.hasDirectActive("server", "global", "staff_moderator", subj, now) -> 1
             else -> 0
         }
     }
